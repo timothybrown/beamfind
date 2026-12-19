@@ -383,6 +383,39 @@ async def test_bench_safe_reopens_a_stale_connection(app, session, health):
     assert sim.live() == set()
 
 
+@pytest.mark.parametrize("tool", ["bench_safe", "supply_output_off"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize("padding", ["\xa0", "\x85"])
+async def test_turn_off_accepts_supply_identity_padding_after_replug(
+    example_config, unit_config, clock, session, monkeypatch, tool, layout, padding
+):
+    built = recall_bench(example_config, unit_config, clock, layout)
+    sim = built.sims["supply"]
+    async with running(built, session):
+        await settle(built)
+        panel_on(sim, "CH1")
+        sim.gone = True
+        sim.gone = False
+        assert sim.live() == {"CH1"}
+        identify = sim._idn
+
+        def padded(call):
+            reply = identify(call)
+            assert ", 1234567," in reply
+            return reply.replace(", 1234567,", f",{padding}1234567,")
+
+        monkeypatch.setattr(sim, "_idn", padded)
+        start = len(sim.received)
+        async with connected(built, "legacy", session) as client:
+            result = await client.call_tool(tool, {})
+            sent = sim.received[start:]
+            assert not sim.live(), (sent, text(result))
+            assert sent[0] == "*IDN?" and "OUTPUT OFF" in sent
+            assert not result.is_error, text(result)
+            if tool == "bench_safe":
+                assert result.structured_content["all_off"] is True
+
+
 async def test_bench_safe_is_not_blocked_by_a_lease_or_a_failed_on_connect(
     app, session, monkeypatch
 ):
@@ -2864,3 +2897,31 @@ def test_bench_safe_summary_shows_unknown_as_unknown():
     shown = json.loads(result.summary())
     assert shown["all_off"] is False
     assert shown["units"]["supply"]["outputs"] == {"CH1": "off", "CH2": "unknown"}
+
+
+async def test_status_pairs_health_with_the_snapshots_connection(app):
+    """A reopen as health is read must invalidate the previous reading too."""
+    state = app.workers["supply"].state
+    unwatched = type(state)
+    reader = threading.get_ident()
+    old = state.generation
+    health = state.health
+    state.snapshot = {"channels": {"CH1": {"live": "off"}}}
+
+    class OnHealthRead(unwatched):
+        def __getattribute__(self, name):
+            if name == "health" and threading.get_ident() == reader:
+                self.snapshot = None
+                self.generation = old + 1
+                self.health = Health.INITIALIZING
+            return super().__getattribute__(name)
+
+    state.__class__ = OnHealthRead
+    try:
+        result = _unit_status(app, "supply", {}, None)
+    finally:
+        state.__class__ = unwatched
+        state.health = health
+        state.generation = old
+    assert result.health is Health.INITIALIZING
+    assert result.generation == old + 1 and result.snapshot is None

@@ -1131,6 +1131,24 @@ def _simulator(
     )
 
 
+# The family's paragraph of the server's instructions (Task 8): what Claude needs to
+# know of these supplies before choosing a tool, beyond the instrument-neutral text,
+# joined after it; at most 600 characters (Task 13b). The turn-on steps are in
+# preview_output_on's and output_on's descriptions; what holds for every direct
+# command is in the catalog's notes, which command_search gives, and the rest in
+# its reasons (INSTrument:SELect, the live-channel refusals and the forms it
+# refuses).
+INSTRUCTIONS_PARAGRAPH = """\
+Keithley 2220/2230 supplies:
+- Remote mode: a unit stays in it while a session holds it (bench_reserve, or for 3 \
+minutes after a write), so its panel shows REM and only its local key works; \
+bench_release hands the panel back. That key, pressed while held, takes it back.
+- Turning on: the master switch turns on every enabled channel, so turn on every \
+channel you want in one <unit>_output_on call, from every output off; \
+<unit>_preview_output_on gives its arguments.
+"""
+
+
 @dataclass(frozen=True)
 class _CapSkip:
     """Why an installation was actually skipped, before any write."""
@@ -1303,6 +1321,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
     # Menu returns the 2230 to local.
     local_key = "Menu"
     predicates = frozenset({"selected_channel_live", "named_channel_live"})
+    instructions_paragraph = INSTRUCTIONS_PARAGRAPH
     limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))
     simulator = _simulator
 
@@ -6963,10 +6982,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
         under this session's arming grant on the unit, no longer than the grant's
         seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
         on"). Output_on installs a cap only where the bench file asks for one.
-        Call output_on with channels = will_go_live and this expect and
-        timer_s. Pass high_voltage word for word when present. To preview a
-        live change, give its final setpoints in proposed. This changes only
-        high_voltage, leaving expect and blocked about the current settings.
+        Then call output_on with channels = will_go_live and this expect and
+        timer_s. Pass high_voltage word for word when present. Turn on every
+        channel you want in one call, from every output off; to keep a channel off,
+        disable it first with configure (enabled: false), then preview again. To
+        preview a live change, give its final setpoints in proposed. This changes
+        only high_voltage, leaving expect and blocked about the current settings.
         Reads as status does: it briefly enters remote and hands the panel
         back as it was, which clears the supply's status event registers and error
         queue (*CLS)."""
@@ -7015,12 +7036,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
     @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
         """Turn supply channels on, each with its dead-man output timer armed; the
-        user approves each call. Works only with the master output off. The master
-        switch turns on every enabled channel, so channels and expect must name every
-        channel that will go live, with the setpoints the supply holds now
-        (preview_output_on gives them); timer_s is how long each stays on before the
-        supply itself turns it off, or "none" to turn their timers off, so they stay on
-        until turned off: only with the user's approval, never under an arming grant
+        user approves each call. Works only with the master output off, so turn on
+        every channel you want in one call, from every output off. Call
+        preview_output_on first and pass its will_go_live as channels, its expect and
+        its timer_s. The master switch turns on every enabled channel, so channels and
+        expect must name every channel that will go live, with the setpoints the
+        supply holds now; to keep a channel off, disable it first with configure
+        (enabled: false). timer_s is how long each stays on before the supply itself
+        turns it off, or "none" to turn their timers off, so they stay on until
+        turned off: only with the user's approval, never under an arming grant
         (the preview never proposes it). Just before acting it reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the

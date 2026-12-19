@@ -27,10 +27,17 @@ declares its tools with ``@tool``.
 - **Write sequences** are framed by ``write_sequence``: ``begin_write``, the body,
   then ``end_write`` inside ``ctx.cleanup()`` (ruling R27), however the body ends.
 - **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
-  and its tools, with the tools' models resolved. The loader runs it on every driver
-  before any is used, and every driver's construction runs it again.
+  and its tools, with the tools' models resolved, and each layer's own rules
+  (``check_class``: a family's, then those of its equipment class, such as the
+  scope's; each only checks, and one that changes a class is refused).
+  The loader runs it on every driver before any is used, and every driver's
+  construction runs it again.
+- **Services.** ``attach`` hands a driver what the App lends it beyond its
+  sequences (``DriverServices``), once, as the App starts.
 """
 
+import base64
+import dataclasses
 import inspect
 import math
 import re
@@ -44,7 +51,8 @@ from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
-from pydantic import BaseModel, ConfigDict
+from mcp_types import ImageContent
+from pydantic import BaseModel, ConfigDict, PrivateAttr
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -166,9 +174,32 @@ class ToolInput(BaseModel):
 
 class ToolResult(BaseModel):
     """What a tool returns: every tool's output model subclasses it. The worker adds
-    its notes, such as the instrument's errors, to ``notes``."""
+    its notes, such as the instrument's errors, to ``notes``.
+
+    A tool may attach images (``attach_image``), which the server sends after the
+    summary as MCP image content (``extra_content``). They're kept in a private
+    attribute, so they never reach the structured result, the summary or the output
+    schema the tool list gives."""
 
     notes: list[str] = []
+    _images: tuple[ImageContent, ...] = PrivateAttr(default=())
+
+    def attach_image(self, data: bytes, mime_type: Literal["image/png"]) -> None:
+        """Attach an image, given as its bytes, after any attached before. Raises
+        TypeError if ``data`` isn't bytes and ValueError for any type but PNG."""
+        if not isinstance(data, bytes):
+            raise TypeError(f"an image is its bytes, not {type(data).__name__}")
+        if mime_type != "image/png":
+            raise ValueError(f"an image must be image/png, not {mime_type!r}")
+        image = ImageContent(
+            data=base64.b64encode(data).decode("ascii"), mime_type=mime_type
+        )
+        # A new tuple, not an append: attaching to a copy leaves the original as is.
+        self._images = (*self._images, image)
+
+    def extra_content(self) -> list[ImageContent]:
+        """The content sent after the summary: the attached images, in order."""
+        return list(self._images)
 
     def summary(self) -> str:
         """The one-line text sent beside the structured result: by default its JSON,
@@ -265,6 +296,61 @@ def untested_notice(
 
 
 @dataclass(frozen=True)
+class DriverServices:
+    """What the App lends one driver beyond its unit's sequences (``Driver.attach``):
+    the leases, the stimulus stamps, the wall clock, the state directory and its
+    unit's worker's background schedule. A hook holds only its ``SequenceContext``,
+    and a driver is built from its unit alone, so these reach a driver no other way.
+
+    - ``wall()``: the App's wall clock, which dates leases and stimulus stamps.
+    - ``state_dir``: the bench file's state directory.
+    - ``holds_lease(unit, session)`` and ``lease_epoch(unit)``: the lease manager's.
+      ``session`` is the session's raw token, as a hook's ``ctx.authority.session``
+      carries it, never its hash: the lease manager hashes it.
+    - ``taken_back(unit)``: whether the lease manager holds a takeover of the
+      unit (the user took it back, or the lease file was set aside at start-up),
+      waiting on its lock: a scope's own refusal of a write until
+      ``bench_reclaim``.
+    - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch, setup_id)``: the lease
+      manager's mark of the lease a unit's setup was last kept for, which lasts a
+      restart with the leases (a scope's save before the first change).
+    - ``stimulus_snapshot(session, unit, since_wall)``,
+      ``last_write_elsewhere(session, unit, since_wall)`` and
+      ``running_elsewhere(session, unit)``: the App's, with the same raw token.
+      Note the order: the session comes first here, the unit first in
+      ``holds_lease``.
+    - ``schedule_background``, ``cancel_background`` and ``background_scheduled``:
+      the unit's own worker's (``InstrumentWorker``).
+    """
+
+    wall: Callable[[], float]
+    state_dir: Path
+    holds_lease: Callable[[str, str], bool]
+    lease_epoch: Callable[[str], int]
+    taken_back: Callable[[str], bool]
+    setup_kept: Callable[[str], int]
+    mark_setup_kept: Callable[[str, int, str], None]
+    stimulus_snapshot: Callable[
+        [str, str, float],
+        tuple[list[tuple[str, str]], tuple[str, float, str] | None],
+    ]
+    last_write_elsewhere: Callable[[str, str, float], tuple[str, float, str] | None]
+    running_elsewhere: Callable[[str, str], list[tuple[str, str]]]
+    schedule_background: Callable[..., None]
+    cancel_background: Callable[[str], None]
+    background_scheduled: Callable[[str], bool]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.state_dir, Path):
+            raise TypeError(f"state_dir must be a Path, not {self.state_dir!r}")
+        for field in dataclasses.fields(self):
+            if field.name != "state_dir" and not callable(getattr(self, field.name)):
+                raise TypeError(
+                    f"{field.name} must be callable, not {getattr(self, field.name)!r}"
+                )
+
+
+@dataclass(frozen=True)
 class CallContext:
     """One tool call: its session, the App, how it was approved, and its progress
     callback ``(progress, total, message)``, which does nothing when the client sent
@@ -280,8 +366,12 @@ class CallContext:
 class ToolSpec:
     """A tool as the server registers it.
 
-    Frozen: a tool's effect is static. ``read_only`` must be ``effect is PASSIVE``,
-    and ``marked`` follows from the effect, so neither can disagree with it.
+    Frozen: a tool's effect is static. ``read_only`` (``readOnlyHint``) is False
+    for every tool that isn't PASSIVE, and True for a PASSIVE one unless it writes
+    Beamfind's own store (``@tool``'s ``read_only=False``, such as
+    scope_setup_snapshot): it changes nothing on the bench, so it still writes no
+    unit and takes no lease. ``marked`` follows from the effect, so it can't
+    disagree with it.
     ``armable`` says whether bench_armed_call may run it under an arming grant: only
     a unit's ENERGIZE tool may be, and one may opt out (a raise of its limits, which
     the user approves in Claude Code's prompt each time). It never changes the mark.
@@ -345,10 +435,13 @@ class ToolSpec:
             raise TypeError(f"{name}: effect must be an Effect, not {self.effect!r}")
         if self.effect is Effect.FORBIDDEN:
             raise ValueError(f"{name}: a FORBIDDEN tool is never offered")
-        passive = self.effect is Effect.PASSIVE
-        if self.read_only is not passive:
+        if type(self.read_only) is not bool:
+            raise TypeError(
+                f"{name}: read_only must be True or False, not {self.read_only!r}"
+            )
+        if self.read_only and self.effect is not Effect.PASSIVE:
             raise ValueError(
-                f"{name}: read_only must be {passive}, since its effect is"
+                f"{name}: read_only must be False, since its effect is"
                 f" {self.effect.name}: only PASSIVE tools are read-only"
             )
         if type(self.always_load) is not bool:
@@ -387,6 +480,7 @@ class _Declaration:
     effect: Effect
     always_load: bool
     fn: FunctionType
+    read_only: bool | None = None
     # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
     # opts out. Nothing else passes ``check_driver``.
     armable: bool | None = None
@@ -407,6 +501,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
     title: str,
     effect: Effect,
     always_load: bool = False,
+    read_only: bool | None = None,
     armable: bool | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
@@ -417,6 +512,13 @@ def tool[F: Callable[..., Awaitable[Any]]](
     ToolResult) are resolved with ``typing.get_type_hints`` when the driver is
     checked, so postponed annotations work. ``effect`` is the tool's effect class, for
     good: it is the only place the tool's effect comes from.
+
+    ``read_only`` is left out (None) for every tool but one kind: a PASSIVE tool
+    that writes Beamfind's own store, such as scope_setup_snapshot, gives False, so
+    its ``readOnlyHint`` is false. It changes nothing on the bench, so it is still
+    PASSIVE: unmarked, writing no unit and taking no lease. Anything else given is
+    refused (a tool that isn't PASSIVE is never read-only, and the effect already
+    says so).
 
     ``armable`` is whether bench_armed_call may run it under an arming grant. Left
     None, an ENERGIZE tool is armable and no other is; the one override is
@@ -441,6 +543,14 @@ def tool[F: Callable[..., Awaitable[Any]]](
     if type(always_load) is not bool:
         raise TypeError(
             f"tool {name}: always_load must be True or False, not {always_load!r}"
+        )
+    if read_only is not None and (
+        read_only is not False or effect is not Effect.PASSIVE
+    ):
+        raise ValueError(
+            f"tool {name}: read_only may only be False, and only on a PASSIVE tool"
+            f" that writes Beamfind's own store, not {read_only!r} on a"
+            f" {effect.name} tool; otherwise it follows from the effect"
         )
     if armable is not None and type(armable) is not bool:
         raise TypeError(
@@ -468,7 +578,9 @@ def tool[F: Callable[..., Awaitable[Any]]](
         setattr(
             fn,
             _MARK,
-            _Declaration(name, title, description, effect, always_load, fn, armable),
+            _Declaration(
+                name, title, description, effect, always_load, fn, read_only, armable
+            ),
         )
         return fn
 
@@ -489,8 +601,21 @@ class Driver:
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
     ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish), ``limits_model`` (the ``LimitsModel`` its units' limits tables
-    follow, or None for a driver whose units have no limits) and ``simulator``.
+    establish), ``limits_model`` (the model for each unit's limits, or None),
+    ``instructions_paragraph`` (the family's own rules, which the
+    server's instructions join after their instrument-neutral text for a bench with
+    a unit on the driver; empty for none), ``direct_sequence_s`` (the deadline of a
+    direct command's sequence, its snapshots included), ``simulator``, and how a
+    quarantine ends:
+
+    - ``quarantine_exit``: ``"safe"``, when bench_safe verifies every output off
+      (a unit with outputs), or ``"reenumeration"``, when the unit, which has none,
+      comes back on a reset USB link and passes its identity check and on_connect
+      (the worker's quarantine incident). A unit with outputs can't have it;
+    - ``reauthorize_on_quarantine``: whether the worker re-authorizes the USB device
+      once per quarantine, to reset its link (``"reenumeration"`` only);
+    - ``quarantine_next_step``: what the user can do about the quarantine, in place of
+      the worker's generic words (``"reenumeration"`` only).
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
@@ -499,6 +624,8 @@ class Driver:
 
     model: ClassVar[str]
     models: ClassVar[tuple[ModelRow, ...]]
+    # None keeps str.strip()'s original whitespace rules for existing families.
+    idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
     family_label: ClassVar[str]
@@ -509,6 +636,13 @@ class Driver:
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
+    instructions_paragraph: ClassVar[str] = ""
+    # Builder's number: two snapshots of about thirty queries each (the 2230's), the
+    # checks and the command fit well within it.
+    direct_sequence_s: ClassVar[float] = 30.0
+    quarantine_exit: ClassVar[Literal["safe", "reenumeration"]] = "safe"
+    reauthorize_on_quarantine: ClassVar[bool] = False
+    quarantine_next_step: ClassVar[str | None] = None
     limits_model: ClassVar[LimitsModel | None] = None
     simulator: ClassVar[
         Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
@@ -595,7 +729,26 @@ class Driver:
             )
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
+    @classmethod
+    def check_class(cls) -> None:
+        """An equipment class's or family's own rules for a driver class, beyond
+        ``check_driver``'s: raise TypeError naming what is wrong. ``check_driver``
+        calls the one each class in the driver's ancestry defines itself, so a
+        subclass that defines its own can't skip a layer's rules: the families'
+        first, then each equipment class's (``_check_layers``). A check only
+        checks: one that rebinds, adds or deletes a class attribute anywhere in
+        the driver's ancestry is refused, and its change undone, whether it
+        returns or raises. The base has none."""
+
     # Hooks: they run on the worker's thread and return plain values.
+
+    def attach(self, services: DriverServices) -> None:
+        """Take what the App lends this driver (``DriverServices``): the App calls
+        it once, as it starts, after building the driver and its unit's worker and
+        before the worker runs anything, so before any tool. A failure is the
+        App's notice, never a failed start, and the driver goes on without them.
+        Building an App alone (``beamfindd --check``) never calls it. On the event
+        loop's thread: no I/O. The base keeps nothing."""
 
     def validate_unit(self, unit: UnitConfig) -> None:
         """Refuse a unit this driver can't serve, such as limits for a channel it
@@ -716,7 +869,7 @@ class Driver:
         that failed. The worker checks every ``*IDN?`` reply on a connection with
         it, so it does no I/O."""
         unit = self.unit.name
-        fields = [field.strip() for field in reply.split(",")]
+        fields = [field.strip(self.idn_padding) for field in reply.split(",")]
         if len(fields) != 4:
             raise ToolError(
                 f"{unit}'s *IDN? read {reply!r}, not the four fields maker, model,"
@@ -866,6 +1019,19 @@ class Driver:
         ``end_write`` doesn't rely on it if the sequence fails before reading it
         again. It sends nothing. The base tracks nothing."""
 
+    def before_write(self, ctx: SequenceContext, form: Form) -> None:
+        """Just before a write of the caller's goes out: the worker calls it for
+        each set form a sequence sends (``ctx.send``, and ``ctx.direct`` for a
+        set), once it is checked and rendered and before any of its bytes are
+        written. Never for a query, a request, what a framing sends or the
+        worker's own I/O (open, identify, on_connect). Its refusal (ToolError)
+        stops the command, so a hook that must come before the first change, such
+        as a scope's save of its setup, comes there and only once something will
+        be written. It may read (``ctx.query``); a write here would come back to
+        it. The base does nothing, and an output-bearing driver keeps the base's
+        (``check_driver``): there the hook would also come before a turn-off's
+        writes, which nothing but a safety problem may stop."""
+
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The instrument's state as read now, JSON-able. It is also called inside an
         open ``write_sequence`` (Task 20's direct commands take one before and after
@@ -873,6 +1039,13 @@ class Driver:
         instrument as it found it, such as its channel selection, raising ToolError
         if it can't. The base reads nothing."""
         return {}
+
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The state a direct set form's result shows before and after it
+        (command_set and command_live), read inside its write sequence as
+        ``snapshot`` is, raising ToolError if it can't. A family whose whole state is
+        slow to read may read only what ``parsed`` sets. The base: ``snapshot``."""
+        return self.snapshot(ctx)
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Read the instrument's error queue; the worker runs it inside
@@ -923,7 +1096,8 @@ class Driver:
         """This unit's tools, named ``<unit>_<tool>``, sorted by name. Each tool's
         handler is its declared method, bound to this driver; it checks the argument
         and the result are its models'. A PASSIVE tool writes no unit; any other
-        writes this one."""
+        writes this one. A tool is read-only when PASSIVE, unless declared
+        ``read_only=False`` (it writes Beamfind's own store)."""
         if unit_name != self.unit.name:
             raise ValueError(
                 f"the {self.model} driver for {self.unit.name} can't give tools for"
@@ -944,7 +1118,7 @@ class Driver:
                     input_model=found.input_model,
                     output_model=found.output_model,
                     effect=declared.effect,
-                    read_only=passive,
+                    read_only=passive and declared.read_only is not False,
                     always_load=declared.always_load,
                     handler=_bind(self, f"{unit_name}_{declared.name}", found),
                     unit=unit_name,
@@ -966,10 +1140,19 @@ def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
 
 
 def check_driver(cls: type) -> None:
-    """Check a driver class whole: its class attributes, hooks and tools, with each
-    tool's models resolved. Raises TypeError naming the first problem."""
+    """Check a driver class whole: its class attributes and hooks, each layer's own
+    rules (``_check_layers``), and its tools, with each tool's models resolved.
+    Raises TypeError naming the first problem."""
     if not (inspect.isclass(cls) and issubclass(cls, Driver)):
         raise TypeError(f"{cls!r} isn't a Driver subclass")
+    _check_framework(cls)
+    _check_layers(cls)
+    _tools(cls)
+
+
+def _check_framework(cls: type[Driver]) -> None:
+    """The framework's own rules: attributes, hooks, and what a local key or outputs
+    require."""
     name = cls.__qualname__
     _check_attributes(cls, name)
     for method in _FRAMEWORK:
@@ -996,6 +1179,15 @@ def check_driver(cls: type) -> None:
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
+        if (
+            inspect.getattr_static(cls, "before_write")
+            is not vars(Driver)["before_write"]
+        ):
+            raise TypeError(
+                f"{name} is output-bearing, so it keeps the base before_write: the"
+                " hook runs before every write, a turn-off's included, and must"
+                " never refuse one or do I/O"
+            )
     if cls.limits_model is not None:
         missing = [
             hook
@@ -1007,7 +1199,128 @@ def check_driver(cls: type) -> None:
                 f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
                 " only the driver knows its channels' ratings"
             )
-    _tools(cls)
+
+
+# The equipment classes (``equipment_class``), such as ScopeDriver.
+_EQUIPMENT_CLASSES: set[type] = set()
+
+
+def equipment_class[T: type](cls: T) -> T:
+    """Mark ``cls`` as an equipment class: a Driver subclass that names no model and
+    that families subclass, such as ScopeDriver. Its ``check_class`` is the
+    framework's, run after every family's (``_check_layers``)."""
+    if not (inspect.isclass(cls) and issubclass(cls, Driver)) or "model" in vars(cls):
+        raise TypeError(f"{cls!r} isn't a Driver subclass that names no model")
+    _EQUIPMENT_CLASSES.add(cls)
+    return cls
+
+
+def _check_layers(cls: type[Driver]) -> None:
+    """Each layer's own rules: the ``check_class`` each class in the driver's
+    ancestry defines itself, so whatever a subclass defines, every layer's run.
+
+    Each is checked before any runs, one a subclass shadows included: a classmethod
+    whose function returns plainly, since an async or generator one would never run
+    its body. The families' run first, the base-most family first; then the
+    framework's layers (Driver's and each equipment class's), so an equipment
+    class's rules have the last word. Each only checks (``_run_check``): one that
+    rebinds, adds or deletes an attribute of any class in the driver's ancestry is
+    refused, naming itself and what it changed, and the change is undone however
+    the check ends, so no layer can undo what another accepted by accident, nor
+    leave a change behind for a driver loaded later. Driver code is trusted: the
+    snapshot catches an accidental rebinding, not a check that sets out to change a
+    class some other way, such as through ``__bases__`` or inside a value."""
+    layers = []
+    for klass in reversed(cls.__mro__):
+        own = vars(klass).get("check_class")
+        if own is None:
+            continue
+        function = own.__func__ if isinstance(own, classmethod) else None
+        if not inspect.isfunction(function) or (
+            inspect.iscoroutinefunction(function)
+            or inspect.isasyncgenfunction(function)
+            or inspect.isgeneratorfunction(function)
+        ):
+            raise TypeError(
+                f"{klass.__qualname__}.check_class must be a classmethod that"
+                f" returns plainly (not async, not a generator), not {own!r}"
+            )
+        layers.append((klass is Driver or klass in _EQUIPMENT_CLASSES, klass, function))
+    for framework in (False, True):
+        for is_framework, layer, function in layers:
+            if is_framework is framework:
+                _run_check(cls, layer, function)
+
+
+# Filled in by Python itself the first time a class's annotations are read, so a
+# check that reads them hasn't changed the class. Reading them also sets
+# ``__annotate_func__`` to None on a class that declares none in its own body
+# (``_lazily_filled``); any other change to it still counts.
+_LAZY_ATTRIBUTES = frozenset({"__annotations_cache__"})
+
+
+def _lazily_filled(name: str, was: object, now: object) -> bool:
+    """Whether ``name`` went from ``was`` to ``now`` only because Python filled it
+    in as a class's annotations were read."""
+    return name in _LAZY_ATTRIBUTES or (
+        name == "__annotate_func__" and was is _MISSING and now is None
+    )
+
+
+def _attributes(cls: type) -> dict[type, dict[str, object]]:
+    """The attributes each class in ``cls``'s ancestry defines itself, as they are
+    now: each attribute's own object, so a rebinding shows."""
+    return {klass: dict(vars(klass)) for klass in cls.__mro__}
+
+
+def _run_check(cls: type, layer: type, function: Callable[[type], None]) -> None:
+    """Run ``layer``'s check_class on ``cls`` and leave every class in ``cls``'s
+    ancestry as it was before, however the check ends. One that rebound, added or
+    deleted an attribute of one is refused with a TypeError naming each change: if
+    the check raised an error of its own, that error is the refusal's cause. An
+    interrupt stays an interrupt."""
+    before = _attributes(cls)
+    try:
+        function(cls)
+    except Exception as error:
+        _refuse_changes(layer, _undo_changes(before), cause=error)
+        raise
+    except BaseException:
+        _undo_changes(before)
+        raise
+    _refuse_changes(layer, _undo_changes(before))
+
+
+def _undo_changes(before: dict[type, dict[str, object]]) -> list[tuple[type, str]]:
+    """Put back each attribute rebound, added or deleted since ``before``
+    (``_attributes``) in the classes it holds, and return each, in order."""
+    changed = [
+        (klass, name)
+        for klass, was in before.items()
+        for name in sorted(was.keys() | vars(klass).keys())
+        if was.get(name, _MISSING) is not vars(klass).get(name, _MISSING)
+        and not _lazily_filled(
+            name, was.get(name, _MISSING), vars(klass).get(name, _MISSING)
+        )
+    ]
+    for klass, name in changed:
+        if name in before[klass]:
+            setattr(klass, name, before[klass][name])
+        else:
+            delattr(klass, name)
+    return changed
+
+
+def _refuse_changes(
+    layer: type, changed: list[tuple[type, str]], cause: Exception | None = None
+) -> None:
+    if not changed:
+        return
+    names = ", ".join(f"{klass.__qualname__}.{name}" for klass, name in changed)
+    raise TypeError(
+        f"{layer.__qualname__}.check_class changed {names}: a check_class only checks"
+        " the class, so that no layer can undo what another accepted"
+    ) from cause
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
@@ -1106,6 +1419,23 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "a frozenset of predicate names",
         lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),
     ),
+    "instructions_paragraph": (
+        "text: the family's paragraph in the server's instructions, or empty",
+        lambda v: isinstance(v, str),
+    ),
+    "direct_sequence_s": (
+        "a positive, finite number of seconds",
+        lambda v: _number(v) and v > 0,
+    ),
+    "quarantine_exit": (
+        '"safe" or "reenumeration"',
+        lambda v: v in ("safe", "reenumeration"),
+    ),
+    "reauthorize_on_quarantine": ("True or False", lambda v: type(v) is bool),
+    "quarantine_next_step": (
+        "None or non-empty text",
+        lambda v: v is None or _words(v),
+    ),
     "limits_model": (
         "None or a LimitsModel",
         lambda v: v is None or isinstance(v, LimitsModel),
@@ -1122,6 +1452,7 @@ def _check_attributes(cls: type[Driver], name: str) -> None:
         if not valid(value):
             raise TypeError(f"{name}.{attribute} must be {wanted}, not {value!r}")
     _check_models(cls, name)
+    _check_quarantine_exit(cls, name)
     simulator = inspect.getattr_static(cls, "simulator")
     if simulator is not None and not (
         isinstance(simulator, staticmethod) and callable(simulator.__func__)
@@ -1129,6 +1460,27 @@ def _check_attributes(cls: type[Driver], name: str) -> None:
         raise TypeError(
             f"{name}.simulator must be a staticmethod or None, not {simulator!r}"
         )
+
+
+def _check_quarantine_exit(cls: type[Driver], name: str) -> None:
+    """A quarantine ends by re-enumeration only for a unit without outputs, whose
+    quarantine bench_safe never visits; only such a unit is re-authorized, or has
+    its own words for the quarantine. A unit with outputs leaves it when bench_safe
+    verifies them off, which is what its quarantine's words say."""
+    if cls.quarantine_exit == "reenumeration":
+        if cls.output_bearing:
+            raise TypeError(
+                f"{name} is output-bearing, so its quarantine_exit must be 'safe': a"
+                " quarantine on a unit with outputs ends only when bench_safe verifies"
+                " them off"
+            )
+        return
+    for attribute in ("reauthorize_on_quarantine", "quarantine_next_step"):
+        if getattr(cls, attribute) not in (False, None):
+            raise TypeError(
+                f"{name}.{attribute} is only for a quarantine_exit of"
+                " 'reenumeration'; its quarantine ends with bench_safe"
+            )
 
 
 def _check_models(cls: type[Driver], name: str) -> None:
@@ -1188,6 +1540,8 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
 # Each hook, with the parameters after self (or cls) its signature must take:
 # positional, then keyword.
 _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
+    "check_class": ((), ()),
+    "attach": (("services",), ()),
     "validate_unit": (("unit",), ()),
     "replace_unit": (("unit",), ()),
     "policy": (("channel",), ()),
@@ -1215,14 +1569,16 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "check_wire": (("form", "args"), ()),
     "before_query": (("ctx", "parsed"), ()),
     "before_direct": (("ctx", "parsed"), ()),
+    "before_write": (("ctx", "form"), ()),
     "snapshot": (("ctx",), ()),
+    "direct_snapshot": (("ctx", "parsed"), ()),
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no
 # instance (the setup assistant builds the untested notice for a device that isn't a
-# unit yet). Every other hook is a plain method.
-_CLASS_HOOKS = frozenset({"parse_firmware", "untested"})
+# unit yet; check_driver checks a class). Every other hook is a plain method.
+_CLASS_HOOKS = frozenset({"parse_firmware", "untested", "check_class"})
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
 _OUTPUT_HOOKS = (

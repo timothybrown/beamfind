@@ -1,0 +1,35 @@
+{
+  "alphabetical": 640,
+  "group_tables": 633,
+  "corrections": {
+    "CURSor:XY:RECTangular:Y:POSITION<x>>": "CURSor:XY:RECTangular:Y:POSITION<x>",
+    "MEASUrement:REFLevel:ABSolute:MID": "MEASUrement:REFLevel:ABSolute:MID[1]",
+    "MEASUrement:REFLevel:PERCent:MID": "MEASUrement:REFLevel:PERCent:MID[1]",
+    "SEARCH:SEARCH<x>:TRIGger:A:LEVel:MATH": "SEARCH:SEARCH<x>:TRIGger:A:LEVel:MATH[1]"
+  },
+  "only_in_alphabetical": [
+    "AUTOSet:ENAble",
+    "D<x>",
+    "D<x>:LABel",
+    "D<x>:POSition",
+    "D<x>:THREshold",
+    "DATa:WIDth",
+    "TRIGger:A:SETHold:THReshold:D<x>"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-13",
+  "notes": {
+    "method": "The tek2000 layout run on the PDF (pdftotext 26.12.0). Every heading of the alphabetical chapter (pp. 2-59 to 2-378) checked three ways: against the group tables (Tables 2-13 to 2-35 and the unnumbered Search table, pp. 2-11 to 2-57) with group_table_headers; against the PDF's own bookmarks under the chapter (640, in the same order), for header and page; and its Group field against the tables that list it. The differences were read in the pdftotext -layout text, and the corrected headers on the rendered pages (pp. 2-18, 2-28, 2-35 and 2-264).",
+    "count": "The chapter has 640 headings, as many as its bookmarks, and no header twice.",
+    "bookmarks": "Two bookmarks are cut short at 64 characters, ending ...CAN{:IDentifier|:ADDRess}:MO (p. 2-250) and ...:VA (p. 2-251); the headings on those pages are whole, ending :MODe and :VALue.",
+    "group_tables": "654 rows, 633 headers: Table 2-15 (Bus, pp. 2-12 to 2-15) also lists 21 LIN and RS232C search and trigger commands, which the Search table or Table 2-31 (Trigger) lists again. Some long headers are cut after a colon and finish on the next line; group_table_headers joins them.",
+    "CURSor:XY:RECTangular:Y:POSITION<x>>": "Table 2-17 (p. 2-18) prints one closing angle bracket too many; the heading (p. 2-123) has one.",
+    "MID and MATH": "Table 2-26 (p. 2-28) prints MEASUrement:REFLevel:ABSolute:MID and MEASUrement:REFLevel:PERCent:MID, and the Search table (p. 2-35) prints SEARCH:SEARCH<x>:TRIGger:A:LEVel:MATH, without the [1] that their headings (pp. 2-209, 2-213 and 2-264) end with: the same commands, with the optional suffix left out.",
+    "only_in_alphabetical": "No group table lists these seven; each entry is complete. Five are in the MSO group, which has no table: D<x>, D<x>:LABel, D<x>:POSition, D<x>:THREshold (pp. 2-145 to 2-146) and TRIGger:A:SETHold:THReshold:D<x> (p. 2-338). AUTOSet:ENAble (p. 2-68, Miscellaneous) is not in Table 2-27, and DATa:WIDth (p. 2-133, Waveform Transfer) is not in Table 2-34.",
+    "groups": "Kept as printed: 26 names. 23 are the group tables' names; three are not: Misc, for the six USBTMC entries (pp. 2-349 to 2-350), which Table 2-27 lists as Miscellaneous; MSO, above; and Waveform Enhanced, for SAVe:WAVEform:SPREADSheet:RESOlution (p. 2-240), which Table 2-29 lists under Save and Recall. Every other heading's group names a table that lists it.",
+    "TRIGger:A:LOGIc:THReshold:(CH<x>|D<x>)": "Not corrected: the heading (p. 2-325) and Table 2-31 both write its alternatives in parentheses, where the manual elsewhere uses braces. The meant form is for the catalog and the bench to settle, if it is ever catalogued.",
+    "PASSWord": "Its heading (p. 2-221) prints the note with no space before it, PASSWord(No Query Form); the tek2000 layout reads it."
+  }
+}

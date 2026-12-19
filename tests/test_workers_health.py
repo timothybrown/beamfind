@@ -19,15 +19,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import pytest
+import test_server as srv
 from conftest import FakeClock, FakeDriver, ScriptedDevice
 
 from beamfind import bench_tools, server, workers
+from beamfind.app import App
 from beamfind.catalog.model import Catalog
 from beamfind.catalog.scpi import parse
 from beamfind.config import ChannelLimit, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import Identity, ToolError
-from beamfind.journal import Journal, public_id
+from beamfind.journal import Journal, JournalError, public_id
 from beamfind.kernlog import MAX_LINES, kernel_lines
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
@@ -40,6 +42,7 @@ from beamfind.transports.base import (
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import (
+    BUSY_WAIT_MAX_S,
     Authority,
     Health,
     InstrumentWorker,
@@ -166,13 +169,14 @@ class Rig:
             authorize=lambda *args, **kwargs: self.calls.append(
                 ("authorize", *args[1:4])
             ),
-            finished=lambda authority, unit, wrote: self.calls.append(
-                ("finished", authority.session, unit, wrote)
+            finished=lambda authority, unit, wrote, *, label, stimulus_wall: (
+                self.calls.append(("finished", authority.session, unit, wrote))
             ),
             on_generation=self._on_generation,
             clock=self.clock.monotonic,
             sleep=sleep or self.clock.sleep,
             kernel_log=kernel_log or (lambda usb_path, since: []),
+            wall=self.clock.wall,
         )
 
     def open_transport(self) -> UsbtmcTransport:
@@ -194,7 +198,7 @@ class Rig:
         self.transports.append(transport)
         return transport
 
-    def _admit(self, authority: Authority, unit: str) -> None:
+    def _admit(self, authority: Authority, unit: str, *, label: str) -> None:
         self.calls.append(("admit", authority.session, unit))
         if self._admit_hook is not None:
             self._admit_hook(authority, unit)
@@ -1862,6 +1866,354 @@ async def test_no_wait_without_an_incomplete_intent_for_the_unit(make_rig):
     await rig.initialize()
     assert sleeps == []
     assert rig.worker.state.health is Health.OK
+
+
+def stamp_messages(rig: Rig) -> list[tuple[float, bytes]]:
+    """Record each message the device handles, with the wall time on the rig's clock
+    when it got there."""
+    stamped: list[tuple[float, bytes]] = []
+    handle = rig.device.handle
+
+    def stamping(message: bytes) -> None:
+        stamped.append((rig.clock.wall(), message))
+        handle(message)
+
+    rig.device.handle = stamping
+    return stamped
+
+
+def busy_notices(rig: Rig) -> list[str]:
+    return [
+        r["detail"]["notice"]
+        for r in rig.journal.recent_audit(100)
+        if r["type"] == "notice" and "busy" in r["detail"].get("notice", "")
+    ]
+
+
+async def test_startup_waits_out_a_busy_marker(make_rig, caplog):
+    """A run that died inside ctx.busy left its marker: nothing goes to the unit, its
+    identity query included, until the marker's time has passed on the worker's wall
+    clock (the App's), and the wait is noted."""
+    rig = make_rig()
+    stamped = stamp_messages(rig)
+    until = rig.clock.wall() + 42.5
+    rig.journal.busy("supply", until, "the transfer of CH1")
+    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+        await rig.initialize()
+    assert stamped, "nothing was sent"
+    first_at, first = stamped[0]
+    assert first == b"*IDN?\n"
+    assert first_at >= until
+    assert rig.worker.state.health is Health.OK
+    (notice,) = busy_notices(rig)
+    assert "42.5 s" in notice
+    assert notice in caplog.text
+    # Once per service run: a reopen doesn't wait again. The call meets the replug's
+    # dead descriptor before any send returned, so it reopens once within itself.
+    rig.journal.busy("supply", rig.clock.wall() + 30.0, "a marker this run left")
+    rig.device.gone = True
+    rig.device.gone = False
+    now = rig.clock.wall()
+    await rig.run(query("source.voltage"))
+    assert stamped[-2:] == [(now, b"*IDN?\n"), (now, b"VOLTAGE?\n")]
+
+
+async def test_startup_wait_is_capped(make_rig):
+    clock, sleeps, received = FakeClock(), [], []
+    rig = make_rig(clock=clock, sleep=recording_sleep(clock, sleeps, received))
+    rig.device.received = received
+    rig.journal.busy("supply", clock.wall() + 1000.0, "a marker from a wrong clock")
+    await rig.initialize()
+    assert BUSY_WAIT_MAX_S == 180.0
+    assert sleeps == [(BUSY_WAIT_MAX_S, 0)]  # before the first query
+    assert received[0] == b"*IDN?\n"
+    (notice,) = busy_notices(rig)
+    assert "1000.0 s" in notice and "180.0 s" in notice
+
+
+class LaggingWall(FakeClock):
+    """The wall loses the first lag seconds of sleep, or never advances."""
+
+    def __init__(self, lag):
+        super().__init__()
+        self.start = self.now
+        self.lag = lag
+
+    def wall(self):
+        return super().wall() - min(self.lag, self.now - self.start)
+
+
+@pytest.mark.parametrize("lag", [0.25, math.inf])
+async def test_busy_marker_wait_rechecks_the_wall_up_to_the_cap(make_rig, lag):
+    clock = LaggingWall(lag)
+    rig = make_rig(clock=clock)
+    stamped = stamp_messages(rig)
+    until = clock.wall() + 42.5
+    rig.journal.busy("supply", until, "an earlier transfer")
+    await rig.initialize()
+    first_at, first = stamped[0]
+    assert first == b"*IDN?\n"
+    if math.isfinite(lag):
+        assert first_at >= until
+    assert clock.now - clock.start == min(42.5 + lag, BUSY_WAIT_MAX_S)
+    assert len(busy_notices(rig)) == 1
+    assert rig.worker.state.health is Health.OK
+
+
+@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@pytest.mark.parametrize("delay,lag", [(42.5, 0.25), (42.5, math.inf), (180, 0.25)])
+async def test_turn_off_queued_during_busy_wait(tmp_path, tool, delay, lag):
+    clock = LaggingWall(lag)
+    entered, release = threading.Event(), threading.Event()
+
+    def sleep(seconds):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(WAIT_S)
+        clock.sleep(seconds)
+
+    sim = srv.sim_on(clock)
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    Journal(tmp_path).busy("supply", clock.wall() + delay, "an earlier transfer")
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        sims={"supply": sim},
+        monotonic=clock.monotonic,
+        sleep=sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = srv.new_session()
+    async with (
+        srv.running(app, session),
+        srv.connected(app, "2026-07-28", session) as client,
+    ):
+        await wait_for(entered)
+        try:
+            task = asyncio.create_task(client.call_tool(tool))
+            await wait_until(lambda: app.workers["supply"].state.queued == 1)
+            assert sim.master and not sim.received
+        finally:
+            release.set()
+        result = await task
+        assert not result.is_error, srv.text(result)
+        assert not sim.master
+        (off,) = [t for t in sim.transitions if t.field == "master" and not t.new]
+        assert off.origin == "server"
+        assert off.t - clock.start == min(delay + lag, BUSY_WAIT_MAX_S)
+
+
+async def test_cleared_marker_means_no_wait(make_rig):
+    clock, sleeps = FakeClock(), []
+    rig = make_rig(clock=clock, sleep=recording_sleep(clock, sleeps))
+    rig.journal.busy("supply", clock.wall() + 60.0, "the transfer of CH1")
+    rig.journal.busy_cleared("supply")
+    await rig.initialize()
+    assert sleeps == []
+    assert busy_notices(rig) == []
+    assert rig.worker.state.health is Health.OK
+
+
+@pytest.mark.parametrize(
+    "unit, after_s",
+    [("supply", -0.5), ("supply", 0.0), ("scope", 60.0)],
+    ids=["time-passed", "time-now", "another-unit"],
+)
+async def test_no_wait_for_a_marker_past_or_for_another_unit(make_rig, unit, after_s):
+    clock, sleeps = FakeClock(), []
+    rig = make_rig(clock=clock, sleep=recording_sleep(clock, sleeps))
+    rig.journal.busy(unit, clock.wall() + after_s, "the transfer of CH1")
+    await rig.initialize()
+    assert sleeps == []
+    assert busy_notices(rig) == []
+    assert rig.worker.state.health is Health.OK
+
+
+async def test_a_busy_marker_and_an_incomplete_intent_wait_once_for_the_longer(
+    make_rig,
+):
+    """Both waits count from the same moment, so one sleep of the longer serves both."""
+    clock, sleeps = FakeClock(), []
+    driver = FakeDriver(idn_query="common.idn", startup_wait_s=5.0)
+    rig = make_rig(driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps))
+    rig.journal.intent(
+        rig.journal.new_op_id(),
+        session=None,
+        label="earlier run",
+        unit="supply",
+        generation=1,
+        effect=Effect.ENERGIZE,
+        route="prompt",
+        grant_id=None,
+        channels=["CH1"],
+        values={"CH1": {"volts": 5.0, "amps": 0.2}},
+        detail={},
+    )
+    rig.journal.busy("supply", clock.wall() + 12.0, "the transfer of CH1")
+    await rig.initialize()
+    assert sleeps == [(12.0, None)]
+
+
+async def test_an_unreadable_busy_marker_is_logged_not_waited_on(
+    make_rig, monkeypatch, caplog
+):
+    """An audit log that can't be read is no sign of a marker, and the wait holds up
+    every item on the unit, a turn-off included: it is logged, and not waited on."""
+    clock, sleeps = FakeClock(), []
+    rig = make_rig(clock=clock, sleep=recording_sleep(clock, sleeps))
+
+    def unreadable(unit):
+        raise JournalError("audit.jsonl: can't read it: I/O error")
+
+    monkeypatch.setattr(rig.journal, "busy_until", unreadable)
+    with caplog.at_level(logging.WARNING, logger="beamfind.workers"):
+        await rig.initialize()
+    assert sleeps == []
+    assert rig.worker.state.health is Health.OK
+    assert "couldn't read the busy marker" in caplog.text
+    assert "I/O error" in caplog.text
+
+
+# SequenceContext.busy
+
+
+async def test_ctx_busy_marks_and_clears_even_on_error(make_rig):
+    rig = make_rig()
+    await rig.settle()
+    seen = {}
+
+    def transfer(ctx):
+        sent = len(rig.device.received)
+        entered = rig.clock.wall()
+        with ctx.busy(30.0, "the transfer of CH1"):
+            seen["marker"] = (rig.journal.busy_until("supply"), entered + 30.0)
+            seen["sent by busy"] = len(rig.device.received) - sent
+            ctx.query("source.voltage")
+            raise RuntimeError("the transfer failed")
+
+    with pytest.raises(RuntimeError, match="the transfer failed"):
+        await rig.run(transfer, writes=True)
+    marker, expected = seen["marker"]
+    assert marker == expected  # synced and readable while the body ran
+    assert seen["sent by busy"] == 0
+    assert rig.journal.busy_until("supply") is None
+    records = rig.journal.recent_audit(100)
+    kinds = [r.get("command", r["type"]) for r in records]
+    start = kinds.index("busy")
+    assert kinds[start : start + 3] == ["busy", "VOLTAGE?", "busy_cleared"]
+    assert records[start]["reason"] == "the transfer of CH1"
+    assert records[start]["unit"] == "supply"
+    # Not a write: the call is admitted (it writes=True) and ends with nothing written.
+    assert rig.calls_to("finished")[-1] == ("finished", "token-a", "supply", False)
+
+
+async def test_ctx_busy_clears_after_ambiguous_io(make_rig):
+    """After ambiguous I/O inside it, the marker is cleared too: the worker's recovery
+    owns the device from there, and a marker left standing would only hold up the
+    next start-up."""
+    rig = make_rig()
+    await rig.settle()
+
+    def transfer(ctx):
+        with ctx.busy(30.0, "the transfer of CH1"):
+            ctx.query("instrument.combine")  # never answered: ambiguous I/O
+
+    with pytest.raises(AmbiguousIO):
+        await rig.run(transfer)
+    assert rig.driver.calls[-1] == "recover"
+    assert rig.journal.busy_until("supply") is None
+
+
+async def test_ctx_busy_refuses_when_its_marker_cant_be_journaled(
+    make_rig, monkeypatch
+):
+    rig = make_rig()
+    await rig.settle()
+    ran = []
+
+    def unwritable(unit, until_wall, reason):
+        raise JournalError("audit.jsonl: can't append the busy record: disk full")
+
+    monkeypatch.setattr(rig.journal, "busy", unwritable)
+    sent = len(rig.device.received)
+
+    def transfer(ctx):
+        with ctx.busy(30.0, "the transfer of CH1"):
+            ran.append(True)
+            ctx.query("source.voltage")
+
+    with pytest.raises(Refused, match="busy marker.*disk full.*nothing was sent"):
+        await rig.run(transfer)
+    assert ran == []
+    assert len(rig.device.received) == sent
+
+
+async def test_ctx_busy_notes_a_clearing_it_couldnt_journal(make_rig, monkeypatch):
+    """Like any audit record that can't be written, it is a note and a log line, and
+    the result stands; the marker left behind only makes the next start-up wait."""
+    rig = make_rig()
+    await rig.settle()
+
+    def unwritable(unit):
+        raise JournalError("audit.jsonl: can't append the busy_cleared record")
+
+    monkeypatch.setattr(rig.journal, "busy_cleared", unwritable)
+
+    def transfer(ctx):
+        with ctx.busy(30.0, "the transfer of CH1"):
+            return Noted(ctx.query("source.voltage"))
+
+    result = await rig.run(transfer)
+    assert result.value == "5"
+    (note,) = result.notes
+    assert "couldn't clear the busy marker" in note
+    assert "the transfer of CH1" in note
+    assert rig.journal.busy_until("supply") is not None
+
+
+@pytest.mark.parametrize(
+    "seconds, reason",
+    [
+        (0, "a transfer"),
+        (-1.0, "a transfer"),
+        (math.nan, "a transfer"),
+        (math.inf, "a transfer"),
+        (True, "a transfer"),
+        ("30", "a transfer"),
+        (30.0, ""),
+        (30.0, "  "),
+        (30.0, None),
+    ],
+)
+async def test_ctx_busy_refuses_bad_arguments(make_rig, seconds, reason):
+    rig = make_rig()
+    await rig.settle()
+
+    def transfer(ctx):
+        with ctx.busy(seconds, reason):
+            pass
+
+    with pytest.raises(ValueError):
+        await rig.run(transfer)
+    assert [r for r in rig.journal.recent_audit(100) if r["type"] == "busy"] == []
+
+
+async def test_ctx_busy_does_not_nest(make_rig):
+    """An inner marker's clearing would end the outer one while its operation ran."""
+    rig = make_rig()
+    await rig.settle()
+
+    def transfer(ctx):
+        with ctx.busy(30.0, "the outer transfer"), ctx.busy(10.0, "the inner one"):
+            pass
+
+    with pytest.raises(RuntimeError, match="already inside ctx.busy"):
+        await rig.run(transfer)
+    busy = [r for r in rig.journal.recent_audit(100) if r["type"] == "busy"]
+    assert [r["reason"] for r in busy] == ["the outer transfer"]
+    assert rig.journal.busy_until("supply") is None
 
 
 async def test_a_failed_on_generation_closes_the_connection(make_rig):

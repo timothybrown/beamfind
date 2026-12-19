@@ -691,14 +691,17 @@ def _unit_status(
     if it never settles, the unit is shown as reconnecting, its outputs unknown."""
     state = app.workers[name].state
     driver = app.drivers[name]
-    # The driver's lines from the unit's limits stand whether or not it connected.
-    notices = [*state.notices, *driver.limit_notices()]
-    frozen = app.frozen_notice()
-    if frozen is not None:
-        notices.append(frozen)
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
+        notices = [*state.notices, *driver.limit_notices()]
+        frozen = app.frozen_notice()
+        if frozen is not None:
+            notices.append(frozen)
+        connected = state.connected
+        health = state.health
+        health_reason = state.health_reason
+        health_since = state.health_since
         snapshot = _copied(state.snapshot)
         snapshot_at = state.snapshot_at
         turned_on_by = dict(state.turned_on_by)
@@ -726,10 +729,10 @@ def _unit_status(
         driver=driver.model,
         model=model,
         firmware=firmware,
-        connected=state.connected,
-        health=state.health,
-        health_reason=state.health_reason,
-        health_since=state.health_since,
+        connected=connected,
+        health=health,
+        health_reason=health_reason,
+        health_since=health_since,
         generation=generation,
         busy=state.busy,
         busy_since=state.busy_since,
@@ -905,7 +908,11 @@ async def _bench_log(call: CallContext, args: LogArgs) -> LogResult:
     journal = call.app.journal
     assert journal is not None
     try:
-        records = await anyio.to_thread.run_sync(journal.recent_audit, args.limit)
+        # The disk reads' own threads (``App.disk_read_limiter``), never a
+        # default one, which a turn-off needs.
+        records = await anyio.to_thread.run_sync(
+            journal.recent_audit, args.limit, limiter=call.app.disk_read_limiter
+        )
     except JournalError as e:
         raise ToolError(
             f"couldn't read the audit log: {e}",

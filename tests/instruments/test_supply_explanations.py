@@ -877,8 +877,8 @@ async def test_unread_after_setting_written(bench, monkeypatch, tool):
         transact = SequenceContext._transact
         replies = []
 
-        def garble_after_write(ctx, command, query):
-            reply = transact(ctx, command, query)
+        def garble_after_write(ctx, command, query, deadline_s=None):
+            reply = transact(ctx, command, query, deadline_s)
             if command == "CURRENT 0.5":
                 sim.garble_next("CURRENT?")
             elif command == "CURRENT?" and sim.sent[-1].channel == CH:

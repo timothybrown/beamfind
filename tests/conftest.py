@@ -145,7 +145,8 @@ def short_socket_path() -> Iterator[Path]:
 
 
 def make_unit_config(**overrides) -> UnitConfig:
-    """A valid unit: the example bench file's supply, with ``overrides`` replacing fields.
+    """A valid unit: the tests' bench file's supply (``tests/fixtures/bench.toml``),
+    with ``overrides`` replacing fields.
 
     Tests build every UnitConfig through this (the ``unit_config`` fixture), never
     directly, so a new required field is added here and nowhere else.
@@ -208,6 +209,15 @@ def power_on_notices(notices: Iterable[str]) -> list[str]:
     return [n for n in notices if POWER_ON_NOTICE.search(n)]
 
 
+# What a public text, such as a simulator's SIM_ASSUMPTIONS entry, can't name: a plan,
+# task, ruling, design section, review finding or backlog item, the brief, or the
+# owner. Each simulator's assumptions test checks its entries against it.
+INTERNAL = re.compile(
+    r"\bTask \d|[Rr]uling|\bR\d{2,3}\b|[Pp]lan \d|the brief|Design \d|[Bb]acklog"
+    r"|\bF\d{1,2}\b|\bL\d{3}\b|fix round|[Tt]he owner"
+)
+
+
 @pytest.fixture
 def set_live_enabled(monkeypatch) -> None:
     """supply_set_live enabled (``SET_LIVE_ENABLED``, ruling R76's switch). The
@@ -256,6 +266,7 @@ class FakeTransport(Transport):
     - Given ``clock``, a send after its deadline raises DeadlineExceeded, unsent, as
       UsbtmcTransport does.
     - Opening it clears ``poisoned``, as reopening a UsbtmcTransport does.
+    - ``poison(reason)`` poisons it, keeping the reason in ``why``.
     """
 
     def __init__(
@@ -268,6 +279,7 @@ class FakeTransport(Transport):
         self.usb_path = "1-8.4"
         self.node = "/dev/usbtmc1"
         self.poisoned = False
+        self.why = ""
         self.is_open = False
         self.opened = 0
         self.closed = 0
@@ -345,6 +357,10 @@ class FakeTransport(Transport):
         self.calls.append(("clear", None, deadline))
         self.poisoned = False
 
+    def poison(self, reason: str) -> None:
+        self.poisoned = True
+        self.why = reason
+
     def _usable(self) -> None:
         if not self.is_open:
             raise TransportError("not open")
@@ -380,7 +396,8 @@ class FakeDriver:
       default sends ``system.local`` and records the unit's remote mode as local. The
       worker hands back only a unit whose driver has recorded a remote mode, so a
       test whose sequences record none sees no hand-back.
-    - ``check_wire`` (the worker calls it before rendering each command) refuses
+    - ``check_wire`` (the worker calls it before rendering each command) and
+      ``before_write`` (just before each of the caller's writes goes) refuse
       nothing; ``check_parsed`` and ``before_query``, which the worker never calls,
       do nothing either. None is recorded in ``calls``.
     - ``untested`` gives the base driver's notice (``untested_notice``, from its
@@ -394,6 +411,12 @@ class FakeDriver:
     """
 
     local_key = "Local"
+    # A unit with outputs, whose quarantine ends with bench_safe (the Driver base's
+    # exit).
+    output_bearing = True
+    quarantine_exit = "safe"
+    reauthorize_on_quarantine = False
+    quarantine_next_step: str | None = None
     models = (
         ModelRow(
             "Keithley instruments", "2230-30-1", "2230", True, frozenset({"1.15-1.03"})
@@ -504,6 +527,10 @@ class FakeDriver:
 
     def before_query(self, ctx, parsed) -> None:
         pass
+
+    def before_write(self, ctx, form) -> None:
+        if "before_write" in self.hooks:
+            self.hooks["before_write"](ctx, form)
 
     def snapshot(self, ctx) -> dict:
         self.calls.append("snapshot")
@@ -653,13 +680,19 @@ class FakeSysfs:
 
     Each USB device sits below its hub (``usb3/3-2/3-2.2``), its interface below it
     (``3-2.2:1.0``), and the usbtmc class device below that. ``class/usbmisc/usbtmcN``
-    and its ``device`` are relative links, as the kernel makes them.
+    and its ``device`` are relative links, as the kernel makes them, and so are the
+    device's and its interface's links in ``bus/usb/devices``. A device has a
+    ``devnum`` (by default 10 more than its node's minor) and an ``authorized`` file
+    reading 1. Writing ``authorized`` here changes only the file: a test plays the
+    kernel's part (``remove_node``, ``add_node``).
     """
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.dev = root.parent / "dev"
         (root / "class" / "usbmisc").mkdir(parents=True)
+        self.bus_devices = root / "bus" / "usb" / "devices"
+        self.bus_devices.mkdir(parents=True)
 
     def add(
         self,
@@ -671,6 +704,7 @@ class FakeSysfs:
         product: str | None = "2230-30-1",
         caps: tuple[str, str] = ("4", "0"),
         endpoints=BULK,
+        devnum: int | None = None,
     ) -> None:
         usb_dev = self._usb_dir(usb_path)
         usb_dev.mkdir(parents=True)
@@ -679,6 +713,8 @@ class FakeSysfs:
             "idProduct": pid,
             "serial": serial,
             "product": product,
+            "devnum": str(10 + minor if devnum is None else devnum),
+            "authorized": "1",
         }
         for name, value in attrs.items():
             if value is not None:
@@ -692,17 +728,43 @@ class FakeSysfs:
             endpoint.mkdir()
             (endpoint / "direction").write_text(direction + "\n")
             (endpoint / "type").write_text(kind + "\n")
+        for target in (usb_dev, interface):
+            link = self.bus_devices / target.name
+            link.symlink_to(os.path.relpath(target, self.bus_devices))
+        self.add_node(minor, usb_path)
+
+    def remove(self, minor: int, usb_path: str) -> None:
+        """Unplug: the class link, the bus's links and the device's directory go."""
+        self.remove_node(minor, usb_path)
+        for name in (usb_path, f"{usb_path}:1.0"):
+            (self.bus_devices / name).unlink()
+        shutil.rmtree(self._usb_dir(usb_path))
+
+    def remove_node(self, minor: int, usb_path: str) -> None:
+        """The usbtmc node goes and the USB device stays, as when the device is
+        deauthorized."""
+        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink(missing_ok=True)
+        interface = self._usb_dir(usb_path) / f"{usb_path}:1.0"
+        shutil.rmtree(interface / "usbmisc", ignore_errors=True)
+
+    def add_node(self, minor: int, usb_path: str) -> None:
+        """The device's interface gets a usbtmc node, as when the device is first
+        configured, or authorized again."""
         name = f"usbtmc{minor}"
+        interface = self._usb_dir(usb_path) / f"{usb_path}:1.0"
         class_device = interface / "usbmisc" / name
         class_device.mkdir(parents=True)
         (class_device / "device").symlink_to(f"../../../{usb_path}:1.0")
         entry = self.root / "class" / "usbmisc" / name
         entry.symlink_to(os.path.relpath(class_device, entry.parent))
 
-    def remove(self, minor: int, usb_path: str) -> None:
-        """Unplug: the class link and the device's directory go."""
-        (self.root / "class" / "usbmisc" / f"usbtmc{minor}").unlink()
-        shutil.rmtree(self._usb_dir(usb_path))
+    def attribute(self, usb_path: str, name: str) -> str:
+        """A USB device's attribute, as written (``authorized``: what was last
+        written to it)."""
+        return (self._usb_dir(usb_path) / name).read_text().strip()
+
+    def set_attribute(self, usb_path: str, name: str, value: str) -> None:
+        (self._usb_dir(usb_path) / name).write_text(value + "\n")
 
     def _usb_dir(self, usb_path: str) -> Path:
         bus, ports = usb_path.split("-")

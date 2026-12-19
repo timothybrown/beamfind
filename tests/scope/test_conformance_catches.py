@@ -1,0 +1,630 @@
+"""The conformance suite itself (``tests/scope/conformance.py``): it runs every
+check past a staged skip; the checks with a broken family here fail it, each at
+its own assertion; and the valid families and fixtures here pass. The broken
+families are the Tek family with one hook broken on purpose, each driving the
+simulated MSO2024B. ``identity``, ``arm_single_then_running_turns_false``,
+``poll_hooks_send_one_query`` and ``outputs_inventory`` have no broken family
+here yet."""
+
+import dataclasses
+
+import numpy as np
+import pytest
+from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
+
+from beamfind.instruments.base import ToolError
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope.waveform import signed_rails, validity
+from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
+
+pytestmark = pytest.mark.anyio
+
+
+def make_sim(*, clock, serial, **options):
+    """The simulated MSO2024B, as a new one starts: on_connect turns headers off."""
+    sim = SimMSO2000(
+        model="MSO2024B",
+        firmware="v1.56",
+        serial=serial,
+        channels=4,
+        clock=clock,
+        **options,
+    )
+    return sim
+
+
+# The Tek family's error read (collect_errors), after every call's hook.
+ERROR_READ = ("*ESR?", "ALLEv?")
+
+
+def channel_off(sim, ch: str) -> None:
+    """Turn ``ch`` off at the simulated scope's front panel."""
+    sim.turn(f"SELect:{ch}", "OFF")
+
+
+async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
+    # Run without only=, a check that skips (a staged hook) mustn't keep the
+    # checks after it from running; the skip is reported once all have run.
+    ran = []
+
+    def stand_in(name):
+        async def check(family, make_sim, tmp_path, **_):
+            ran.append(name)
+            if name == "setups":
+                pytest.skip("staged")
+
+        return check
+
+    for name in list(CHECKS):
+        monkeypatch.setitem(CHECKS, name, stand_in(name))
+    with pytest.raises(pytest.skip.Exception, match="setups: staged"):
+        await run_conformance(
+            TekMSO2000Family,
+            make_sim,
+            tmp_path=tmp_path,
+            channel_off=channel_off,
+            error_read=ERROR_READ,
+        )
+    assert ran == list(CHECKS)
+
+
+# --- Families each broken in one way, and the check that must fail them ------------
+
+
+class ExtraSetterWrite(TekMSO2000Family):
+    """Rewrites the coupling, unasked, with its own value, so the settings end up
+    as asked; the write is still one the change didn't give."""
+
+    def channel_set(self, ctx, ch, change):
+        if change.volts_per_div is not None:
+            n = self._channel(ctx, ch)
+            coupling = ctx.query("channel.coupling", {"x": n}).strip()
+            ctx.send("channel.coupling", {"x": n, "coupling": coupling})
+        return super().channel_set(ctx, ch, change)
+
+
+class NoSelectRecheck(TekMSO2000Family):
+    """Checks the channel once, at the start, and never again."""
+
+    def _still_on(self, ctx, ch, n, before):
+        pass
+
+
+class SwappedBytes(TekMSO2000Family):
+    """Decodes 2-byte codes least significant byte first."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if raw.width != 2:
+            return wf
+        return dataclasses.replace(wf, codes=np.frombuffer(raw.codes, dtype="<i2"))
+
+
+class WaitingPoll(TekMSO2000Family):
+    """Waits a little and asks again when the trigger state reads as unknown."""
+
+    def trigger_state(self, ctx):
+        state = super().trigger_state(ctx)
+        if state == "unknown":
+            self.sleep(0.25)
+            state = super().trigger_state(ctx)
+        return state
+
+
+class SleepingPoll(TekMSO2000Family):
+    """Waits after an unknown run state, without asking again."""
+
+    def running(self, ctx):
+        value = super().running(ctx)
+        if value is None:
+            self.sleep(0.25)
+        return value
+
+
+class NoRunStop(TekMSO2000Family):
+    """Run and Stop send nothing."""
+
+    def run(self, ctx):
+        pass
+
+    def stop(self, ctx):
+        pass
+
+
+class NoRun(TekMSO2000Family):
+    """Run sends nothing."""
+
+    def run(self, ctx):
+        pass
+
+
+class NoStop(TekMSO2000Family):
+    """Stop sends nothing."""
+
+    def stop(self, ctx):
+        pass
+
+
+class AbsentHookAsks(TekMSO2000Family):
+    """An absent optional hook that queries the scope before raising Unsupported."""
+
+    def record_triggered(self, ctx):
+        ctx.query("acquire.state")
+        return super().record_triggered(ctx)
+
+
+class WritesBeforeSaving(TekMSO2000Family):
+    """Sets the stop-after mode inside a framing, which the class's save
+    (``before_write``) never sees, before its own writes: the user's setup is
+    changed before it is kept."""
+
+    def run(self, ctx):
+        with ctx.framing():
+            ctx.send("acquire.stopafter", {"mode": "RUNSTop"})
+        super().run(ctx)
+
+
+class NeverSaves(TekMSO2000Family):
+    """Stops inside a framing, so the class's save never comes."""
+
+    def stop(self, ctx):
+        with ctx.framing():
+            ctx.send("acquire.state", {"state": "STOP"})
+
+
+@pytest.mark.parametrize(
+    ("family", "check", "message"),
+    [
+        (
+            WritesBeforeSaving,
+            "writing_hooks_save_first",
+            "run wrote 'ACQuire:STOPAfter RUNSTOP' before keeping the setup",
+        ),
+        (
+            NeverSaves,
+            "writing_hooks_save_first",
+            "stop wrote 'ACQuire:STATE STOP' before keeping the setup",
+        ),
+        (
+            ExtraSetterWrite,
+            "setters_return_the_readback",
+            "the setter wrote ['CH1:COUPling DC', 'CH1:SCAle",
+        ),
+        (
+            NoSelectRecheck,
+            "waveform_read_preconditions",
+            "CH1 went off after 'DATa:SOUrce CH1'; the read ended in AmbiguousIO",
+        ),
+        (SwappedBytes, "waveform_read_and_to_waveform", "width 2: codes sent as"),
+        (
+            WaitingPoll,
+            "readbacks_never_invent_values",
+            "('trigger_state', ['TRIGger:STATE?', 'TRIGger:STATE?'])",
+        ),
+        (
+            SleepingPoll,
+            "readbacks_never_invent_values",
+            "running waited [0.25] on an unknown reply",
+        ),
+        (NoRunStop, "run_and_stop_take_effect", "run, but reads as stopped"),
+        (NoRun, "run_and_stop_take_effect", "run, but reads as stopped"),
+        (NoStop, "run_and_stop_take_effect", "stopped, but reads as running"),
+        (
+            AbsentHookAsks,
+            "optional_hooks_follow_their_flags",
+            "record_triggered is absent, but sent ['ACQuire:STATE?'] first",
+        ),
+    ],
+    ids=lambda value: value.__name__ if isinstance(value, type) else "",
+)
+async def test_the_check_fails_a_family_that_breaks_it(
+    tmp_path, family, check, message
+):
+    # Each fails at the assertion meant for it, not somewhere on the way.
+    with pytest.raises(AssertionError) as failure:
+        await run_conformance(
+            family,
+            make_sim,
+            tmp_path=tmp_path,
+            only=check,
+            channel_off=channel_off,
+            error_read=ERROR_READ,
+        )
+    assert message in str(failure.value)
+
+
+@pytest.mark.parametrize("check", list(CHECKS))
+async def test_the_sound_family_passes_every_check(tmp_path, check):
+    # The control: the same checks pass the family as it is.
+    await run_conformance(
+        TekMSO2000Family,
+        make_sim,
+        tmp_path=tmp_path,
+        only=check,
+        channel_off=channel_off,
+        error_read=ERROR_READ,
+    )
+
+
+# --- Valid families and fixtures the checks must pass, and narrower breakages ------
+
+
+async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
+    await run_conformance(
+        family,
+        sim,
+        tmp_path=tmp_path,
+        only=name,
+        channel_off=channel_off,
+        error_read=ERROR_READ,
+    )
+
+
+def wide_sine_sim(**options):
+    """CH1 carries a sine that spans more than half the 8-bit codes, unclipped."""
+    return make_sim(**options, signals={"CH1": Signal("sine", 2.0, 1e3)})
+
+
+async def test_the_byte_order_check_passes_a_wide_unclipped_record(tmp_path):
+    async with scope_rig(TekMSO2000Family, wide_sine_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        assert one.valid.all()
+        assert np.ptp(one.codes.astype(np.int64)) >= 128
+    await check(tmp_path, "waveform_read_and_to_waveform", sim=wide_sine_sim)
+
+
+class OneLevelSim(SimMSO2000):
+    """A record whose codes alternate between 0 and 1: one level apart."""
+
+    def _make_codes(self, record, ch):
+        return (b"\x00\x01" * (record.length // 2 + 1))[: record.length]
+
+
+def one_level_sim(*, clock, serial, **options):
+    sim = OneLevelSim(
+        model="MSO2024B",
+        firmware="v1.56",
+        serial=serial,
+        channels=4,
+        clock=clock,
+        **options,
+    )
+    return sim
+
+
+async def test_the_byte_order_check_doesnt_depend_on_the_record(tmp_path):
+    # A swap moves a one-level record by at most one level, so only a check that
+    # doesn't rely on the signal can catch it there.
+    name = "waveform_read_and_to_waveform"
+    await check(tmp_path, name, sim=one_level_sim)
+    with pytest.raises(AssertionError):
+        await check(tmp_path, name, family=SwappedBytes, sim=one_level_sim)
+
+
+class LeavesTheDefaultRails(TekMSO2000Family):
+    """States no rails where they are the signed type's own: the summary's
+    default."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if tuple(wf.provenance["rails"]) != signed_rails(raw.width):
+            return wf
+        provenance = dict(wf.provenance)
+        del provenance["rails"]
+        return dataclasses.replace(wf, provenance=provenance)
+
+
+class ReservesACodeByTheRail(TekMSO2000Family):
+    """Keeps the code just above the low rail as a sentinel, and says so: the next
+    code the record's format can carry (its low bits zero where it has fewer bits
+    than its width)."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        rails = tuple(wf.provenance["rails"])
+        reserved = [rails[0] + (1 << (8 * raw.width - wf.provenance["bits"]))]
+        valid = wf.valid & validity(wf.codes, rails=rails, sentinel_codes=reserved)
+        return dataclasses.replace(
+            wf, valid=valid, provenance=dict(wf.provenance, sentinel_codes=reserved)
+        )
+
+
+class IgnoresItsSentinel(ReservesACodeByTheRail):
+    """Declares a sentinel code, but marks it valid."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        valid = wf.valid | np.isin(wf.codes, wf.provenance["sentinel_codes"])
+        return dataclasses.replace(wf, valid=valid)
+
+
+class IgnoresItsRails(TekMSO2000Family):
+    """States its rails, but marks every code valid."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        return dataclasses.replace(wf, valid=np.ones_like(wf.valid))
+
+
+@pytest.mark.parametrize("family", [LeavesTheDefaultRails, ReservesACodeByTheRail])
+async def test_the_rails_check_takes_the_rails_and_sentinels_a_family_states(
+    tmp_path, family
+):
+    await check(
+        tmp_path, "to_waveform_marks_rails_and_sentinels_invalid", family=family
+    )
+
+
+@pytest.mark.parametrize("family", [IgnoresItsSentinel, IgnoresItsRails])
+async def test_the_rails_check_fails_a_family_that_ignores_them(tmp_path, family):
+    with pytest.raises(AssertionError):
+        await check(
+            tmp_path, "to_waveform_marks_rails_and_sentinels_invalid", family=family
+        )
+
+
+class PutsTheSourceBack(TekMSO2000Family):
+    """Restores the transfer source after the transfer: cleanup with no query
+    about the record."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        self._channel(ctx, ch)
+        if width not in (1, 2) or not self.channel_on(ctx, ch):
+            return super().waveform_read(ctx, ch, width=width)
+        previous = ctx.query("data.source").strip().upper()
+        raw = super().waveform_read(ctx, ch, width=width)
+        ctx.send("data.source", {"source": previous})
+        return raw
+
+
+async def test_the_select_sweep_allows_cleanup_after_the_transfer(tmp_path):
+    await check(tmp_path, "waveform_read_preconditions", family=PutsTheSourceBack)
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["its record length was read", "its filter frequency was read", "the transfer"],
+)
+async def test_the_select_sweep_catches_each_missing_recheck(tmp_path, missing):
+    class MissesOneRecheck(TekMSO2000Family):
+        def _still_on(self, ctx, ch, n, before):
+            if before != missing:
+                super()._still_on(ctx, ch, n, before)
+
+    with pytest.raises(AssertionError, match="CH1 went off"):
+        await check(tmp_path, "waveform_read_preconditions", family=MissesOneRecheck)
+
+
+def video_sim(**options):
+    """The scope as its owner left it: on a video trigger."""
+    sim = make_sim(**options)
+    sim.turn("TRIGger:A:TYPe", "VIDeo")
+    return sim
+
+
+async def test_the_setter_check_passes_a_scope_left_on_video(tmp_path):
+    await check(tmp_path, "setters_return_the_readback", sim=video_sim)
+
+
+# --- The suite reads the family's own transfer format and fields -------------------
+
+
+def sim_of(sim_type, *, clock, serial, **options):
+    sim = sim_type(
+        model="MSO2024B",
+        firmware="v1.56",
+        serial=serial,
+        channels=4,
+        clock=clock,
+        **options,
+    )
+    return sim
+
+
+class LittleEndianSim(SimMSO2000):
+    """A scope that sends 2-byte codes least significant byte first, and says so
+    in its preamble (BYT_Or LSB)."""
+
+    def _preamble_fields(self, ch):
+        return super()._preamble_fields(ch) | {"BYT_OR": "LSB"}
+
+    def _codes(self, ch):
+        codes = super()._codes(ch)
+        if self.data_width != 2:
+            return codes
+        return np.frombuffer(codes, dtype=">i2").astype("<i2").tobytes()
+
+
+class LittleEndianFamily(TekMSO2000Family):
+    """Decodes the little-endian scope correctly."""
+
+    def to_waveform(self, raw):
+        if raw.width == 2:
+            assert raw.preamble["BYT_OR"] == "LSB"
+            raw = dataclasses.replace(
+                raw,
+                preamble=raw.preamble | {"BYT_OR": "MSB"},
+                codes=np.frombuffer(raw.codes, dtype="<i2").astype(">i2").tobytes(),
+            )
+        return super().to_waveform(raw)
+
+
+def little_endian_sim(**options):
+    return sim_of(LittleEndianSim, **options)
+
+
+async def test_the_byte_order_check_follows_the_transfers_byte_order(tmp_path):
+    async with scope_rig(LittleEndianFamily, little_endian_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        two = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=2))
+        assert (two.codes == one.codes.astype(np.int16) * 256).all()
+    await check(
+        tmp_path,
+        "waveform_read_and_to_waveform",
+        family=LittleEndianFamily,
+        sim=little_endian_sim,
+    )
+    await check(
+        tmp_path,
+        "to_waveform_marks_rails_and_sentinels_invalid",
+        family=LittleEndianFamily,
+        sim=little_endian_sim,
+    )
+
+
+class ChecksSamplePadding(TekMSO2000Family):
+    """Refuses 2-byte Sample data whose low bytes aren't zero, as 8-bit data
+    padded to 2 bytes always has them (Prog 2-59)."""
+
+    def to_waveform(self, raw):
+        padded = raw.width == 2 and raw.preamble["COMPOSITION"] == "COMPOSITE_YT"
+        if padded and any(raw.codes[1::2]):
+            raise ToolError("8-bit Sample data has zero low bytes", unit="scope")
+        return super().to_waveform(raw)
+
+
+async def test_the_probes_keep_the_transfers_padding(tmp_path):
+    for name in (
+        "waveform_read_and_to_waveform",
+        "to_waveform_marks_rails_and_sentinels_invalid",
+    ):
+        await check(tmp_path, name, family=ChecksSamplePadding)
+
+
+class DropsTheLastUsableAverageCode(TekMSO2000Family):
+    """Marks the code one below its top rail (0x7EFF, a reading) invalid in
+    Average at 2 bytes."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if raw.width == 2 and raw.preamble["COMPOSITION"] == "SINGULAR_YT":
+            _, high = wf.provenance["rails"]
+            return dataclasses.replace(wf, valid=wf.valid & (wf.codes < high - 1))
+        return wf
+
+
+async def test_the_rails_check_fails_a_mask_one_code_too_wide(tmp_path):
+    with pytest.raises(AssertionError, match="just inside"):
+        await check(
+            tmp_path,
+            "to_waveform_marks_rails_and_sentinels_invalid",
+            family=DropsTheLastUsableAverageCode,
+        )
+
+
+class NeedsTheChannelOnUntilTheReplyStarts(SimMSO2000):
+    """A scope that drops a queued waveform reply if its source goes off before
+    the reply's first byte is read."""
+
+    def turn(self, setting, value):
+        super().turn(setting, value)
+        if (
+            setting == f"SELect:{self.data_source}"
+            and value == "OFF"
+            and self._replies
+            and b";#" in self._replies[0].data[:300]
+        ):
+            self._replies.clear()
+
+
+def needs_on_sim(**options):
+    return sim_of(NeedsTheChannelOnUntilTheReplyStarts, **options)
+
+
+async def test_the_select_sweep_turns_the_channel_off_only_between_exchanges(
+    tmp_path,
+):
+    # The Tek checks SELect just before WAVFrm?; the sweep mustn't turn the
+    # channel off after WAVFrm? is sent and before its reply has started.
+    async with scope_rig(TekMSO2000Family, needs_on_sim, tmp_path) as r:
+        await _a_record(r, "CH1")
+        await r.call("waveform_read", "CH1", width=1)
+        assert r.sent[-2:] == ["SELect:CH1?", "WAVFrm?"]
+        assert r.traffic == ["HEADer OFF", *r.sent, "*ESR?", "ALLEv?"]
+    await check(tmp_path, "waveform_read_preconditions", sim=needs_on_sim)
+
+
+class EdgeOnlyHoldoffSim(SimMSO2000):
+    """A scope whose holdoff reads only under an edge trigger."""
+
+    def _holdoff(self, call):
+        if self.trigger_type == "VID":
+            call.none()
+            return "N/A"
+        return super()._holdoff(call)
+
+
+def video_edge_only_holdoff_sim(**options):
+    sim = sim_of(EdgeOnlyHoldoffSim, **options)
+    sim.turn("TRIGger:A:TYPe", "VIDeo")
+    return sim
+
+
+async def test_the_setter_check_lets_an_unrequested_field_become_readable(tmp_path):
+    async with scope_rig(TekMSO2000Family, video_edge_only_holdoff_sim, tmp_path) as r:
+        before = await r.call("trigger_get")
+        assert (before.type, before.holdoff_s) == ("video", None)
+    await check(
+        tmp_path, "setters_return_the_readback", sim=video_edge_only_holdoff_sim
+    )
+
+
+WORD_SENTINEL = -32767  # a 2-byte code, with its low byte set
+
+
+class SharesAWordSentinel(TekMSO2000Family):
+    """States one sentinel list for every 2-byte record, padded Sample and native
+    Average alike, though only Average can carry its code."""
+
+    def to_waveform(self, raw):
+        wf = super().to_waveform(raw)
+        if raw.width == 1:
+            return wf
+        rails = tuple(wf.provenance["rails"])
+        marked = validity(wf.codes, rails=rails, sentinel_codes=(WORD_SENTINEL,))
+        return dataclasses.replace(
+            wf,
+            valid=wf.valid & marked,
+            provenance=dict(
+                wf.provenance, settings={"sentinel_codes": [WORD_SENTINEL]}
+            ),
+        )
+
+
+async def test_the_rails_check_skips_a_sentinel_the_format_cant_carry(tmp_path):
+    await check(
+        tmp_path,
+        "to_waveform_marks_rails_and_sentinels_invalid",
+        family=SharesAWordSentinel,
+    )
+
+
+class TakesWidthThree(TekMSO2000Family):
+    """Takes width 3 as width 1, refusing it only through the off-channel check."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        return super().waveform_read(ctx, ch, width=1 if width == 3 else width)
+
+
+async def test_the_width_check_reads_an_on_channel(tmp_path):
+    # Width 3 is refused for itself, not because the channel happened to be off.
+    with pytest.raises(AssertionError, match="width 3"):
+        await check(tmp_path, "waveform_read_preconditions", family=TakesWidthThree)
+
+
+class ExtraErrorQuery(TekMSO2000Family):
+    """Sends one query more after its error read: traffic no call asked for."""
+
+    def collect_errors(self, ctx):
+        found = super().collect_errors(ctx)
+        ctx.query("common.idn")
+        return found
+
+
+async def test_the_traffic_checks_catch_an_extra_query_after_the_error_read(tmp_path):
+    # The family declares its error read (*ESR?, ALLEv?), and the whole call is
+    # checked against it, not against what another call happened to send.
+    with pytest.raises(AssertionError, match="error read"):
+        await check(tmp_path, "waveform_read_preconditions", family=ExtraErrorQuery)

@@ -3,7 +3,7 @@
 ``Fake2230`` behaves as the bench notes say the 2230 does: settings are refused with
 -200 until ``SYSTEM:REMOTE``, an unanswered query wedges it until a USBTMC clear, and
 per-channel queries read the selected channel. It answers every query it doesn't know
-with ``0``. Its default identity is the example bench file's 2230 on the bench-checked
+with ``0``. Its default identity is the tests' bench file's 2230 on the bench-checked
 firmware, and the command line takes its unit from a bench file written in tmp_path.
 """
 
@@ -1168,8 +1168,8 @@ def bench_file(
 ) -> Path:
     """The tests' bench file, plus each of ``others``: a copy of its unit named
     ``name`` (``name:driver``, else keithley2230) with the serials OTHER_SERIAL."""
-    example = FIXTURE.read_text(encoding="utf-8")
-    supply = example.replace(
+    bench = FIXTURE.read_text(encoding="utf-8")
+    supply = bench.replace(
         f'usb_serial = "{USB_SERIAL}"', f'usb_serial = "{usb_serial}"'
     )
     if two_channels:
@@ -1177,7 +1177,7 @@ def bench_file(
     parts = [f'state_dir = "{tmp_path / "state"}"\n', supply]
     for other in others:
         name, _, driver = other.partition(":")
-        part = example.replace("[units.supply", f"[units.{name}")
+        part = bench.replace("[units.supply", f"[units.{name}")
         part = part.replace(f'"{USB_SERIAL}"', f'"{OTHER_SERIAL}"')
         part = part.replace(f'"{SERIAL}"', f'"{OTHER_SERIAL}"')
         if driver:

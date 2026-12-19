@@ -49,3 +49,19 @@ CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
 CH2 = "nothing"
 CH3 = "nothing"
+
+# Remove this unit if you have no scope. The scope has no controllable outputs
+# and takes no limits. For the CH2 connection below, first set safe supply
+# limits and update the supply's wiring above before connecting it.
+[units.scope]
+driver = "tek_mso2000"
+usb_serial = "C000000"
+instrument_serial = "C000000"
+fixture_revision = 1
+wiring_date = 2026-12-13
+
+[units.scope.wiring]
+CH1 = "AFG output"
+CH2 = "supply CH2"
+CH3 = "AFG trigger output"
+CH4 = "mains transformer"

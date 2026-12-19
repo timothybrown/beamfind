@@ -92,3 +92,9 @@ class Transport(Protocol):
     def clear(self, deadline: float) -> None:
         """Clear the device's I/O (USBTMC INITIATE_CLEAR); unpoisons on success."""
         ...
+
+    def poison(self, reason: str) -> None:
+        """Refuse all I/O, giving ``reason``, until cleared or reopened: what the
+        driver read leaves the instrument's state unknown (``SequenceContext.poison``).
+        Nothing is sent."""
+        ...

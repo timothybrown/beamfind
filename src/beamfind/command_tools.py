@@ -14,7 +14,10 @@ rendered (``catalog.scpi.render``), never the text as typed.
   description and each form's status (``classify``): executable, with the tool that
   sends it; internal (only the server sends it; the reason names the tool to use);
   refused (never sent, and why); or unverified (a query the bench hasn't verified,
-  where the catalog requires it).
+  where the catalog requires it). With any hit from the catalog it gives the
+  catalog's ``notes`` once (``catalog_notes``: on the 2230, how its framing treats
+  every direct command; Task 13b's fix round). A reason that names a unit's tool
+  as ``<unit>_…`` is shown, here and in every refusal, with the unit's own name.
 - **command_query** (PASSIVE), **command_set** (CONFIGURE) and **command_live**
   (ENERGIZE, so marked: the user approves each call in Claude Code's prompt) parse
   the command with the very Catalog instance the unit's worker holds
@@ -36,22 +39,28 @@ rendered (``catalog.scpi.render``), never the text as typed.
   because the supply answers only a few queries in local mode and its catalog's
   queries were verified in remote (ruling R33, provisionally under owner question
   O1). Every framed supply sequence sends ``*CLS``, which clears its status event
-  registers and error queue (ruling R35); the tools' descriptions say so. Inside
+  registers and error queue (ruling R35): the tools' descriptions say that a
+  unit's framing may, and the supply catalog's notes, which command_search gives
+  with any hit from it, say that its does (Task 13b; the descriptions name no
+  instrument, Task 8). Inside
   that framing, just before the query, the driver may refuse it from what the
   framing read (``before_query``): the 2230 and 2220 refuse a query naming channel
   2 unless the framing's INSTRUMENT:COMBINE? read NONE in remote, with no sign of
   local mode since, as in series or parallel the bench's 2230 gave CH2 no reply.
 - **command_set and command_live,** in order: the framing (``begin_write``: what it
-  finds from before the call becomes notes); a snapshot (``before``); the form's
-  live-state conditions, read now (``driver.live_predicates``) and judged by
-  ``refusal``, which refuses one it can't establish; the bench file's limits and the
-  instrument's own cap, read now (``driver.check_limits``: caps installed at connect
-  are never assumed); for command_live the commit, which journals the intent before
-  anything energizing is sent; ``driver.before_direct`` (the supply forgets the
-  selection it confirmed, which APPLy moves); the command; the instrument's errors;
-  a snapshot again (``after``); ``end_write``. Every check reads the instrument in
-  the same sequence, just before the send. command_live is never armed
-  (``bench_armed_call`` refuses it), so its commit has no envelope to check.
+  finds from before the call becomes notes); a snapshot (``before``: the driver's
+  ``direct_snapshot``, its whole state unless the family reads only what the
+  command sets); the form's live-state conditions, read now
+  (``driver.live_predicates``) and judged by ``refusal``, which refuses one it can't
+  establish; the bench file's limits and the instrument's own cap, read now
+  (``driver.check_limits``: caps installed at connect are never assumed); for
+  command_live the commit, which journals the intent before anything energizing is
+  sent; ``driver.before_direct`` (the supply forgets the selection it confirmed,
+  which APPLy moves); the command; the instrument's errors; a snapshot again
+  (``after``); ``end_write``. Every check reads the instrument in the same
+  sequence, just before the send. command_live is never armed (``bench_armed_call``
+  refuses it), so its commit has no envelope to check. Each direct command's
+  sequence has its driver's deadline, ``direct_sequence_s``.
 - **Refusals are tool errors** that name the problem; nothing is sent. Only a driver
   bug, such as a live-state value that isn't a bool (``refusal`` raises TypeError),
   is an internal error, which says what it may have changed (ruling R44).
@@ -70,7 +79,15 @@ from pydantic import BaseModel, Field
 
 from beamfind.catalog.index import MIN_WORD, IndexEntry, load_index, query_words
 from beamfind.catalog.index import search as search_index
-from beamfind.catalog.model import Argument, Catalog, EffectName, Entry, Form
+from beamfind.catalog.model import (
+    Argument,
+    Catalog,
+    EffectName,
+    Entry,
+    Form,
+    for_unit,
+    is_request,
+)
 from beamfind.catalog.scpi import (
     CommandRefused,
     Kind,
@@ -97,11 +114,9 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-# Builder's numbers: a direct command's sequence deadline (two 2230 snapshots of
-# about thirty queries each, the checks and the command, well within it; named apart
-# from the 2230 driver's own SEQUENCE_S); the longest command and search text taken;
-# how many hits a search gives at most; how much of a caller's text a message shows.
-DIRECT_SEQUENCE_S = 30.0
+# Builder's numbers: the longest command and search text taken; how many hits a
+# search gives at most; how much of a caller's text a message shows. (A direct
+# command's sequence deadline is its driver's, ``Driver.direct_sequence_s``.)
 COMMAND_MAX = 256
 QUERY_MAX = 200
 SEARCH_MAX = 10
@@ -153,11 +168,18 @@ def _no_tool(kind: Kind, effect: Effect) -> str:
     return "no direct-command tool sends it"
 
 
-def _unverified(catalog: Catalog, form: Form) -> str:
-    return (
-        f"{form.wire} isn't verified on the bench, and {catalog.model}'s catalog"
-        " sends only verified queries"
-    )
+def _internal(kind: Kind, form: Form) -> str | None:
+    """Why only the server sends a form, if it does: its own ``internal`` reason. A
+    raw form or a set form that answers (a request) is always internal, since a raw
+    form sends its text as it is and only the driver reads a request's reply;
+    loading a catalog requires the mark, and this holds even without it."""
+    if form.internal is not None:
+        return form.internal
+    if form.raw:
+        return "only the server sends a raw form: its text is sent as it is"
+    if is_request(kind, form):
+        return "only the server sends a set form that answers: it reads the reply"
+    return None
 
 
 def classify(
@@ -168,8 +190,8 @@ def classify(
     for reason in (entry.refused, form.refused):
         if reason is not None:
             return "refused", reason, None
-    if form.internal is not None:
-        return "internal", form.internal, None
+    if (internal := _internal(kind, form)) is not None:
+        return "internal", internal, None
     tool = _SENDER.get((kind, form.effect))
     if tool is None:
         return (
@@ -177,12 +199,8 @@ def classify(
             f"it is {form.effect.name}: {_no_tool(kind, form.effect)}",
             None,
         )
-    if (
-        kind == "query"
-        and catalog.queries_require_verification
-        and form.verified_on_bench is None
-    ):
-        return "unverified", _unverified(catalog, form), None
+    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+        return "unverified", unverified, None
     return "executable", None, tool
 
 
@@ -190,18 +208,19 @@ def check_form(
     tool: DirectTool, catalog: Catalog, parsed: ParsedCommand, unit: str | None = None
 ) -> None:
     """Refuse (ToolError) a parsed command that ``tool`` doesn't send: a refused or
-    internal form, one of the wrong kind or effect class (naming the tool that sends
-    it, if any), or an unverified query where the catalog requires verification."""
+    internal form (a raw form and a set form that answers always are), one of the
+    wrong kind or effect class (naming the tool that sends it, if any), or an
+    unverified query where the catalog requires verification."""
     entry, kind, form = parsed.entry, parsed.kind, parsed.form
 
     def refuse(reason: str) -> None:
         raise ToolError(
-            f"{_shown(parsed.text)} wasn't sent: {reason}",
+            f"{_shown(parsed.text)} wasn't sent: {for_unit(reason, unit)}",
             unit=unit,
             next_step=f"{NOTHING_SENT}; {SEARCH_FIRST}",
         )
 
-    for reason in (entry.refused, form.refused, form.internal):
+    for reason in (entry.refused, form.refused, _internal(kind, form)):
         if reason is not None:
             refuse(reason)
     want_kind, want_effect = DIRECT_TOOLS[tool]
@@ -221,12 +240,15 @@ def check_form(
             f"it is {form.effect.name}, and {tool} sends only {want_effect.name}"
             f" {want_kind} forms: {instead}"
         )
-    if (
-        kind == "query"
-        and catalog.queries_require_verification
-        and form.verified_on_bench is None
-    ):
-        refuse(_unverified(catalog, form))
+    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+        refuse(unverified)
+
+
+def _refused_text(e: CommandRefused, unit: str) -> str:
+    """A parser's or render's refusal as the unit's tools show it: the catalog's own
+    reason with the unit's name (``for_unit``), anything else as it is, since it may
+    echo what was typed (Task 13b's fix round 3)."""
+    return for_unit(e.reason, unit) if e.catalog else e.reason
 
 
 def _prepared(
@@ -244,7 +266,7 @@ def _prepared(
             else ""
         )
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {e.reason}",
+            f"{_shown(text)} wasn't sent: {_refused_text(e, unit)}",
             unit=unit,
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
@@ -254,7 +276,7 @@ def _prepared(
         sent = render(parsed.form, parsed.args)
     except CommandRefused as e:
         raise ToolError(
-            f"{_shown(text)} wasn't sent: {e.reason}",
+            f"{_shown(text)} wasn't sent: {_refused_text(e, unit)}",
             unit=unit,
             next_step=NOTHING_SENT,
         ) from None
@@ -274,7 +296,7 @@ def _unit(app: App, name: str) -> str:
 
 # A unit name (Global Constraints), checked before the server's lease check sees it.
 UNIT_PATTERN = f"^{UNIT_NAME.pattern}$"
-UNIT_DESCRIPTION = "The unit, as bench_status names it, such as supply"
+UNIT_DESCRIPTION = "The unit, as bench_status names it"
 
 
 class SearchArgs(ToolInput):
@@ -303,8 +325,8 @@ class CommandArgs(ToolInput):
     command: str = Field(
         max_length=COMMAND_MAX,
         description=(
-            "One command, as the catalog spells it (short or long form, such as"
-            " 'VOLT 5' or 'MEAS:VOLT? CH1'): printable ASCII, no ';', and no '\"'"
+            "One command, as the unit's catalog spells it (short or long form, as"
+            " command_search's pattern shows): printable ASCII, no ';', and no '\"'"
             " inside a string"
         ),
     )
@@ -375,6 +397,12 @@ class SearchHit(BaseModel):
 class SearchResult(ToolResult):
     unit: str
     words: list[str] = Field(description="The words searched for")
+    catalog_notes: str | None = Field(
+        description=(
+            "What holds for every direct command on this unit, from its catalog: read"
+            " it before sending one. Null if the catalog has none or no hit is in it"
+        )
+    )
     hits: list[SearchHit] = Field(description="Best first")
 
     def summary(self) -> str:
@@ -384,6 +412,7 @@ class SearchResult(ToolResult):
                 "notes": self.notes,
                 "unit": self.unit,
                 "words": self.words,
+                "catalog_notes": self.catalog_notes,
                 "hits": [
                     {
                         "header": hit.header,
@@ -433,11 +462,11 @@ class SetResult(ToolResult):
             "sent": self.sent,
             "errors": self.errors,
             "changed": _changes(self.before, self.after),
-            "more": "the structured result has the whole state before and after",
+            "more": "the structured result has the before and after snapshots",
         }
 
     def summary(self) -> str:
-        """What the command changed, rather than the two whole states, which the
+        """What the command changed, rather than the two snapshots, which the
         structured result has."""
         text = json.dumps(self._compact(), ensure_ascii=False, separators=(",", ":"))
         if len(text) <= SUMMARY_MAX:
@@ -489,7 +518,9 @@ def _changes(before: dict | None, after: dict | None) -> dict[str, list]:
 # command_search
 
 
-def _hit(catalog: Catalog, entry: Entry | None, found: IndexEntry) -> SearchHit:
+def _hit(
+    catalog: Catalog, entry: Entry | None, found: IndexEntry, unit: str
+) -> SearchHit:
     if entry is None:
         return SearchHit(
             header=found.header,
@@ -512,10 +543,10 @@ def _hit(catalog: Catalog, entry: Entry | None, found: IndexEntry) -> SearchHit:
                 wire=form.wire,
                 effect=form.effect,
                 status=status,
-                reason=reason,
+                reason=None if reason is None else for_unit(reason, unit),
                 tool=tool,
                 args=list(form.args),
-                refused_while=list(form.refuse_when.values()),
+                refused_while=[for_unit(r, unit) for r in form.refuse_when.values()],
                 verified_on_bench=form.verified_on_bench,
             )
         )
@@ -523,13 +554,13 @@ def _hit(catalog: Catalog, entry: Entry | None, found: IndexEntry) -> SearchHit:
         header=found.header,
         page=found.page,
         group=found.group,
-        description=entry.description,
+        description=for_unit(entry.description, unit),
         pattern=entry.pattern,
         infixes={
             name: InfixRange(min=low, max=high)
             for name, (low, high) in entry.infixes.items()
         },
-        refused=entry.refused,
+        refused=None if entry.refused is None else for_unit(entry.refused, unit),
         forms=forms,
     )
 
@@ -540,7 +571,11 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     catalog = app.catalogs[unit]
     path = app.drivers[unit].index_path()
     try:
-        index = await anyio.to_thread.run_sync(load_index, path)
+        # The disk reads' own threads (``App.disk_read_limiter``), never a
+        # default one, which a turn-off needs.
+        index = await anyio.to_thread.run_sync(
+            load_index, path, limiter=app.disk_read_limiter
+        )
     except ConfigError:
         log.exception("%s: couldn't read the command index", unit)
         raise ToolError(
@@ -558,10 +593,18 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     by_header = {entry.header: entry for entry in catalog.entries}
     descriptions = {header: entry.description for header, entry in by_header.items()}
     hits = [
-        _hit(catalog, by_header.get(found.header), found)
+        _hit(catalog, by_header.get(found.header), found, unit)
         for found in search_index(index, args.query, args.limit, descriptions)
     ]
-    return SearchResult(unit=unit, words=words, hits=hits, notes=notes)
+    # The catalog's notes, once, with any hit that has forms from it (Task 13b).
+    shown = catalog.notes if any(hit.forms for hit in hits) else None
+    return SearchResult(
+        unit=unit,
+        words=words,
+        catalog_notes=None if shown is None else for_unit(shown, unit),
+        hits=hits,
+        notes=notes,
+    )
 
 
 # The sequences
@@ -596,11 +639,13 @@ def _query_sequence(
     return sequence
 
 
-def _after(ctx: SequenceContext, driver: Driver, sent: str) -> dict | None:
-    """The snapshot after the command; a refusal to read it (ToolError) is a note,
-    since the command has gone."""
+def _after(
+    ctx: SequenceContext, driver: Driver, parsed: ParsedCommand, sent: str
+) -> dict | None:
+    """The driver's snapshot after the command (``direct_snapshot``); a refusal to
+    read it (ToolError) is a note, since the command has gone."""
     try:
-        return driver.snapshot(ctx)
+        return driver.direct_snapshot(ctx, parsed)
     except ToolError as e:
         ctx.note(f"{sent} was sent, but the state after it couldn't be read: {e.what}")
         return None
@@ -612,16 +657,22 @@ def _set_sequence(
     def sequence(ctx: SequenceContext) -> SetResult:
         op_id: str | None = None
         with driver.write_sequence(ctx) as found:
-            before = driver.snapshot(ctx)
+            before = driver.direct_snapshot(ctx, parsed)
             # The live state and the limits, read now, just before the send.
             reason = refusal(parsed, driver.live_predicates(ctx, parsed))
             if reason is not None:
+                reason = for_unit(reason, unit)
+                still_off = (
+                    "; bench_safe still turns the outputs off"
+                    if driver.output_bearing
+                    else ""
+                )
                 raise ToolError(
                     f"{_shown(parsed.text)} wasn't sent: {reason}",
                     unit=unit,
                     next_step=(
                         f"the requested command wasn't sent; {unit}'s status shows its"
-                        " state; bench_safe still turns the outputs off"
+                        f" state{still_off}"
                     ),
                 )
             driver.check_limits(ctx, parsed)
@@ -633,7 +684,7 @@ def _set_sequence(
             driver.before_direct(ctx, parsed)
             reply = ctx.direct(parsed)
             errors = driver.collect_errors(ctx)
-            after = _after(ctx, driver, sent)
+            after = _after(ctx, driver, parsed, sent)
             if live:
                 problems: dict[str, Any] = {}
                 if errors:
@@ -674,7 +725,7 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
         label="command_query",
         authority=call.authority,
         writes=False,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
 
 
@@ -689,7 +740,7 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
         label="command_set",
         authority=call.authority,
         writes=True,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
 
 
@@ -704,7 +755,7 @@ async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
         label="command_live",
         authority=call.authority,
         writes=True,
-        deadline_s=DIRECT_SEQUENCE_S,
+        deadline_s=app.drivers[unit].direct_sequence_s,
     )
     assert isinstance(result, LiveResult)
     return result
@@ -724,10 +775,15 @@ def _named_unit(args: BaseModel) -> list[str]:
     return [unit] if isinstance(unit, str) else []
 
 
-_CLEARS = (
-    " On a Keithley 2220/2230, like every supply tool that writes, it clears the"
-    " status event registers and error queue (*CLS); errors already queued are"
-    " reported as found before this call."
+# What every direct command's description ends with: each family's own rules are in
+# its driver's paragraph of the server's instructions (Task 8) and, since Task 13b
+# held that paragraph to a budget, in its catalog's notes and reasons.
+_FRAMED = (
+    " It goes out inside the unit's framing, as its driver's own calls do; on some"
+    " instruments that clears the status event registers and error queue (*CLS), and"
+    " errors already queued are then reported as found before this call. Each"
+    " instrument's own rules are in the server's instructions, and in its catalog's"
+    " notes and its forms' reasons, which command_search shows."
 )
 
 DESCRIPTIONS = {
@@ -742,38 +798,33 @@ DESCRIPTIONS = {
         " status: executable, with the tool that sends it (command_query, command_set"
         " or command_live); internal (only the server sends it; the reason names the"
         " tool to use); refused (never sent, and why); or unverified (a query the"
-        " bench hasn't verified). Search before sending a direct command."
+        " bench hasn't verified). catalog_notes says what holds for every direct"
+        " command on the unit. Search before sending a direct command."
     ),
     "command_query": (
         "Send one query from a unit's catalog and return its reply and the"
         " instrument's errors; it changes no setting. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
-        " ASCII. On a Keithley 2220/2230 the query goes out in remote mode: it briefly"
-        " enters remote and hands the panel back as it was, with its channel"
-        " selection, which clears the supply's status event registers and error queue"
-        " (*CLS); errors already queued are reported as found before this call."
+        " ASCII." + _FRAMED
     ),
     "command_set": (
-        "Send one CONFIGURE command from a unit's catalog, such as 'VOLT 5',"
-        " 'APPL CH2,5,0.1' or 'DISP:TEXT \"hi\"': it changes a setting and never"
-        " energizes anything. Refused for forms of any other class (the reason names"
-        " the tool to use), while the channel it sets is on (supply_set_live changes a"
-        " live channel), and above the bench file's limits or the instrument's own"
-        " cap. Arguments that bear on safety take plain decimal numbers in base units"
-        " only (no MAX, suffixes or exponents); a string can't hold ';' or '\"'."
-        " Reports the state before and after, and the instrument's errors. On a"
-        " Keithley 2220/2230, VOLTage and CURRent act on the panel's selected channel, and"
-        " APPLy names its channel; INSTrument:SELect is refused, since the panel's"
-        " selection is put back at the end of every call." + _CLEARS
+        "Send one CONFIGURE command from a unit's catalog: it changes a setting and"
+        " never energizes anything. Refused for forms of any other class, while a"
+        " live-state condition of its form holds (such as an output being on:"
+        " command_search lists them), and above the bench file's limits or the"
+        " instrument's own cap; the reason names the tool to use, if one does it."
+        " Arguments that bear on safety take plain decimal numbers in base units only"
+        " (no MAX, suffixes or exponents); a string can't hold ';' or '\"'. Reports"
+        " the state before and after, as the unit's driver reads it, and the"
+        " instrument's errors." + _FRAMED
     ),
     "command_live": (
         "Send one ENERGIZE command from a unit's catalog; the user approves each"
         " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on a Keithley 2220/2230 every one is: outputs, caps and timers are the"
-        " supply tools'). Checked as command_set is, against the live state and the"
-        " limits read just before; then the operation is journaled, then sent."
-        " Reports the state before and after, the instrument's errors and the"
-        " operation's ID." + _CLEARS
+        " sent (on some instruments every one is, and the unit's own tools do that"
+        " work). Checked as command_set is, against the live state and the limits read"
+        " just before; then the operation is journaled, then sent. Reports the state"
+        " before and after, the instrument's errors and the operation's ID." + _FRAMED
     ),
 }
 

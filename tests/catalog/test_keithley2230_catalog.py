@@ -23,12 +23,14 @@ CATALOGS = REPO / "catalogs"
 CATALOG = CATALOGS / "keithley2230.json"
 INDEX = CATALOGS / "keithley2230.index.json"
 
-# The plan's policy texts (Task 8), verbatim.
-OUTPUTS = "use supply_output_on, supply_output_off or supply_configure"
-# supply_set_live changes a live channel (enabled again by the bench follow-up;
+# The plan's policy texts (Task 8), verbatim, but for the unit: a reason names a
+# unit's tool as <unit>_..., which the direct-command tools show with the unit's own
+# name (Task 13b's fix round).
+OUTPUTS = "use <unit>_output_on, <unit>_output_off or <unit>_configure"
+# <unit>_set_live changes a live channel (enabled again by the bench follow-up;
 # rulings R76 and R78 routed around it while it was disabled).
-SELECTED_LIVE = "the selected channel is on: use supply_set_live"
-NAMED_LIVE = "that channel is on: use supply_set_live"
+SELECTED_LIVE = "the selected channel is on: use <unit>_set_live"
+NAMED_LIVE = "that channel is on: use <unit>_set_live"
 UP_DOWN = "use VOLTage or CURRent with a value"
 TRIGGERS = (
     "triggered levels aren't available in this version: a trigger applies staged"
@@ -44,7 +46,7 @@ PON = (
     " which Beamfind can't read"
 )
 POSETUP = "never sent on any model: SYSTem:POSetup is read and reported, never changed"
-SAV = "use supply_setup_save"
+SAV = "use <unit>_setup_save"
 RCL = (
     "recall restores saved setpoints, limits and timers that the approval prompt"
     " can't show; not available in this version"
@@ -52,13 +54,23 @@ RCL = (
 RST = "resets protections"
 TST = "starts a self-test"
 PROTECTIONS = "the server manages the voltage limits and the dead-man timer"
-COMBINE = "use supply_configure(combine=...)"
+COMBINE = "use <unit>_configure(combine=...)"
 FORBIDDEN = "remote key presses and front-panel lockout are forbidden"
 WORKER = "sent or read only by the worker"
-# Ruling R47 (Task 20's review).
+# Ruling R47 (Task 20's review), with which channel VOLTage, CURRent and APPLy act
+# on, which the supply's paragraph of the server's instructions said until Task 13b.
 SELECTION = (
-    "the server restores the panel's selection after every sequence; APPLy, through"
-    " command_set, names its channel"
+    "the server puts the panel's selection back after every sequence; VOLTage and"
+    " CURRent act on the panel's selected channel, and APPLy, through command_set,"
+    " names its channel"
+)
+# Task 13b's fix round: what holds for every direct command, which the paragraph
+# said until Task 13b, in the catalog's notes (ruling R35 for *CLS).
+NOTES = (
+    "Direct commands, queries too, go out in remote mode, and the panel is handed"
+    " back as it was, selection included. VOLTage and CURRent act on its selected"
+    " channel; APPLy names one. Each clears the status registers and error queue"
+    " (*CLS), so errors already queued are reported as found before the call."
 )
 NOT_CLASSIFIED = "not classified"
 
@@ -97,6 +109,7 @@ def test_catalog_settings(cat):
     assert cat.model == "keithley2230"
     assert cat.queries_require_verification is True
     assert cat.predicates == ["selected_channel_live", "named_channel_live"]
+    assert cat.notes == NOTES
 
 
 def test_every_index_header_has_an_entry(cat):
@@ -448,7 +461,7 @@ def test_live_policy(cat, text, live, refused_naming):
     ],
 )
 def test_refused(cat, text, reason):
-    # The catalog's policy text, never "not recognized" or "ambiguous".
+    # The catalog's policy text, never "not catalogued yet" or "ambiguous".
     assert refused(cat, text).reason == reason
 
 
@@ -483,13 +496,13 @@ def test_display_text_form(cat):
 @pytest.mark.parametrize(
     "text,tool",
     [
-        ("OUTP ON", "supply_output_on"),
-        ("OUTPUT:STATE:ALL 1", "supply_output_on"),
-        ("OUTP OFF", "supply_output_off"),
-        ("CHAN:OUTP ON", "supply_output_on"),
-        ("SOUR:CHAN:OUTP:STAT 1", "supply_output_on"),
-        ("OUTP:ENAB 1", "supply_configure"),
-        ("*SAV 3", "supply_setup_save"),
+        ("OUTP ON", "<unit>_output_on"),
+        ("OUTPUT:STATE:ALL 1", "<unit>_output_on"),
+        ("OUTP OFF", "<unit>_output_off"),
+        ("CHAN:OUTP ON", "<unit>_output_on"),
+        ("SOUR:CHAN:OUTP:STAT 1", "<unit>_output_on"),
+        ("OUTP:ENAB 1", "<unit>_configure"),
+        ("*SAV 3", "<unit>_setup_save"),
         ("VOLT:LIM:STAT OFF", "voltage limits"),
         ("VOLT:LIM 12", "voltage limits"),
         ("OUTP:TIM OFF", "dead-man timer"),
@@ -549,7 +562,7 @@ def test_apply(cat):
     # The second syntax line, a channel alone, isn't described (p. 2-25).
     assert "3 arguments" in refused(cat, "APPL CH1").reason
     # The manual's own capitals would make APP the short form; APPL is what worked.
-    assert refused(cat, "APP CH1,1,0.1").reason.startswith("not recognized")
+    assert refused(cat, "APP CH1,1,0.1").reason.startswith("not catalogued yet")
 
 
 def test_operation_instrument_enable(cat):
@@ -614,6 +627,32 @@ def test_other_forms_render(cat, text, wire):
 )
 def test_out_of_range(cat, text):
     refused(cat, text)
+
+
+def test_no_argument_takes_nr3(cat):
+    """NR3 is for the scope (Plan 2, Task 1): every 2230 number stays fixed decimal."""
+    assert not [arg.name for _, _, form in forms(cat) for arg in form.args if arg.nr3]
+
+
+@pytest.mark.parametrize(
+    "entry_id,args,wire",
+    [
+        ("source.voltage.step", {"volts": 0.1}, "VOLTAGE:STEP 0.1"),
+        ("source.voltage.step", {"volts": 30}, "VOLTAGE:STEP 30"),
+        ("source.voltage.step", {"volts": 12.3456789}, "VOLTAGE:STEP 12.345679"),
+        ("source.voltage.step", {"volts": 4e-7}, "VOLTAGE:STEP 0"),
+        ("source.voltage.step", {"volts": 6e-7}, "VOLTAGE:STEP 0.000001"),
+        ("source.current.step", {"amps": 0.0099999996}, "CURRENT:STEP 0.01"),
+        ("source.current.step", {"amps": 0.123456789}, "CURRENT:STEP 0.123457"),
+    ],
+)
+def test_2230_step_stays_fixed_decimal(cat, entry_id, args, wire):
+    assert render(cat.entry(entry_id).set, args) == wire
+
+
+@pytest.mark.parametrize("text", ["VOLT:STEP 1E-1", "CURR:STEP 1e-2", "VOLT:STEP MAX"])
+def test_2230_step_still_refuses_exponents(cat, text):
+    assert "plain decimal number" in refused(cat, text).reason
 
 
 # The coverage matrix (tools/coverage.py)

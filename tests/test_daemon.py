@@ -8,7 +8,7 @@ control operations and stopping on SIGTERM.
   LISTEN_FDS=1 exec "$@"'`` and a small shim that moves the passed socket to fd 3
   before it becomes the daemon: ``pass_fds`` keeps a descriptor's number, and ``sh``
   can't name a descriptor above 9 portably (dash can't).
-- **In-process** tests serve the example bench, simulated on a fake clock
+- **In-process** tests serve the tests' supply-only bench, simulated on a fake clock
   (test_server's helpers), with ``serve_until_stopped``; the test sets its stop event
   where a SIGTERM would. Under the fake clock the drain passes in fake time, so tests
   let items finish before stopping.
@@ -308,8 +308,8 @@ def client(path: Path, label: str) -> Client:
 
 @pytest.fixture
 def bench_app(tmp_path, clock) -> App:
-    """The example bench (state under tmp_path), simulated on a fake clock; not
-    started."""
+    """The tests' supply-only bench (state under tmp_path), simulated on a fake
+    clock; not started."""
     return App(
         srv.example(tmp_path),
         simulate=True,
@@ -368,12 +368,14 @@ async def serving(
 
 def test_check_mode(tmp_path, daemons):
     """--check builds the drivers, catalogs and registry and opens nothing: it prints
-    the tool count and exits 0, from any working directory, creating no file."""
+    the tool count and exits 0, from any working directory, creating no file. Here
+    on the example bench file itself."""
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
     process = daemons("--check", "--config", str(EXAMPLE), cwd=elsewhere)
     assert process.wait() == 0, process.stderr()
-    count = len(App(srv.example(tmp_path / "unused")).registry.specs())
+    example = load_bench(EXAMPLE).model_copy(update={"state_dir": tmp_path / "unused"})
+    count = len(App(example).registry.specs())
     assert process.stdout().startswith(f"{count} tools")
     assert list(elsewhere.iterdir()) == []
     assert list((tmp_path / "home").iterdir()) == []

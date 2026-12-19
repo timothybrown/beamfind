@@ -431,6 +431,30 @@ def test_summary_is_the_json_cut_at_2000():
     assert long.summary()[:1999] == long.model_dump_json()[:1999]
 
 
+def test_an_attached_image_stays_out_of_the_fields():
+    """Plan 2, Task 3: an image goes only into the extra content, base64-encoded,
+    never into the fields, their JSON or the schema; only PNG bytes are taken."""
+    plain = Reading(volts=1.0)
+    assert plain.extra_content() == []
+    shot = Reading(volts=1.0)
+    shot.attach_image(b"\x89PN", "image/png")
+    [image] = shot.extra_content()
+    assert (image.type, image.mime_type, image.data) == ("image", "image/png", "iVBO")
+    assert shot.model_dump() == plain.model_dump()
+    assert shot.summary() == plain.summary()
+    assert Reading.model_json_schema()["properties"].keys() == {"notes", "volts"}
+    # A copy made later doesn't share its images with the original.
+    copy = shot.model_copy(update={"volts": 2.0})
+    copy.attach_image(b"\x89PN", "image/png")
+    assert len(copy.extra_content()) == 2
+    assert len(shot.extra_content()) == 1
+    with pytest.raises(ValueError, match="image/jpeg"):
+        shot.attach_image(b"\xff\xd8\xff", "image/jpeg")
+    with pytest.raises(TypeError, match="bytes"):
+        shot.attach_image("iVBO", "image/png")
+    assert len(shot.extra_content()) == 1
+
+
 def test_safe_report():
     report = SafeReport(unit="supply", outputs={"CH1": "off", "CH2": "unknown"})
     assert report.notes == []
@@ -522,9 +546,9 @@ async def test_base_driver_identifies_under_the_worker(
         lambda: transport,
         load_catalog(Psu.catalog_path()),
         Journal(tmp_path),
-        admit=lambda authority, unit: None,
+        admit=lambda authority, unit, *, label: None,
         authorize=lambda *args, **kwargs: None,
-        finished=lambda authority, unit, wrote: None,
+        finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
         on_generation=lambda unit, generation: None,
         kernel_log=lambda usb_path, since: [],
     )
@@ -932,6 +956,17 @@ def test_base_hooks_fail_closed(unit_config):
     ]
 
 
+def test_base_direct_snapshot_is_the_whole_snapshot(unit_config):
+    """Task 8: unless a family reads less, a direct command's state before and
+    after is its whole snapshot, read through the same context."""
+    catalog = load_catalog(Psu.catalog_path())
+    driver = make_psu(unit_config)
+    ctx = Recording()
+    driver.snapshot = lambda given: {"volts": 1.0, "same context": given is ctx}
+    whole = {"volts": 1.0, "same context": True}
+    assert driver.direct_snapshot(ctx, parse(catalog, "VOLT 5")) == whole
+
+
 # The write framing helper
 
 
@@ -1014,9 +1049,9 @@ async def test_write_sequence_ends_in_the_cleanup_window(tmp_path, unit_config):
         lambda: transport,
         load_catalog(Framed.catalog_path()),
         Journal(tmp_path),
-        admit=lambda authority, unit: None,
+        admit=lambda authority, unit, *, label: None,
         authorize=lambda *args, **kwargs: None,
-        finished=lambda authority, unit, wrote: None,
+        finished=lambda authority, unit, wrote, *, label, stimulus_wall: None,
         on_generation=lambda unit, generation: None,
         clock=clock.monotonic,
         sleep=clock.sleep,
@@ -1418,6 +1453,11 @@ async def test_unknown_tool_arguments_are_refused(unit_config):
         ("untested_sentence", None),
         ("checked_text", ""),
         ("checked_text", 2230),
+        ("instructions_paragraph", None),
+        ("instructions_paragraph", ["- a rule"]),
+        ("direct_sequence_s", 0),
+        ("direct_sequence_s", math.inf),
+        ("direct_sequence_s", "30"),
         ("limits_model", {"volts": "ceiling"}),
     ],
 )
@@ -1469,6 +1509,22 @@ def test_output_bearing_driver_must_implement_its_own_hooks():
         "end_write",
     ):
         assert hook in str(caught.value)
+    check_driver(Framed)
+
+
+def test_an_output_bearing_driver_keeps_the_base_before_write():
+    """The worker calls ``before_write`` on every write of the caller's, a
+    turn-off's included: a driver with outputs keeps the base's, which neither
+    refuses nor does I/O, so it can never keep an output from turning off."""
+
+    class Refuses(Framed):
+        model = "refuses"
+
+        def before_write(self, ctx, form) -> None:
+            raise ToolError("not now")
+
+    with pytest.raises(TypeError, match="before_write"):
+        check_driver(Refuses)
     check_driver(Framed)
 
 
@@ -1548,6 +1604,7 @@ def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
         ("check_parsed", "def check_parsed(self, ctx, parsed): pass"),
         ("check_wire", "def check_wire(self, form): pass"),
         ("before_query", "async def before_query(self, ctx, parsed): pass"),
+        ("direct_snapshot", "def direct_snapshot(self, ctx): return {}"),
     ],
     ids=[
         "async",
@@ -1563,6 +1620,7 @@ def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
         "check_parsed with a context",
         "check_wire without its arguments",
         "async before_query",
+        "direct_snapshot without the command",
     ],
 )
 def test_hooks_are_plain_methods_with_the_base_signature(hook, body):

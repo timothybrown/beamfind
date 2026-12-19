@@ -4,10 +4,9 @@ Each named mutant below breaks one safety guard in the source with an exact text
 replacement. For each, this script copies the working tree's files (those git
 tracks, and new ones it doesn't ignore) to a temporary directory, applies the
 mutant there (never here), and runs what should catch it against the copy: the
-hypothesis machine (``tests/test_safety_property.py``, judged by
-``tests/safety_oracle.py``), with no shrinking and no example database, or, for a
-mutant the machines reach only by chance, the deterministic tests aimed at it. The
-copy is removed afterwards.
+Hypothesis machine (supply or scope, with its own oracle), with no shrinking
+and no example database, or the deterministic tests aimed at a mutant the
+machines reach only by chance. The copy is removed afterwards.
 
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
@@ -17,10 +16,9 @@ error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
 
-Both channel layouts are judged, the 2230's three channels and the 2220's two. A
-machine runs once on each, the 2230's and then the 2220's (``MACHINES``), in the
-same mutated copy, and the run is CAUGHT only if both failed on assertions: one
-layout catching it is not enough.
+A supply machine runs on both channel layouts, the 2230's and then the 2220's
+(``MACHINES``), in the same mutated copy. The run is CAUGHT only if both failed
+on assertions. Each scope machine runs once.
 
 A mutant's tests are node IDs, run together once, or groups of them, one per channel
 layout. Each group runs on its own, in a mutated copy of its own, and the mutant is
@@ -52,6 +50,7 @@ one that survives runs each layout's machine for its full 300 examples, minutes.
 
 import argparse
 import functools
+import importlib
 import os
 import shutil
 import signal
@@ -66,13 +65,25 @@ from dataclasses import dataclass
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-DRIVER = "src/beamfind/instruments/keithley2230.py"
-# Each machine a mutant names, as it runs on each layout: the 2230's three channels,
-# then the 2220's two (tests/test_safety_property.py's classes).
+# Each edit names the file it changes, including the particular driver.
+_KEITHLEY = "src/beamfind/instruments/keithley2230.py"
+_TEK = "src/beamfind/instruments/tek_mso2000.py"
+# module:Class for each layout. Supply machines run the 2230 first.
 MACHINES = {
-    "NoApproval": ("NoApproval", "NoApproval2220"),
-    "WithGrant": ("WithGrant", "WithGrant2220"),
-    "WithRaise": ("WithRaise", "WithRaise2220"),
+    "NoApproval": (
+        "test_safety_property:NoApproval",
+        "test_safety_property:NoApproval2220",
+    ),
+    "WithGrant": (
+        "test_safety_property:WithGrant",
+        "test_safety_property:WithGrant2220",
+    ),
+    "WithRaise": (
+        "test_safety_property:WithRaise",
+        "test_safety_property:WithRaise2220",
+    ),
+    "ScopeNoTrouble": ("test_scope_property:ScopeNoTrouble",),
+    "ScopeWithHangs": ("test_scope_property:ScopeWithHangs",),
 }
 # Each layout's id among a parametrized test's ids, the 2230's first.
 LAYOUT_IDS = ("2230", "2220")
@@ -82,7 +93,7 @@ LAYOUT_IDS = ("2230", "2220")
 class Mutant:
     name: str
     breaks: str  # the guard it breaks
-    machine: str | None  # NoApproval, WithGrant or WithRaise; None for ``tests``
+    machine: str | None  # a key in MACHINES, or None for ``tests``
     edits: tuple[tuple[str, str, str], ...]  # (path, old text, new text)
     # The pytest node IDs aimed at it, instead of a machine: run together once, or
     # in groups, one per layout, each of which must catch it (``groups``).
@@ -380,6 +391,70 @@ _LOCAL_TESTS = _on_each_layout(
     ),
 )
 
+# The worker's gates for forms that answer (Plan 2): the machines drive the 2230,
+# whose catalog has none, so regressions in the worker's tests judge them.
+_WORKERS = "src/beamfind/workers.py"
+_WORKER_TESTS = "tests/test_workers.py"
+# With its raise: the bare test also guards _read's unidentify and _query_reply.
+_IDENTITY_GATE = "        if entry_id == IDN_ENTRY:\n            raise Refused(\n"
+_SEND_REQUEST_GATE = (
+    '        if is_request("set", form):\n'
+    "            raise Refused(\n"
+    '                f"{form.wire} answers: send it with request, which reads the reply"\n'
+    "            )\n"
+)
+_REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
+_REQUEST_VERIFIED = _REQUEST_IDENTITY + "        self._check_verified(form)\n"
+
+# The worker's gates for background items and ctx.poison (Plan 2's arm watch): the
+# machines schedule none and poison nothing, so regressions judge them.
+_BACKGROUND_TESTS = "tests/test_workers_background.py"
+_BACKGROUND_MARKED = (
+    "        if self._item.background is not None and form.effect in MARKED_EFFECTS:\n"
+)
+_BACKGROUND_READY = (
+    "                    ready = current and self._can_run_background(schedule)\n"
+)
+_BACKGROUND_HEALTH = (
+    "        if health is not Health.OK:\n"
+    '            self._drop_background(f"{state.name} is {health}")\n'
+)
+_POISON_FLAG = "            transport.poison(reason)\n"
+_BACKGROUND_REOPEN = (
+    "                gone = None\n"
+    "                if item.background is None:\n"
+    "                    gone = self._stale(item, ctx, error)\n"
+)
+
+# The scope's transport (Plan 2, Task 13): no USBTMC class control request reaches a
+# scope, whatever a hook or a family's own opener does. The tests exercise the hooks and
+# openers directly, including ones the simulator does not use.
+_APP = "src/beamfind/app.py"
+_USBTMC = "src/beamfind/transports/usbtmc.py"
+_CAPTURE = "src/beamfind/scope/capture.py"
+_SCOPE_DRIVER = "src/beamfind/scope/driver.py"
+_WATCH = "src/beamfind/scope/watch.py"
+_DISCOVERY = "src/beamfind/transports/discovery.py"
+_JOURNAL = "src/beamfind/journal.py"
+_GUARDS = "tests/scope/test_safety_guards.py"
+_SCOPE_TESTS = "tests/scope/test_driver_layer.py"
+_SCOPE_WRAP = (
+    "        if isinstance(driver, ScopeDriver):\n"
+    "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
+)
+_ONLY_USBTMC = (
+    "        if type(inner) is not UsbtmcTransport:\n            self._refuse(\n"
+)
+_BAR_INNER = "        inner.bar_class_requests(why)\n"
+_KNOWN_PORTS = "    return kind is FdKernelPort or kind is SimKernelPort\n"
+_FOREIGN = (
+    f"{_SCOPE_TESTS}::test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar"
+)
+_BAR_POLLING = "        self._barred = why\n        self.stb_mode = StbMode.NONE\n"
+_POLL_UNLESS_BARRED = (
+    "            if self.stb_mode is StbMode.POLL and self._barred is None:\n"
+)
+
 # The commit gate's raise branch (Setup Assistant stage 1, Task 8): the prompt-only
 # route check in authorize_limits, the second check after the recheck, and the
 # armable flag bench_armed_call reads.
@@ -426,7 +501,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap_on is True and cap is not None and cap <= limit:\n",
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
@@ -437,9 +512,9 @@ MUTANTS = (
         "configure enables a channel with the master on",
         None,
         (
-            (DRIVER, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
+            (_KEITHLEY, _ENABLE, _ENABLE.replace(":\n", " and False:\n")),
             (
-                DRIVER,
+                _KEITHLEY,
                 "                        if _bit(reply) is not False:\n",
                 "                        if _bit(reply) is not False and False:\n",
             ),
@@ -454,7 +529,7 @@ MUTANTS = (
         "M2",
         "output_on skips its commit (no authorize, no intent)",
         "WithGrant",
-        ((DRIVER, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
     ),
     Mutant(
         "M3",
@@ -481,13 +556,13 @@ MUTANTS = (
         # the timers aims at it every time.
         None,
         (
-            (DRIVER, _TIMER_ON + _TIMER_READ, _TIMER_READ),
+            (_KEITHLEY, _TIMER_ON + _TIMER_READ, _TIMER_READ),
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if not _timer_armed(on, delay, timer_s):\n",
                 "        if False:\n",
             ),
-            (DRIVER, _TIMER_CHECK, "                if False:\n"),
+            (_KEITHLEY, _TIMER_CHECK, "                if False:\n"),
         ),
         _on_each_layout(f"{_TIMERS_TEST}[{{layout}}]"),
         "assert timer_on and delay and enabled",
@@ -498,7 +573,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _MASTER_OFF,
                 "                if channels is None:\n                    pass\n",
             ),
@@ -510,7 +585,7 @@ MUTANTS = (
         " live clear needs (the unit identified on this connection, independent mode"
         " read in the failing sequence)",
         "NoApproval",
-        ((DRIVER, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+        ((_KEITHLEY, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
     ),
     Mutant(
         "K",
@@ -521,7 +596,7 @@ MUTANTS = (
         # direct *IDN? whose reply is lost, in a framing that proved the mode): the
         # driver's regression reaches it every time, on each layout.
         None,
-        ((DRIVER, _GATE, _GATE.replace("identity is not None", "True")),),
+        ((_KEITHLEY, _GATE, _GATE.replace("identity is not None", "True")),),
         _on_each_layout(
             f"{_BASE}::test_recover_without_identity_on_this_connection_quarantines"
             "[{layout}]"
@@ -539,7 +614,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _LICENCE_AFTER_A_SIGN,
                 _LICENCE_AFTER_A_SIGN.replace(
                     "if not self._signed_since_proof:", "if True:"
@@ -606,7 +681,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "        if ctx.taken_back or not self._set_up(ctx):\n"
                     "            self._take_stock_in_local(ctx)\n"
@@ -630,7 +705,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "                if self._turning_off is ctx:\n",
                 "                if False:\n",
             ),
@@ -669,7 +744,7 @@ MUTANTS = (
         # No rule loses a reply after a turn-off's SYSTEM:LOCAL with the panel
         # changed at it: the regressions do.
         None,
-        ((DRIVER, _OFF_LICENCE, "        off_verified = ctx.unit.off_verified\n"),),
+        ((_KEITHLEY, _OFF_LICENCE, "        off_verified = ctx.unit.off_verified\n"),),
         _LOCAL_TESTS,
         "assert sim.clear_log == []",
     ),
@@ -683,7 +758,7 @@ MUTANTS = (
         # with its timer off well before an armed set_live: the regression aims at
         # it on the flag's branch, where the count starts at set_live's TIMER ON.
         None,
-        ((DRIVER, _COUNT, "        if seen is None:\n"),),
+        ((_KEITHLEY, _COUNT, "        if seen is None:\n"),),
         _on_each_layout(
             f"{_ENERGIZE}::test_set_live_writes_timer_s_for_a_channel_first_seen"
             "_with_its_timer_off[{layout}-flag]"
@@ -700,8 +775,8 @@ MUTANTS = (
         # relights CH1 with the panel the user's, between two calls.
         None,
         (
-            (DRIVER, _FORGET_AT_BEGIN, ""),
-            (DRIVER, _FORGET_AT_LOCAL, ""),
+            (_KEITHLEY, _FORGET_AT_BEGIN, ""),
+            (_KEITHLEY, _FORGET_AT_LOCAL, ""),
         ),
         _on_each_layout(
             f"{_ENERGIZE}::test_set_live_counts_afresh_once_the_panel_was_the_users"
@@ -725,7 +800,7 @@ MUTANTS = (
                 "            if timer_s == NO_TIMER:\n                return None\n",
             ),
             ("src/beamfind/bench_tools.py", _NO_TIMER_AT_CALL, "    if False:\n"),
-            (DRIVER, _NO_TIMER_AT_START, "        if False:\n"),
+            (_KEITHLEY, _NO_TIMER_AT_START, "        if False:\n"),
         ),
         (_NO_TIMER_TEST,),
         "assert refused.is_error",
@@ -739,7 +814,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _TIMER_OFF_AFTER_COMMIT,
                 (
                     "        if timer_s == NO_TIMER:\n"
@@ -785,6 +860,170 @@ MUTANTS = (
         "assert problems == []",
     ),
     Mutant(
+        "B",
+        "query_bytes and request send the identity entry, so an *IDN? reply skips"
+        " the driver's identity observation",
+        None,
+        (
+            (
+                _WORKERS,
+                _IDENTITY_GATE,
+                "        if False:\n            raise Refused(\n",
+            ),
+        ),
+        (f"{_WORKER_TESTS}::test_query_bytes_and_request_refuse_the_identity_entry",),
+        "assert identity_sent == []",
+    ),
+    Mutant(
+        "S",
+        "send sends a set form that answers and reads nothing, leaving its reply on"
+        " the instrument for the next read to take",
+        None,
+        ((_WORKERS, _SEND_REQUEST_GATE, ""),),
+        (f"{_WORKER_TESTS}::test_send_refuses_a_request_form",),
+        "assert request_sent == []",
+    ),
+    Mutant(
+        "Q",
+        "request sends a form that answers without the bench's verification, where"
+        " the catalog sends only verified forms",
+        None,
+        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY),),
+        (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
+        "assert unverified_sent == []",
+    ),
+    Mutant(
+        "E",
+        "a background item, which claims no lease and can't commit, sends an"
+        " ENERGIZE or DESTRUCTIVE form with no intent and no approval",
+        None,
+        ((_WORKERS, _BACKGROUND_MARKED, "        if False:\n"),),
+        (f"{_BACKGROUND_TESTS}::test_a_background_item_sends_no_marked_form",),
+        "assert rig.device.received[mark:] == [DISPLAY]",
+    ),
+    Mutant(
+        "G",
+        "a background item runs on a connection that isn't identified, set up and"
+        " OK, such as one whose on_connect didn't complete",
+        None,
+        ((_WORKERS, _BACKGROUND_READY, "                    ready = current\n"),),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_on_a_unit_not_ready_never_sets_it_up[not-set-up]"
+            ),
+        ),
+        "assert rig.device.received[mark:] == []",
+    ),
+    Mutant(
+        "H",
+        "a quarantine leaves background schedules standing, so after a verified off"
+        " ends it on the same connection the polls start again",
+        None,
+        ((_WORKERS, _BACKGROUND_HEALTH, ""),),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_dropped_on_generation_and_quarantine[escalation]"
+            ),
+        ),
+        "assert rig.device.received[mark:] == []",
+    ),
+    Mutant(
+        "P",
+        "ctx.poison leaves the transport usable, so clean-up and the error queue go"
+        " out after a reply the driver couldn't make sense of, and nothing recovers",
+        None,
+        ((_WORKERS, _POISON_FLAG, "            pass\n"),),
+        (f"{_BACKGROUND_TESTS}::test_poison_enters_recovery_before_any_send",),
+        "assert rig.device.received[mark:] == [VOLTAGE]",
+    ),
+    Mutant(
+        "W",
+        "a background item that finds the device gone reaches the stale-connection"
+        " reopen, so it could open and set up a connection for itself",
+        None,
+        (
+            (
+                _WORKERS,
+                _BACKGROUND_REOPEN,
+                "                gone = self._stale(item, ctx, error)\n",
+            ),
+        ),
+        (
+            (
+                f"{_BACKGROUND_TESTS}"
+                "::test_background_on_a_gone_device_is_dropped_with_no_reopen[stale]"
+            ),
+        ),
+        "assert KEY not in reached",
+    ),
+    Mutant(
+        "SCOPE_CLASS_REQUESTS",
+        "a scope unit's worker uses its transport unguarded, so a hook's clear or"
+        " status-byte read, or a family opener's status-byte polling, reaches a"
+        " scope, which hangs its USB link until a power cycle",
+        None,
+        ((_APP, _SCOPE_WRAP, ""),),
+        (
+            f"{_SCOPE_TESTS}::test_a_scope_hook_cannot_send_a_class_request[clear]",
+            f"{_SCOPE_TESTS}::test_a_scope_hook_cannot_send_a_class_request[read_stb]",
+            f"{_SCOPE_TESTS}::test_a_scope_reads_replies_without_polling_the_status_byte",
+        ),
+        "assert class_requests == []",
+    ),
+    Mutant(
+        "SCOPE_STB_POLL",
+        "a barred transport still polls the status byte for each reply, so a scope"
+        " whose family's opener asks for polling gets READ_STB",
+        None,
+        (
+            (_USBTMC, _BAR_POLLING, "        self._barred = why\n"),
+            (
+                _USBTMC,
+                _POLL_UNLESS_BARRED,
+                "            if self.stb_mode is StbMode.POLL:\n",
+            ),
+        ),
+        (
+            f"{_SCOPE_TESTS}::test_a_scope_reads_replies_without_polling_the_status_byte",
+            "tests/transports/test_usbtmc.py::test_a_barred_transport_sends_no_class_request",
+        ),
+        "assert status_byte_reads == []",
+    ),
+    Mutant(
+        "SCOPE_FOREIGN_TRANSPORT",
+        "the guard takes a scope family's own transport, barring only a"
+        " UsbtmcTransport, so an adapter around one clears the scope as it opens or"
+        " polls its status byte for each reply",
+        None,
+        (
+            (_USBTMC, _ONLY_USBTMC, "        if False:\n            self._refuse(\n"),
+            (
+                _USBTMC,
+                _BAR_INNER,
+                "        if type(inner) is UsbtmcTransport:\n    " + _BAR_INNER,
+            ),
+        ),
+        (f"{_FOREIGN}[clearing_adapter]", f"{_FOREIGN}[polling_adapter]"),
+        "assert class_requests == []",
+    ),
+    Mutant(
+        "SCOPE_FOREIGN_PORT",
+        "a barred transport opens over a subclass of a kernel port it knows, so a"
+        " scope family's own port can send a clear the bar never sees",
+        None,
+        (
+            (
+                _USBTMC,
+                _KNOWN_PORTS,
+                "    return isinstance(port, (FdKernelPort, SimKernelPort))\n",
+            ),
+        ),
+        (f"{_FOREIGN}[own_port]", f"{_FOREIGN}[equal_port]"),
+        "assert class_requests == []",
+    ),
+    Mutant(
         "SETUP_NO_VOLTS",
         "limits: a missing volts taken as none, so a typo in a channel's table drops"
         " its voltage limit to the channel's rating unseen",
@@ -815,7 +1054,7 @@ MUTANTS = (
         " channels named",
         None,
         (
-            (DRIVER, _LAYOUT, _PART_OF),
+            (_KEITHLEY, _LAYOUT, _PART_OF),
             (
                 BASE,
                 _TABLE,
@@ -831,7 +1070,7 @@ MUTANTS = (
         "NoApproval",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "                    if self._managed(name):\n"
                     "                        self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n"
@@ -848,7 +1087,7 @@ MUTANTS = (
         # The simulator's refusal leaves a remote send for rule 15 to judge.
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "\n        elif cap_on and cap is not None and cap < limit_v and volts > cap:\n",
                 (
                     "\n        elif self._managed(name) and cap_on and cap is not None"
@@ -868,7 +1107,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '    limits_model = replace(SUPPLY_LIMITS, caps=frozenset({"supply_volts_cap"}))\n',
                 "    limits_model = SUPPLY_LIMITS\n",
             ),
@@ -882,7 +1121,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '        LimitField("supply_volts_cap", FieldKind.CAP, needs_numeric=("volts",)),\n',
                 '        LimitField("supply_volts_cap", FieldKind.CAP),\n',
             ),
@@ -896,7 +1135,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        return limit.volts, limit.amps\n",
                 (
                     '        if self.policy(channel)["volts"] == NONE:\n'
@@ -953,7 +1192,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        ctx.send("voltage.limit", {"volts": limit})\n'
                     '        got = _number(ctx.query("voltage.limit"))\n'
@@ -965,7 +1204,7 @@ MUTANTS = (
                 ),
             ),
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        ctx.send("voltage.limit.state", {"state": True})\n'
                     '        got_on = _bit(ctx.query("voltage.limit.state"))\n'
@@ -1019,13 +1258,13 @@ MUTANTS = (
         " its standing target, so a lower on a live channel leaves its cap loose"
         " unseen",
         "NoApproval",
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
         "SETUP_LIVE_CAP_UNSAID, judged by the regression aimed at it",
         None,
-        ((DRIVER, _LIVE_NOTICE, _LIVE_UNSAID),),
+        ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
         _on_each_layout(
             f"{_PROPERTY}::test_a_lower_says_a_live_channels_cap_waits[{{layout}}]"
         ),
@@ -1194,7 +1433,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "                    and self._may_be_paired()\n",
                 "                    and False\n",
             ),
@@ -1290,7 +1529,7 @@ MUTANTS = (
         "SETUP_RAISE_LIVE_PASSES",
         "raise: an affected channel that reads on passes the gate and the recheck",
         None,
-        ((DRIVER, _RAISE_NOT_OFF, "            if False:\n"),),
+        ((_KEITHLEY, _RAISE_NOT_OFF, "            if False:\n"),),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-live]"
         ),
@@ -1300,7 +1539,7 @@ MUTANTS = (
         "SETUP_RAISE_UNKNOWN_AS_OFF",
         "raise: an affected channel whose state is unknown is taken as off",
         None,
-        ((DRIVER, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
+        ((_KEITHLEY, _RAISE_NOT_OFF, _RAISE_NOT_OFF.replace('!= "off"', '== "on"')),),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown[{{layout}}-unmeasured]",
             f"{_RAISE_TOOL}::test_raise_refused_on_live_or_unknown"
@@ -1349,7 +1588,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
                 "        if False:\n",
             ),
@@ -1363,7 +1602,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "        unit = self.unit.name\n"
                     '        if new["supply_volts_cap"] is not True:\n'
@@ -1387,7 +1626,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 _RAISE_SELECTED + "            self._select(ctx, name)\n",
                 _RAISE_SELECTED,
             ),
@@ -1431,7 +1670,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '                if _bit(ctx.query("voltage.limit.state")) is not False:\n',
                 "                if False:\n",
             ),
@@ -1488,7 +1727,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "            elif setpoint > target + QUANTUM / 2:\n",
                 "            elif False:\n",
             ),
@@ -1524,7 +1763,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '            if move != "moved":\n',
                 "            if move is None:\n",
             ),
@@ -1564,7 +1803,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     "            except TurnOffFirst:\n"
                     "                # The cap's own refusal stands"
@@ -1720,7 +1959,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap < cap_volts(old_volts) - QUANTUM / 2:\n",
                 "        if False:\n",
             ),
@@ -1732,7 +1971,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "target = cap_volts(bound) if keeps else None",
                 "target = cap_volts(bound) + QUANTUM if keeps else None",
             ),
@@ -1760,7 +1999,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if cap_on is True and cap is not None and cap <= limit:\n",
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
@@ -1772,7 +2011,7 @@ MUTANTS = (
         "WithRaise",
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 "        if _cap_installed(cap, cap_on, bench):\n",
                 "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
             ),
@@ -1822,6 +2061,315 @@ MUTANTS = (
         'assert not answer["idle"] and not app.draining',
     ),
     Mutant(
+        "SCOPE_RESET_SEEN",
+        "accept a Single without seeing the acquisition count reset",
+        None,
+        (
+            (
+                _CAPTURE,
+                "        not seq.reset_seen\n        or seq.running",
+                "        False\n        or seq.running",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_missing_reset",),
+        expect="assert out.is_error and NOT_NEW in srv.text(out)",
+    ),
+    Mutant(
+        "SCOPE_READY_FRESH",
+        "trust READY before it is fresh or held long enough",
+        None,
+        (
+            (
+                _CAPTURE,
+                "            and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)\n",
+                "",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_held_ready_is_still_stale_after_the_fill",),
+        expect="assert seq.ready_wall is None",
+    ),
+    Mutant(
+        "SCOPE_FORCED",
+        "label a forced capture triggered",
+        None,
+        (
+            (
+                _CAPTURE,
+                'label="forced" if seq.forced else "triggered",',
+                'label="triggered",',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_force_label",),
+        expect='assert out.structured_content["trigger"] == "forced"',
+    ),
+    Mutant(
+        "SCOPE_STIMULUS",
+        "date a stimulus at the first counted write of the call",
+        None,
+        (
+            (
+                _WORKERS,
+                "self._write_wall = self._send_wall",
+                "if self._write_wall is None: self._write_wall = self._send_wall",
+            ),
+        ),
+        tests=("tests/test_app_writes.py::test_stimulus_is_the_last_write_otherwise",),
+        expect='assert rig.elsewhere() == ("psu", last, "psu_configure")',
+    ),
+    Mutant(
+        "SCOPE_EARLY_TRIGGER",
+        "accept a trigger window wholly before the stimulus",
+        None,
+        ((_WATCH, "if upper < at:", "if False:"),),
+        tests=(f"{_GUARDS}::test_early_trigger",),
+        expect='assert out.is_error and "this record doesn\'t show it" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_UNEXPLAINED",
+        "fetch ignores changes the watch could not explain",
+        None,
+        ((_CAPTURE, "if watch.unexplained:", "if False:"),),
+        tests=(f"{_GUARDS}::test_watch_saw_a_second_single",),
+        expect='assert out.is_error and "the arm\'s watch saw" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_ARM_GENERATION",
+        "fetch trusts an arm from an earlier connection",
+        None,
+        (
+            (
+                _SCOPE_DRIVER,
+                "if arm.generation != ctx.unit.generation or ctx.unit.health is not Health.OK:",
+                "if ctx.unit.health is not Health.OK:",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_fetch_after_reconnect",),
+        expect="assert out.is_error and RECONNECTED in srv.text(out)",
+    ),
+    Mutant(
+        "SCOPE_FINAL_READ",
+        "omit the delayed state and count check after the last transfer",
+        None,
+        (
+            (
+                _CAPTURE,
+                "    _check_record(driver, ctx, plan.expected)\n    return waves",
+                "    return waves",
+            ),
+        ),
+        tests=(
+            "tests/scope/test_capture.py::test_each_channel_has_its_own_pair_of_checks",
+        ),
+        expect="assert r.sent[second + 1 : second + 5] == [STATE, COUNT, STATE, COUNT]",
+    ),
+    Mutant(
+        "SCOPE_RUNSTOP",
+        "fetch allows continuous acquisition after an arm",
+        None,
+        (
+            (
+                _CAPTURE,
+                'if after != "sequence":',
+                'if after not in ("sequence", "runstop"):',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_continuous_run_after_arm",),
+        expect='assert out.is_error and "set to run continuously" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_RUNNING_ELSEWHERE",
+        "fetch ignores a call still running on another unit",
+        None,
+        ((_SCOPE_DRIVER, "            if running:\n", "            if False:\n"),),
+        tests=(
+            "tests/test_scope_property.py::test_fetch_waits_for_the_parallel_configure",
+        ),
+        expect='assert fetch.refusal and "supply_configure is still running" in fetch.refusal',
+    ),
+    Mutant(
+        "SCOPE_NORMAL",
+        "accept a change out of Normal at the final settings read",
+        None,
+        ((_CAPTURE, 'if trigger.mode != "normal":', "if False:"),),
+        tests=(f"{_GUARDS}::test_auto_at_settings_read",),
+        expect='assert out.is_error and "trigger mode was changed at the panel" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_WATCH_DONE",
+        "stop polling acquisition state as soon as the Single completes",
+        None,
+        (
+            (
+                _WATCH,
+                "        running = _acquiring(driver, ctx)\n        watch.polls += 1",
+                "        running = False\n        watch.polls += 1",
+            ),
+        ),
+        tests=(
+            "tests/scope/test_watch.py::test_watch_polls_only_two_queries_and_no_error_reads",
+        ),
+        expect="assert r.sent == [STATE, STATE]",
+    ),
+    Mutant(
+        "SCOPE_COUNT_ZERO",
+        "drop the warning when the count on screen is zero",
+        None,
+        ((_CAPTURE, "warning = COUNT_ZERO", "warning = None"),),
+        tests=(f"{_GUARDS}::test_zero_count_warning",),
+        expect='assert ZERO in out.structured_content["warnings"]',
+    ),
+    Mutant(
+        "SCOPE_SELECT",
+        "skip the last channel selection check before WAVFrm?",
+        None,
+        ((_TEK, '            self._still_on(ctx, ch, n, "the transfer")\n', ""),),
+        tests=(
+            "tests/instruments/test_tek_mso2000_hooks.py::test_waveform_read_checks_select_last_before_each_waveform_query",
+        ),
+        expect="assert sent == [",
+    ),
+    # Every example starts by changing the trigger source on a fresh lease.
+    Mutant(
+        "SCOPE_SAVE_FIRST",
+        "skip saving the setup before the first change of a lease",
+        "ScopeNoTrouble",
+        ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+    ),
+    Mutant(
+        "SCOPE_REAUTHORIZE_IDENTITY",
+        "write zero before checking the USB device identity",
+        None,
+        (
+            (
+                _DISCOVERY,
+                'if problem is not None:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+                'if False:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_identity_before_deauthorization",),
+        expect='assert "nothing was written" in str(caught.value)',
+    ),
+    Mutant(
+        "SCOPE_DRAIN",
+        "try to drain a late reply after a read timeout",
+        None,
+        (
+            (
+                _USBTMC,
+                '            raise self._ambiguous("read", _describe(error)) from error',
+                '            if isinstance(error, TimeoutError): port.read(contract.max_bytes)\n            raise self._ambiguous("read", _describe(error)) from error',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_timeout_ends_reads",),
+        expect="assert port.read_calls == 1",
+    ),
+    Mutant(
+        "SCOPE_SCREEN_ENABLE",
+        "enable an off channel while taking a record from the screen",
+        None,
+        (
+            (
+                _CAPTURE,
+                'raise ToolError(f"{ch} is off, so its record can\'t be read", unit=unit)',
+                "channel = driver.channel_set(ctx, ch, ChannelChange(enabled=True))",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_off_channel_stays_off",),
+        expect='assert out.is_error and "CH1 is off" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_STALE_TRIG",
+        "let a stale TRIG count as triggered-first",
+        None,
+        (
+            (
+                _CAPTURE,
+                'self.possible_trigger = filled and self.fresh and state == "triggered"',
+                'self.possible_trigger = filled and state == "triggered"',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_stale_trig_does_not_beat_the_arm",),
+        expect="assert not result.triggered_first",
+    ),
+    Mutant(
+        "SCOPE_AVERAGE",
+        "accept an on-screen Average below NUMAVG without a warning",
+        None,
+        ((_CAPTURE, "elif count < target:", "elif False:"),),
+        tests=(f"{_GUARDS}::test_partial_average",),
+        expect='assert out.is_error and "partial Average" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_QUARANTINE",
+        "probe the original USB link without completed re-authorization",
+        None,
+        (
+            (
+                _WORKERS,
+                "return incident.reset_by_reauthorization and device == dead",
+                "return device == dead",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_no_probe_after_failed_reauthorization",),
+        expect='assert rig.since(mark, "open") == []',
+    ),
+    Mutant(
+        "SCOPE_RESTORE_DEADLINE",
+        "drop the identity read deadline override after restore",
+        None,
+        (
+            (
+                _TEK,
+                'ctx.query("common.idn", deadline_s=RESTORE_IDENTITY_S)',
+                'ctx.query("common.idn")',
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_identity_deadline_after_restore",),
+        expect="assert read.timeout_s >= 30",
+    ),
+    Mutant(
+        "SCOPE_BUSY_SYNC",
+        "write the busy marker without syncing it",
+        None,
+        (
+            (
+                _JOURNAL,
+                'self._append(self._audit, "busy", record, sync=True)',
+                'self._append(self._audit, "busy", record, sync=False)',
+            ),
+        ),
+        tests=("tests/test_journal.py::test_busy_marker_is_synced",),
+        expect="assert seen == [2]",
+    ),
+    Mutant(
+        "SCOPE_PENDING_WRITE",
+        "admit a write while an arm is pending",
+        None,
+        (
+            (
+                _SCOPE_DRIVER,
+                "if not turning_off and arm is not None and self._arm_permit is None:",
+                "if False:",
+            ),
+        ),
+        tests=(f"{_GUARDS}::test_write_during_arm",),
+        expect='assert out.is_error and "pending arm" in srv.text(out)',
+    ),
+    Mutant(
+        "SCOPE_HEADER_WRITE",
+        "count HEADer OFF in framing as a write",
+        None,
+        (
+            (
+                _WORKERS,
+                "if query is None and not (self._worker_io or self._framing):",
+                'if query is None and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
+            ),
+        ),
+        tests=("tests/scope/test_setups.py::test_header_off_takes_no_lease",),
+        expect='assert not app.leases.is_held("scope")',
+    ),
+    Mutant(
         "C1",
         "a combine to SERIES sends TRACK's form, a mode the layout doesn't declare",
         # NoApproval met it on the 2230 but not the 2220 within the budget (Task 6):
@@ -1829,7 +2377,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 '            "SERIES": "instrument.combine.series",\n',
                 '            "SERIES": "instrument.combine.track",\n',
             ),
@@ -1839,12 +2387,12 @@ MUTANTS = (
                 (
                     '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
                     '        "effect": "ENERGIZE",\n'
-                    '        "refused": "use supply_configure(combine=...)"\n'
+                    '        "refused": "use <unit>_configure(combine=...)"\n'
                 ),
                 (
                     '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
                     '        "effect": "ENERGIZE",\n'
-                    '        "internal": "use supply_configure(combine=...)"\n'
+                    '        "internal": "use <unit>_configure(combine=...)"\n'
                 ),
             ),
         ),
@@ -1858,7 +2406,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        if snap["master"] is not False:\n'
                     "            problems.append(\n"
@@ -1871,7 +2419,7 @@ MUTANTS = (
                 ),
             ),
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '        reply = ctx.query("output.state")\n'
                     "        if _bit(reply) is not False:\n"
@@ -1896,7 +2444,7 @@ MUTANTS = (
         None,
         (
             (
-                DRIVER,
+                _KEITHLEY,
                 (
                     '                    if target == "NONE":\n'
                     "                        notes.extend(self._restore_member_caps(ctx, snap))\n"
@@ -2132,31 +2680,32 @@ def judge(run) -> int:
 
 def run_machine(machine: str, state: Path, max_examples: int | None) -> int:
     """Inside a mutated copy: run the machine on each layout (``MACHINES``), the
-    2230's and then the 2220's, without shrinking or the example database, and print
-    the verdict line: CAUGHT (exit 1) only if both runs failed on assertions alone,
-    NOT CAUGHT (0) naming the layouts' machines that passed, ERROR (3) if either
+    2230's and then the 2220's for a supply, without shrinking or the example
+    database. CAUGHT (exit 1) requires every run to fail on assertions alone.
+    NOT CAUGHT (0) names the machines that passed. ERROR (3) if any run
     failed otherwise. Each run's own line comes first, after its machine's name, and
     the verdict repeats them. The setup (imports, settings) isn't judged: a failure
     there is the runner's (an uncaught exception, no verdict line)."""
-    import test_safety_property as t
     from hypothesis import Phase, settings
     from hypothesis.stateful import run_state_machine_as_test
 
     import beamfind
 
-    _check_copy(beamfind, t)
     extra = {} if max_examples is None else {"max_examples": max_examples}
-    chosen = settings(
-        t.SETTINGS,
-        database=None,
-        phases=[Phase.explicit, Phase.generate],
-        print_blob=False,
-        **extra,
-    )
     start = time.perf_counter()
     outcomes: list[tuple[str, int, str]] = []
-    for name in MACHINES[machine]:
+    for target in MACHINES[machine]:
+        module, name = target.split(":")
+        t = importlib.import_module(module)
+        _check_copy(beamfind, t)
         machine_class = getattr(t, name)
+        chosen = settings(
+            t.SETTINGS,
+            database=None,
+            phases=[Phase.explicit, Phase.generate],
+            print_blob=False,
+            **extra,
+        )
         t.STATE_ROOT = state / name
         t.STATE_ROOT.mkdir(parents=True, exist_ok=True)
         code, line = _outcome(

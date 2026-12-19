@@ -3,6 +3,7 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "predicates": ["selected_channel_live", "named_channel_live"],
+  "notes": "Direct commands, queries too, go out in remote mode, and the panel is handed back as it was, selection included. VOLTage and CURRent act on its selected channel; APPLy names one. Each clears the status registers and error queue (*CLS), so errors already queued are reported as found before the call.",
   "entries": [
     {
       "id": "common.cls",
@@ -191,7 +192,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:OFF",
         "effect": "ENERGIZE",
-        "internal": "use supply_configure(combine=...)"
+        "internal": "use <unit>_configure(combine=...)"
       }
     },
     {
@@ -204,7 +205,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:PARALLEL",
         "effect": "ENERGIZE",
-        "internal": "use supply_configure(combine=...)"
+        "internal": "use <unit>_configure(combine=...)"
       }
     },
     {
@@ -217,7 +218,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:SERIES",
         "effect": "ENERGIZE",
-        "internal": "use supply_configure(combine=...)"
+        "internal": "use <unit>_configure(combine=...)"
       }
     },
     {
@@ -230,7 +231,7 @@
       "set": {
         "wire": "INSTRUMENT:COMBINE:TRACK",
         "effect": "ENERGIZE",
-        "refused": "use supply_configure(combine=...)"
+        "refused": "use <unit>_configure(combine=...)"
       }
     },
     {
@@ -266,7 +267,7 @@
         "effect": "CONFIGURE",
         "args": [{"name": "channel", "type": "channel", "values": ["CH1", "CH2", "CH3"]}],
         "verified_on_bench": "2026-12-10 fw 1.15-1.03",
-        "internal": "the server restores the panel's selection after every sequence; APPLy, through command_set, names its channel"
+        "internal": "the server puts the panel's selection back after every sequence; VOLTage and CURRent act on the panel's selected channel, and APPLy, through command_set, names its channel"
       },
       "query": {
         "wire": "INSTRUMENT:SELECT?",
@@ -397,7 +398,7 @@
         "wire": "*SAV",
         "effect": "DESTRUCTIVE",
         "args": [{"name": "slot", "type": "int", "min": 1, "max": 30}],
-        "internal": "use supply_setup_save"
+        "internal": "use <unit>_setup_save"
       }
     },
     {
@@ -415,7 +416,7 @@
           {"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 30, "safety": true},
           {"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}
         ],
-        "refuse_when": {"named_channel_live": "that channel is on: use supply_set_live"}
+        "refuse_when": {"named_channel_live": "that channel is on: use <unit>_set_live"}
       }
     },
     {
@@ -429,7 +430,7 @@
         "wire": "CHANNEL:OUTPUT",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "CHANNEL:OUTPUT?",
@@ -463,7 +464,7 @@
         "wire": "CURRENT",
         "effect": "CONFIGURE",
         "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 5, "safety": true}],
-        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use <unit>_set_live"},
         "verified_on_bench": "2026-12-10 fw 1.15-1.03"
       },
       "query": {
@@ -539,7 +540,7 @@
         "wire": "OUTPUT:ENABLE",
         "effect": "ENERGIZE",
         "args": [{"name": "enable", "type": "int", "min": 0, "max": 1}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "OUTPUT:ENABLE?",
@@ -560,7 +561,7 @@
         "wire": "OUTPUT:PARALLEL",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "refused": "use supply_configure(combine=...)"
+        "refused": "use <unit>_configure(combine=...)"
       },
       "query": {
         "wire": "OUTPUT:PARALLEL?",
@@ -602,7 +603,7 @@
         "wire": "OUTPUT:SERIES",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "refused": "use supply_configure(combine=...)"
+        "refused": "use <unit>_configure(combine=...)"
       },
       "query": {
         "wire": "OUTPUT:SERIES?",
@@ -623,7 +624,7 @@
         "wire": "OUTPUT",
         "effect": "ENERGIZE",
         "args": [{"name": "state", "type": "bool"}],
-        "internal": "use supply_output_on, supply_output_off or supply_configure"
+        "internal": "use <unit>_output_on, <unit>_output_off or <unit>_configure"
       },
       "query": {
         "wire": "OUTPUT?",
@@ -701,7 +702,7 @@
         "wire": "VOLTAGE",
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 60, "safety": true}],
-        "refuse_when": {"selected_channel_live": "the selected channel is on: use supply_set_live"},
+        "refuse_when": {"selected_channel_live": "the selected channel is on: use <unit>_set_live"},
         "verified_on_bench": "2026-12-10 fw 1.15-1.03"
       },
       "query": {

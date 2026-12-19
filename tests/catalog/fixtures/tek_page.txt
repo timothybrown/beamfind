@@ -1,0 +1,186 @@
+                                                                     Commands Listed in Alphabetical Order
+
+
+
+                           Example text left over from an entry on the page before. The parser keeps
+                           no heading for it: in this fixture it is the section's preface.
+
+
+
+PASSWord(No Query Form)
+                           Example description for a fixture entry whose note follows the header with
+                           no space before it. These words describe no real command.
+
+
+                  Group    Miscellaneous
+
+
+                 Syntax    PASSWord <example>
+
+
+              Arguments    <example> is filler for the argument field.
+
+
+               Examples    PASSWORD EXAMPLE is an example line written for the fixture.
+
+
+
+PICTBridge:DATEPrint
+                           Example description for the second entry on the page.
+
+
+              Conditions   Example condition text. It stands before the Group field, as the
+                           layout allows, and it is not a description.
+
+
+                  Group    PictBridge
+
+
+                 Syntax    PICTBridge:DATEPrint {EXAMPLE|FILLER}
+                           PICTBridge:DATEPrint?
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                             2-221
+                                                                     Commands Listed in Alphabetical Order
+
+
+
+TRIGger:A:LOGIc:THReshold:(CH<x>|D<x>)
+                           Example description for an entry whose header has parentheses in it, as
+                           one heading in the original manual has.
+
+
+                  Group    Trigger
+
+
+                 Syntax    TRIGger:A:LOGIc:THReshold:(CH<x>|D<x>) <example>
+                           TRIGger:A:LOGIc:THReshold:(CH<x>|D<x>)?
+
+
+      Related Commands     TRIGger:A:LOWerthreshold:CH<x>
+
+
+              Arguments    <example> is filler for the argument field. This sentence wraps so
+                           the field has two lines.
+
+
+
+TRIGger:A:LOWerthreshold:CH<x>
+                           Example description for the last entry on the page.
+
+
+                  Group    Trigger
+
+
+                 Syntax    TRIGger:A:LOWerthreshold:CH<x> <example>
+                           TRIGger:A:LOWerthreshold:CH<x>?
+
+
+                Returns    An example reading.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                             2-325
+Commands Listed in Alphabetical Order
+
+
+
+TRIGger:A:SETHold:THReshold:D<x>
+                             Example description for an entry on a page whose fields sit two columns
+                             further right, as some pages of the original manual print them.
+
+
+                   Group     MSO
+
+
+                   Syntax    TRIGger:A:SETHold:THReshold:D<x> <example>
+                             TRIGger:A:SETHold:THReshold:D<x>?
+
+
+               Arguments     <example> is filler for the argument field.
+
+
+                Examples     EXAMPLE 1 is an example line written for the fixture.
+
+                             EXAMPLE? then reads back 1 in this example.
+
+
+
+TRIGger:A{:TRANsition|:RISEFall}? (Query Only)
+                             Example description for an entry that starts at the foot of a page, so
+                             that its fields fall on the next one.
+
+
+
+
+2-338            Synthetic Fixture in the Layout of a Programmer Manual
+                                                                     Commands Listed in Alphabetical Order
+
+
+
+                  Group    Trigger
+
+
+                 Syntax    TRIGger:A{:TRANsition|:RISEFall}?
+
+
+      Related Commands     TRIGger:A{:TRANsition|:RISEFall}:DELTatime
+
+
+               Examples    EXAMPLE? might return an example reply, written for the fixture.
+
+
+
+TRIGger:A{:TRANsition|:RISEFall}:DELTatime
+                           Example description for an entry whose header has braces and a bar.
+
+
+                  Group    Trigger
+
+
+                 Syntax    TRIGger:A{:TRANsition|:RISEFall}:DELTatime <example>
+                           TRIGger:A{:TRANsition|:RISEFall}:DELTatime?
+
+
+              Arguments    <example> is filler for the argument field.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                             2-339
+                                                                     Commands Listed in Alphabetical Order
+
+
+
+WFMInpre? (Query Only)
+                           Example description for a query-only entry.
+
+
+                  Group    Waveform Transfer
+
+
+                 Syntax    WFMInpre?
+
+
+
+WFMInpre:BIT_Nr
+                           Example description for an entry whose header has an underscore in it.
+
+
+                  Group    Waveform Transfer
+
+
+                 Syntax    WFMInpre:BIT_Nr <example>
+                           WFMInpre:BIT_Nr?
+
+
+              Arguments    <example> is filler for the argument field.
+
+
+
+
+Synthetic Fixture in the Layout of a Programmer Manual                                             2-353
+

@@ -4,6 +4,16 @@ Every command the server sends is a form's hand-written ``wire`` text plus its r
 arguments, and every direct command is parsed against an entry's ``pattern``
 (``catalog.scpi``). The header matching both use lives here, so loading a catalog can
 check that each wire parses back to its own entry.
+
+A reason (``refused``, ``internal``, a ``refuse_when`` text), an entry's
+description or the catalog's notes that name one of a unit's own tools spell the
+unit ``<unit>`` (``UNIT_PLACEHOLDER``), as in
+``<unit>_set_live``: ``for_unit`` gives it the unit's own name on every path that
+shows a catalog's text to Claude (command_search, the direct-command tools'
+refusals, the worker's refusals). A
+catalog's optional ``notes`` say what holds for every direct command on the model,
+at most ``CATALOG_NOTES_LIMIT`` characters; command_search shows them once with any
+hit from the catalog (Task 13b's fix round).
 """
 
 import itertools
@@ -29,7 +39,7 @@ from pydantic import (
 )
 
 from beamfind.config import ConfigError
-from beamfind.effects import Effect
+from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.transports.base import ReplyKind
 
 
@@ -65,6 +75,20 @@ def _not_blank(reason: str) -> str:
 # Why something is refused. A blank one would read as "not refused" somewhere.
 Reason = Annotated[str, AfterValidator(_not_blank)]
 
+
+def _record_not_blank(record: str) -> str:
+    if not record.strip():
+        raise ValueError(
+            "a bench record can't be blank: name the run that verified the form's"
+            " exact text, or leave it out"
+        )
+    return record
+
+
+# The bench run that verified a form's exact text. A blank one would read as
+# verified wherever a record's presence is checked.
+BenchRecord = Annotated[str, AfterValidator(_record_not_blank)]
+
 # A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
 _MNEMONIC = r"[A-Z]+[a-z]*"
 _INFIX = r"<[a-z]+>"
@@ -77,11 +101,19 @@ _PATTERN = re.compile(
 )
 _NODE = re.compile(rf"(\[)?:?({_MNEMONIC})(?:<([a-z]+)>)?:?\]?")
 _COMMON = re.compile(r"\*[A-Z]+")  # an IEEE 488.2 common command, such as *IDN
-# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0").
-_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*")
+# Enumerated values follow the same rule, and may end in digits ("CH1", "RCL0") and
+# then parts in capitals and digits after underscores ("COMPOSITE_YT"), which both forms
+# keep; or they are digits alone ("100000").
+_VALUE = re.compile(r"[A-Z]+[a-z]*[0-9]*(?:_[A-Z0-9]+)*|[0-9]+")
 _INFIXED = re.compile(r"([A-Za-z]+)(\d+)")  # a header word with its infix: "ISUM2"
 WIRE_INFIX = re.compile(r"\{(\w+)\}")  # an infix in a wire: "{x}"
 _WIRE_TEXT = re.compile(r"[!-~]+")  # printable ASCII without spaces
+# The replies that carry data. A set form with one of them is a request: it answers,
+# so only the driver sends it, and the worker reads its reply. The meter's prompt
+# isn't data: a set form answered by it is an ordinary set form.
+DATA_REPLIES = frozenset({ReplyKind.LINE, ReplyKind.BLOCK, ReplyKind.BINARY})
+# A raw form's one argument: the text it sends as it is.
+RAW_ARGUMENT = "text"
 
 
 def short_form(mnemonic: str) -> str:
@@ -168,7 +200,7 @@ class _Model(BaseModel):
 
 
 class ArgType(StrEnum):
-    NUMBER = auto()  # a plain decimal number, quantized
+    NUMBER = auto()  # a plain decimal number, quantized; with nr3, NR1, NR2 or NR3
     INT = auto()
     BOOL = auto()  # ON, OFF, 1 or 0; sent as ON or OFF
     ENUM = auto()  # one of `values`, in its short or long form
@@ -184,6 +216,11 @@ class Argument(_Model):
     max: Finite | None = None
     values: list[str] | None = None
     safety: bool = False
+    # Written in NR3 (4.000000E-09) and parsed with exponents allowed, for a number
+    # too small for six decimals, such as a scope's seconds per division. Only for a
+    # number that doesn't bear on safety. Serialized only when set, so an argument
+    # without it reads as it did before it existed (command_search's size budget).
+    nr3: bool = Field(default=False, exclude_if=lambda nr3: not nr3)
     optional: bool = False
     max_len: int | None = None
 
@@ -197,7 +234,8 @@ class Argument(_Model):
             if not _VALUE.fullmatch(value):
                 raise ValueError(
                     f"{value!r} isn't a value: write capitals (the short form),"
-                    " then lower-case letters, then digits"
+                    " then lower-case letters, then digits, then any _PARTS in"
+                    " capitals and digits; or digits alone"
                 )
             for form in {short_form(value), value.upper()}:
                 first = owners.setdefault(form, i)
@@ -218,6 +256,12 @@ class Argument(_Model):
             raise ValueError(f"a safety argument is a number or int, not {self.type}")
         if self.safety and (self.min is None or self.max is None):
             raise ValueError("a safety argument needs both min and max")
+        if self.nr3 and self.type is not ArgType.NUMBER:
+            raise ValueError(f"nr3 is only for number arguments, not {self.type}")
+        if self.nr3 and self.safety:
+            raise ValueError(
+                "a safety argument takes plain decimal numbers only, so it can't be nr3"
+            )
         return self
 
 
@@ -232,10 +276,15 @@ class Form(_Model):
     deadline_s: Finite = 2.0
     # A live-state predicate, and why a direct command is refused while it holds.
     refuse_when: dict[str, Reason] = {}
-    verified_on_bench: str | None = None
+    verified_on_bench: BenchRecord | None = None
     # Only the driver's sequences and the worker send it; why a direct command can't.
     internal: Reason | None = None
     refused: Reason | None = None  # nobody sends it, the driver included; why
+    # A set form that sends its one string argument's text as it is, in place of its
+    # wire: the scope's learn string, which no form can render. Only the driver sends
+    # it (internal), and only text it has checked; it changes settings (CONFIGURE)
+    # and answers nothing.
+    raw: bool = False
 
     # What only its entry knows, recorded when the entry is validated, so that
     # scpi.render can check it: the infix ranges, and the entry's own refusal.
@@ -257,6 +306,29 @@ class Form(_Model):
         flags = [arg.optional for arg in self.args]
         if flags != sorted(flags):
             raise ValueError("optional arguments must come after the required ones")
+        return self
+
+    @model_validator(mode="after")
+    def _check_raw(self) -> Self:
+        if not self.raw:
+            return self
+        if self.internal is None:
+            raise ValueError(
+                "a raw form must be internal: only the driver sends it, with text it"
+                " has checked"
+            )
+        if self.effect is not Effect.CONFIGURE:
+            raise ValueError(f"a raw form is CONFIGURE, not {self.effect.name}")
+        if self.reply is not ReplyKind.NONE:
+            raise ValueError(
+                f"a raw form answers nothing: its reply is none, not {self.reply}"
+            )
+        shape = [(arg.name, arg.type, arg.optional) for arg in self.args]
+        if shape != [(RAW_ARGUMENT, ArgType.STRING, False)]:
+            raise ValueError(
+                "a raw form takes exactly one argument, required:"
+                f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
+            )
         return self
 
     def _join(self, entry: Entry) -> None:
@@ -305,6 +377,12 @@ class Entry(_Model):
                 )
         for kind, form in _forms(self):
             _check_wire(kind, form)
+            _check_answer(kind, form)
+            if form.raw and in_pattern:
+                raise ValueError(
+                    "a raw form's entry can't have infixes: its text is sent in place"
+                    " of its wire"
+                )
             in_wire = set(WIRE_INFIX.findall(form.wire))
             if unknown := in_wire - in_pattern:
                 raise ValueError(
@@ -337,6 +415,31 @@ def _check_wire(kind: str, form: Form) -> None:
         raise ValueError(f"the set wire {wire!r} can't have a '?'")
 
 
+def _check_answer(kind: str, form: Form) -> None:
+    """A set form that answers (a request) is internal, and never ENERGIZE or
+    DESTRUCTIVE: it isn't counted as the caller's write. (A raw form is never a
+    query: a query needs a reply kind, and a raw form answers nothing.)"""
+    if not is_request(kind, form):
+        return
+    if form.internal is None:
+        raise ValueError(
+            f"the set form {form.wire!r} answers ({form.reply}), so it must be"
+            " internal: only the driver sends it, and the worker reads its reply"
+        )
+    if form.effect in MARKED_EFFECTS:
+        raise ValueError(
+            f"the set form {form.wire!r} answers, so it can't be {form.effect.name}:"
+            " a form that answers isn't counted as the caller's write"
+        )
+
+
+def is_request(kind: str, form: Form) -> bool:
+    """Whether a form is a request: a set form that answers with data (``line``,
+    ``block`` or ``binary``), such as the scope's ``HARDCopy START``. A set form
+    answered by the meter's prompt isn't one."""
+    return kind == "set" and form.reply in DATA_REPLIES
+
+
 def _names(template: str, names: set[str]) -> str:
     return ", ".join(template.format(name) for name in sorted(names))
 
@@ -349,11 +452,25 @@ def _forms(entry: Entry) -> list[tuple[Literal["set", "query"], Form]]:
     return [(kind, form) for kind, form in pairs if form is not None]
 
 
+# How a reason spells the unit in one of its tools' names, and the longest a
+# catalog's notes may be (module docstring).
+UNIT_PLACEHOLDER = "<unit>"
+CATALOG_NOTES_LIMIT = 300
+
+
+def for_unit(text: str, unit: str | None) -> str:
+    """A catalog's text as the unit's tools show it: ``<unit>`` in a tool's name
+    (``UNIT_PLACEHOLDER``) becomes the unit's own name, so a supply named psu is
+    told to use psu_set_live. Without a unit the text is as the catalog has it."""
+    return text if unit is None else text.replace(UNIT_PLACEHOLDER, unit)
+
+
 class Catalog(_Model):
     model: str
     dialect: Literal["scpi"]
     queries_require_verification: bool = False
     predicates: list[str] = []  # the refuse_when keys the driver can evaluate
+    notes: Annotated[Reason, Field(max_length=CATALOG_NOTES_LIMIT)] | None = None
     entries: list[Entry]
 
     _by_id: dict[str, Entry] = PrivateAttr(default_factory=dict)
@@ -367,7 +484,9 @@ class Catalog(_Model):
                 raise ValueError(f"duplicate entry ID {entry.id!r}")
             by_id[entry.id] = entry
             for kind, form in _forms(entry):
-                first = wires.setdefault((kind, form.wire), entry.id)
+                # Headers aren't case-sensitive, so wires that differ only in case
+                # are the same command.
+                first = wires.setdefault((kind, form.wire.upper()), entry.id)
                 if first != entry.id:
                     raise ValueError(
                         f"{first} and {entry.id} have the same {kind} wire {form.wire!r}"
@@ -378,6 +497,16 @@ class Catalog(_Model):
                             f"{entry.id}: refuse_when uses {predicate!r},"
                             " which isn't in predicates"
                         )
+                if (
+                    self.queries_require_verification
+                    and is_request(kind, form)
+                    and form.verified_on_bench is None
+                ):
+                    raise ValueError(
+                        f"{entry.id}: the set form {form.wire!r} answers, and the"
+                        " catalog sends only what the bench has verified: give it"
+                        " verified_on_bench"
+                    )
         for entry in self.entries:
             for kind, form in _forms(entry):
                 self._check_parses_back(entry, kind, form)
@@ -386,14 +515,21 @@ class Catalog(_Model):
 
     def _check_parses_back(self, entry: Entry, kind: str, form: Form) -> None:
         """The wire spells its own pattern in long form, and a form that can be sent
-        matches no other entry, so parsing its wire finds this entry and form."""
+        matches no other entry, so parsing its wire finds this entry and form.
+
+        The wire may be in any case, such as Tek's capitals for the short form
+        (``HORizontal:RECOrdlength?``): it is sent as written, and its upper case is
+        what is compared with the long form.
+        """
         for filled in _infix_samples(entry.infixes):
             header = WIRE_INFIX.sub(lambda m, f=filled: str(f[m[1]]), form.wire)
+            if header.isascii():  # beyond ASCII, upper case can make ASCII: "ſ" → "S"
+                header = header.upper()
             words = header.removesuffix("?").split(":")
             if match_pattern(entry.pattern, words, long_only=True) != filled:
                 raise ValueError(
                     f"{entry.id}: the {kind} wire {form.wire!r} doesn't spell"
-                    f" {entry.pattern} in long form, upper case"
+                    f" {entry.pattern} in long form (in any case)"
                 )
             if entry.refused is not None or form.refused is not None:
                 continue
@@ -412,6 +548,19 @@ class Catalog(_Model):
     def entry(self, id: str) -> Entry:
         """The entry with this ID; KeyError if there is none."""
         return self._by_id[id]
+
+    def unverified(self, form: Form) -> str | None:
+        """Why this catalog doesn't send ``form`` (a query, or a set form that
+        answers) as it stands, or None: where it sends only what the bench has
+        verified, a form whose record is missing, or blank, isn't sent. The worker
+        and the direct tools both refuse with this reason."""
+        record = form.verified_on_bench
+        if not self.queries_require_verification or (record and record.strip()):
+            return None
+        return (
+            f"{form.wire} isn't verified on the bench, and {self.model}'s catalog"
+            " sends only verified queries and forms that answer"
+        )
 
 
 def _infix_samples(infixes: dict[str, tuple[int, int]]) -> list[dict[str, int]]:

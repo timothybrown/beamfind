@@ -18,6 +18,7 @@ from beamfind import daemon
 from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
@@ -180,6 +181,70 @@ def test_the_udev_rule_covers_both_product_ids():
         )
 
 
+# The MSO/DPO2000 and 2000B family's USB product IDs (vendor 0699), as the
+# driver's table lists them (from the programmer manual's Table 1-2, p. 1-4).
+SCOPE_PIDS = TekMSO2000Family.pids()
+
+
+def test_udev_rule_covers_every_scope_pid():
+    """Each scope's usbtmc node goes to the bench group, and so does write access to
+    its USB device's ``authorized`` file, so the service can re-authorize a hung
+    scope; each exactly once, and nothing of the kind for any other device."""
+    lines = [
+        line
+        for line in (DEPLOY / "udev/70-beamfind.rules")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    ]
+    assert len(SCOPE_PIDS) == len(set(SCOPE_PIDS)) == 18
+    assert TekMSO2000Family.vid == "0699"
+    for pid in SCOPE_PIDS:
+        node = (
+            'ACTION=="add|change", SUBSYSTEM=="usbmisc", KERNEL=="usbtmc*",'
+            f' ATTRS{{idVendor}}=="0699", ATTRS{{idProduct}}=="{pid}",'
+            ' GROUP="testgear", MODE="0660"'
+        )
+        authorized = (
+            'ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device",'
+            f' ATTR{{idVendor}}=="0699", ATTR{{idProduct}}=="{pid}",'
+            ' RUN+="/bin/chgrp testgear /sys%p/authorized",'
+            ' RUN+="/bin/chmod g+w /sys%p/authorized"'
+        )
+        assert lines.count(node) == 1, f"the usbmisc line for 0699:{pid}"
+        assert lines.count(authorized) == 1, f"the authorized line for 0699:{pid}"
+    reauthorizing = [line for line in lines if "authorized" in line]
+    assert len(reauthorizing) == len(SCOPE_PIDS)  # no other device's
+
+
+def test_udev_install_comment_distinguishes_the_two_events():
+    rules = (DEPLOY / "udev/70-beamfind.rules").read_text()
+    comment = " ".join(line[2:] for line in rules.splitlines() if line.startswith("# "))
+    assert "udevadm trigger" in comment and "device nodes" in comment
+    assert 'on "add" events only' in comment and "replug the scope" in comment
+
+
+def test_readme_upgrade_covers_scope_permissions():
+    readme = (DEPLOY.parent / "README.md").read_text()
+    updating = readme.split("### Updating")[1].split("###")[0]
+    for cue in ("05e6:2220", "0699", "03a4", "sudo install", "authorized", "replug"):
+        assert cue in updating
+
+
+def test_readme_explains_scope_offset_checks():
+    readme = (DEPLOY.parent / "README.md").read_text()
+    for cue in (
+        "probe tip",
+        "offset_v",
+        "200 mV/div",
+        "±1 V",
+        "±25 V",
+        "2-102",
+        "2-105",
+    ):
+        assert cue in readme
+
+
 @pytest.fixture
 def bench_config(tmp_path):
     config = tmp_path / "bench.toml"
@@ -187,6 +252,22 @@ def bench_config(tmp_path):
     state_dir = json.dumps(str(tmp_path / "state"))
     config.write_text(f"state_dir = {state_dir}\n{example}", encoding="utf-8")
     return config
+
+
+def test_example_bench_loads(bench_config):
+    bench = load_bench(bench_config)
+    assert set(bench.units) == {"supply", "scope"}
+    scope = bench.units["scope"]
+    assert scope.driver == "tek_mso2000"
+    assert scope.usb_serial == scope.instrument_serial == "C000000"
+    assert scope.fixture_revision == 1 and scope.wiring_date
+    assert not scope.limits
+    assert scope.wiring == {
+        "CH1": "AFG output",
+        "CH2": "supply CH2",
+        "CH3": "AFG trigger output",
+        "CH4": "mains transformer",
+    }
 
 
 class FakeInstall:
@@ -327,10 +408,22 @@ def test_permissions_allow_no_marked_tool(bench_config):
 
 
 def test_permissions_file_matches_print_permissions(bench_config, capsys):
+    # The checked-in permission set is for the supply alone.
+    supply, _, _ = bench_config.read_text().partition("[units.scope]")
+    bench_config.write_text(supply)
     assert daemon.main(["--print-permissions", "--config", str(bench_config)]) == 0
     captured = capsys.readouterr()
     assert captured.err == ""
     assert PERMISSIONS.read_bytes() == captured.out.encode("utf-8")
+
+
+def test_example_permissions_match_the_unmarked_list(bench_config, capsys):
+    assert daemon.main(["--print-permissions", "--config", str(bench_config)]) == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    names = (DEPLOY / "unmarked-tools.txt").read_text().splitlines()
+    expected = {"permissions": {"allow": [f"mcp__beamfind__{n}" for n in names]}}
+    assert captured.out == json.dumps(expected, indent=2) + "\n"
 
 
 def test_unit_files_pair():

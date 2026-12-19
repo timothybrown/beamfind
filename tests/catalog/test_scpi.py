@@ -77,7 +77,7 @@ def test_short_long_and_optional_forms(cat):
     ["VOLTA 5", "SOUR:VOLT:LEVE 5", "VOLT:AMPLI 5", "VOLT1 5", "::VOLT 5", "VOLT: 5"],
 )
 def test_nothing_between_short_and_long_forms(cat, text):
-    assert "not recognized" in refused(cat, text).reason
+    assert "not catalogued yet" in refused(cat, text).reason
 
 
 def test_inst_comb_is_not_a_valid_short_form(cat):
@@ -121,7 +121,7 @@ def test_wrong_number_of_arguments(cat, text, reason):
         ("   ", "empty"),
         (":", "empty"),
         ("  :  ", "empty"),
-        ("?", "not recognized"),
+        ("?", "not catalogued yet"),
     ],
 )
 def test_empty_refused(cat, text, reason):
@@ -363,7 +363,7 @@ def test_common_command(text):
 
 @pytest.mark.parametrize("text", ["*ID?", "*IDNX?", "*IDN:X?", "IDN?", "**IDN?"])
 def test_common_command_refused(text):
-    assert "not recognized" in refused(Catalog.model_validate(KINDS), text).reason
+    assert "not catalogued yet" in refused(Catalog.model_validate(KINDS), text).reason
     assert "no set form" in refused(Catalog.model_validate(KINDS), "*IDN").reason
 
 
@@ -430,9 +430,9 @@ def test_infix(cat):
     [
         ("STAT:OPER:INST:ISUM4:COND?", "<x> is 4; use 1 to 3"),
         ("STAT:OPER:INST:ISUM0:COND?", "<x> is 0; use 1 to 3"),
-        ("STAT:OPER:INST:ISUM:COND?", "not recognized"),
-        ("STAT:OPER:INST:ISUMM2:COND?", "not recognized"),
-        ("STAT:OPER:INST:ISUM" + "9" * 5000 + ":COND?", "not recognized"),
+        ("STAT:OPER:INST:ISUM:COND?", "not catalogued yet"),
+        ("STAT:OPER:INST:ISUMM2:COND?", "not catalogued yet"),
+        ("STAT:OPER:INST:ISUM" + "9" * 5000 + ":COND?", "not catalogued yet"),
     ],
 )
 def test_infix_refused(cat, text, reason):
@@ -806,7 +806,9 @@ def test_render_refuses_refused_forms(tmp_path, cat):
         (setting("instrument.combine", "query.reply", "none"), "reply"),
         (setting("source.voltage", "set.wire", "CURRENT"), "doesn't spell"),
         (setting("source.voltage", "set.wire", "VOLT"), "doesn't spell"),
-        (setting("source.voltage", "set.wire", "Voltage"), "doesn't spell"),
+        # Any case of the long form is allowed (Plan 2, Task 1), but not the short form.
+        (setting("source.voltage", "set.wire", "Volt"), "doesn't spell"),
+        (setting("source.voltage", "set.wire", "VOLTage:LEV"), "doesn't spell"),
         (setting("source.voltage", "set.wire", ":VOLTAGE"), "doesn't spell"),
         (setting("voltage.triggered", "set.wire", "VOLTAGE:LEVEL"), "doesn't spell"),
         (
@@ -888,3 +890,257 @@ def test_effect_schema_matches_what_it_serializes():
     )
     with pytest.raises(ValidationError):
         Form.model_validate({"wire": "X", "effect": 2})
+
+
+# Plan 2, Task 1: NR3 numbers and Tek's capitals in wires
+
+# A scope setting in NR3 (Prog 2-170), added to mini.json. Its limits are the test's.
+SCALE = {
+    "id": "horizontal.scale",
+    "header": "HORizontal:SCAle",
+    "page": "2-170",
+    "group": "Horizontal",
+    "description": "Sets or queries the time per division.",
+    "pattern": "HORizontal:SCAle",
+    "set": {
+        "wire": "HORIZONTAL:SCALE",
+        "effect": "CONFIGURE",
+        "args": [
+            {
+                "name": "seconds",
+                "type": "number",
+                "unit": "s",
+                "min": 1e-9,
+                "max": 1000,
+                "nr3": True,
+            }
+        ],
+    },
+    "query": {"wire": "HORIZONTAL:SCALE?", "effect": "PASSIVE", "reply": "line"},
+}
+
+
+def with_scale(**arg_changes) -> Catalog:
+    """mini.json with SCALE, its argument changed by ``arg_changes``."""
+    data = mini_data()
+    entry = json.loads(json.dumps(SCALE))
+    entry["set"]["args"][0] |= arg_changes
+    data["entries"].append(entry)
+    return Catalog.model_validate(data)
+
+
+@pytest.fixture(scope="module")
+def scope_cat():
+    return with_scale()
+
+
+def test_nr3_argument_renders_nr3(scope_cat):
+    form = scope_cat.entry("horizontal.scale").set
+    assert render(form, {"seconds": 4e-9}) == "HORIZONTAL:SCALE 4.000000E-09"
+    assert render(form, {"seconds": 0.02}) == "HORIZONTAL:SCALE 2.000000E-02"
+    assert render(form, {"seconds": 5}) == "HORIZONTAL:SCALE 5.000000E+00"
+    assert render(form, {"seconds": 1000}) == "HORIZONTAL:SCALE 1.000000E+03"
+    signed = with_scale(min=-1).entry("horizontal.scale").set
+    assert render(signed, {"seconds": -0.0}) == "HORIZONTAL:SCALE 0.000000E+00"
+    assert render(signed, {"seconds": -4e-9}) == "HORIZONTAL:SCALE -4.000000E-09"
+    # Seven significant digits go out, and what goes out parses back to that value.
+    sent = render(form, {"seconds": 1.23456789e-6})
+    assert sent == "HORIZONTAL:SCALE 1.234568E-06"
+    assert parse(scope_cat, sent).args == {"seconds": 1.234568e-6}
+
+
+@pytest.mark.parametrize(
+    "value,error",
+    [
+        *((float("nan"), CommandRefused), (float("inf"), CommandRefused)),
+        *((-float("inf"), CommandRefused), (10**400, CommandRefused)),
+        *((9.9e-10, CommandRefused), (1000.001, CommandRefused)),
+        *((True, TypeError), ("4e-9", TypeError), (None, TypeError)),
+    ],
+)
+def test_nr3_render_refuses_what_parse_would(scope_cat, value, error):
+    with pytest.raises(error):
+        render(scope_cat.entry("horizontal.scale").set, {"seconds": value})
+
+
+def accepts(cat: Catalog, value: float) -> tuple[bool, bool]:
+    """Whether render accepts ``value`` for SCALE, and whether parse accepts it
+    written as Python writes it."""
+    outcomes = []
+    for attempt in (
+        lambda: render(cat.entry("horizontal.scale").set, {"seconds": value}),
+        lambda: parse(cat, f"HOR:SCA {value!r}"),
+    ):
+        try:
+            attempt()
+            outcomes.append(True)
+        except CommandRefused:
+            outcomes.append(False)
+    return outcomes[0], outcomes[1]
+
+
+@pytest.mark.parametrize(
+    "value,accepted",
+    [
+        (1000.0004, True),  # sent as 1.000000E+03, the maximum
+        (1000.0006, False),  # sent as 1.000001E+03
+        (9.9999996e-10, True),  # sent as 1.000000E-09, the minimum
+        (9.999994e-10, False),  # sent as 9.999994E-10
+        (1000.0001, True),
+        (1e-9, True),
+    ],
+)
+def test_nr3_rounds_to_what_is_sent_before_the_limits(scope_cat, value, accepted):
+    """Fix round 1: like a plain number's quantizing, an NR3 value is rounded to the
+    seven significant digits sent before its limits are checked, by parse and render
+    alike, and the value parsed is the value sent."""
+    assert accepts(scope_cat, value) == (accepted, accepted)
+    if accepted:
+        sent = render(scope_cat.entry("horizontal.scale").set, {"seconds": value})
+        assert sent == f"HORIZONTAL:SCALE {format(value, '.6E')}"
+        parsed = parse(scope_cat, f"HOR:SCA {value!r}").args["seconds"]
+        assert parsed == float(sent.split(" ")[1])
+        assert render(scope_cat.entry("horizontal.scale").set, {"seconds": parsed}) == (
+            sent
+        )
+
+
+def test_nr3_parse_and_render_agree_near_the_limits():
+    """Over values a few parts in 10^8 either side of each limit, including a
+    limit with more digits than are sent."""
+    for cat, limits in [
+        (with_scale(), (1e-9, 1000.0)),
+        (with_scale(max=1.23456789), (1.23456789,)),
+    ]:
+        for limit in limits:
+            outcomes = set()
+            for step in range(-120, 121):
+                value = limit * (1 + step * 1e-8)
+                render_ok, parse_ok = accepts(cat, value)
+                assert render_ok == parse_ok, (limit, value)
+                outcomes.add(render_ok)
+            assert outcomes == {True, False}, limit  # both sides of the limit
+
+
+def test_nr3_limit_messages_tell_the_value_from_the_limit():
+    """Fix round 1: the value is shown as it is sent, and the limit in full, so
+    they never read the same."""
+    cat = with_scale(max=1.23456789)
+    reason = refused(cat, "HOR:SCA 1.23456789").reason
+    assert reason == "seconds: 1.234568E+00 s is above the maximum, 1.23456789 s"
+    with pytest.raises(CommandRefused) as e:
+        render(cat.entry("horizontal.scale").set, {"seconds": 1.23456789})
+    assert e.value.reason == reason
+    assert refused(with_scale(), "HOR:SCA 1000.0006").reason == (
+        "seconds: 1.000001E+03 s is above the maximum, 1.000000E+03 s"
+    )
+    assert refused(with_scale(), "HOR:SCA 9.999994e-10").reason == (
+        "seconds: 9.999994E-10 s is below the minimum, 1.000000E-09 s"
+    )
+
+
+@pytest.mark.parametrize(
+    "text,seconds",
+    [
+        ("HORIZONTAL:SCALE 4E-9", 4e-9),
+        ("hor:sca 4e-9", 4e-9),
+        ("HOR:SCA 2.000000E-02", 0.02),
+        ("HOR:SCA +1E+1", 10.0),
+        ("HOR:SCA 1.E2", 100.0),
+        ("HOR:SCA .5e-3", 0.0005),
+        ("HOR:SCA 5.", 5.0),
+        ("HOR:SCA 7", 7.0),
+        # Rounded to the seven digits sent; six decimals would make it 0.
+        ("HOR:SCA 4.0000004E-9", 4e-9),
+        ("HOR:SCA 1.23456789E-6", 1.234568e-6),
+    ],
+)
+def test_nr3_argument_parses_exponents(scope_cat, text, seconds):
+    assert parse(scope_cat, text).args == {"seconds": seconds}
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *("HOR:SCA MAX", "HOR:SCA DEF", "HOR:SCA 4ns", "HOR:SCA 4E", "HOR:SCA E-9"),
+        *("HOR:SCA 4E-9.5", "HOR:SCA 4 E-9", "HOR:SCA 4E 9", "HOR:SCA 0x5"),
+        *("HOR:SCA nan", "HOR:SCA inf", "HOR:SCA 1E400", "HOR:SCA ."),
+        *("HOR:SCA 1E-400", "HOR:SCA -4E-9", "HOR:SCA 1.000001E3", "HOR:SCA 4D-9"),
+        "HOR:SCA 1E" + "9" * 5000,
+    ],
+)
+def test_nr3_argument_refused(scope_cat, text):
+    assert refused(scope_cat, text).reason.startswith("seconds: ")
+
+
+@pytest.mark.parametrize("text", ["VOLT 5E0", "VOLT MAX", "VOLT 5V", "VOLT 5e-1"])
+def test_safety_number_still_refuses_exponents(scope_cat, text):
+    """A catalog with NR3 arguments still takes only plain decimals for safety ones."""
+    reason = refused(scope_cat, text).reason
+    assert reason.startswith("volts: ") and "plain decimal number" in reason
+
+
+def test_safety_number_stays_plain_decimal_if_the_model_is_bypassed(cat):
+    """A safety argument can't be nr3 when a catalog loads; marked so afterwards
+    (assignment isn't validated), it still takes and sends only plain decimals."""
+    bypassed = cat.model_copy(deep=True)
+    form = bypassed.entry("source.voltage").set
+    form.args[0].nr3 = True
+    assert render(form, {"volts": 5.0}) == "VOLTAGE 5"
+    assert render(form, {"volts": 12.3456789}) == "VOLTAGE 12.345679"
+    assert "plain decimal number" in refused(bypassed, "VOLT 5E0").reason
+    assert parse(bypassed, "VOLT 30.0000004").args == {"volts": 30.0}  # quantized
+
+
+def test_mixed_case_wire_loads_and_renders_as_written():
+    """Tek writes a mnemonic's short form in capitals, and the catalog keeps the
+    spelling the bench was sent; it is checked against the long form in any case."""
+    entry = {
+        "id": "horizontal.record",
+        "header": "HORizontal:RECOrdlength",
+        "page": "2-169",
+        "group": "Horizontal",
+        "description": "Sets or queries the record length, in points.",
+        "pattern": "HORizontal:RECOrdlength",
+        "set": {
+            "wire": "HORizontal:RECOrdlength",
+            "effect": "CONFIGURE",
+            "args": [{"name": "points", "type": "enum", "values": ["100000"]}],
+        },
+        "query": {
+            "wire": "HORizontal:RECOrdlength?",
+            "effect": "PASSIVE",
+            "reply": "line",
+        },
+    }
+    data = mini_data()
+    data["entries"].append(entry)
+    cat = Catalog.model_validate(data)
+    record = cat.entry("horizontal.record")
+    p = parse(cat, "HOR:RECO?")
+    assert (p.entry, p.form) == (record, record.query)
+    assert render(p.form, p.args) == "HORizontal:RECOrdlength?"
+    p = parse(cat, "horizontal:recordlength 100000")
+    assert render(p.form, p.args) == "HORizontal:RECOrdlength 100000"
+
+
+@pytest.mark.parametrize(
+    "wire", ["Voltage", "VOLTage", "voltage", "SOURce:VOLTage:LEVel"]
+)
+def test_wires_may_use_any_case_of_the_long_form(tmp_path, wire):
+    form = (
+        load_changed(tmp_path, setting("source.voltage", "set.wire", wire))
+        .entry("source.voltage")
+        .set
+    )
+    assert render(form, {"volts": 5.0}) == f"{wire} 5"
+
+
+def test_wires_that_differ_only_in_case_are_the_same_wire(tmp_path):
+    change = setting(
+        "status.operation.instrument.event",
+        "query.wire",
+        "STATUS:OPERATION:INSTRUMENT:Enable?",
+    )
+    with pytest.raises(ConfigError, match="same query wire"):
+        load_changed(tmp_path, change)

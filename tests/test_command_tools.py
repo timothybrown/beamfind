@@ -12,6 +12,7 @@ Each test cites where its behaviour comes from: the brief (plan Task 20), a ruli
 """
 
 import json
+import re
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -28,6 +29,7 @@ from conftest import (
     make_unit_config,
 )
 from mcp import Client
+from scope.bench import scope_bench  # noqa: F401 - bench fixture
 from test_server import (
     INTERNAL,
     new_session,
@@ -385,6 +387,23 @@ async def test_the_tools_and_their_marks(app):
         assert spec.targets(args) == targets, name
 
 
+async def test_descriptions_name_no_instrument(app):
+    """Task 8: the direct-command tools serve every family, so what Claude reads of
+    them (each description, and its input's and output's field descriptions and
+    examples) names none; a family's own rules are in its driver's paragraph of the
+    server's instructions and in its catalog's reasons (Task 13b)."""
+    tools = await listed(app)
+    family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
+    for name in ("command_search", "command_query", "command_set", "command_live"):
+        tool = tools[name]
+        for part, words in (
+            ("description", tool.description),
+            ("input", json.dumps(tool.input_schema, ensure_ascii=False)),
+            ("output", json.dumps(tool.output_schema, ensure_ascii=False)),
+        ):
+            assert family.findall(words) == [], (name, part)
+
+
 async def test_commands_are_parsed_with_the_workers_own_catalog(app):
     """Ledger carry from Task 11: the worker refuses a command parsed against another
     Catalog object, so the tools parse with the one the App gave the worker."""
@@ -512,6 +531,209 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
         )
 
 
+# What every 2230 direct command goes out with: the catalog's notes (Task 13b's fix
+# round, replacing what the supply's paragraph of the server's instructions said).
+FRAMING_NOTES = (
+    "Direct commands, queries too, go out in remote mode, and the panel is handed"
+    " back as it was, selection included. VOLTage and CURRent act on its selected"
+    " channel; APPLy names one. Each clears the status registers and error queue"
+    " (*CLS), so errors already queued are reported as found before the call."
+)
+
+
+@pytest.mark.parametrize(
+    ("words", "header", "tool"),
+    [("*IDN", "*IDN?", "command_query"), ("APPLy", "[SOURce:]APPly", "command_set")],
+)
+async def test_command_search_shows_the_catalogs_notes_once(app, words, header, tool):
+    """Task 13b's fix round: an ordinary lookup, the search the instructions ask
+    for before a direct command, gives the unit's catalog's notes, once for the
+    result: on the 2230, how its framing treats every direct command."""
+    assert app.catalogs["supply"].notes == FRAMING_NOTES
+    result = await call(app, "command_search", {"unit": "supply", "query": words})
+    assert not result.is_error, text(result)
+    content = result.structured_content
+    hit = next(h for h in content["hits"] if h["header"] == header)
+    assert any(form["tool"] == tool for form in hit["forms"])
+    assert content["catalog_notes"] == FRAMING_NOTES
+    assert text(result).count(FRAMING_NOTES) == 1  # the summary shows them too
+    assert all("catalog_notes" not in h for h in content["hits"])
+    tools = await listed(app)
+    jsonschema.validate(content, tools["command_search"].output_schema)
+
+
+async def test_command_search_shows_no_notes_without_a_catalog_hit(app, fake_app):
+    """A catalog without notes gives none; nor does a search with no hit in the
+    catalog, which has no form for them to cover."""
+    assert fake_app.catalogs["fake"].notes is None
+    result = await call(
+        fake_app, "command_search", {"unit": "fake", "query": "boost version"}
+    )
+    assert not result.is_error, text(result)
+    assert result.structured_content["catalog_notes"] is None
+    nothing = await call(
+        app, "command_search", {"unit": "supply", "query": "xyzzy plugh"}
+    )
+    assert not nothing.is_error, text(nothing)
+    assert nothing.structured_content["hits"] == []
+    assert nothing.structured_content["catalog_notes"] is None
+
+
+@pytest.fixture
+async def psu_app(tmp_path, session, clock):
+    """The example supply under another name, psu, simulated and started."""
+    config = BenchConfig(
+        units={"psu": make_unit_config(name="psu")}, state_dir=tmp_path / "state"
+    )
+    built = App(
+        config,
+        simulate=True,
+        sims={"psu": srv.sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        yield built
+
+
+async def test_reasons_name_the_units_own_tools(psu_app):
+    """Task 13b's fix round: a reason that names a unit's tool names this unit's,
+    in the search and in the refusal, on a supply named psu."""
+    tools = await listed(psu_app)
+    assert {"psu_set_live", "psu_output_on", "psu_setup_save"} <= set(tools)
+    hits = {}
+    for words in ("APPLy", "output state", "*SAV"):
+        found = await call(psu_app, "command_search", {"unit": "psu", "query": words})
+        assert not found.is_error, text(found)
+        hits |= {hit["header"]: hit for hit in found.structured_content["hits"]}
+    shown = json.dumps(hits)
+    assert "supply_" not in shown and "<unit>" not in shown
+    [apply] = hits["[SOURce:]APPly"]["forms"]
+    assert apply["refused_while"] == ["that channel is on: use psu_set_live"]
+    assert "use psu_output_on, psu_output_off or psu_configure" in shown
+    assert "use psu_setup_save" in shown
+    # The refusals.
+    panel_on(psu_app.sims["psu"], "CH1")
+    for command, reason in (
+        ("APPL CH1,5,0.1", "that channel is on: use psu_set_live"),
+        ("VOLT 5", "the selected channel is on: use psu_set_live"),
+        ("OUTP OFF", "use psu_output_on, psu_output_off or psu_configure"),
+    ):
+        refused = await call(psu_app, "command_set", query("psu", command))
+        assert refused.is_error, command
+        assert reason in text(refused), text(refused)
+        assert "supply_" not in text(refused) and "<unit>" not in text(refused)
+
+
+@pytest.fixture
+def psu_with_refusals(tmp_path, monkeypatch, session, clock):
+    """A factory for the example supply, named psu, on a copy of the 2230 catalog
+    whose ``refused`` reasons name its tools with <unit>: SYSTem:VERSion? refused at
+    the entry or at the form (its description names one too), DISPlay's set form,
+    and MEASure:VOLTage?, which the driver's own status sends."""
+
+    @asynccontextmanager
+    async def build(level: str):
+        data = json.loads(Keithley2230.catalog_path().read_text())
+        entries = {entry["id"]: entry for entry in data["entries"]}
+        version = entries["system.version"]
+        (version if level == "entry" else version["query"])["refused"] = (
+            "use <unit>_status"
+        )
+        entries["display.state"]["set"]["refused"] = "use <unit>_configure instead"
+        version["description"] += " <unit>_status reads the firmware."
+        entries["measure.voltage"]["query"]["refused"] = (
+            "use <unit>_preview_output_on for setpoints"
+        )
+        path = tmp_path / "keithley2230.json"
+        path.write_text(json.dumps(data))
+        index = Keithley2230.index_path()
+        monkeypatch.setattr(Keithley2230, "catalog_path", classmethod(lambda _: path))
+        monkeypatch.setattr(Keithley2230, "index_path", classmethod(lambda _: index))
+        config = BenchConfig(
+            units={"psu": make_unit_config(name="psu")}, state_dir=tmp_path / "state"
+        )
+        built = App(
+            config,
+            simulate=True,
+            sims={"psu": srv.sim_on(clock)},
+            monotonic=clock.monotonic,
+            sleep=clock.sleep,
+        )
+        async with running(built, session):
+            await settle(built)
+            yield built
+
+    return build
+
+
+@pytest.mark.parametrize("level", ["entry", "form"])
+async def test_refused_reasons_name_the_units_own_tools(psu_with_refusals, level):
+    """Task 13b's fix round 2: a ``refused`` reason that names a unit's tool as
+    <unit>_... names this unit's on every path that shows it: command_search,
+    command_query's and command_set's refusals (the parser's), and the worker's
+    refusal of a form the driver's own tool sends. No tool result holds <unit>,
+    and nothing refused is sent."""
+    results = []
+    async with psu_with_refusals(level) as built:
+        sim = built.sims["psu"]
+        async with Client(server=build_server(built), mode="legacy") as c:
+
+            async def run(name: str, arguments: dict):
+                result = await c.call_tool(name, arguments)
+                results.append(result)
+                return result
+
+            tools = {tool.name for tool in (await c.list_tools()).tools}
+            assert {"psu_status", "psu_configure", "psu_preview_output_on"} <= tools
+            found = await run("command_search", {"unit": "psu", "query": "SYST:VERS"})
+            hit = next(
+                h
+                for h in found.structured_content["hits"]
+                if h["header"] == "SYSTem:VERSion?"
+            )
+            [form] = hit["forms"]
+            assert form["reason"] == "use psu_status"
+            assert hit["description"].endswith(" psu_status reads the firmware.")
+            if level == "entry":
+                assert hit["refused"] == "use psu_status"
+            mark = len(sim.received)
+            for tool, command, reason in (
+                ("command_query", "SYST:VERS?", "use psu_status"),
+                ("command_set", "DISP 1", "use psu_configure instead"),
+            ):
+                refused = await run(tool, query("psu", command))
+                assert refused.is_error, command
+                assert reason in text(refused), text(refused)
+            assert sim.received[mark:] == []
+            status = await run("psu_status", {})
+            assert status.is_error
+            assert "use psu_preview_output_on for setpoints" in text(status), text(
+                status
+            )
+    shown = [
+        json.dumps([c.model_dump() for c in r.content])
+        + json.dumps(r.structured_content)
+        for r in results
+    ]
+    assert not [t for t in shown if "<unit>" in t]
+
+
+async def test_a_commands_own_text_is_never_renamed(app):
+    """Task 13b's fix round 3: only the catalog's own text has <unit> replaced
+    with the unit's name. What the caller typed, echoed in a refusal, is shown as
+    typed."""
+    for command, words in (
+        ("VOLT <unit>", "volts: '<unit>' isn't a plain decimal number"),
+        ("<unit>_set_live", "not catalogued yet: <unit>_set_live"),
+    ):
+        result = await call(app, "command_set", query("supply", command))
+        assert result.is_error, command
+        assert words in text(result), text(result)
+        assert "'supply'" not in text(result) and "supply_set_live" not in text(result)
+
+
 def test_command_search_describes_the_catalog_description():
     """The index keeps no text of the manual's; each hit's description is the
     catalog's own."""
@@ -575,6 +797,23 @@ async def test_command_search_finds_the_micro_sign_as_mu(fake_app):
     assert [h["header"] for h in micro.structured_content["hits"]] == ["[SOURce:]BOOSt"]
 
 
+async def test_command_search_lists_the_2230s_arguments_as_before(app):
+    """Plan 2 Task 1's review (Sol): an argument's nr3 is left out unless it is set,
+    so the 2230's results don't grow. Writing "nr3": false took this search past
+    SUMMARY_MAX, to the compact form, which leaves the arguments out. Two hits, since
+    Task 13b's fix round added the catalog's notes to every result with a hit."""
+    result = await call(
+        app, "command_search", {"unit": "supply", "query": "parallel", "limit": 2}
+    )
+    assert not result.is_error, text(result)
+    summary = json.loads(text(result))
+    assert "more" not in summary  # the compact form's pointer to the structured result
+    forms = [form for hit in summary["hits"] for form in hit["forms"]]
+    assert any(form["args"] for form in forms)
+    assert "nr3" not in text(result)
+    assert "nr3" not in json.dumps(result.structured_content)
+
+
 async def test_command_search_limit(app):
     result = await call(
         app, "command_search", {"unit": "supply", "query": "voltage", "limit": 3}
@@ -590,10 +829,13 @@ async def test_command_search_limit(app):
 def test_search_status_agrees_with_the_gates():
     """What command_search calls executable, with its tool, is exactly what that tool
     accepts, and no other tool does; for every form in the 2230's catalog and the fake
-    catalog."""
+    catalog, and the fake catalog with a set form that answers and a raw form."""
+    answering = fake_catalog()
+    answering["entries"] += ANSWERING_ENTRIES
     for catalog in (
         load_catalog(Keithley2230.catalog_path()),
         load_catalog_from(fake_catalog()),
+        load_catalog_from(answering),
     ):
         for entry in catalog.entries:
             for kind in ("set", "query"):
@@ -620,6 +862,89 @@ def load_catalog_from(data: dict):
     from beamfind.catalog.model import Catalog
 
     return Catalog.model_validate(data)
+
+
+# A set form that answers (a request) and a raw form, as Plan 2's scope has them.
+ANSWERING_ENTRIES = [
+    {
+        "id": "image.capture",
+        "header": "HARDCopy",
+        "page": "test",
+        "group": "Hard Copy",
+        "description": "A test form: starts a screen image and answers with it.",
+        "pattern": "HARDCopy",
+        "set": {
+            "wire": "HARDCOPY",
+            "effect": "CONFIGURE",
+            "args": [{"name": "value", "type": "enum", "values": ["STARt"]}],
+            "reply": "binary",
+            "internal": "scope_screenshot reads the screen",
+            "verified_on_bench": "test",
+        },
+    },
+    {
+        "id": "setup.restore",
+        "header": "SETUp:RESTore",
+        "page": "test",
+        "group": "Save and Recall",
+        "description": "A test form: sends a saved learn string back as it is.",
+        "pattern": "SETUp:RESTore",
+        "set": {
+            "wire": "SETUP:RESTORE",
+            "effect": "CONFIGURE",
+            "raw": True,
+            "args": [{"name": "text", "type": "string", "max_len": 65536}],
+            "internal": "scope_setup_restore sends a checked learn string",
+        },
+    },
+]
+
+
+def test_direct_tools_refuse_request_and_raw_forms():
+    """No direct-command tool sends a set form that answers or a raw form, and
+    command_search calls them internal, even once one has lost its internal mark
+    after loading (which loading refuses): a raw form would send the typed text as
+    it is, and command_set would leave a request's reply unread (Plan 2, Task 2)."""
+    data = fake_catalog()
+    data["entries"] += ANSWERING_ENTRIES
+    catalog = load_catalog_from(data)
+    for typed, entry_id in (
+        ("HARDCOPY START", "image.capture"),
+        ('SETUP:RESTORE "OUTPUT ON"', "setup.restore"),
+    ):
+        parsed = parse(catalog, typed)
+        entry = catalog.entry(entry_id)
+        own = entry.set.internal
+        for marked in (True, False):
+            if not marked:
+                entry.set.internal = None
+            reason = own if marked else "only the server sends"
+            for name in command_tools.DIRECT_TOOLS:
+                with pytest.raises(ToolError, match=reason):
+                    command_tools.check_form(name, catalog, parsed)
+            status, why, tool = classify(catalog, entry, "set", entry.set)
+            assert (status, tool) == ("internal", None)
+            assert reason in why
+
+
+def test_a_blank_bench_record_is_unverified_for_the_direct_tools():
+    """A record left blank after loading (loading refuses one) doesn't verify a
+    query: command_search calls it unverified and command_query refuses it, in the
+    worker's own words (fix round 1)."""
+    catalog = load_catalog_from(fake_catalog())
+    entry = catalog.entry("source.voltage")
+    entry.query.verified_on_bench = "  "
+    reason = (
+        "VOLTAGE? isn't verified on the bench, and fake's catalog sends only"
+        " verified queries and forms that answer"
+    )
+    assert classify(catalog, entry, "query", entry.query) == (
+        "unverified",
+        reason,
+        None,
+    )
+    with pytest.raises(ToolError, match=reason.replace("?", "\\?")):
+        command_tools.check_form("command_query", catalog, parse(catalog, "VOLT?"))
 
 
 # The gates every direct command passes before anything is sent (brief)
@@ -755,9 +1080,15 @@ async def test_command_set_refuses_instrument_select(app):
     forms = {form["kind"]: form for form in hits["INSTrument:SELect"]["forms"]}
     assert forms["set"]["status"] == "internal" and "APPLy" in forms["set"]["reason"]
     assert forms["query"]["status"] == "executable"
-    description = command_tools.DESCRIPTIONS["command_set"]
-    assert "VOLTage and CURRent act on the panel's selected channel" in description
-    assert "APPLy names" in description
+    # The refusal's reason says so, as the driver's paragraph of the server's
+    # instructions did until Task 13b moved it here.
+    reason = forms["set"]["reason"]
+    assert "VOLTage and CURRent act on the panel's selected channel" in reason
+    assert "APPLy, through command_set, names its channel" in reason
+    # The search that found it gives the catalog's notes: the panel is handed back
+    # with its channel selection after every direct command (Task 13b's fix round).
+    notes = found.structured_content["catalog_notes"]
+    assert "the panel is handed back as it was, selection included" in notes
     # The driver's own selections (the framing's toggle) still go out.
     status = await call(app, "command_query", query("supply", "INST:SEL?"))
     assert not status.is_error, text(status)
@@ -806,7 +1137,7 @@ async def test_parse_errors_are_clear_tool_errors(app):
     mark = len(sim.received)
     for command, reason in (
         ("VOLT 5;CURR 1", "one command per call"),
-        ("VOLTT 5", "not recognized"),
+        ("VOLTT 5", "not catalogued yet"),
         ("VOLT 5kV", "isn't a plain decimal number"),
         ("VOLT MAX", "isn't a plain decimal number"),
         ("VOLT 1e1", "isn't a plain decimal number"),
@@ -814,7 +1145,7 @@ async def test_parse_errors_are_clear_tool_errors(app):
         ("APPL CH1,5", "takes 3 arguments"),
         ("VOLT 5\r\nOUTP ON", "printable ASCII"),
         ("", "empty"),
-        ("INST:COMB?", "not recognized"),  # the short form that once wedged it
+        ("INST:COMB?", "not catalogued yet"),  # the short form that once wedged it
     ):
         for name in ("command_set", "command_query"):
             result = await call(app, name, query("supply", command))
@@ -822,9 +1153,29 @@ async def test_parse_errors_are_clear_tool_errors(app):
             assert reason in text(result), (name, command, text(result))
             assert INTERNAL not in text(result), (name, command)
     not_found = await call(app, "command_set", query("supply", "VOLTT 5"))
+    assert "not catalogued yet: VOLTT" in text(not_found)
+    assert "p. " not in text(not_found)
     assert "command_search" in text(not_found)
     assert "[SOURce:]VOLTage" in text(not_found)  # a closest match
+    # The index prints APPly (p. 2-25). The catalog follows the bench's APPLy.
+    indexed = await call(app, "command_set", query("supply", "APP CH1,1,0.1"))
+    assert indexed.is_error
+    assert "not catalogued yet: APP (p. 2-25)" in text(indexed)
     assert sim.received[mark:] == []
+
+
+async def test_direct_scope_refusals_give_the_index_page(bench):
+    async with bench() as (client, _, tap, *_):
+        mark = len(tap.received)
+        for tool, command, page in (
+            ("command_query", "MEASU:IMM:VAL?", "2-194"),
+            ("command_set", "CH1:POS 1", "2-102"),
+        ):
+            result = await client.call_tool(tool, query("scope", command))
+            assert result.is_error
+            assert "not catalogued yet" in text(result)
+            assert f"p. {page}" in text(result)
+        assert tap.received[mark:] == []
 
 
 async def test_a_command_text_is_never_echoed_raw(app):
@@ -949,9 +1300,10 @@ async def test_command_set_refuses_voltage_on_live_channel(app):
     assert result.is_error
     # set_live is the route again (the bench follow-up; R78 routed around it).
     assert "the selected channel is on: use supply_set_live" in text(result)
-    assert "the requested command wasn't sent; supply's status shows its state" in text(
-        result
-    )
+    assert (
+        "the requested command wasn't sent; supply's status shows its state;"
+        " bench_safe still turns the outputs off"
+    ) in text(result)
     assert sim.channels["CH1"].volts == 1.0
     sent = sim.received[mark:]
     assert "SYSTEM:REMOTE" in sent and "*CLS" in sent
@@ -1106,7 +1458,11 @@ def test_compact_summaries_put_notes_first():
         command_tools.SetResult(**fields),
         command_tools.LiveResult(op_id="op-1", **fields),
         command_tools.SearchResult(
-            unit="supply", words=["voltage"], hits=[hit] * 100, notes=notes
+            unit="supply",
+            words=["voltage"],
+            catalog_notes=None,
+            hits=[hit] * 100,
+            notes=notes,
         ),
     ]
     for result in results:
@@ -1308,6 +1664,30 @@ async def test_command_live_checks_before_its_commit(fake_app):
     assert fake_app.journal.operations() == []
 
 
+async def test_a_live_state_refusal_names_outputs_only_on_a_unit_with_them(
+    fake_app, monkeypatch
+):
+    """A direct set refused for the live state says bench_safe still turns the
+    outputs off only on a unit with outputs, as the takeover notice and the
+    connection's refusal do (Task 8's fix round): the fake has none, and the same
+    refusal on it as a unit with outputs says it."""
+    driver = fake_app.drivers["fake"]
+    driver.live = {"selected_channel_live": True}
+    refused = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert refused.is_error and "the selected channel is on" in text(refused)
+    assert "the requested command wasn't sent; fake's status shows its state" in text(
+        refused
+    )
+    assert "bench_safe" not in text(refused) and "outputs" not in text(refused)
+    monkeypatch.setattr(driver, "output_bearing", True)
+    refused = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert refused.is_error
+    assert (
+        "fake's status shows its state; bench_safe still turns the outputs off"
+        in text(refused)
+    )
+
+
 async def test_an_after_state_that_cant_be_read_is_a_note(fake_app):
     """Brief step 6: the command has gone, so a snapshot after it that raises
     ToolError is a note and ``after`` is null, not an error."""
@@ -1399,9 +1779,77 @@ def test_parse_refusals_have_reasons():
 
 def test_the_sequence_deadline_has_its_own_name():
     """Task 20's review: the direct commands' builder's number isn't the 2230
-    driver's SEQUENCE_S, so it doesn't share its name."""
-    assert command_tools.DIRECT_SEQUENCE_S == 30.0
+    driver's SEQUENCE_S, so it doesn't share its name. Task 8: it is each driver's
+    own, direct_sequence_s, 30 s unless the driver says otherwise."""
+    assert Driver.direct_sequence_s == Keithley2230.direct_sequence_s == 30.0
     assert not hasattr(command_tools, "SEQUENCE_S")
+    assert not hasattr(command_tools, "DIRECT_SEQUENCE_S")
+
+
+async def test_direct_commands_take_their_drivers_deadline(fake_app, monkeypatch):
+    """Task 8: each direct command's sequence gets its unit's driver's
+    direct_sequence_s, so a family whose snapshots take longer can give its direct
+    sets more time."""
+    worker = fake_app.workers["fake"]
+    submit = worker.submit
+    deadlines = []
+
+    async def recording(fn, **options):
+        deadlines.append((options["label"], options["deadline_s"]))
+        return await submit(fn, **options)
+
+    monkeypatch.setattr(worker, "submit", recording)
+    monkeypatch.setattr(fake_app.drivers["fake"], "direct_sequence_s", 45.0)
+    for name, command in (
+        ("command_query", "VOLT?"),
+        ("command_set", "VOLT 5"),
+        ("command_live", "BOOS 5"),
+    ):
+        result = await call(fake_app, name, query("fake", command))
+        assert not result.is_error, text(result)
+    assert deadlines == [
+        ("command_query", 45.0),
+        ("command_set", 45.0),
+        ("command_live", 45.0),
+    ]
+
+
+async def test_direct_set_uses_direct_snapshot(fake_app, monkeypatch):
+    """Task 8: command_set's state before and after is its driver's
+    direct_snapshot of the command, read in the same sequence, not its whole
+    snapshot, so a family whose whole state is slow to read can read only what the
+    command sets. (The base's direct_snapshot is the whole snapshot, as the other
+    fake tests show.)"""
+    driver = fake_app.drivers["fake"]
+    device = fake_app.sims["fake"]
+    seen = []
+
+    def direct_snapshot(ctx, parsed: ParsedCommand) -> dict:
+        seen.append(parsed.text)
+        return {parsed.form.wire: float(ctx.query("source.voltage"))}
+
+    def handle(message: bytes, handle=device.handle) -> None:
+        # The fake's VOLTAGE set changes what VOLTAGE? reads, as an instrument's
+        # would, so the two readings tell before from after (Sol's review).
+        if message == b"VOLTAGE 5\n":
+            device.script[b"VOLTAGE?\n"] = [(b"5\n", True)]
+        handle(message)
+
+    monkeypatch.setattr(driver, "direct_snapshot", direct_snapshot)
+    monkeypatch.setattr(device, "handle", handle)
+    driver.calls.clear()
+    result = await call(fake_app, "command_set", query("fake", "VOLT 5"))
+    assert not result.is_error, text(result)
+    content = result.structured_content
+    assert content["before"] == {"VOLTAGE": 1.5}
+    assert content["after"] == {"VOLTAGE": 5.0}
+    assert seen == ["VOLT 5", "VOLT 5"]
+    assert "snapshot" not in driver.calls
+    assert driver.calls[:3] == [
+        "begin_write(turning_off=False)",
+        "live_predicates",
+        "check_limits",
+    ]
 
 
 # Channels a model lacks, and CH2 in a combined mode (Task 6; the 2220/2230 design,

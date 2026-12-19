@@ -3,15 +3,27 @@
 ``parse`` is strict on purpose: a misspelt short form (``INST:COMB?``) once wedged the
 2230. It finds the entry and form a text names and checks its arguments; the callers
 apply ``internal`` and ``refuse_when`` (``refusal``). ``render`` writes what is sent.
+
+Numbers are plain decimals, quantized to six places and sent in fixed point, unless
+their argument is marked ``nr3``: then they may have an exponent, and are rounded to
+seven significant digits and sent in NR3 (``4.000000E-09``). Either way the limits are
+checked on the rounded value, the one sent, so parse and render agree.
+
+A raw form (the scope's learn string) renders as its text itself, after its own
+checks: printable ASCII, not blank, within its length, with no query in it (no ``?``
+outside double quotes) and no quoted string left open; ``;`` and ``"`` are allowed.
 """
 
 import difflib
 import math
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Literal
 
+from beamfind.catalog.index import load_index
 from beamfind.catalog.model import (
+    RAW_ARGUMENT,
     WIRE_INFIX,
     ArgType,
     Argument,
@@ -22,11 +34,13 @@ from beamfind.catalog.model import (
     pattern_nodes,
     short_form,
 )
+from beamfind.config import ConfigError
 
 Kind = Literal["set", "query"]
 
 _PRINTABLE = re.compile(r"[ -~]*")
 _NUMBER = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)")
+_NR3 = re.compile(r"[+-]?(\d+(\.\d*)?|\.\d+)([eE][+-]?\d+)?")  # NR1, NR2 or NR3
 _INT = re.compile(r"[+-]?\d+")
 _STRING = re.compile(r'"((?:[^"]|"")*)"|\'((?:[^\']|\'\')*)\'')
 _BOOLS = {"ON": True, "1": True, "OFF": False, "0": False}
@@ -54,15 +68,31 @@ class ParsedCommand:
 
 
 class CommandRefused(Exception):
-    def __init__(self, reason: str, suggestions: list[str] | None = None) -> None:
+    """Why a command is refused. ``catalog`` marks a reason that is the catalog's
+    own text (a refused entry's or form's), which alone may have ``<unit>``
+    rendered (``catalog.model.for_unit``); any other may echo what was typed."""
+
+    def __init__(
+        self,
+        reason: str,
+        suggestions: list[str] | None = None,
+        *,
+        catalog: bool = False,
+    ) -> None:
         super().__init__(reason)
         self.reason = reason
         self.suggestions = suggestions or []
+        self.catalog = catalog
 
 
 def quantize(value: float) -> float:
     """Rounded to 6 decimals. Adding 0.0 turns a negative zero into zero."""
     return round(value, 6) + 0.0
+
+
+def quantize_nr3(value: float) -> float:
+    """Rounded to the 7 significant digits NR3 is sent with; no negative zero."""
+    return float(render_nr3(value)) + 0.0
 
 
 def parse(catalog: Catalog, text: str) -> ParsedCommand:
@@ -87,13 +117,20 @@ def parse(catalog: Catalog, text: str) -> ParsedCommand:
         if infixes is not None:
             matches.append((entry, infixes))
     if not matches:
-        raise CommandRefused(
-            f"not recognized: {_shown(typed)}", _closest(catalog, header)
+        reason = f"not catalogued yet: {_shown(typed)}"
+        # Some indexes have both a numbered heading and one for all numbers.
+        pages = dict.fromkeys(
+            f"p. {page}"
+            for spelling, page in _INDEX_PAGES.get(catalog.model, ())
+            if spelling.fullmatch(header)
         )
+        if pages:
+            reason += f" ({', '.join(pages)})"
+        raise CommandRefused(reason, _closest(catalog, header))
     reasons = [_refused_reason(entry, kind) for entry, _ in matches]
     if all(reason is not None for reason in reasons):
         raise CommandRefused(
-            "; ".join(dict.fromkeys(reasons)), _closest(catalog, header)
+            "; ".join(dict.fromkeys(reasons)), _closest(catalog, header), catalog=True
         )
     if len(matches) > 1:
         patterns = " and ".join(entry.pattern for entry, _ in matches)
@@ -124,10 +161,13 @@ def render(form: Form, args: dict[str, Any]) -> str:
     value of the wrong type raises TypeError; a missing, misplaced or unknown argument
     raises ValueError. Trailing optional arguments may be left out. It doesn't apply
     ``internal`` (the driver sends those forms) or ``refuse_when`` (``refusal``).
+    A raw form renders as its text alone (``_raw_text``).
     """
     for reason in (form.refused, form.entry_refused):
         if reason is not None:
-            raise CommandRefused(reason)
+            raise CommandRefused(reason, catalog=True)
+    if form.raw:
+        return _raw_text(form, args)
     names = {arg.name for arg in form.args} | set(WIRE_INFIX.findall(form.wire))
     if unknown := args.keys() - names:
         raise ValueError(
@@ -149,6 +189,47 @@ def render(form: Form, args: dict[str, Any]) -> str:
             "use printable ASCII only: no CR, LF or other control characters"
         )
     return wire
+
+
+def _raw_text(form: Form, args: dict[str, Any]) -> str:
+    """A raw form's text, to send as it is: its one argument, ``text``, a str of
+    printable ASCII (no CR, LF or other control character, nothing above 0x7E), not
+    blank, and within ``max_len``. Unlike an ordinary string it may hold ``;`` and
+    ``"``: it is a learn string the driver has checked, not a quoted value, and the
+    transport sends it as one message. It holds no query: a ``?`` outside double
+    quotes is refused, since nothing would read its reply (and an ``*IDN?`` there
+    would go unobserved), and so is text that ends inside a quoted string."""
+    if args.keys() != {RAW_ARGUMENT}:
+        given = ", ".join(map(repr, args)) or "nothing"
+        raise ValueError(
+            f"{form.wire} is raw: it takes {RAW_ARGUMENT} alone; got {given}"
+        )
+    [arg] = form.args
+    text = args[RAW_ARGUMENT]
+    if not isinstance(text, str):
+        raise TypeError(f"{arg.name} is {arg.type}, not {text!r}")
+    if not _PRINTABLE.fullmatch(text):
+        raise CommandRefused(
+            "use printable ASCII only: no CR, LF or other control characters"
+        )
+    if not text.strip(" "):
+        raise CommandRefused(f"{arg.name}: the text is empty")
+    quoted = False  # a doubled quote closes and reopens, which is the same
+    for char in text:
+        if char == '"':
+            quoted = not quoted
+        elif char == "?" and not quoted:
+            raise CommandRefused(
+                f"{arg.name}: a learn string can't hold a query (a '?' outside"
+                " quotes): nothing would read its reply"
+            )
+    if quoted:
+        raise CommandRefused(f"{arg.name}: the text ends inside a quoted string")
+    if arg.max_len is not None and len(text) > arg.max_len:
+        raise CommandRefused(
+            f"{arg.name}: {len(text)} characters; at most {arg.max_len}"
+        )
+    return text
 
 
 def refusal(parsed: ParsedCommand, live: dict[str, bool | None]) -> str | None:
@@ -195,6 +276,51 @@ def _refused_reason(entry: Entry, kind: Kind) -> str | None:
     return form.refused
 
 
+def _index_spelling(header: str) -> re.Pattern[str]:
+    """For page references only. Index headings can include alternatives and
+    optional digits outside the catalog grammar. Lower-case suffixes are optional
+    as a whole, as in POSition."""
+    notation = {
+        "<x>": r"[0-9]+",
+        "<function>": r"[A-Z][A-Z0-9_]*",
+        "[": "(?:",
+        "]": ")?",
+        "{": "(?:",
+        "}": ")",
+        "(": "(?:",
+        ")": ")",
+        "|": "|",
+    }
+    parts = []
+    heading = header.removesuffix("?")
+    for token in re.findall(r"<x>|<function>|[a-z]+|.", heading):
+        if token.isalpha() and token.islower():
+            parts.append(f"(?:{token})?")
+        else:
+            parts.append(notation.get(token, re.escape(token)))
+    # Also recognize a heading pasted verbatim from command_search.
+    return re.compile(
+        re.escape(heading) + "|" + "".join(parts), re.ASCII | re.IGNORECASE
+    )
+
+
+def _index_pages() -> dict[str, list[tuple[re.Pattern[str], str]]]:
+    """Read the release's indexes once, keeping disk reads out of tool calls.
+    A missing or unreadable index can only cost the refusal its page."""
+    pages = {}
+    for path in (Path(__file__).resolve().parents[3] / "catalogs").glob("*.index.json"):
+        try:
+            pages[path.name.removesuffix(".index.json")] = [
+                (_index_spelling(e.header), e.page) for e in load_index(path)
+            ]
+        except ConfigError, re.PatternError:
+            continue
+    return pages
+
+
+_INDEX_PAGES = _index_pages()
+
+
 def _closest(catalog: Catalog, header: str) -> list[str]:
     """The patterns most like ``header``, compared with each one's short and long forms."""
     typed = header.upper()[:_LIKENESS_CHARS]
@@ -230,6 +356,19 @@ def _arguments(typed: str, form: Form, text: str) -> dict[str, Any]:
 def _value(arg: Argument, text: str) -> Any:
     """The value of one argument as written; CommandRefused if it isn't one."""
     match arg.type:
+        case ArgType.NUMBER if _is_nr3(arg):
+            unit = f" in {arg.unit}" if arg.unit else ""
+            if not _NR3.fullmatch(text):
+                raise CommandRefused(
+                    f"{arg.name}: {_shown(text)!r} isn't a number{unit}: write digits,"
+                    " with an exponent if you like (4E-9); no MAX, MIN, DEF, UP, DOWN or"
+                    " suffixes"
+                )
+            value = quantize_nr3(float(text))
+            if not math.isfinite(value):
+                raise CommandRefused(f"{arg.name}: {_shown(text)} is too large")
+            _check_range(arg, value)
+            return value
         case ArgType.NUMBER:
             unit = f" in {arg.unit}" if arg.unit else ""
             if not _NUMBER.fullmatch(text):
@@ -289,13 +428,14 @@ def _value(arg: Argument, text: str) -> Any:
 
 def _check_range(arg: Argument, value: float) -> None:
     unit = f" {arg.unit}" if arg.unit else ""
+    shown, limit = (render_nr3, _nr3_limit) if _is_nr3(arg) else (_decimal, _decimal)
     if arg.min is not None and value < arg.min:
         raise CommandRefused(
-            f"{arg.name}: {_decimal(value)}{unit} is below the minimum, {_decimal(arg.min)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is below the minimum, {limit(arg.min)}{unit}"
         )
     if arg.max is not None and value > arg.max:
         raise CommandRefused(
-            f"{arg.name}: {_decimal(value)}{unit} is above the maximum, {_decimal(arg.max)}{unit}"
+            f"{arg.name}: {shown(value)}{unit} is above the maximum, {limit(arg.max)}{unit}"
         )
 
 
@@ -311,9 +451,26 @@ def _shown(text: str) -> str:
     return text if len(text) <= _SHOWN_CHARS else text[:_SHOWN_CHARS] + "…"
 
 
+def _is_nr3(arg: Argument) -> bool:
+    """Whether its numbers are NR3. Never a safety argument's, even one marked nr3
+    after its catalog was checked: those stay plain decimals."""
+    return arg.nr3 and not arg.safety
+
+
 def _decimal(value: float) -> str:
     """Quantized, in fixed decimal, with trailing zeros trimmed."""
     return f"{quantize(value):.6f}".rstrip("0").rstrip(".")
+
+
+def render_nr3(value: float) -> str:
+    """In NR3 with seven significant digits: ``4.000000E-09``. Never a negative zero."""
+    return format(value + 0.0, ".6E")
+
+
+def _nr3_limit(limit: float) -> str:
+    """A limit in NR3, or in full if it has more digits than NR3 sends, so that a
+    refused value never reads the same as its limit."""
+    return render_nr3(limit) if quantize_nr3(limit) == limit else repr(limit + 0.0)
 
 
 def _infix_text(form: Form, name: str, value: object) -> str:
@@ -334,7 +491,7 @@ def _render_value(arg: Argument, value: object) -> str:
         case ArgType.NUMBER if isinstance(value, int | float) and not isinstance(
             value, bool
         ):
-            text = _decimal(value)
+            text = render_nr3(_float(arg, value)) if _is_nr3(arg) else _decimal(value)
         case ArgType.INT if type(value) is int:
             text = str(value)
         case ArgType.BOOL if isinstance(value, bool):
@@ -347,3 +504,10 @@ def _render_value(arg: Argument, value: object) -> str:
             raise TypeError(f"{arg.name} is {arg.type}, not {value!r}")
     _value(arg, text)  # refuses what parse would refuse, limits included
     return text
+
+
+def _float(arg: Argument, value: float) -> float:
+    try:
+        return float(value)
+    except OverflowError:  # an int too large for a float
+        raise CommandRefused(f"{arg.name}: the value is too large") from None

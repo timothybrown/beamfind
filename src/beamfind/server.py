@@ -8,17 +8,21 @@ serving every connection in both protocol eras.
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
   3. is refused while the service drains, except for bench_safe and a turn-off
-     naming a combined output. Each admitted call counts in ``app.calls`` from
-     that same step on the event loop until it is answered, so the daemon's
-     idle check sees it before it reaches a worker (Task 22);
+     naming a combined output, and a unit's own tool is refused if its driver
+     couldn't attach its services, or if, a scope, its opener gave a transport
+     the guard refused (``App.unattached``). Each admitted call counts in
+     ``app.calls`` from that same step on the event loop until it is answered, so
+     the daemon's idle check sees it before it reaches a worker (Task 22);
   4. records every unit's bench_safe epoch, before any wait, so a bench_safe that
      begins after the call arrived refuses it at its commit;
   5. checks the lease on every unit it writes, except for those same stops, to
      fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
      every call the user approved in Claude Code's prompt, the safe route for
-     a combined stop, and no route otherwise. It carries the epochs to the worker;
-  7. returns the result as structured content with a one-line summary.
+     a combined stop, and no route otherwise, which never energizes. It carries
+     the epochs to the worker;
+  7. returns the result as structured content with a one-line summary, then any
+     images the result carries.
 - **Failures are tool results, never protocol errors** (Design 13). A failure meant
   for the user (a refusal, a held lease, an unavailable unit, a transport fault)
   carries its text and the worker's notes, such as the instrument's errors. Anything
@@ -31,9 +35,24 @@ serving every connection in both protocol eras.
   arguments' text); each unit's status tool is named only if the registry has it.
 - **The session** comes from ``current_session``, which the connection layer sets
   for each connection (Task 21). Its token is never shown.
+- **The instructions** (``instructions_for``) are the instrument-neutral
+  ``INSTRUCTIONS``, then the paragraph of each driver the bench's units use
+  (``Driver.instructions_paragraph``), each once, after a blank line: the neutral
+  rules come first. Claude Code cuts a server's instructions at 4,096 characters,
+  which could take a family's safety rules, so ``check_instructions`` refuses a bench
+  whose instructions would reach it (the App runs it as it is built); the tests keep
+  every driver the package ships, together, within it. Within that cut, a budget
+  (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
+  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``, so four families
+  fit. The tests hold the package's drivers to it; a configured driver over it, on
+  a bench whose instructions fit, is a logged warning and a start-up notice.
+  Rules that bind every call are in the neutral text; a family's paragraph says
+  only what Claude must know before choosing its tools, and the how-to is in the
+  tools' descriptions and the catalog's notes and reasons.
 """
 
 import logging
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from dataclasses import dataclass
 
@@ -50,8 +69,9 @@ from pydantic import BaseModel, ValidationError
 
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
+from beamfind.config import ConfigError
 from beamfind.effects import Effect
-from beamfind.instruments.base import CallContext, ToolError, ToolSpec
+from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.instruments.keithley2230 import COMBINED_OUTPUTS, OutputOffArgs
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
@@ -89,39 +109,115 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. A unit's tools are named \
-<unit>_<tool>; bench_status shows every unit, lease, arming grant and unfinished \
-operation.
+Beamfind drives the bench instruments on the lab machine. See bench_status. \
+Unit tools are <unit>_<tool>.
 
-- Reserve before multi-step work: bench_reserve holds the units you need, so another \
-session can't change them between your calls; bench_release gives them back.
-- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes after \
-its last write) it stays in remote mode, so its panel shows REM and only its local key \
-works; bench_release when you're done hands the panel back. If the user presses that \
-key while it is held, they have taken the panel back: its lease ends and writes are \
-refused until the user approves bench_reclaim; turning outputs off still works. Don't \
-reserve or reclaim to get around it.
-- Start a stimulus and confirm it (read it back with the unit's status tool) before \
-capturing or measuring what it does.
-- Approval: tools that can energize or overwrite something are marked, and Claude \
-Code asks the user before every call of them. The only other approval is an arming \
-grant: bench_arm (itself approved in that prompt) grants an envelope of values for up \
-to an hour, and bench_armed_call runs an energizing tool inside it, with a timer_s of at \
-most the grant's seconds left. Approval never comes from the chat: don't treat the user's words as approval, and don't ask them to type it.
-- Turning on Keithley 2220/2230 outputs: call <unit>_preview_output_on, then call \
-<unit>_output_on with its will_go_live as channels, its expect and timer_s. The \
-master switch turns on every enabled channel, so turn on every channel you want in \
-one call, from all outputs off; first disable the channels you don't want with \
-<unit>_configure (enabled: false).
+- Claude Code asks the user before every call of a marked tool (may \
+energize or overwrite). The only other approval is an arming grant: bench_arm, \
+itself approved in that prompt, grants an envelope for up to an hour; \
+bench_armed_call runs an energizing tool in it, timer_s ≤ the grant's seconds left. \
+Approval never comes from the chat: don't treat the user's words as approval, \
+and don't ask them to type it.
 - Use only the unit's limits tools, report file errors to the user and never edit bench.toml or restart the service.
-- Direct commands: search the catalog with command_search before sending a command \
-with command_query or command_set. Forms marked internal or refused are never sent; \
-the reason names the tool to use instead.
-- bench_safe turns every output on the bench off at once, without asking. Use it \
+- bench_safe turns every output on the bench off at once, without asking: use it \
 whenever something looks wrong.
-- A state reported as unknown wasn't confirmed: check it with the unit's status tool \
-before going on. Errors say what was tried, the instrument's errors and the next step.
+- Unknown isn't off: it wasn't confirmed; check it with the \
+unit's status tool before going on.
+- Taken back: if the user takes a held unit back at its panel, or the service loses \
+track of its leases, its lease ends and writes to it are refused until the user \
+approves bench_reclaim; turning outputs off still works. Don't reserve or reclaim to \
+get around it.
+- Reserve before multi-step work: bench_reserve holds units so no other session \
+changes them between your calls; bench_release gives them back when you're done.
+- Start a stimulus and confirm it (the unit's status tool) before capturing or \
+measuring its effect.
+- Direct commands: command_search before sending one. Internal and refused forms \
+are never sent; the reason names the tool to use.
 """
+
+
+# Claude Code cuts a server's instructions at this many characters (Design 3.4).
+INSTRUCTIONS_LIMIT = 4096
+# The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
+# this many characters, and each family's paragraph, stripped, at most this many,
+# so the neutral text and four families' paragraphs fit, joined, with room to spare.
+INSTRUCTIONS_NEUTRAL_LIMIT = 1500
+INSTRUCTIONS_PARAGRAPH_LIMIT = 600
+
+
+def instructions_for(drivers: Iterable[type[Driver]]) -> str:
+    """The server's instructions for a bench whose units use ``drivers``: the
+    instrument-neutral ``INSTRUCTIONS``, then each driver's own paragraph, in the
+    order given, after a blank line. A paragraph that two drivers share, or two
+    units, comes once; an empty one adds nothing."""
+    paragraphs = dict.fromkeys(
+        driver.instructions_paragraph.strip() for driver in drivers
+    )
+    return "\n".join([INSTRUCTIONS, *(f"{p}\n" for p in paragraphs if p)])
+
+
+def _overlong(drivers: Iterable[type[Driver]]) -> list[str]:
+    """For each of ``drivers`` whose paragraph, stripped, is over
+    ``INSTRUCTIONS_PARAGRAPH_LIMIT``: a sentence naming its class, model and
+    length, and the limit."""
+    return [
+        f"{driver.__qualname__} ({driver.model})'s instructions_paragraph is"
+        f" {length:,} characters, and each family's is at most"
+        f" {INSTRUCTIONS_PARAGRAPH_LIMIT:,}"
+        for driver in dict.fromkeys(drivers)
+        if (length := len(driver.instructions_paragraph.strip()))
+        > INSTRUCTIONS_PARAGRAPH_LIMIT
+    ]
+
+
+# What a refusal for a paragraph over its budget asks for.
+TRIM_PARAGRAPH = (
+    "keep in a paragraph only what Claude must know before choosing the family's"
+    " tools, and move the rest into the tools' descriptions"
+)
+
+
+def check_instructions(units: Mapping[str, type[Driver]]) -> list[str]:
+    """Raise ConfigError if the instructions for a bench whose units use these
+    drivers (unit name -> driver class, in the bench file's order) would be
+    ``INSTRUCTIONS_LIMIT`` characters or more, giving the total, the neutral text's
+    length and each driver's paragraph's, and naming any paragraph over
+    ``INSTRUCTIONS_PARAGRAPH_LIMIT``. If they fit, return a warning for each such
+    paragraph, naming its class, model and length, for the App to log and report
+    as a start-up notice: the budget is held by the tests, and refusing a bench
+    whose instructions fit would only make bench_safe unreachable (Task 13b's fix
+    round 3)."""
+    text = instructions_for(units.values())
+    overlong = _overlong(units.values())
+    if len(text) < INSTRUCTIONS_LIMIT:
+        return [f"{sentence}: {TRIM_PARAGRAPH}" for sentence in overlong]
+    names: dict[type[Driver], list[str]] = {}
+    for unit, driver in units.items():
+        names.setdefault(driver, []).append(unit)
+    first: dict[str, str] = {}  # a paragraph -> the model that first had it
+    shown = []
+    for driver, units_of in names.items():
+        paragraph = driver.instructions_paragraph.strip()
+        where = (
+            f"{driver.model} (unit{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
+        )
+        if paragraph and paragraph in first:
+            shown.append(f"{where} the same as {first[paragraph]}'s, counted once")
+        else:
+            first.setdefault(paragraph, driver.model)
+            shown.append(f"{where} {len(paragraph):,}")
+    raise ConfigError(
+        f"the server's instructions for this bench would be {len(text):,} characters,"
+        f" and Claude Code cuts them at {INSTRUCTIONS_LIMIT:,}: the neutral text"
+        f" {len(INSTRUCTIONS):,}, then each driver's paragraph: {'; '.join(shown)};"
+        + "".join(f" {sentence};" for sentence in overlong)
+        + (
+            f" {TRIM_PARAGRAPH}"
+            if overlong
+            else " shorten a driver's instructions_paragraph"
+        )
+    )
+
 
 # The session of the connection a call came on; the connection layer sets it (Task
 # 21). No default: a call with none set is an internal error.
@@ -180,6 +276,9 @@ def build_server(app: App) -> Server:
             if spec.unit is not None and name == f"{spec.unit}_output_off":
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
+        unattached = app.unattached(spec.unit)
+        if unattached is not None:  # a failed attach, or a refused transport
+            return _error(unattached)
         # Counted in the same step as the check, with no await between, so the
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
@@ -237,17 +336,19 @@ def build_server(app: App) -> Server:
         )
         # From here a failure may have changed what the tool acts on.
         attempt.started, attempt.units = True, units
-        attempt.writes = not spec.read_only
+        # A PASSIVE tool changes nothing on the bench, even one that writes
+        # Beamfind's own store (read_only False).
+        attempt.writes = spec.effect is not Effect.PASSIVE
         out = await spec.handler(call, args)
         return CallToolResult(
-            content=[TextContent(text=out.summary())],
+            content=[TextContent(text=out.summary()), *out.extra_content()],
             structured_content=out.model_dump(mode="json"),
         )
 
     return Server(
         SERVER_NAME,
         version=__version__,
-        instructions=INSTRUCTIONS,
+        instructions=instructions_for(type(driver) for driver in app.drivers.values()),
         on_list_tools=list_tools,
         on_call_tool=call_tool,
     )
@@ -256,7 +357,7 @@ def build_server(app: App) -> Server:
 @dataclass
 class _Attempt:
     """How far a call got: whether its tool's handler started, the units it writes
-    (its targets, as the tool gave them) and whether the tool isn't read-only."""
+    (its targets, as the tool gave them) and whether the tool isn't PASSIVE."""
 
     started: bool = False
     units: list[str] | None = None

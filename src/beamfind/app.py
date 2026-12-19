@@ -8,8 +8,11 @@ App is built once, before the first is accepted (Design 5.1).
   one per unit, loads each catalog and fills the registry. It opens no device and
   creates or writes no file, so a check never changes anything. A driver that can't
   load, a unit naming a driver that doesn't exist, a catalog naming a live-state
-  predicate its driver can't establish, or two tools with one name raise
-  ``ConfigError``: the service doesn't start.
+  predicate its driver can't establish, two tools with one name, or drivers whose
+  paragraphs would take the server's instructions to Claude Code's cut
+  (``server.check_instructions``, Task 8) raise ``ConfigError``: the service doesn't
+  start. A driver's paragraph over its budget on a bench whose instructions fit is
+  a logged warning and a start-up notice instead (Task 13b's fix round 3).
 - **Drivers** are the package's, the entry points', and the drop-in files in
   ``drivers_dir`` (Design 6). The daemon passes the ``instruments`` folder beside
   the bench file, by default ``~/.config/beamfind/instruments/`` (Task 22);
@@ -17,9 +20,28 @@ App is built once, before the first is accepted (Design 5.1).
 - **start()** creates the state directory and syncs its entry and its ancestors'
   (an ancestor that can't be opened is skipped), creates the journal and the lease
   manager, reads the journal's incomplete intents (for bench_status), compares the
-  loaded limits with ``limits-written.json``, builds and starts the workers,
-  freezes the registry and queues each worker's initialization. It never waits for a
-  device, so the tool list answers while units initialize.
+  loaded limits with ``limits-written.json``, and opens the capture store.
+  Opening the store writes nothing (it only checks its folders' types), so a disk
+  that stalls writes can't hold up start-up and bench_safe with it: the store's
+  first stage clears abandoned stages, and its next prune clears what an
+  interrupted prune left in ``.trash``. Start-up prunes nothing, since the capture
+  path prunes before each capture. A store that can't open becomes a notice in
+  bench_status. Start-up
+  builds the workers, lends each driver its services (``Driver.attach``: the
+  leases, the stimulus stamps, the wall clock, the state directory and its
+  worker's background schedule), starts the workers, freezes the registry and
+  queues each worker's initialization. It never waits for a device, so the tool
+  list answers while units initialize. A unit without outputs whose driver
+  couldn't attach takes no call but bench_safe's (``unattached``).
+- **A scope unit's transport** sends no USBTMC class control request: every
+  transport its worker opens, its driver's own ``open_transport``'s included, is
+  wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
+  MSO2024B was busy hung its USB link until a power cycle). One the guard can't
+  bar, anything but a UsbtmcTransport over the real node's or the simulator's
+  port, fails the unit closed at the first open that yields one, which may be the
+  first, made at start-up, or a later one after a re-enumeration, once the unit
+  has connected: from then it never connects, a notice says why, and it takes no
+  call but bench_safe's (``unattached``), as for a failed attach.
 - **The limits record.** ``limits-written.json`` holds each unit's limits as
   Beamfind last wrote them. At start-up a field the file loosened against it is a
   standing "raised by hand" line in that unit's notices, until Beamfind next
@@ -41,11 +63,16 @@ App is built once, before the first is accepted (Design 5.1).
 - **Time.** ``monotonic`` and ``sleep`` reach every part that waits or measures time:
   the workers, the drivers, arming, and in simulate mode each transport and simulated
   port. A test's fake clock is then the only clock (Global Constraints). Leases run
-  on ``wall``, the wall clock, because they persist across restarts.
+  on ``wall``, the wall clock, because they persist across restarts, and so do the
+  stimulus stamps below: one wall clock for them and for whatever is compared with
+  them.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would. Simulators are refused without simulate mode: a test
-  that forgot it must not open the real instruments.
+  that forgot it must not open the real instruments. A simulated unit's kernel log
+  is the simulated one, which reads nothing, and a simulated unit that leaves a
+  quarantine by re-enumeration (a scope) gets its device's simulated USB link
+  (``SimUsb``) in place of the real ``/sys``, so its recovery runs simulated too.
 - **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
   lease as an item leaves the queue, ``authorize`` checks an energizing commit's
   final values, ``authorize_limits`` checks a raise of limits (approved in Claude
@@ -53,6 +80,18 @@ App is built once, before the first is accepted (Design 5.1).
   grants on a replaced connection. ``authorize`` and ``authorize_limits`` run under
   the worker's item lock, so they are synchronous and in memory: they never wait on
   the event loop.
+- **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
+  remembers, for each session, when each of its calls that wrote sent its stimulus,
+  on ``wall``: the moment just before its last counted write, whether or not it
+  committed. ``last_write_elsewhere`` finds the newest on units other than the one
+  asking. Each session keeps only its newest stamp on each unit, in memory: that is
+  exact for the lookup, and bounded by the units. They stay for the service's life,
+  a few hundred bytes for each session seen, and a restart forgets them. A call's
+  stamp is there only once it ends, so ``admit`` also records each admitted call as
+  running, bench_safe's included, and ``finished`` clears that as it keeps the
+  stamp, under one lock: ``running_elsewhere`` names the session's calls still
+  running on other units, and ``stimulus_snapshot`` gives both answers from one
+  look.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -65,10 +104,12 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import hashlib
 import json
 import logging
 import math
 import os
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator, Mapping
@@ -76,6 +117,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
+from typing import Final
 
 import anyio
 import anyio.to_thread
@@ -84,19 +126,31 @@ from beamfind import benchfile
 from beamfind.arming import Arming
 from beamfind.bench_tools import bench_tool_specs
 from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
+from beamfind.capture_tools import capture_tool_specs
 from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.instruments.base import Driver, ToolError
+from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
+from beamfind.kernlog import kernel_lines
 from beamfind.leases import UNUSABLE_FILE, LeaseManager
 from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
+from beamfind.scope.captures import CaptureRefused, CaptureStore
+from beamfind.scope.driver import ScopeDriver
 from beamfind.sim.kernel import SimDevice, SimKernelPort
+from beamfind.sim.usb import SimUsb
+from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.transports.base import Transport
-from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
+from beamfind.transports.discovery import SysfsUsb
+from beamfind.transports.usbtmc import (
+    ForeignTransport,
+    NoClassRequests,
+    StbMode,
+    UsbtmcTransport,
+)
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -206,8 +260,21 @@ class App:
         self.arming = Arming(monotonic)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        # The units whose drivers attached their services (``Driver.attach``), and
+        # why calls to each unit without outputs whose driver didn't are refused,
+        # or to each scope unit whose opener gave a transport the guard can't bar.
+        self.attached: set[str] = set()
+        self._unattached: dict[str, str] = {}
         self.journal: Journal | None = None
         self.leases: LeaseManager | None = None
+        self.capture_store: CaptureStore | None = None
+        # Capture reads take these permits, so bench_safe's audit writes keep the
+        # default thread permits.
+        self.capture_read_limiter = anyio.CapacityLimiter(4)
+        # And the tools' other reads of the disk (a scope's kept setups, the audit
+        # log, the command index): a disk that stalls them never holds a default
+        # thread, which a turn-off needs (a lease check, a new connection).
+        self.disk_read_limiter = anyio.CapacityLimiter(4)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -217,6 +284,16 @@ class App:
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice] = {}
+        # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
+        # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
+        # stamps kept, so that of two at one time the later one wins; and the label
+        # of each call admitted and not yet finished, by (session, unit)
+        # (``running_elsewhere``). A session is kept by its token's SHA-256, so no
+        # token is kept.
+        self._writes: dict[str, dict[str, tuple[float, int, str]]] = {}
+        self._recorded = 0
+        self._running: dict[tuple[str, str], str] = {}
+        self._writes_lock = threading.Lock()
         self._sim_state_dir = None if sim_state_dir is None else Path(sim_state_dir)
         self._started = False
         self._hand_back_poll_s = hand_back_poll_s
@@ -245,8 +322,19 @@ class App:
                 if sim is None:
                     sim = self._simulator(driver, unit, sim_kill_after, sim_stall_after)
                 self.sims[name] = sim
-        for spec in [*bench_tool_specs(self), *command_tool_specs(self)]:
+        for spec in [
+            *bench_tool_specs(self),
+            *command_tool_specs(self),
+            *capture_tool_specs(),
+        ]:
             self.registry.add(spec)
+        from beamfind.server import check_instructions  # server imports this module
+
+        for warning in check_instructions(
+            {name: type(d) for name, d in self.drivers.items()}
+        ):
+            log.warning("%s", warning)
+            self.notices.append(warning)
 
     def _simulator(
         self,
@@ -284,6 +372,7 @@ class App:
         for name, notices in self.hand_raised.items():
             self.workers[name].state.notices.extend(notices)
         try:
+            self._attach_drivers()
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).
@@ -305,7 +394,7 @@ class App:
     def _open_state(self) -> None:
         """The state directory, made if missing, with its entry and those of its
         ancestors synced (``benchfile._make_folder``: an ancestor that can't be
-        opened is skipped); the journal, the leases and the incomplete intents; and,
+        opened is skipped); the journal, the leases, captures and incomplete intents; and,
         with a bench file, the limits record (``_open_limits_record``). File I/O,
         so start() runs it on a thread."""
         state_dir = self.config.state_dir
@@ -314,6 +403,14 @@ class App:
             self._sim_state_dir.mkdir(parents=True, exist_ok=True)
         self.journal = Journal(state_dir)
         self.leases = LeaseManager(state_dir, clock=self.wall)
+        try:
+            capture_store = CaptureStore(state_dir / "captures", clock=self.wall)
+        except (OSError, CaptureRefused) as e:
+            message = f"couldn't open the capture store at start: {e}"
+            log.error("%s", message)
+            self.notices.append(message)
+        else:
+            self.capture_store = capture_store
         if self.leases.set_aside is not None:
             # Final review F14 (backlog 3): a takeover the file held may be lost, so
             # every unit is taken back, recorded as at a takeover.
@@ -649,11 +746,23 @@ class App:
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
         if self.simulate:
+            # The simulated USB link (never the real /sys) of a unit that leaves a
+            # quarantine by re-enumeration, so its recovery runs simulated too.
+            usb = _sim_usb(type(driver), unit, self.sims[name], self.monotonic)
             opener = _sim_opener(
-                self.sims[name], type(driver).stb_mode, self.monotonic, self.sleep
+                self.sims[name],
+                type(driver).stb_mode,
+                self.monotonic,
+                self.sleep,
+                usb_path=None if usb is None else usb.usb_path,
             )
+            kernel_log = sim_kernel_lines  # never the real journalctl
         else:
+            usb = SysfsUsb(Path("/sys"))  # where a scope's recovery re-authorizes it
             opener = _device_opener(driver)
+            kernel_log = kernel_lines
+        if isinstance(driver, ScopeDriver):
+            opener = _without_class_requests(opener, name, self._fail_closed)
         assert self.journal is not None
         return InstrumentWorker(
             unit,
@@ -672,10 +781,90 @@ class App:
             on_taken_back=self.on_taken_back,
             hand_back_poll_s=self._hand_back_poll_s,
             try_hold=self.try_hold,
+            wall=self.wall,
+            kernel_log=kernel_log,
+            usb=usb,
             bench_frozen=lambda: self.frozen_reason is not None,
             frozen_limit_units=lambda: self._frozen_limit_units.get(name),
             frozen_notice=self.frozen_notice,
         )
+
+    def _attach_drivers(self) -> None:
+        """Lend each driver its services (``Driver.attach``), once its worker is
+        built and before any worker starts, recording each unit that attached
+        (``attached``). A failed attach doesn't stop the service: a notice says so,
+        and bench_safe stays available for every unit. A unit without outputs whose
+        driver didn't attach takes no other call (``unattached``; its worker refuses
+        them too); one with outputs takes them, so its turn-off is never refused
+        for it, and its driver goes on without the services."""
+        assert self.leases is not None
+        for name, worker in self.workers.items():
+            driver = self.drivers[name]
+            try:
+                services = DriverServices(
+                    wall=self.wall,
+                    state_dir=self.config.state_dir,
+                    holds_lease=self.leases.holds_lease,
+                    lease_epoch=self.leases.lease_epoch,
+                    taken_back=self._taken_back,
+                    setup_kept=self.leases.setup_kept,
+                    mark_setup_kept=self.leases.mark_setup_kept,
+                    stimulus_snapshot=self.stimulus_snapshot,
+                    last_write_elsewhere=self.last_write_elsewhere,
+                    running_elsewhere=self.running_elsewhere,
+                    schedule_background=worker.schedule_background,
+                    cancel_background=worker.cancel_background,
+                    background_scheduled=worker.background_scheduled,
+                )
+                driver.attach(services)
+            except Exception as e:
+                log.exception("%s: the driver couldn't attach its services", name)
+                failure = (
+                    f"its driver couldn't attach its services ({type(e).__name__}: {e})"
+                )
+                if driver.output_bearing:
+                    self.notices.append(
+                        f"{name}: {failure}; its tools that need them fail (the"
+                        " service log has more)"
+                    )
+                    continue
+                refusal = (
+                    f"{name} takes no calls: {failure} as the service started;"
+                    " restart the service (the service log has more)"
+                )
+                worker.refuse_calls(refusal)
+                self._unattached[name] = refusal
+                self.notices.append(refusal)
+            else:
+                self.attached.add(name)
+
+    def _fail_closed(self, name: str, error: ForeignTransport) -> None:
+        """Refuse every call to scope unit ``name`` but bench_safe's from now on, as
+        for a failed attach, with a notice: its opener gave a transport the guard
+        can't bar (``_without_class_requests``). On the unit's worker thread, once,
+        at the first open that yields one, which may come after a re-enumeration
+        once the unit has connected; from then its worker never connects."""
+        why = str(error).removeprefix(f"{name}: ")
+        refusal = (
+            f"{name} takes no calls: {why}. Its driver's open_transport must return a"
+            " UsbtmcTransport over the real node's port; restart the service once it"
+            " does"
+        )
+        log.error("%s", refusal)
+        self.workers[name].refuse_calls(refusal)
+        self._unattached[name] = refusal
+        self.notices.append(refusal)
+
+    def unattached(self, unit: str | None) -> str | None:
+        """Why a call to ``unit`` is refused because it couldn't be set up as the
+        service started, or None: its driver couldn't attach its services
+        (``_attach_drivers``), or, a scope, its opener gave a transport the guard
+        can't bar (``_fail_closed``). The server asks before a unit's own tool runs.
+        Never for a unit with outputs, nor for a tool of no unit, such as
+        bench_safe."""
+        if unit is None:
+            return None
+        return self._unattached.get(unit)
 
     def hold(self, unit: str) -> Hold:
         """Who holds the unit (module docstring): ``"taken_back"``, ``"held"`` or
@@ -686,6 +875,11 @@ class App:
         if leases.taken_back(unit) is not None:
             return "taken_back"
         return "held" if leases.is_held(unit) else "free"
+
+    def _taken_back(self, unit: str) -> bool:
+        """Whether the leases hold a takeover of ``unit`` (``DriverServices``)."""
+        assert self.leases is not None
+        return self.leases.taken_back(unit) is not None
 
     def try_hold(self, unit: str, timeout: float = 0.0) -> Hold | None:
         """``hold`` waiting at most ``timeout`` seconds: None if another thread holds
@@ -744,17 +938,20 @@ class App:
 
     # The worker's callbacks; they run on its thread.
 
-    def admit(self, authority: Authority, unit: str) -> None:
+    def admit(self, authority: Authority, unit: str, *, label: str) -> None:
         """As a writing item leaves the queue: bench_safe's pass; any other claims
         the unit's lease, or is refused (LeaseHeld, or Refused for a session the
-        lease manager can't name)."""
-        if authority.route == "safe":
-            return
-        assert self.leases is not None
-        try:
-            self.leases.claim(unit, authority.session, authority.label)
-        except ValueError as e:
-            raise Refused(str(e)) from e
+        lease manager can't name). One admitted is recorded as running, by its own
+        ``label``, until ``finished`` (``running_elsewhere``)."""
+        if authority.route != "safe":
+            assert self.leases is not None
+            try:
+                self.leases.claim(unit, authority.session, authority.label)
+            except ValueError as e:
+                raise Refused(str(e)) from e
+        if authority.session is not None:
+            with self._writes_lock:
+                self._running[(_session_hash(authority.session), unit)] = label
 
     def authorize(
         self,
@@ -904,13 +1101,130 @@ class App:
             if problem is not None:
                 raise Refused(f"{unit} {problem}")
 
-    def finished(self, authority: Authority, unit: str, wrote: bool) -> None:
+    def finished(
+        self,
+        authority: Authority,
+        unit: str,
+        wrote: bool,
+        *,
+        label: str,
+        stimulus_wall: float | None,
+    ) -> None:
         """When an admitted item ends: end its claim; one that wrote leaves the
-        automatic lease."""
-        if authority.route == "safe":
-            return
-        assert self.leases is not None
-        self.leases.unclaim(unit, authority.session, authority.label, wrote)
+        automatic lease (bench_safe's claims none). Then remember when its stimulus
+        went out, for ``last_write_elsewhere``: ``stimulus_wall``, on ``wall``, is
+        the moment just before its last counted write, whether or not it committed;
+        None if it wrote nothing. ``label`` is the item's own, such as
+        ``supply_output_on``, not the session's. bench_safe's turn-off is remembered
+        too: a trigger it causes is one Beamfind caused. The call stops counting as
+        running in the same step."""
+        try:
+            if authority.route != "safe":
+                assert self.leases is not None
+                self.leases.unclaim(unit, authority.session, authority.label, wrote)
+        finally:
+            if authority.session is not None:
+                self._ended(authority.session, unit, stimulus_wall, label)
+
+    def _ended(
+        self, session: str, unit: str, stimulus_wall: float | None, label: str
+    ) -> None:
+        """Under one lock, so no reader sees the call neither running nor stamped:
+        it stops running, and its stamp is kept if it is the session's newest on
+        the unit (a call that ends later may have sent its stimulus earlier)."""
+        key = _session_hash(session)
+        with self._writes_lock:
+            self._running.pop((key, unit), None)
+            if stimulus_wall is None:
+                return
+            units = self._writes.setdefault(key, {})
+            kept = units.get(unit)
+            if kept is None or stimulus_wall >= kept[0]:
+                self._recorded += 1
+                units[unit] = (stimulus_wall, self._recorded, label)
+
+    def sessionless_started(self, unit: str, *, label: str) -> None:
+        """An item no session sent (a hand-back, a dead-man turn-off) is about to
+        write what changes the circuit: it counts as running for every session,
+        under ``EVERY_SESSION``, until ``record_stimulus``. Any thread may call it;
+        it does no I/O and never touches the leases."""
+        with self._writes_lock:
+            self._running[(EVERY_SESSION, unit)] = label
+
+    def record_stimulus(
+        self, unit: str, *, label: str, stimulus_wall: float | None
+    ) -> None:
+        """The sessionless item ends: as ``_ended``, in one lock step, it stops
+        running and its stamp (on ``wall``; None if it wrote nothing) is kept if it
+        is the newest under ``EVERY_SESSION`` on ``unit``. No I/O, no lease."""
+        with self._writes_lock:
+            self._running.pop((EVERY_SESSION, unit), None)
+            if stimulus_wall is None:
+                return
+            units = self._writes.setdefault(EVERY_SESSION, {})
+            kept = units.get(unit)
+            if kept is None or stimulus_wall >= kept[0]:
+                self._recorded += 1
+                units[unit] = (stimulus_wall, self._recorded, label)
+
+    def stimulus_snapshot(
+        self, session: str, unit: str, since_wall: float
+    ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
+        """``running_elsewhere`` and ``last_write_elsewhere`` together, from one look
+        under one lock: a call that ends meanwhile is seen either running or
+        stamped, never neither. The scope's fetch asks this. Any thread may call it;
+        it never waits on I/O."""
+        key = _session_hash(session)
+        with self._writes_lock:
+            return (
+                self._running_on_others(key, unit),
+                self._newest_on_others(key, unit, since_wall),
+            )
+
+    def last_write_elsewhere(
+        self, session: str, unit: str, since_wall: float
+    ) -> tuple[str, float, str] | None:
+        """The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered
+        for the session whose token is ``session``, on any unit but ``unit``, with
+        ``stimulus_wall`` at or after ``since_wall``; None if there is none. Newest
+        by ``stimulus_wall``: a long call can end after a shorter one that sent its
+        stimulus later. Of two at one time, the one recorded later."""
+        return self.stimulus_snapshot(session, unit, since_wall)[1]
+
+    def running_elsewhere(self, session: str, unit: str) -> list[tuple[str, str]]:
+        """The ``(unit, label)`` of each call by the session whose token is
+        ``session`` that was admitted on a unit other than ``unit`` and hasn't
+        finished, bench_safe's included: its stimulus may have gone out already, but
+        its stamp isn't there until it finishes."""
+        key = _session_hash(session)
+        with self._writes_lock:
+            return self._running_on_others(key, unit)
+
+    def _running_on_others(self, key: str, unit: str) -> list[tuple[str, str]]:
+        """With the lock held: ``running_elsewhere`` for the session hashed ``key``,
+        a sessionless item's (``EVERY_SESSION``) counted as its own."""
+        return sorted(
+            (other, label)
+            for (session, other), label in self._running.items()
+            if session in (key, EVERY_SESSION) and other != unit
+        )
+
+    def _newest_on_others(
+        self, key: str, unit: str, since_wall: float
+    ) -> tuple[str, float, str] | None:
+        """With the lock held: ``last_write_elsewhere`` for the session hashed
+        ``key``, the sessionless stamps (``EVERY_SESSION``) counted as its own. The
+        ``recorded`` counter is shared, so a tie goes to the stamp recorded later."""
+        found = [
+            (at, recorded, other, label)
+            for owner in (key, EVERY_SESSION)
+            for other, (at, recorded, label) in self._writes.get(owner, {}).items()
+            if other != unit and at >= since_wall
+        ]
+        if not found:
+            return None
+        at, _, other, label = max(found)
+        return other, at, label
 
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
@@ -929,6 +1243,17 @@ class App:
             raise Refused(str(e)) from e
 
 
+# The key a sessionless item's stamp and running entry are kept under, counted as
+# every session's own. Its "*" and "-" aren't hex, so no ``_session_hash`` is it.
+EVERY_SESSION: Final[str] = "*every-session"
+
+
+def _session_hash(token: str) -> str:
+    """The name a session's stamps and running calls are kept under: its token's
+    SHA-256."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
 def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
     """A catalog's refuse_when predicates must be ones its driver can establish."""
     missing = sorted(set(catalog.predicates) - cls.predicates)
@@ -945,18 +1270,81 @@ def _sim_opener(
     stb_mode: StbMode,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
+    *,
+    usb_path: str | None = None,
 ) -> Callable[[], Transport]:
     """A fresh transport and simulated port around the unit's one simulator on every
-    open. The simulator is this function's argument, so each unit's opener keeps its
-    own (no loop variable for a lambda to capture late)."""
+    open, on ``usb_path`` (its simulated USB link's, or None without one). The
+    simulator is this function's argument, so each unit's opener keeps its own (no
+    loop variable for a lambda to capture late)."""
 
     def open_transport() -> Transport:
         return UsbtmcTransport(
             lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
             stb_mode,
+            usb_path=usb_path,
             clock=clock,
             sleep=sleep,
         )
+
+    return open_transport
+
+
+def _sim_usb(
+    cls: type[Driver], unit: UnitConfig, sim: SimDevice, clock: Callable[[], float]
+) -> SimUsb | None:
+    """The simulated USB link of a simulated unit that leaves a quarantine by
+    re-enumeration: its driver's vendor ID, the product ID of the row for the
+    simulated device's model (any row's, for a model the table lacks, which its
+    identity check refuses) and the bench file's USB serial. None for any other
+    unit, or a driver that lists no USB IDs: its quarantine then stands, as the
+    worker says."""
+    pids = [row.pid for row in cls.models if row.pid is not None]
+    if cls.quarantine_exit != "reenumeration" or cls.vid is None or not pids:
+        return None
+    model = getattr(sim, "model", None)
+    own = [
+        row.pid for row in cls.models if row.pid is not None and row.idn_model == model
+    ]
+    return SimUsb(
+        sim,
+        vid=cls.vid,
+        pid=(own or pids)[0],
+        usb_serial=unit.usb_serial,
+        clock=clock,
+    )
+
+
+def _without_class_requests(
+    opener: Callable[[], Transport],
+    unit: str,
+    fail_closed: Callable[[str, ForeignTransport], None],
+) -> Callable[[], Transport]:
+    """``opener``, its every transport wrapped so that no USBTMC class control
+    request reaches the device (``NoClassRequests``): a scope unit's, its driver's
+    own ``open_transport``'s included (Global Constraints).
+
+    A transport the guard can't bar (ForeignTransport, as it is built or as it
+    opens) fails the unit closed: ``fail_closed`` is told once, and from then on
+    every open fails before ``opener`` is asked, so the unit never connects. The
+    guard bounds the framework's paths to the device; driver code is trusted."""
+    why = (
+        f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
+        " while the MSO2024B was busy hung its USB link until a power cycle)"
+    )
+    refusals: list[ForeignTransport] = []  # the first, once there is one
+
+    def refused(error: ForeignTransport) -> None:
+        if not refusals:
+            refusals.append(error)
+            fail_closed(unit, error)
+
+    def open_transport() -> Transport:
+        if refusals:
+            raise ForeignTransport(
+                f"{refusals[0]}; nothing is opened until the service restarts"
+            )
+        return NoClassRequests(opener(), why, refused=refused)
 
     return open_transport
 

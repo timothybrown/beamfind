@@ -49,7 +49,7 @@ async def make_worker(tmp_path, unit_config):
             journal=Journal(directory),
         )
 
-        def ended(authority, unit, wrote):
+        def ended(authority, unit, wrote, *, label, stimulus_wall):
             rig.finishes.append((authority, unit, wrote))
             if finished is not None:
                 finished(rig)
@@ -64,7 +64,7 @@ async def make_worker(tmp_path, unit_config):
             lambda: rig.transport,
             load_catalog(Keithley2230.catalog_path()),
             rig.journal,
-            admit=lambda *args: None,
+            admit=lambda authority, unit, *, label: None,
             authorize=lambda *args, **kwargs: None,
             finished=ended,
             on_generation=lambda *args: None,

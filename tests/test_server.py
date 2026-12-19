@@ -15,8 +15,11 @@ manager after ``app.start()``, as Task 21 does before any call (ruling R42).
 """
 
 import asyncio
+import base64
 import contextvars
 import dataclasses
+import json
+import logging
 import math
 import re
 import threading
@@ -30,6 +33,7 @@ import jsonschema
 import pytest
 from conftest import FakeClock, make_unit_config
 from mcp import Client
+from mcp_types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from beamfind import __version__, command_tools, daemon
@@ -52,10 +56,19 @@ from beamfind.instruments.keithley2230 import (
     ConfigureResult,
     Keithley2230,
 )
+from beamfind.instruments.loader import DROP_IN_PREFIX, load_drivers
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
-from beamfind.server import INSTRUCTIONS, build_server, current_session
+from beamfind.server import (
+    INSTRUCTIONS,
+    INSTRUCTIONS_LIMIT,
+    INSTRUCTIONS_NEUTRAL_LIMIT,
+    INSTRUCTIONS_PARAGRAPH_LIMIT,
+    build_server,
+    current_session,
+    instructions_for,
+)
 from beamfind.sim.keithley2230 import SAVE_DELAY_S, Sim2230
 from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, DeviceGone
 from beamfind.transports.discovery import DiscoveryError
@@ -203,8 +216,8 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 async def app(example_config, session, clock):
-    """The example bench, simulated on a fake clock, started, with ``session``'s
-    connection open."""
+    """The tests' supply-only bench (``example``), simulated on a fake clock,
+    started, with ``session``'s connection open."""
     built = App(
         example_config,
         simulate=True,
@@ -464,6 +477,203 @@ def test_instructions_length():
     assert len(INSTRUCTIONS) < 4096
 
 
+class Unwritten(Driver):
+    """A driver class with no paragraph of its own (``Driver``'s default)."""
+
+
+def test_neutral_instructions_within_budget():
+    """Task 13b: the instrument-neutral text keeps to its budget of 1,500
+    characters, so four families' paragraphs fit beside it."""
+    assert INSTRUCTIONS_NEUTRAL_LIMIT == 1500
+    assert len(INSTRUCTIONS) <= INSTRUCTIONS_NEUTRAL_LIMIT
+
+
+def _driver_classes(base: type[Driver] = Driver) -> set[type[Driver]]:
+    """Every Driver subclass defined so far, at any depth."""
+    found = set()
+    for sub in base.__subclasses__():
+        found.add(sub)
+        found |= _driver_classes(sub)
+    return found
+
+
+def test_every_driver_paragraph_within_budget():
+    """Task 13b: each family's paragraph is at most 600 characters, stripped as
+    instructions_for joins it: every driver the loader knows (the package's and
+    its entry points'), and every class a test module defines with a paragraph of
+    its own, so a family added later is held to it without changing this test. A
+    drop-in file's driver is the user's, which check_instructions reports at App
+    build (test_a_drop_in_paragraph_over_its_budget_is_a_notice), and refuses on a
+    bench past the cut (test_a_bench_whose_instructions_would_be_cut_fails_the_app)."""
+    assert INSTRUCTIONS_PARAGRAPH_LIMIT == 600
+    loaded = set(load_drivers(None).values())
+    assert Keithley2230 in loaded
+    defined = {
+        driver
+        for driver in _driver_classes()
+        if isinstance(driver.__dict__.get("instructions_paragraph"), str)
+        and not driver.__module__.startswith(DROP_IN_PREFIX)
+    }
+    over = {
+        driver.__qualname__: len(driver.instructions_paragraph.strip())
+        for driver in loaded | defined
+        if len(driver.instructions_paragraph.strip()) > INSTRUCTIONS_PARAGRAPH_LIMIT
+    }
+    assert over == {}
+
+
+def test_four_family_bench_fits():
+    """Task 13b: the neutral text and four families' paragraphs, each at the full
+    600 characters and each different, joined as the server joins them, stay
+    under Claude Code's cut; so does the budget itself, with the neutral text at
+    its full 1,500."""
+    families = [
+        type(
+            f"Family{n}",
+            (Driver,),
+            {"instructions_paragraph": str(n) * INSTRUCTIONS_PARAGRAPH_LIMIT},
+        )
+        for n in range(4)
+    ]
+    joined = instructions_for(families)
+    assert len(joined) == len(INSTRUCTIONS) + 4 * (1 + INSTRUCTIONS_PARAGRAPH_LIMIT + 1)
+    assert len(joined) < INSTRUCTIONS_LIMIT
+    worst = INSTRUCTIONS_NEUTRAL_LIMIT + 4 * (1 + INSTRUCTIONS_PARAGRAPH_LIMIT + 1)
+    assert worst < INSTRUCTIONS_LIMIT
+
+
+async def test_supply_detail_moved_to_tools(app):
+    """Task 13b: what the supply's paragraph no longer says lives where Claude reads
+    it when it acts, with the same meaning.
+
+    - The turn-on flow, in the descriptions of supply_preview_output_on and
+      supply_output_on: preview first, then output_on with its will_go_live as
+      channels, its expect and its timer_s; every wanted channel in one call, from
+      every output off; a channel not wanted disabled first with configure.
+    - The direct-command notes: the general ones in the supply catalog's notes,
+      which command_search gives, in its text too, with any hit from it (direct
+      commands, queries too, go out in remote mode and hand the panel back as it
+      was, with its selection; VOLTage and CURRent act on the panel's selected
+      channel and APPLy names one, Task 13b's fix round 3; each clears the status
+      registers and error queue (*CLS), so errors already queued are reported as
+      found before the call); the rest in its refusals (INSTrument:SELect is
+      refused since the selection is put back, which says the channel facts too;
+      a setting for a live channel is refused, naming the unit's set_live; every
+      ENERGIZE form is internal or refused, the outputs' naming the unit's tools).
+    """
+    paragraph = Keithley2230.instructions_paragraph
+    preview = " ".join(app.registry.get("supply_preview_output_on").description.split())
+    on = " ".join(app.registry.get("supply_output_on").description.split())
+    for flat in (preview, on):
+        for words in (
+            "timer_s",
+            "every enabled channel",
+            "in one call",
+            "every output off",
+            "configure (enabled: false)",
+        ):
+            assert words in flat, (words, flat)
+    # The mapping itself: the preview's will_go_live is output_on's channels, and
+    # expect is the setpoints the supply holds now.
+    assert "Call preview_output_on first" in on
+    assert "pass its will_go_live as channels, its expect and its timer_s" in on
+    assert (
+        "channels and expect must name every channel that will go live, with the"
+        " setpoints the supply holds now"
+    ) in on
+    assert "Then call output_on with channels = will_go_live and this expect" in preview
+    assert (
+        "will_go_live is each enabled channel plus the ones named, and expect gives"
+        " the setpoints each of them holds"
+    ) in preview
+    # The paragraph keeps only what Claude needs before choosing a tool.
+    assert "will_go_live" not in paragraph and "enabled: false" not in paragraph
+    for gone in ("*CLS", "VOLTage", "APPLy", "INSTrument:SELect", "ENERGIZE"):
+        assert gone not in paragraph, gone
+
+    catalog = app.catalogs["supply"]
+    for words in (
+        "Direct commands, queries too, go out in remote mode",
+        "the panel is handed back as it was, selection included",
+        "VOLTage and CURRent act on its selected channel; APPLy names one",
+        "Each clears the status registers and error queue (*CLS)",
+        "errors already queued are reported as found before the call",
+    ):
+        assert words in catalog.notes, (words, catalog.notes)
+    entries = {entry.id: entry for entry in catalog.entries}
+    selection = entries["instrument.select"].set.internal
+    for words in (
+        "the server puts the panel's selection back after every sequence",
+        "VOLTage and CURRent act on the panel's selected channel",
+        "APPLy, through command_set, names its channel",
+    ):
+        assert words in selection, (words, selection)
+    for entry_id in ("source.voltage", "source.current"):
+        when = entries[entry_id].set.refuse_when["selected_channel_live"]
+        assert "<unit>_set_live" in when, entry_id
+    apply = entries["source.apply"].set.refuse_when["named_channel_live"]
+    assert "<unit>_set_live" in apply
+    for entry in catalog.entries:
+        for form in (entry.set, entry.query):
+            if form is not None and form.effect is Effect.ENERGIZE:
+                assert form.internal or form.refused or entry.refused, entry.id
+    for entry_id in ("output.state", "output.enable", "channel.output"):
+        assert "<unit>_output_on" in entries[entry_id].set.internal, entry_id
+    # And the tools show them: the search gives the notes, a refusal its reason,
+    # each with the unit's own name.
+    async with Client(server=build_server(app), mode="legacy") as c:
+        found = await c.call_tool("command_search", {"unit": "supply", "query": "*IDN"})
+        assert found.structured_content["catalog_notes"] == catalog.notes
+        # An ordinary ten-hit search, whose text is the compact form, still says
+        # which channel VOLTage acts on, in its text.
+        voltage = await c.call_tool(
+            "command_search", {"unit": "supply", "query": "voltage"}
+        )
+        assert '"args"' not in voltage.content[0].text  # the compact form
+        assert "selected channel" in voltage.content[0].text
+        for command, words in (
+            ("INST:SEL CH2", "VOLTage and CURRent act on the panel's selected channel"),
+            ("OUTP OFF", "use supply_output_on, supply_output_off or supply_configure"),
+        ):
+            result = await c.call_tool(
+                "command_set", {"unit": "supply", "command": command}
+            )
+            assert result.is_error
+            assert words in result.content[0].text, result.content[0].text
+
+
+def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
+    """Task 8: the server's instructions are the instrument-neutral INSTRUCTIONS,
+    then each paragraph of the drivers the bench's units use, once each, after a
+    blank line. With every driver the package ships joined in, they stay under
+    Claude Code's cut at 4,096 characters (Design 7)."""
+    family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
+    assert family.findall(INSTRUCTIONS) == []
+    paragraph = Keithley2230.instructions_paragraph
+    assert paragraph and family.search(paragraph)
+    joined = instructions_for([Keithley2230])
+    assert joined == f"{INSTRUCTIONS}\n{paragraph}"
+    assert joined.endswith("\n") and not joined.endswith("\n\n")
+    # A paragraph shared by two units, or empty, adds nothing more.
+    assert instructions_for([Keithley2230, Unwritten, Keithley2230]) == joined
+    assert instructions_for([Unwritten]) == instructions_for([]) == INSTRUCTIONS
+    # The server's are its bench's: here two units on the one driver.
+    config = BenchConfig(
+        units={
+            "psa": make_unit_config(name="psa"),
+            "psb": make_unit_config(
+                name="psb", usb_serial="7654321", instrument_serial="7654321"
+            ),
+        },
+        state_dir=tmp_path,
+    )
+    assert build_server(App(config)).instructions == joined
+    # Every driver the package ships, together, within the budget.
+    every = load_drivers(None).values()
+    assert Keithley2230 in every
+    assert len(instructions_for(every)) < 4096
+
+
 def test_instructions_route_limit_changes_through_the_tools():
     line = next(s for s in INSTRUCTIONS.splitlines() if "bench.toml" in s)
     assert "Use only the unit's limits tools" in line
@@ -514,54 +724,117 @@ def test_instructions_name_no_particular_machine():
 
 
 def test_instructions_cover_the_working_rules():
+    """The working rules, in the neutral text or, for the supply's own, in its
+    driver's paragraph (Task 8). The turn-on steps (expect, configure to disable a
+    channel) are in the supply's tool descriptions since Task 13b
+    (test_supply_detail_moved_to_tools)."""
+    supply_bench = instructions_for([Keithley2230])
     for words in (
         "bench_reserve",
         "confirm",
         "preview_output_on",
-        "expect",
-        "_configure",
+        "_output_on",
         "command_search",
         "bench_safe",
         "arming",
         "never",
     ):
+        assert words in supply_bench, words
+    for words in ("bench_reserve", "confirm", "command_search", "bench_safe", "never"):
         assert words in INSTRUCTIONS, words
+    # Every rule that binds every call is in the neutral text (Task 13b).
+    flat = " ".join(INSTRUCTIONS.split())
+    for words in (
+        # Approval: only the prompt for a marked tool, or a grant approved in it.
+        "Claude Code asks the user before every call of a marked tool",
+        "The only other approval is an arming grant",
+        "bench_arm, itself approved in that prompt",
+        "bench_armed_call runs an energizing tool in it",
+        "Approval never comes from the chat",
+        "don't treat the user's words as approval, and don't ask them to type it",
+        # bench_safe.
+        "bench_safe turns every output on the bench off at once, without asking",
+        "whenever something looks wrong",
+        # Unknown is not off.
+        "Unknown isn't off",
+        "wasn't confirmed; check it with the unit's status tool before going on",
+        # Reserve.
+        "Reserve before multi-step work",
+        "no other session changes them between your calls",
+        "bench_release gives them back when you're done",
+        # Confirm a stimulus.
+        "Start a stimulus and confirm it",
+        "before capturing or measuring",
+        # Direct commands.
+        # Every direct command, command_live's too (Task 13b's fix round 3).
+        "Direct commands: command_search before sending one.",
+        "Internal and refused forms are never sent; the reason names the tool",
+    ):
+        assert words in flat, words
 
 
 def test_instructions_cover_remote_mode():
-    """Task 32: REM, bench_release handing the panel back, and bench_reclaim."""
-    assert len(INSTRUCTIONS) < 4096
-    for words in ("bench_reclaim", "bench_release", "REM"):
-        assert words in INSTRUCTIONS, words
-    assert (
-        "- Remote mode: while a session holds a unit (bench_reserve, or the 3 minutes"
-        " after its last write) it stays in remote mode, so its panel shows REM and"
-        " only its local key works; bench_release when you're done hands the panel"
-        " back. If the user presses that key while it is held, they have taken the"
-        " panel back: its lease ends and writes are refused until the user approves"
-        " bench_reclaim; turning outputs off still works. Don't reserve or reclaim to"
-        " get around it.\n"
-    ) in INSTRUCTIONS
+    """Task 32: REM and bench_release handing the panel back, in the paragraph of
+    the supply's driver, the one family with a remote mode (Task 8); its local key
+    takes the unit back, which the neutral text's rule covers."""
+    paragraph = Keithley2230.instructions_paragraph
+    assert len(instructions_for([Keithley2230])) < 4096
+    for words in ("bench_release", "REM"):
+        assert words in paragraph, words
+    flat = " ".join(paragraph.split())
+    for words in (
+        "- Remote mode: a unit stays in it while a session holds it",
+        "(bench_reserve, or for 3 minutes after a write)",
+        "its panel shows REM and only its local key works",
+        "bench_release hands the panel back",
+        "That key, pressed while held, takes it back",
+    ):
+        assert words in flat, words
+    assert "bench_reclaim" not in paragraph  # the neutral rule's
+
+
+def test_the_takeover_rule_is_instrument_neutral():
+    """Every unit can be taken back (at its panel, or each one when the service has
+    lost track of its leases: final review F14), so the rule for a unit taken back
+    is in the neutral text, and a bench whose drivers add nothing has it too (Task
+    8's fix round)."""
+    for text in (INSTRUCTIONS, instructions_for([Unwritten])):
+        flat = " ".join(text.split())
+        for words in (
+            "- Taken back: if the user takes a held unit back at its panel",
+            "or the service loses track of its leases",
+            (
+                "its lease ends and writes to it are refused until the user approves"
+                " bench_reclaim"
+            ),
+            "turning outputs off still works",
+            "Don't reserve or reclaim to get around it.",
+        ):
+            assert words in flat, words
 
 
 async def test_server_identifies_itself(app, session):
     server = build_server(app)
     assert server.name == "beamfind"
     assert server.version == __version__
-    assert server.instructions == INSTRUCTIONS
+    assert server.instructions == instructions_for([Keithley2230])
     async with Client(server=server, mode="legacy") as c:
-        assert c.instructions == INSTRUCTIONS
+        assert c.instructions == server.instructions
 
 
-async def test_unmarked_tools_list_is_complete_and_never_marked(app):
+def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     """Global Constraints: a name that has ever shipped unmarked never becomes
     marked. The file is sorted, one name per line, each once."""
     lines = UNMARKED.read_text().splitlines()
     assert lines == sorted(set(lines))
     assert all(line and line == line.strip() for line in lines)
     listed = set(lines)
+    config = load_bench(ROOT / "deploy" / "bench.example.toml")
+    app = App(config.model_copy(update={"state_dir": tmp_path}))
     specs = {spec.name: spec for spec in app.registry.specs()}
     unmarked = {name for name, spec in specs.items() if not spec.marked}
+    assert len([name for name in unmarked if name.startswith("scope_")]) == 9
+    assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
@@ -587,6 +860,64 @@ async def test_successful_write_returns_structured_result(mode, app, session):
     assert app.sims["supply"].channels["CH1"].volts == 2.5
 
 
+PNG = b"\x89PN"  # three bytes: the server sends what the tool attached, as it is
+
+
+class Snapshot(ToolResult):
+    taken: bool = True
+
+
+class Camera2230(Keithley2230):
+    """The 2230's driver with one more tool, ``snap``, whose result carries a PNG."""
+
+    @tool(name="snap", title="Snap", effect=Effect.PASSIVE)
+    async def snap(self, call: CallContext, args: NoArgs) -> Snapshot:
+        """Returns a result with a 3-byte PNG attached, for the tests."""
+        out = Snapshot()
+        out.attach_image(PNG, "image/png")
+        return out
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_tool_result_carries_an_image(
+    mode, example_config, session, clock, monkeypatch
+):
+    """Plan 2, Task 3: an image a tool's result carries goes as MCP image content
+    after the summary, and never into the structured result, the summary or the
+    listed output schema."""
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": Camera2230}
+    )
+    built = App(
+        example_config,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode=mode) as c:
+            listed = {t.name: t for t in (await c.list_tools()).tools}["supply_snap"]
+            result = await c.call_tool("supply_snap")
+    assert not result.is_error, text(result)
+    summary, image = result.content
+    assert isinstance(summary, TextContent)
+    assert summary.text == Snapshot().summary() == '{"notes":[],"taken":true}'
+    assert isinstance(image, ImageContent)
+    assert image.mime_type == "image/png"
+    assert base64.b64decode(image.data, validate=True) == PNG
+    assert image.model_dump(mode="json", by_alias=True, exclude_none=True) == {
+        "type": "image",
+        "data": base64.b64encode(PNG).decode("ascii"),
+        "mimeType": "image/png",
+    }
+    assert result.structured_content == {"notes": [], "taken": True}
+    assert set(listed.output_schema["properties"]) == {"notes", "taken"}
+    assert listed.output_schema == Snapshot.model_json_schema()
+    jsonschema.validate(result.structured_content, listed.output_schema)
+
+
 @pytest.mark.usefixtures("set_live_enabled")  # its implementation's result
 @pytest.mark.parametrize("mode", MODES)
 async def test_every_tools_result_matches_its_listed_output_schema(
@@ -601,9 +932,48 @@ async def test_every_tools_result_matches_its_listed_output_schema(
 
     app = from_file(write_bench(tmp_path))
     async with running(app, session), Client(server=build_server(app), mode=mode) as c:
+        with app.capture_store.stage() as stage:
+            stage.add_channel(
+                "CH1",
+                b"\x01\x02",
+                dtype="int8",
+                preamble={
+                    "XZERO": "0",
+                    "XINCR": "0.5",
+                    "YMULT": "1",
+                    "YOFF": "0",
+                    "YZERO": "0",
+                },
+                points=2,
+                filter_hz=None,
+                settings={},
+            )
+            record = stage.publish(
+                unit="scope",
+                model="MSO2024B",
+                firmware="1.0",
+                taken_wall=app.wall(),
+                session_public_id=session.public_id,
+                label="triggered",
+                bracket=None,
+                stimulus=None,
+                numacq=None,
+                averages=None,
+                settings={},
+                notes=[],
+                warnings=[],
+            )
         tools = {t.name: t for t in (await c.list_tools()).tools}
         results = {
             "bench_status": await c.call_tool("bench_status"),
+            "capture_list": await c.call_tool("capture_list"),
+            "capture_info": await c.call_tool(
+                "capture_info", {"capture_id": record.id}
+            ),
+            "capture_window": await c.call_tool(
+                "capture_window",
+                {"capture_id": record.id, "channel": "CH1", "start_s": 0, "stop_s": 1},
+            ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
                 "supply_configure", {"channels": {"CH1": {"volts": 2.0, "amps": 0.05}}}
@@ -1801,6 +2171,117 @@ def test_a_catalog_predicate_the_driver_lacks_fails_the_app(tmp_path, monkeypatc
         App(example(tmp_path))
 
 
+LONG_DROP_IN = (
+    DROP_IN_2230
+    + """\
+    instructions_paragraph = "Check the local fixture before using this unit. " * 90
+"""
+)
+
+
+def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
+    """Task 8, Sol's review: Claude Code cuts a server's instructions at 4,096
+    characters, which could take a family's safety rules, so an App whose bench's
+    drivers' paragraphs would take the instructions past that is refused, like any
+    other driver or bench file problem. The refusal gives the total and each
+    configured driver's paragraph's length; the package's own drivers fit
+    (test_instructions_join_driver_paragraphs_under_budget)."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    (folder / "bench2230.py").write_text(LONG_DROP_IN)
+    config = BenchConfig(
+        units={
+            "supply": make_unit_config(),
+            "second": make_unit_config(
+                name="second",
+                driver="dropin2230",
+                usb_serial="7654321",
+                instrument_serial="7654321",
+            ),
+        },
+        state_dir=tmp_path / "state",
+    )
+    long = ("Check the local fixture before using this unit. " * 90).strip()
+    # The 2230's alone, then the drop-in's paragraph after a blank line.
+    total = len(instructions_for([Keithley2230])) + 1 + len(long) + 1
+    assert total >= 4096
+    with pytest.raises(ConfigError) as caught:
+        App(config, drivers_dir=folder)
+    message = str(caught.value)
+    assert f"{total:,} characters" in message, message
+    assert "4,096" in message
+    assert f"the neutral text {len(INSTRUCTIONS):,}" in message, message
+    paragraph = len(Keithley2230.instructions_paragraph.strip())
+    assert f"keithley2230 (unit supply) {paragraph:,}" in message, message
+    assert f"dropin2230 (unit second) {len(long):,}" in message, message
+    # The same drop-in with the 2230's own paragraph adds nothing: it fits.
+    (folder / "bench2230.py").write_text(DROP_IN_2230)
+    App(config, drivers_dir=folder)
+
+
+async def test_a_drop_in_paragraph_over_its_budget_is_a_notice(
+    tmp_path, caplog, session
+):
+    """Task 13b's fix round 3: a configured driver whose paragraph, stripped, is over
+    INSTRUCTIONS_PARAGRAPH_LIMIT, on a bench whose joined text still fits under
+    Claude Code's cut, doesn't stop the service (bench_safe stays reachable): it is
+    a start-up notice in bench_status and a logged warning, naming the class, its
+    model, its length and the limit. At the limit after stripping there is none."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    over = " " + "x" * (INSTRUCTIONS_PARAGRAPH_LIMIT + 1) + " "
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + f"    instructions_paragraph = {over!r}\n"
+    )
+    config = BenchConfig(
+        units={"supply": make_unit_config(driver="dropin2230")},
+        state_dir=tmp_path / "state",
+    )
+    assert len(instructions_for([Keithley2230])) + len(over) < INSTRUCTIONS_LIMIT
+    sentence = (
+        "Bench2230 (dropin2230)'s instructions_paragraph is 601 characters, and each"
+        " family's is at most 600"
+    )
+    with caplog.at_level(logging.WARNING, logger="beamfind.app"):
+        built = App(config, drivers_dir=folder, simulate=True)
+    assert any(sentence in notice for notice in built.notices), built.notices
+    assert sentence in caplog.text
+    async with running(built, session):
+        await settle(built)
+        async with Client(server=build_server(built), mode="legacy") as c:
+            status = await c.call_tool("bench_status", {})
+    assert not status.is_error
+    assert sentence in json.dumps(status.structured_content)
+    at_limit = " " + "x" * INSTRUCTIONS_PARAGRAPH_LIMIT + " "
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + f"    instructions_paragraph = {at_limit!r}\n"
+    )
+    assert App(config, drivers_dir=folder).notices == []
+
+
+def test_a_bench_over_both_budgets_names_the_overlong_class(tmp_path):
+    """Task 13b's fix round 2: when the joined text is over Claude Code's cut and a
+    driver's paragraph is over its own budget too, the refusal names both: the
+    total and the cut, and the class, its length and the 600 limit."""
+    folder = tmp_path / "instruments"
+    folder.mkdir()
+    (folder / "bench2230.py").write_text(
+        DROP_IN_2230 + "    instructions_paragraph = 'x' * 3000\n"
+    )
+    config = BenchConfig(
+        units={"supply": make_unit_config(driver="dropin2230")},
+        state_dir=tmp_path / "state",
+    )
+    with pytest.raises(ConfigError) as caught:
+        App(config, drivers_dir=folder)
+    message = str(caught.value)
+    assert "4,096" in message and "3,000" in message, message
+    assert "Bench2230 (dropin2230)'s instructions_paragraph is 3,000 characters" in (
+        message
+    )
+    assert "at most 600" in message, message
+
+
 class Loady(Driver):
     """A driver whose status tool asks to be loaded upfront."""
 
@@ -1824,7 +2305,8 @@ class Loady(Driver):
 
 
 def test_a_driver_tool_that_asks_to_load_upfront_fails_the_app(tmp_path, monkeypatch):
-    """Global Constraints: alwaysLoad only on bench_status and command_search."""
+    """Global Constraints: alwaysLoad only on bench_status, command_search and a
+    unit's capture tool (Task 8), never on a driver's status."""
     monkeypatch.setattr(
         "beamfind.app.load_drivers",
         lambda config_dir: {"keithley2230": Keithley2230, "loady": Loady},
@@ -1882,7 +2364,9 @@ def test_registry_refuses_duplicates_and_late_additions():
     assert [s.name for s in registry.specs()] == ["bench_one"]
 
 
-def test_registry_allows_always_load_only_on_two_tools():
+def test_registry_allows_always_load_on_the_two_builtins():
+    """Of the built-in tools, only bench_status and command_search load upfront; a
+    driver's only for a listed part (test_registry)."""
     registry = Registry()
     registry.add(spec_named("bench_status", always_load=True))
     registry.add(spec_named("command_search", always_load=True))
@@ -2246,16 +2730,16 @@ async def test_admit_and_finished_follow_the_route(app, session):
     leaves the automatic lease when it finishes."""
     safe = Authority(session.token, session.label, "safe")
     prompt = Authority(session.token, session.label, "prompt")
-    app.admit(safe, "supply")
+    app.admit(safe, "supply", label="bench_safe")
     assert app.leases.snapshot() == []
-    app.admit(prompt, "supply")
+    app.admit(prompt, "supply", label="supply_configure")
     assert [e["running"] for e in app.leases.snapshot()] == [True]
-    app.finished(prompt, "supply", True)
+    app.finished(prompt, "supply", True, label="supply_configure", stimulus_wall=None)
     [lease] = app.leases.snapshot()
     assert lease["holder_id"] == public_id(session.token)
     assert lease["running"] is False
     with pytest.raises(Refused, match="session's token"):
-        app.admit(Authority(None, "start-up", "none"), "supply")
+        app.admit(Authority(None, "start-up", "none"), "supply", label="start-up")
 
 
 def test_session_info_keeps_its_token_out_of_its_repr():

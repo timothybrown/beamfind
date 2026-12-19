@@ -1,0 +1,1764 @@
+"""One stopped record, new or on screen. All poll times use the worker clock."""
+
+from collections.abc import Callable
+from contextlib import contextmanager
+from dataclasses import asdict, dataclass, field, replace
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import Field, field_validator
+
+from beamfind.instruments.base import ToolError, ToolInput, ToolResult
+from beamfind.scope.captures import CaptureStaging, CaptureStore
+from beamfind.scope.configure import Channel, Number
+from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
+from beamfind.scope.types import (
+    AcquisitionSettings,
+    ChannelChange,
+    Timebase,
+    TriggerChange,
+)
+from beamfind.scope.watch import PendingArm, WatchRecord, verdict
+from beamfind.transports.base import ContractViolation
+
+if TYPE_CHECKING:
+    from beamfind.scope.driver import ScopeDriver
+    from beamfind.scope.waveform import Waveform
+    from beamfind.workers import SequenceContext
+
+POLL_S = 0.1
+# Allow a stopped change's delayed zero and a completion's delayed count
+# (up to 1 s and about 0.6 s respectively on the bench, 2026-12-13).
+COUNT_SETTLE_S = 1.0
+# A trigger at a READY's read, or the timeout after it, is seen only by a state
+# read after it: the wait's last read goes out this soon after. A line trigger
+# comes within a mains cycle (20 ms at 50 Hz), so one present as the fill ends
+# is seen; a fill that ended between polls admits no trigger a poll later.
+# Accepted (Task 22 ruling) as what timeout 0 means: with READY first read at
+# the cutoff, a trigger up to this much later, plus that read's own latency,
+# can be taken. Polls alone can't tell it from one present as the fill ended.
+SHOWN_READ_S = 0.025
+STALE_DISPLAY_S = 1.4
+# The readiness rule's settle time (Design 5.2): the display is past its stale
+# interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
+SETTLED_S = 2.0
+FILL_MARGIN_S = 1.5
+# The simulator's estimate between Average acquisitions (SIM_ASSUMPTIONS,
+# Acquisition timing). The bench hasn't settled the rearm time.
+REARM_S = 0.06
+FORCE_S = 0.4
+# An arm's READY must then hold this long, over at least HOLD_POLLS polls, with
+# no trigger and no stop: a source triggering more than about twice a second
+# would trigger the Single at once.
+HOLD_S = 0.5
+HOLD_POLLS = 2
+MAX_SECONDS = 120.0
+NOT_NEW = "can't tell this record is new"
+MODE_CHANGED = (
+    "the trigger mode was changed at the panel during the capture, so how this "
+    "record was triggered is unknown"
+)
+PANEL = "the panel was used during the fetch"
+PANEL_NOTE = (
+    "The scope's panel stays live: a Force Trig pressed there during the capture, "
+    "or a Single that completed while a channel was being transferred, would look "
+    "the same as this trigger."
+)
+REUSED_NOTE = (
+    "Beamfind didn't take this acquisition, so how it was triggered (a real "
+    "trigger, Auto or a force) is unknown. The stored settings were read now "
+    "and may differ from the record's; the record's own scaling describes it "
+    "as acquired."
+)
+COUNT_ZERO = (
+    "The scope's acquisition count reads 0: settings changed after this record "
+    "was taken, or nothing has been acquired since power-on. A channel turned "
+    "on since then returns data that isn't from this record, and the scope "
+    "gives no sign of it."
+)
+STOPPED_SINGLE = (
+    "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
+    "since, so the data on screen may be partial or not a record at all."
+)
+TRIGGERING = (
+    "the trigger source is already triggering, so a transient can't be caught this way"
+)
+RECONNECTED = (
+    "the scope reconnected (unplugged, power-cycled or re-authorized), so the arm"
+    " was lost; arm again"
+)
+LEASE_ENDED = (
+    "the arm ended with the lease: its session no longer holds the scope, so its"
+    " record wasn't taken; arm again"
+)
+ARM_UNPUBLISHED = (
+    "the arm wasn't recorded: its connection or lease changed as the call ended"
+)
+ARM_KEPT = (
+    "The arm is still pending, the scope armed in Normal trigger mode: take its"
+    ' record with {unit}_fetch, or cancel it with {unit}_configure and {{"run":'
+    " false}} alone."
+)
+MAY_BE_ARMED = (
+    "Nothing was sent to stop it, so the scope may still be armed in Normal"
+    " trigger mode"
+)
+STARTED_AGAIN = (
+    "the armed Single completed, and the scope was started again at the panel"
+    " before the fetch, so its record is gone"
+)
+RUNSTOP = (
+    "the scope was set to run continuously at the panel after the arm, so its Single"
+    " is gone"
+)
+ARM_NOTE = (
+    "The Single waits for its trigger. Take its record with {unit}_fetch; until then"
+    " the unit's other writes are refused, but {unit}_configure with"
+    ' {{"run": false}} alone, which cancels the arm. The arm lasts only as long as'
+    " the session's lease on the unit."
+)
+
+
+class CaptureIn(ToolInput):
+    channels: list[Channel] = Field(min_length=1, max_length=4)
+    timeout_s: Number | None = Field(None, ge=0, le=60)
+    if_no_trigger: Literal["error", "force"] | None = None
+    record: Literal["new", "on_screen"] = "new"
+
+    @field_validator("channels")
+    @classmethod
+    def unique(cls, channels: list[Channel]) -> list[Channel]:
+        if len(set(channels)) != len(channels):
+            raise ValueError("name each channel once")
+        return channels
+
+
+class CaptureOut(ToolResult):
+    capture_id: str
+    trigger: Literal["triggered", "forced", "reused"]
+    trigger_wall: float | None
+    waited_s: float
+    channels_turned_on: list[str]
+    summaries: dict[str, ChannelSummary]
+    previews: dict[str, Preview]
+    settings: dict
+    bracket: tuple[float, float] | None = None
+    stimulus: tuple[str, float, str] | None = None
+    warnings: list[str]
+
+
+class ArmIn(ToolInput):
+    channels: list[Channel] = Field(min_length=1, max_length=4)
+
+    @field_validator("channels")
+    @classmethod
+    def unique(cls, channels: list[Channel]) -> list[Channel]:
+        if len(set(channels)) != len(channels):
+            raise ValueError("name each channel once")
+        return channels
+
+
+class ArmOut(ToolResult):
+    armed_wall: float
+    ready_after_s: float
+    channels_turned_on: list[str]
+
+
+class FetchIn(ToolInput):
+    timeout_s: Number = Field(10.0, ge=0, le=60)
+    if_no_trigger: Literal["error", "force"] = "error"
+
+
+type Timeline = list[tuple[float, str, str, str]]
+
+
+@dataclass(frozen=True)
+class ReadyResult:
+    ready: bool
+    triggered_first: bool
+    reset_seen: bool
+    ready_wall: float | None
+    timeline: Timeline
+
+
+@dataclass(frozen=True)
+class DoneResult:
+    done: bool
+    reset_seen: bool
+    restarted: bool
+    timeline: Timeline
+
+
+@dataclass
+class CaptureSequence:
+    """Evidence for one RUN, shared by readiness, completion and force polls.
+
+    A stopped state ends the wait. Only a settled count can then confirm the
+    record. Trigger state alone says nothing once stopped (bench 2026-12-13).
+    """
+
+    driver: ScopeDriver
+    ctx: SequenceContext
+    started: float
+    pretrigger_s: float = 0.0
+    # The least pre-trigger fill and the least whole record the timebase as read
+    # allows (_spans). Without them, the fill is taken to be exactly pretrigger_s
+    # less the margin, as for a trigger whose place in the record is known.
+    earliest_s: float | None = None
+    shortest_record_s: float | None = None
+    # Average rearms between its acquisitions, and only its count tells a
+    # restart there. A Sample Single acquires once.
+    average: bool = False
+    # Normal trigger mode was confirmed before the RUN, so every running poll
+    # reads the setting. Otherwise only once a trigger may have been seen.
+    normal_set: bool = False
+    settle_on_stop: bool = False
+    timeline: Timeline = field(default_factory=list)
+    reset_seen: bool = False
+    fresh: bool = False
+    ready_wall: float | None = None
+    # The worker clock when READY counted. The pre-trigger fill was done by then.
+    ready_at: float | None = None
+    trigger_wall: float | None = None
+    triggered_at: float | None = None
+    restarted: bool = False
+    mode_changed: bool = False
+    running: bool = True
+    count: int = 0
+    forced: bool = False
+    possible_trigger: bool = False
+    # When the latest trigger state read went out, and what it showed.
+    state_at: float | None = None
+    state: str | None = None
+    # The worker clock from which this Single's READY showed the fill done: a
+    # fresh READY's first read, or a held READY's (``ready_held``) count.
+    ready_shown_at: float | None = None
+    ready_held: bool = False
+    # The App's wall clock at the request of the latest state read that showed
+    # READY while running, confirmed by a later run state read still running:
+    # no trigger came before it (an arm's bracket). ``_ready_unconfirmed`` is
+    # the latest such read not yet confirmed.
+    ready_request_wall: float | None = None
+    _ready_unconfirmed: float | None = None
+    # The worker clock at the first READY read once the display had settled
+    # and the fill could be done. This Single's fill was done by then, though
+    # without a visible change READY doesn't count for some time yet.
+    settled_at: float | None = None
+    # Called after each wait poll (a fetch's, to update its arm's watch). It may
+    # refuse with a ToolError.
+    on_poll: Callable[[CaptureSequence], None] | None = None
+    _count_rose: bool = False
+    _previous: str | None = None
+    _ready_since: float | None = None
+    # When the last poll that showed no trigger on a current display read the
+    # state, before the trigger was established. The trigger came after it.
+    _untriggered_at: float | None = None
+
+    @property
+    def earliest(self) -> float:
+        # The wait budget includes a margin. Only the shortest pre-trigger fill
+        # bounds when this Single could first show READY or TRIG (Prog 2-347).
+        if self.earliest_s is not None:
+            return self.earliest_s
+        return max(0.0, self.pretrigger_s - FILL_MARGIN_S)
+
+    @property
+    def shortest_record(self) -> float:
+        # A count can't be this Single's before a whole record could be made.
+        if self.shortest_record_s is not None:
+            return self.shortest_record_s
+        return 2 * max(0.0, self.pretrigger_s - FILL_MARGIN_S)
+
+    @property
+    def _average_ends_by(self) -> float:
+        # An Average Single acquires at least twice, so it can't end before
+        # the rest of its first record and the next one's pre-trigger part,
+        # together at least a whole record, have filled after its trigger. The
+        # trigger came after the fill and after the last poll that didn't
+        # show it.
+        after = self.started + self.earliest
+        if self._untriggered_at is not None:
+            after = max(after, self._untriggered_at)
+        return after + self.shortest_record
+
+    def _current(self, at: float, minimum: float) -> bool:
+        # A change alone can be old (ARMED, TRIG, ARMED on 2026-12-12).
+        # A fresh READY establishes this arm independently. Without one,
+        # allow for the previous display throughout its settling interval.
+        # A sequence with no pre-trigger budget models no settling delay.
+        settling = (
+            0
+            if self.ready_wall is not None
+            else min(STALE_DISPLAY_S, self.pretrigger_s)
+        )
+        return at >= self.started + max(minimum, settling)
+
+    def observe_count(self, count: int, at: float) -> None:
+        if count == 0:
+            if self._count_rose:
+                self.restarted = True
+            self.reset_seen = True
+        elif self.reset_seen and (
+            not self.running or self._current(at, self.shortest_record)
+        ):
+            # The old count can arrive even after a zero (2026-12-13,
+            # 0, 1 at 0.179 s, 0 at 0.458 s). A running scope needs time
+            # to acquire the whole of its first record.
+            self._count_rose = True
+        self.count = count
+
+    def poll(self) -> None:
+        self._poll()
+        if self.on_poll is not None:
+            self.on_poll(self)
+
+    def _poll(self) -> None:
+        self.ctx.check_cancelled()
+        self.running = self.driver.poll_running(self.ctx)
+        # A READY read is evidence of no trigger only once a later run state
+        # read shows the scope still running: one that stopped meanwhile
+        # leaves READY on its display (Design 5.4).
+        if self.running and self._ready_unconfirmed is not None:
+            self.ready_request_wall = self._ready_unconfirmed
+        self._ready_unconfirmed = None
+        # A stopped arm refuses before the usual count settle. Give its
+        # existing count read time to show a completion before the trigger
+        # mode put-back can zero it. Only the driver's count evidence can
+        # retire a previous stop, since the panel can stop a Single too.
+        if not self.running and self.settle_on_stop:
+            self.driver.sleep(COUNT_SETTLE_S)
+            self.ctx.check_cancelled()
+        # Time each observation at the request. A slow reply later in the
+        # poll cannot turn a provisional count or state into new evidence.
+        count_at = self.ctx.clock()
+        self.observe_count(self.driver.poll_acquisition_counter(self.ctx), count_at)
+        state_at = self.ctx.clock()
+        state_wall = self.driver.services.wall()
+        state = self.driver.poll_trigger_state(self.ctx)
+        # A trigger state is first seen at its own reply.
+        reply_wall = self.driver.services.wall()
+        self.state_at, self.state = state_at, state
+        if self.running and state == "ready":
+            self._ready_unconfirmed = state_wall
+        now = self.ctx.clock()
+        self.timeline.append((now, str(int(self.running)), str(self.count), state))
+        if state != "ready":
+            self._ready_since = None
+        elif self._ready_since is None:
+            self._ready_since = now
+        if self._previous is not None and self._previous != state:
+            self.fresh = True
+        established = self.triggered_at is not None
+        if self.running and (self.normal_set or self.possible_trigger or established):
+            # The setting has no stale display. Anything but the Normal set
+            # before the RUN is a panel change (Design 5.3), whatever the
+            # state shows: a mode change can hide a rearm behind the previous
+            # state and leave no count yet. Once stopped, the settings read
+            # after the wait check it.
+            try:
+                mode = self.ctx.query("trigger.mode").strip(" \t\r\n").upper()
+            except ContractViolation as error:
+                # Consumed whole or not, a reply over its size is unknown.
+                self.ctx.poison(
+                    f"the trigger mode reply broke its size contract during the"
+                    f" acquisition ({error})"
+                )
+            if mode == "AUTO":
+                self.restarted = self.mode_changed = True
+                return
+            if mode not in ("NORM", "NORMAL"):
+                self.ctx.poison("couldn't read the trigger mode during the acquisition")
+        if not self.reset_seen:
+            return
+        # A continuous TRIG can hide the transition to this Single. Require
+        # two reads since reset, the latter requested past the stale interval.
+        # Only the latter can date a trigger, and only after the earliest fill.
+        held_trigger = (
+            self._previous == state == "triggered"
+            and state_at > self.started + STALE_DISPLAY_S
+        )
+        self._previous = state
+        # A poll isn't atomic. A rearm can show between the acquisition
+        # state read and the trigger read, even on the completion poll. Once
+        # stopped, READY and AUTO can be left over (bench 2026-12-12).
+        armed_once = (
+            self.ready_wall is not None or self.settled_at is not None or established
+        )
+        if (
+            (state == "armed" and armed_once)
+            or (state == "auto" and established)
+            # Only Auto mode shows AUTO. Inside the display window it can be
+            # the previous Single's.
+            or (self.running and state == "auto" and self._current(state_at, 0.0))
+            # Once a Sample Single has triggered it fills and stops, so READY
+            # again is a rearm. An Average Single shows TRIG from its first
+            # trigger to its end (bench 2026-12-13), so READY before it could
+            # have ended is another Single's. The reply came by now.
+            or (
+                self.running
+                and state == "ready"
+                and established
+                and (not self.average or now < self._average_ends_by)
+            )
+        ):
+            self.restarted = True
+        if not self.running or self.restarted:
+            return
+        # Neither READY nor TRIG can belong to this Single before the
+        # pre-trigger data could have filled (Prog 2-347).
+        filled = state_at >= self.started + self.earliest
+        # Without a visible change, a READY read once the display has settled
+        # is still this Single's (bench 2026-12-13), and ARMED after it is a
+        # rearm.
+        if (
+            state == "ready"
+            and filled
+            and self.settled_at is None
+            and state_at >= self.started + SETTLED_S
+        ):
+            self.settled_at = now
+        self.possible_trigger = filled and self.fresh and state == "triggered"
+        if (
+            filled
+            and self._ready_since is not None
+            and self.ready_wall is None
+            and (self.fresh or now >= self._ready_since + 2.0 + self.pretrigger_s)
+        ):
+            self.ready_wall = self.driver.services.wall()
+            self.ready_at = now
+            # The READY shown for this Single: a fresh one from its first
+            # read. A held one can be the previous acquisition's until it
+            # counts (bench 2026-12-13), so from then. Never before this
+            # Single's fill could be done: an earlier READY is another's.
+            self.ready_held = not self.fresh
+            shown = now if self.ready_held else self._ready_since
+            self.ready_shown_at = max(shown, self.started + self.earliest)
+        # A fresh READY makes its own poll current, even inside the stale
+        # interval. Include it in the lower bound for a later Average trigger.
+        if (
+            state != "triggered"
+            and self.triggered_at is None
+            and self._current(state_at, 0.0)
+        ):
+            self._untriggered_at = state_at
+        if (
+            (self.possible_trigger or held_trigger)
+            and self.triggered_at is None
+            and self._current(state_at, self.earliest)
+        ):
+            self.triggered_at = now
+            self.trigger_wall = reply_wall
+
+    def pause(self, deadline: float) -> bool:
+        self.ctx.check_cancelled()
+        left = deadline - self.ctx.clock()
+        if left <= 0:
+            return False
+        self.driver.sleep(min(POLL_S, left))
+        return True
+
+
+def wait_ready(
+    seq: CaptureSequence,
+    *,
+    pretrigger_s: float,
+    deadline: float,
+    force_average: bool = False,
+) -> ReadyResult:
+    seq.pretrigger_s = pretrigger_s
+    while True:
+        seq.poll()
+        # An arm cannot promise to catch a transient once it might already
+        # have triggered. This alone does not prove a later panel restart.
+        triggered = seq.reset_seen and (
+            not seq.running or seq.possible_trigger or seq.triggered_at is not None
+        )
+        if seq.restarted or triggered or seq.ready_wall is not None or not seq.running:
+            break
+        # An Average needs the time for its remaining forces. Its first
+        # settled READY suffices even when this poll first saw it.
+        if force_average and seq.settled_at is not None:
+            break
+        if not seq.pause(deadline):
+            break
+    return ReadyResult(
+        not seq.restarted and seq.ready_wall is not None,
+        not seq.restarted and triggered and seq.ready_wall is None,
+        seq.reset_seen,
+        seq.ready_wall,
+        seq.timeline.copy(),
+    )
+
+
+def wait_done(
+    seq: CaptureSequence, *, deadline: float, ready: ReadyResult | None
+) -> DoneResult:
+    if ready is not None:
+        seq.reset_seen |= ready.reset_seen
+        if ready.ready:
+            seq.ready_wall = ready.ready_wall
+    while True:
+        seq.poll()
+        if seq.restarted or not seq.running or not seq.pause(deadline):
+            break
+    return DoneResult(
+        not seq.running and not seq.restarted,
+        seq.reset_seen,
+        seq.restarted,
+        seq.timeline.copy(),
+    )
+
+
+def settle_count(
+    seq: CaptureSequence, *, expected: int, limit_s: float = 2.0
+) -> int | None:
+    deadline = seq.ctx.clock() + limit_s
+    while True:
+        seq.ctx.check_cancelled()
+        at = seq.ctx.clock()
+        count = seq.driver.poll_acquisition_counter(seq.ctx)
+        seq.observe_count(count, at)
+        if seq.restarted or count > expected:
+            return None
+        if count == expected:
+            return count
+        if not seq.pause(deadline):
+            return None
+
+
+@dataclass(frozen=True)
+class _Spans:
+    """Seconds of a record before and after its trigger, the bounds the timebase
+    as read allows: ``earliest`` the least before it, ``before`` and ``after`` the
+    most before and after it, ``shortest`` and ``longest`` the least and most a
+    whole record takes."""
+
+    earliest: float
+    before: float
+    after: float
+    shortest: float
+    longest: float
+
+
+def _spans(base: Timebase, unit: str) -> _Spans:
+    """With the delay on, the record's centre is the delay after the trigger (Prog
+    2-167, 2-168). With it off, HORizontal:POSition (Prog 2-169), which isn't read,
+    can put the trigger anywhere in the record. Unread, the delay mode can be
+    either. A record takes 10 divisions however it lies."""
+    assert base.seconds_per_div is not None
+    record = 10 * base.seconds_per_div
+    cases = []
+    if base.delay_on is not False:
+        if base.delay_s is None:
+            raise ToolError(
+                "couldn't read the horizontal delay, so where the trigger is in the "
+                "record isn't known",
+                unit=unit,
+            )
+        before = max(0.0, record / 2 - base.delay_s)
+        after = max(0.0, record / 2 + base.delay_s)
+        # Attribution relies on no more than a whole record before the trigger,
+        # however far past the record's end the delay puts it: the manual's
+        # account of such a delay hasn't been checked on the bench.
+        cases.append(_Spans(min(before, record), before, after, record, before + after))
+    if base.delay_on is not True:
+        cases.append(_Spans(0.0, record, record, record, record))
+    return _Spans(
+        min(c.earliest for c in cases),
+        max(c.before for c in cases),
+        max(c.after for c in cases),
+        record,
+        max(c.longest for c in cases),
+    )
+
+
+@dataclass(frozen=True)
+class _Transfer:
+    """The point budget, bytes per point and count that must hold throughout."""
+
+    points: int
+    width: Literal[1, 2]
+    expected: int
+    # Only for an on-screen transfer. Its count and current NUMAVG need
+    # not coincide, and points is an upper bound, not a length we armed.
+    screen_target: int | None = field(default=None, kw_only=True)
+    after_lease_stop: bool = field(default=False, kw_only=True)
+
+    @property
+    def transfer_s(self) -> float:
+        # Per-channel rates measured on the bench, 2026-12-13.
+        return self.points * self.width / (454000 if self.width == 1 else 505000)
+
+    def check_space(self, store: CaptureStore, channels: int) -> None:
+        store.check_space((self.points * self.width + 64 * 1024) * channels)
+
+
+@dataclass(frozen=True)
+class _Plan(_Transfer):
+    timeout_s: float
+    force: bool
+    spans: _Spans
+    ceiling: float
+
+    @property
+    def pretrigger_s(self) -> float:
+        return self.spans.before + FILL_MARGIN_S
+
+    @property
+    def fill_s(self) -> float:
+        return self.spans.after
+
+    @property
+    def placed(self) -> bool:
+        # The delay as read places the trigger in the record (Prog 2-168).
+        # Otherwise the fill before it and after it can each be up to a whole
+        # record, but together make one record.
+        return self.spans.before + self.spans.after <= self.spans.longest
+
+    def trigger_deadline(
+        self,
+        started: float,
+        ready_at: float | None,
+        *,
+        shown_at: float | None = None,
+        armed_at: float | None = None,
+    ) -> float:
+        """The latest a trigger is waited for: the margin and the timeout after the
+        longest pre-trigger fill. Where the trigger's place isn't read, a READY
+        that counted (``ready_at``) shows the fill was done, so it's then the
+        margin and the timeout after that READY, if sooner, but never sooner than
+        the latest a trigger anywhere in the record completes by ``end``. A READY
+        counted while the fill went on is followed by ARMED, which refuses, unless
+        the display caught up within the margin.
+
+        The timeout counts after the fill as the scope shows it, however slow: a
+        read just after the timeout from ``shown_at`` (``SHOWN_READ_S``), if later,
+        so a trigger within the timeout after that READY is seen. ``shown_at`` is
+        this Single's READY: a fresh one's first read, or a held one's when it
+        counted. A fill shown done before the deadline above keeps it, so a fast
+        fill accepts no later trigger than before. Until a READY
+        counts, ARMED read at ``armed_at``, at or after the margin and the timeout,
+        shows the fill still going on, so the wait goes on for its READY. Whatever
+        this allows, the wait ends by ``end``, which the budget admits."""
+        latest = started + self.pretrigger_s + self.timeout_s
+        end = self.end(started)
+        deadline = latest
+        if not self.placed and ready_at is not None:
+            fills = self.spans.longest - self.spans.after
+            deadline = min(
+                latest,
+                FILL_MARGIN_S + self.timeout_s + max(started + fills, ready_at),
+            )
+        if shown_at is not None:
+            return max(deadline, min(shown_at + self.timeout_s + SHOWN_READ_S, end))
+        if armed_at is not None and armed_at >= latest:
+            return end
+        return deadline
+
+    def end(self, started: float) -> float:
+        """Bound the first acquisition alone until a trigger is established."""
+        return started + FILL_MARGIN_S + self.timeout_s + self.spans.longest + 1
+
+    @property
+    def remaining_average_s(self) -> float:
+        """Time for the natural acquisitions after the first trigger's record.
+        Forced captures reserve their own cadence for the missing records."""
+        if self.force:
+            return 0.0
+        return (self.expected - 1) * (self.spans.longest + REARM_S)
+
+    @property
+    def force_gap_s(self) -> float:
+        # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
+        # allow a whole record between triggers, plus the model's force and
+        # rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
+        return max(FORCE_S, self.spans.longest + 0.35)
+
+    def budget(self, ctx: SequenceContext, channels: int) -> None:
+        if self.force or self.expected == 1:
+            extra = self.force_gap_s * (self.expected - 1) if self.force else 0
+            more = f"{extra:g} s for forces, {self.expected} acquisitions"
+        else:
+            extra = self.remaining_average_s
+            later = self.expected - 1
+            more = (
+                f"{self.spans.longest * later:g} s for the {later} records after the first"
+                f" + {REARM_S * later:g} s to rearm, {self.expected} acquisitions"
+            )
+        transfer = channels * self.transfer_s
+        if self.placed:
+            pre, fill = self.pretrigger_s, self.fill_s
+            filling = f"{pre:g} s pre-trigger + {fill:g} s fill"
+        else:
+            pre, fill = FILL_MARGIN_S + self.spans.longest, 0.0
+            filling = (
+                f"{pre:g} s pre-trigger and fill together ({self.spans.longest:g} s "
+                f"for the record, the trigger's place in it unread, "
+                f"+ {FILL_MARGIN_S:g} s)"
+            )
+        seconds = 5 + self.timeout_s + pre + fill + 3 * transfer + 10 + extra
+        if seconds > MAX_SECONDS:
+            # Keep enough precision to show why a near-limit call was refused.
+            duration = (
+                f"{seconds:.2f}" if round(seconds, 2) > MAX_SECONDS else str(seconds)
+            )
+            raise ToolError(
+                f"capture needs {duration} s, over the 120 s limit "
+                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
+                f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {more})",
+                unit=ctx.unit.name,
+            )
+        # The worker admitted this call with the ceiling. Charge the preflight
+        # to this same item's deadline, beginning before HEADer OFF.
+        ctx.deadline -= MAX_SECONDS - seconds
+
+    def fetch_seconds(self, channels: int) -> float:
+        """A fetch's time, from its call: 5 s preparation, its timeout, the most
+        of a record after the trigger (``_spans``: the trigger can be anywhere
+        in it), 3 transfer estimates per channel and a 10 s margin."""
+        transfer = channels * self.transfer_s
+        return 5 + self.timeout_s + self.spans.after + 3 * transfer + 10
+
+    def check_fetch(self, unit: str, channels: int) -> float:
+        """Refuse a fetch over the 120 s limit; otherwise its time."""
+        seconds = self.fetch_seconds(channels)
+        if seconds > MAX_SECONDS:
+            duration = (
+                f"{seconds:.2f}" if round(seconds, 2) > MAX_SECONDS else str(seconds)
+            )
+            raise ToolError(
+                f"the fetch needs {duration} s, over the 120 s limit "
+                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"5 s preparation + {self.timeout_s:g} s timeout + "
+                f"{self.spans.after:g} s after the trigger "
+                f"+ 3 × {channels * self.transfer_s:.3f} s transfer + 10 s margin)",
+                unit=unit,
+            )
+        return seconds
+
+
+def _acquisitions_per_record(driver: ScopeDriver, ctx: SequenceContext) -> int:
+    unit = driver.unit.name
+    # Unlike acquisition_get, these two queries don't read a pre-RUN count.
+    # Preserve the actual mode word in a refusal, including panel-only modes.
+    mode = ctx.query("acquire.mode").strip(" \t\r\n").upper()
+    count = 1
+    if mode in ("AVE", "AVERAGE"):
+        word = ctx.query("acquire.numavg").strip(" \t\r\n")
+        if (
+            not word.isascii()
+            or not word.removeprefix("+").isdecimal()
+            or int(word) not in driver.capabilities.average_counts
+        ):
+            raise ToolError("couldn't read the average count", unit=unit)
+        count = int(word)
+    elif mode not in ("SAM", "SAMPLE"):
+        raise ToolError(
+            f"capture requires Sample or Average, acquisition mode read {mode!r}",
+            unit=unit,
+        )
+    return count
+
+
+def _preflight(
+    driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
+) -> _Plan:
+    unit = driver.unit.name
+    count = _acquisitions_per_record(driver, ctx)
+    base = driver.timebase_get(ctx)
+    points, scale = base.record_length_actual, base.seconds_per_div
+    if points is None or scale is None:
+        raise ToolError(
+            "couldn't read the time per division and record length", unit=unit
+        )
+    plan = _Plan(
+        points,
+        1 if count == 1 else 2,
+        count,
+        10 if args.timeout_s is None else args.timeout_s,
+        args.if_no_trigger == "force",
+        _spans(base, unit),
+        ctx.deadline,
+    )
+    plan.check_space(store, len(args.channels))
+    plan.budget(ctx, len(args.channels))
+    return plan
+
+
+def _force(seq: CaptureSequence, plan: _Plan) -> None:
+    ctx = seq.ctx
+    # Keep the first wait's history. READY can be stale for the entire fill.
+    # Once READY was read on a settled display the fill was done, and a force
+    # sent while ARMED acts when the fill ends (bench 2026-12-13), so one
+    # more poll is enough; a held READY wouldn't count until the fill and the
+    # settle time had passed again, too late for the record's fill after it.
+    until = min(ctx.deadline - 5, ctx.clock() + 2 + plan.pretrigger_s)
+    if seq.settled_at is not None:
+        until = ctx.clock()
+    ready = wait_ready(
+        seq, pretrigger_s=plan.pretrigger_s, deadline=until, force_average=seq.average
+    )
+    if seq.restarted or not seq.running or not ready.reset_seen:
+        return
+    # Average reads TRIG between acquisitions (bench 2026-12-13). Even
+    # the first natural trigger may have preceded the first READY poll.
+    if not ready.ready and not ready.triggered_first and seq.settled_at is None:
+        return
+    if plan.width == 1 and seq.triggered_at is not None:
+        # A signal can arrive during the extra wait for a trustworthy READY.
+        # It still gets its post-trigger fill, without a force from us.
+        wait_done(
+            seq,
+            deadline=min(ctx.deadline - 2, seq.triggered_at + plan.fill_s + 1),
+            ready=ready,
+        )
+        return
+    # NUMACq can lag by more than one fast force interval. Pace this many
+    # attempts by the fill time, then ask how many are still missing. Only
+    # the scope's stopped state and settled count establish completion.
+    while seq.running and not seq.restarted:
+        # The last acquisition can finish between STATE? and NUMACq?.
+        # Even a batch of zero forces needs the completion poll below.
+        missing = plan.expected - seq.count
+        for remaining in range(missing, 0, -1):
+            if ctx.remaining_s() < 5 + plan.force_gap_s * (remaining - 1):
+                raise ToolError(
+                    "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+                )
+            seq.driver.force_trigger(ctx)
+            seq.forced = True
+            if remaining > 1:
+                until = ctx.clock() + plan.force_gap_s
+                while seq.pause(until):
+                    seq.poll()
+                    if not seq.running or seq.restarted:
+                        return
+        if missing > 0 and ctx.remaining_s() < 5:
+            raise ToolError(
+                "can't finish the forces with 5 s left", unit=seq.driver.unit.name
+            )
+        last = ctx.clock()
+        wait_done(
+            seq,
+            deadline=min(ctx.deadline - 2, last + plan.fill_s + 1),
+            ready=ready,
+        )
+        if plan.width == 1 or seq.count >= plan.expected:
+            return
+        # A slow Average can need longer to rearm than to finish its last
+        # record. Only a retry incurs this extra wait. It can run past the
+        # time admitted, up to the worker's 120 s ceiling, so it can take
+        # the transfer reserve: the fetch then refuses if too little is left
+        # to transfer each channel safely.
+        retry_at = last + plan.force_gap_s
+        extra = retry_at - ctx.clock()
+        if seq.running and not seq.restarted and extra > 0:
+            ctx.deadline = min(plan.ceiling, ctx.deadline + extra)
+            wait_done(seq, deadline=min(ctx.deadline - 2, retry_at), ready=ready)
+
+
+def _wait(
+    seq: CaptureSequence, plan: _Plan, window: tuple[float, float] | None = None
+) -> float:
+    """Wait for the trigger and the record. A fetch gives its own ``window``: the
+    latest a trigger is waited for, counted from the fetch, and the latest its
+    record's fill is then waited for."""
+    ctx = seq.ctx
+
+    def deadline() -> float:
+        if window is not None:
+            latest, end_by = window
+            if seq.triggered_at is None:
+                return latest
+            return max(latest, min(seq.triggered_at + plan.fill_s + 1, end_by))
+        filled = seq.ready_at
+        if plan.force and seq.settled_at is not None:
+            # A force follows, and its record must fit in the time admitted,
+            # so the timeout runs from the first READY that showed the fill
+            # was done, even before it counts.
+            filled = seq.settled_at if filled is None else min(filled, seq.settled_at)
+        armed = (
+            seq.state_at
+            if seq.state == "armed" and seq.reset_seen and seq.triggered_at is None
+            else None
+        )
+        # A force's record must fit in the time admitted, so a held READY,
+        # counted late, doesn't move its deadline.
+        shown = None if plan.force and seq.ready_held else seq.ready_shown_at
+        latest = plan.trigger_deadline(
+            seq.started, filled, shown_at=shown, armed_at=armed
+        )
+        if seq.triggered_at is None:
+            return latest
+        # Allow the rest of a record triggered just before the timeout to fill,
+        # within the time admitted.
+        end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
+        return max(latest, end) + plan.remaining_average_s
+
+    # The last state read goes out at or after the deadline, so a trigger just
+    # before it is seen, and then given its fill.
+    while True:
+        seq.poll()
+        if seq.restarted or not seq.running:
+            break
+        assert seq.state_at is not None
+        if seq.state_at >= deadline():
+            break
+        seq.pause(deadline())
+    if seq.running and not seq.restarted and seq.reset_seen:
+        if plan.force:
+            _force(seq, plan)
+        elif seq.triggered_at is not None:
+            raise ToolError(
+                "the scope triggered but the record didn't complete in time",
+                unit=seq.driver.unit.name,
+            )
+        else:
+            raise ToolError(
+                f"no trigger in {plan.timeout_s:g} s; scope stopped; nothing captured",
+                unit=seq.driver.unit.name,
+            )
+    waited = ctx.clock() - seq.started
+    if seq.mode_changed:
+        raise ToolError(MODE_CHANGED, unit=seq.driver.unit.name)
+    if seq.restarted:
+        raise ToolError(
+            f"{NOT_NEW}. Possible panel restart during the acquisition",
+            unit=seq.driver.unit.name,
+        )
+    if (
+        not seq.reset_seen
+        or seq.running
+        or settle_count(seq, expected=plan.expected) is None
+    ):
+        raise ToolError(NOT_NEW, unit=seq.driver.unit.name)
+    return waited
+
+
+def _check_record(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    expected: int,
+    *,
+    after_lease_stop: bool = False,
+) -> None:
+    ctx.check_cancelled()
+    running = driver.poll_running(ctx)
+    count = driver.poll_acquisition_counter(ctx)
+    if running or count != expected:
+        if after_lease_stop and not running and count == 0:
+            raise ToolError(
+                "the acquisition count changed after Beamfind sent the trigger"
+                " mode setting at lease end",
+                unit=ctx.unit.name,
+                next_step="read the record on screen again",
+            )
+        raise ToolError(PANEL, unit=ctx.unit.name)
+
+
+def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dict:
+    driver, ctx = seq.driver, seq.ctx
+    trigger = driver.trigger_get(ctx)
+    if trigger.mode is None:
+        raise ToolError(
+            "couldn't read the trigger mode after the acquisition", unit=ctx.unit.name
+        )
+    if trigger.mode != "normal":
+        raise ToolError(MODE_CHANGED, unit=ctx.unit.name)
+    acq = driver.acquisition_get(ctx)
+    driver.observe_lease_acquisition(ctx, acq)
+    base = driver.timebase_get(ctx)
+    if (
+        acq.running is not False
+        or acq.numacq != plan.expected
+        or acq.mode != ("average" if plan.width == 2 else "sample")
+        or (plan.width == 2 and acq.averages != plan.expected)
+        or base.record_length_actual != plan.points
+    ):
+        raise ToolError(NOT_NEW, unit=ctx.unit.name)
+    return {
+        "trigger": asdict(trigger),
+        "acquisition": asdict(acq),
+        "timebase": asdict(base),
+        "channels": {ch: asdict(driver.channel_get(ctx, ch)) for ch in channels},
+    }
+
+
+class _ScreenRead:
+    """Keep an on-screen waveform's read deadline inside its busy marker.
+
+    waveform_read chooses the marker duration from the record length it
+    discovers, which can differ from today's timebase. Delegate all I/O to
+    the same worker context, shortening its deadline only inside that marker.
+    """
+
+    def __init__(self, ctx: SequenceContext):
+        self.ctx = ctx
+
+    def __getattr__(self, name):
+        return getattr(self.ctx, name)
+
+    @contextmanager
+    def busy(self, seconds: float, reason: str):
+        ctx = self.ctx
+        deadline = ctx.deadline
+        # Leave room for the kernel's minimum 100 ms read timeout.
+        limit = ctx.clock() + seconds - 0.2
+        with ctx.busy(seconds, reason):
+            ctx.deadline = min(deadline, limit)
+            try:
+                yield
+            finally:
+                ctx.deadline = deadline
+
+
+def _fetch(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    plan: _Transfer,
+    stage: CaptureStaging,
+    settings: dict,
+) -> dict[str, Waveform]:
+    waves = {}
+    transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
+    for ch, channel in settings["channels"].items():
+        _check_record(
+            driver, ctx, plan.expected, after_lease_stop=plan.after_lease_stop
+        )
+        if ctx.remaining_s() < 3 * plan.transfer_s + 2:
+            raise ToolError(
+                f"not enough time left to fetch {ch} safely", unit=ctx.unit.name
+            )
+        raw = driver.waveform_read(transfer, ch, width=plan.width)
+        _check_record(driver, ctx, plan.expected)
+        wf = driver.to_waveform(raw)
+        # A new acquisition must match the timebase we armed. For an older
+        # record waveform_read verifies its own full length against WAVFrm?.
+        if plan.screen_target is not None:
+            # The composition follows the live mode (Prog 2-126, B-2).
+            # WFID can still describe a record from before a restore. Do
+            # not keep a narrow transfer of an Average, or the converse.
+            composition = "COMPOSITE_YT" if plan.width == 1 else "SINGULAR_YT"
+            if wf.provenance["composition"] != composition:
+                raise ToolError(PANEL, unit=ctx.unit.name)
+            description = wf.provenance["wfid"].rsplit(",", 1)[-1].strip()
+            other = "Average" if plan.width == 1 else "Sample"
+            if description.lower() == f"{other.lower()} mode":
+                raise ToolError(
+                    f"{ch}'s record says {other} but the current acquisition mode"
+                    " differs, so the transfer can't be verified",
+                    unit=ctx.unit.name,
+                )
+        elif wf.codes.size != plan.points:
+            raise ToolError(PANEL, unit=ctx.unit.name)
+        channel["rails"] = list(wf.provenance["rails"])
+        channel["sentinel_codes"] = sorted(wf.provenance.get("sentinel_codes", ()))
+        stage.add_channel(
+            ch,
+            raw.codes,
+            dtype="int8" if plan.width == 1 else ">i2",
+            preamble=raw.preamble,
+            points=wf.codes.size,
+            filter_hz=raw.filter_hz,
+            settings=channel,
+        )
+        waves[ch] = replace(wf, provenance=wf.provenance | {"settings": channel})
+    # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
+    driver.sleep(0.5)
+    if (
+        plan.screen_target is not None
+        and _acquisitions_per_record(driver, ctx) != plan.screen_target
+    ):
+        raise ToolError(PANEL, unit=ctx.unit.name)
+    _check_record(driver, ctx, plan.expected)
+    return waves
+
+
+def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
+    running = driver.running(ctx)
+    if running is None:
+        return None
+    return driver.stop_after(ctx) if running else "stopped"
+
+
+def _stop(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    seq: CaptureSequence | None = None,
+    *,
+    planned: int | None = None,
+) -> bool | None:
+    """Confirm STOP and return the run state observed at the write."""
+    # An unfinished Sample can't have contributed anything after its reset.
+    # An Average's last count can still be on its way at STOP. Retain
+    # the target we armed if the wait still describes this Single.
+    count = target = None
+    if seq is not None and seq.reset_seen:
+        if not seq.average and seq.count == 0:
+            count = seq.count
+        elif (
+            seq.average
+            and seq.running
+            and not seq.restarted
+            and planned is not None
+            and seq.count < planned
+        ):
+            target = planned
+    was_running, running = driver.stop_and_check(ctx, count=count, target=target)
+    if running is not False:
+        raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
+    return was_running
+
+
+def _cleanup(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    restore: str | None,
+    seq: CaptureSequence | None,
+    *,
+    planned: int | None = None,
+) -> bool | None:
+    stopped = False
+    with ctx.cleanup():
+        try:
+            before = _stop(driver, ctx, seq, planned=planned)
+            stopped = True
+            return before
+        finally:
+            # A failed confirmation mustn't prevent the put-back. Ambiguous
+            # I/O, including during cleanup itself, belongs to recovery.
+            if restore and ctx.transport is not None and not ctx.transport.poisoned:
+                accepted = driver.trigger_set(ctx, TriggerChange(mode=restore))
+                if accepted.mode != restore:
+                    raise ToolError(
+                        "couldn't confirm the original trigger mode was restored",
+                        unit=ctx.unit.name,
+                    )
+                # A sequence exists only once Normal was confirmed and armed.
+                if stopped and seq is not None:
+                    driver.trigger_put_back(ctx, restore)
+
+
+def capture_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: CaptureIn,
+    store: CaptureStore,
+    session: str,
+) -> CaptureOut:
+    identity = ctx.unit.identity
+    assert identity is not None
+    plan = _preflight(driver, ctx, args, store)
+    # The family refuses unknown selection replies. Resolve every channel
+    # before the first enable so a later refusal leaves all of them alone.
+    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    original = driver.trigger_get(ctx).mode
+    if original is None:
+        raise ToolError(
+            "couldn't read the trigger mode before arming", unit=ctx.unit.name
+        )
+
+    if _run_state(driver, ctx) is None:
+        raise ToolError("couldn't read the run state before arming", unit=ctx.unit.name)
+    with store.stage() as stage:
+        restore = None
+        before_stop = None
+        seq = None
+        try:
+            for ch in turn_on:
+                if (
+                    driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
+                    is not True
+                ):
+                    raise ToolError(f"couldn't confirm {ch} is on", unit=ctx.unit.name)
+            _stop(driver, ctx)
+            restore = original
+            if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
+                raise ToolError(
+                    "couldn't confirm Normal trigger mode", unit=ctx.unit.name
+                )
+            driver.arm_single(ctx)
+            seq = CaptureSequence(
+                driver,
+                ctx,
+                ctx.clock(),
+                plan.pretrigger_s,
+                earliest_s=plan.spans.earliest,
+                shortest_record_s=plan.spans.shortest,
+                average=plan.width == 2,
+                normal_set=True,
+            )
+            if driver.stop_after(ctx) != "sequence":
+                raise ToolError(NOT_NEW, unit=ctx.unit.name)
+            waited = _wait(seq, plan)
+            driver.completed_acquisition()
+            taken = driver.services.wall()
+            settings = _settings(seq, plan, args.channels)
+            waves = _fetch(driver, ctx, plan, stage, settings)
+        finally:
+            if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
+                before_stop = _cleanup(driver, ctx, restore, seq, planned=plan.expected)
+
+        return _publish(
+            ctx,
+            plan,
+            stage,
+            before_stop,
+            waves,
+            taken=taken,
+            session=session,
+            trigger_wall=seq.trigger_wall,
+            label="forced" if seq.forced else "triggered",
+            bracket=None,
+            waited=waited,
+            turn_on=turn_on,
+            settings=settings,
+        )
+
+
+def capture_on_screen(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: CaptureIn,
+    store: CaptureStore,
+    session: str,
+) -> CaptureOut:
+    """Read a stopped record. There is no arm, STOP or trigger to put back."""
+    unit = ctx.unit.name
+    if driver.poll_running(ctx):
+        raise ToolError(
+            "the scope is running",
+            unit=unit,
+            next_step="press Single or Stop, or take a new capture",
+        )
+    # NUMACq can lag both a completion and a stopped change (up to 1 s on
+    # the bench, 2026-12-13), including our own trigger-mode put-back. Let
+    # it settle before the first count, except immediately after a lease
+    # STOP that already settled. Then take the first count before the mode
+    # change can erase evidence and wait before checking it again.
+    after_lease_stop = driver.lease_stop_settled(ctx)
+    if not after_lease_stop:
+        driver.sleep(COUNT_SETTLE_S)
+    ctx.check_cancelled()
+    target = _acquisitions_per_record(driver, ctx)
+    average = target != 1
+    running = driver.poll_running(ctx)
+    if running:
+        raise ToolError(PANEL, unit=unit)
+    count = driver.poll_acquisition_counter(ctx)
+    acq = AcquisitionSettings(
+        mode="average" if average else "sample",
+        averages=target if average else None,
+        numacq=count,
+        running=running,
+    )
+    driver.observe_count(ctx, count, target=target)
+    if after_lease_stop:
+        driver.sleep(COUNT_SETTLE_S)
+        ctx.check_cancelled()
+
+    def screen_warning() -> str | None:
+        warning = None
+        if driver.stopped_single(ctx.unit.generation):
+            wall = driver.stopped_single_wall
+            assert wall is not None
+            warning = STOPPED_SINGLE.format(
+                time=datetime.fromtimestamp(wall, UTC).strftime("%H:%M:%S")
+            )
+        elif count == 0:
+            warning = COUNT_ZERO
+        elif count < target:
+            # NUMAVG can change without clearing a completed record's count.
+            readings = f"the acquisition count is {count}, NUMAVG is {target}"
+            if count < min(driver.capabilities.average_counts):
+                reason = f"partial Average: {readings}"
+            else:
+                reason = (
+                    "can't establish Average completion from the current settings "
+                    f"({readings}). The record may be partial"
+                )
+            raise ToolError(reason, unit=unit, next_step="re-run the capture")
+        return warning
+
+    warning = screen_warning()
+    channels = {}
+    for ch in args.channels:
+        channel = driver.channel_get(ctx, ch)
+        if channel.enabled is None:
+            raise ToolError(f"couldn't read whether {ch} is on", unit=unit)
+        if not channel.enabled:
+            raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
+        driver.check_restored_channel(ch)
+        channels[ch] = asdict(channel)
+    settings = {
+        "trigger": asdict(driver.trigger_get(ctx)),
+        "acquisition": asdict(acq),
+        "timebase": asdict(driver.timebase_get(ctx)),
+        "channels": channels,
+    }
+    # A restore can change the live length without changing the record.
+    # Allow for the family's longest actual record (Prog 2-129, B-1).
+    plan = _Transfer(
+        1_250_000,
+        2 if average else 1,
+        count,
+        screen_target=target,
+        after_lease_stop=after_lease_stop,
+    )
+    plan.check_space(store, len(channels))
+    ctx.deadline -= MAX_SECONDS - (5 + 3 * len(channels) * plan.transfer_s + 10)
+    taken = driver.services.wall()
+    with store.stage() as stage:
+        waves = _fetch(driver, ctx, plan, stage, settings)
+        if driver.stopped_single(ctx.unit.generation):
+            driver.check_stop_reset(ctx)
+            warning = screen_warning()
+        return _publish(
+            ctx,
+            plan,
+            stage,
+            None,
+            waves,
+            taken=taken,
+            session=session,
+            label="reused",
+            trigger_wall=None,
+            bracket=None,
+            waited=0,
+            turn_on=[],
+            settings=settings,
+            warning=warning,
+        )
+
+
+def _publish(
+    ctx: SequenceContext,
+    plan: _Transfer,
+    stage: CaptureStaging,
+    before_stop: bool | None,
+    waves: dict[str, Waveform],
+    *,
+    taken: float,
+    session: str,
+    trigger_wall: float | None,
+    label: Literal["triggered", "forced", "reused"],
+    bracket: tuple[float, float] | None,
+    waited: float,
+    turn_on: list[str],
+    settings: dict,
+    warning: str | None = None,
+    stimulus: tuple[str, float, str] | None = None,
+    note: str | None = None,
+) -> CaptureOut:
+    """Keep a verified record. A new Single must also pass the clean-up's STOP.
+    A fetch's ``stimulus`` and its verdict's ``note`` go with it."""
+    identity = ctx.unit.identity
+    assert identity is not None
+    if label != "reused" and before_stop is not False:
+        raise ToolError(
+            PANEL if before_stop else "couldn't verify the final run state",
+            unit=ctx.unit.name,
+        )
+    ctx.check_cancelled()
+    summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
+    previews = {ch: preview(wf) for ch, wf in waves.items()}
+    notes = [] if label == "forced" else [PANEL_NOTE]
+    if label == "reused":
+        notes.insert(0, REUSED_NOTE)
+    if note is not None:
+        notes.append(note)
+    warnings = [] if warning is None else [warning]
+    for ch, stats in summaries.items():
+        if stats.clipped:
+            warnings.append(f"{ch} has {stats.clipped} clipped samples")
+        if stats.sentinels:
+            warnings.append(f"{ch} has {stats.sentinels} sentinel codes")
+    ctx.check_cancelled()
+    record = stage.publish(
+        unit=ctx.unit.name,
+        model=identity.row.idn_model,
+        firmware=identity.firmware,
+        taken_wall=taken,
+        session_public_id=session,
+        label=label,
+        bracket=bracket,
+        stimulus=stimulus,
+        numacq=plan.expected,
+        averages=settings["acquisition"]["averages"] if plan.width == 2 else None,
+        settings=settings,
+        notes=notes,
+        warnings=warnings,
+    )
+    return CaptureOut(
+        capture_id=record.id,
+        trigger=record.label,
+        trigger_wall=trigger_wall,
+        waited_s=waited,
+        channels_turned_on=turn_on,
+        summaries=summaries,
+        previews=previews,
+        settings=settings,
+        bracket=bracket,
+        stimulus=stimulus,
+        notes=record.notes,
+        warnings=warnings,
+    )
+
+
+def _arm_plan(
+    driver: ScopeDriver, ctx: SequenceContext, args: ArmIn, store: CaptureStore
+) -> tuple[_Plan, str, Timebase]:
+    """The arm's checks before any write: Sample only, then the fetch's record
+    size and time (at its default timeout) as ``_preflight`` checks a capture's."""
+    unit = driver.unit.name
+    mode = ctx.query("acquire.mode").strip(" \t\r\n").upper()
+    if mode not in ("SAM", "SAMPLE"):
+        # An Average Single rearms between its acquisitions, so READY doesn't
+        # show it waiting for the first trigger.
+        raise ToolError(
+            f"an arm requires Sample acquisition, acquisition mode read {mode!r}",
+            unit=unit,
+        )
+    base = driver.timebase_get(ctx)
+    points, scale = base.record_length_actual, base.seconds_per_div
+    if points is None or scale is None:
+        raise ToolError(
+            "couldn't read the time per division and record length", unit=unit
+        )
+    plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline)
+    store.check_space((points + 64 * 1024) * len(args.channels))
+    plan.check_fetch(unit, len(args.channels))
+    # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
+    # with its margin, 3 s for a slow display, the READY hold, and 5 s left.
+    seconds = 5 + plan.pretrigger_s + 3 + HOLD_S + 5
+    left = ctx.remaining_s()
+    if seconds > left:
+        raise ToolError(
+            f"the arm needs {seconds:g} s to show READY (5 s preparation +"
+            f" {plan.pretrigger_s:g} s pre-trigger fill + 3 s display + {HOLD_S:g} s"
+            f" hold + 5 s margin), more than the {left:.2f} s left of the 120 s"
+            " limit; nothing armed",
+            unit=unit,
+        )
+    return plan, mode, base
+
+
+def _check_arm(seq: CaptureSequence, unit: str) -> None:
+    """Refuse an arm whose Single isn't known to be the one sent."""
+    if seq.mode_changed:
+        raise ToolError(
+            "the trigger mode was changed at the panel during the arm; nothing armed",
+            unit=unit,
+        )
+    if seq.restarted:
+        raise ToolError(
+            "possible panel restart while arming, so the Single waiting isn't"
+            " known to be this one; nothing armed",
+            unit=unit,
+        )
+
+
+def _hold_ready(seq: CaptureSequence, unit: str) -> None:
+    """Keep polling once READY counted: it must hold, with no trigger and no
+    stop, for HOLD_S and HOLD_POLLS polls, or the source is already triggering."""
+    assert seq.ready_at is not None
+    bound = seq.ctx.deadline - 5
+    polls = 0
+    while True:
+        if not seq.pause(bound):
+            raise ToolError(
+                f"the time admitted ran out while READY held for {HOLD_S:g} s;"
+                " nothing armed",
+                unit=unit,
+            )
+        seq.poll()
+        polls += 1
+        _check_arm(seq, unit)
+        if not seq.running or seq.state != "ready":
+            raise ToolError(TRIGGERING, unit=unit)
+        assert seq.state_at is not None
+        if polls >= HOLD_POLLS and seq.state_at >= seq.ready_at + HOLD_S:
+            return
+
+
+def arm_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    args: ArmIn,
+    store: CaptureStore,
+    *,
+    session_key: str,
+    session_public_id: str,
+) -> tuple[ArmOut, PendingArm]:
+    """Leave a new Sample Single waiting for its trigger, READY shown: the
+    capture's steps 1 to 4, then its readiness wait. Any refusal once a write
+    went stops the scope and puts its trigger mode back."""
+    unit = ctx.unit.name
+    plan, mode, base = _arm_plan(driver, ctx, args, store)
+    # As capture_new: every channel resolved, and the mode and run state read,
+    # before the first write.
+    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    original = driver.trigger_get(ctx).mode
+    if original is None:
+        raise ToolError("couldn't read the trigger mode before arming", unit=unit)
+    if _run_state(driver, ctx) is None:
+        raise ToolError("couldn't read the run state before arming", unit=unit)
+    restore = None
+    armed = False
+    seq = None
+    try:
+        for ch in turn_on:
+            if (
+                driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
+                is not True
+            ):
+                raise ToolError(f"couldn't confirm {ch} is on", unit=unit)
+        # What the fetch compares its record's settings with.
+        channels = {ch: asdict(driver.channel_get(ctx, ch)) for ch in args.channels}
+        _stop(driver, ctx)
+        restore = original
+        if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
+            raise ToolError("couldn't confirm Normal trigger mode", unit=unit)
+        driver.arm_single(ctx)
+        seq = CaptureSequence(
+            driver,
+            ctx,
+            ctx.clock(),
+            plan.pretrigger_s,
+            earliest_s=plan.spans.earliest,
+            shortest_record_s=plan.spans.shortest,
+            average=False,
+            normal_set=True,
+            settle_on_stop=driver.stopped_single(ctx.unit.generation),
+        )
+        if driver.stop_after(ctx) != "sequence":
+            raise ToolError(
+                "couldn't confirm the scope runs a Single; nothing armed", unit=unit
+            )
+        # The pre-trigger fill with its margin, and 3 s for a display slow to
+        # show READY, within the time admitted.
+        bound = min(ctx.deadline - 5, seq.started + plan.pretrigger_s + 3.0)
+        ready = wait_ready(seq, pretrigger_s=plan.pretrigger_s, deadline=bound)
+        _check_arm(seq, unit)
+        if ready.triggered_first:
+            raise ToolError(TRIGGERING, unit=unit)
+        if not ready.ready:
+            raise ToolError(
+                f"the scope didn't reach READY in {bound - seq.started:g} s;"
+                " nothing armed",
+                unit=unit,
+            )
+        _hold_ready(seq, unit)
+        armed = True
+    finally:
+        if (
+            not armed
+            and ctx.wrote
+            and ctx.transport is not None
+            and not ctx.transport.poisoned
+        ):
+            _cleanup(driver, ctx, restore, seq)
+    assert seq.ready_at is not None and ready.ready_wall is not None
+    armed_wall = driver.services.wall()
+    pending = PendingArm(
+        session_key=session_key,
+        session_public_id=session_public_id,
+        channels=list(args.channels),
+        trigger_mode_to_restore=original,
+        settings_at_arm={
+            "acquisition_mode": mode,
+            "timebase": asdict(base),
+            "channels": channels,
+        },
+        armed_wall=armed_wall,
+        generation=ctx.unit.generation,
+        lease_epoch=driver.services.lease_epoch(unit),
+        ready=ready,
+        run_at=seq.started,
+        plan=plan,
+        # No trigger came before the request of the hold's last READY read.
+        watch=WatchRecord(last_ready_wall=seq.ready_request_wall),
+    )
+    out = ArmOut(
+        armed_wall=armed_wall,
+        ready_after_s=seq.ready_at - seq.started,
+        channels_turned_on=turn_on,
+        notes=[ARM_NOTE.format(unit=unit)],
+    )
+    return out, pending
+
+
+_SETTING_LABELS = {
+    "enabled": "on or off state",
+    "volts_per_div": "scale",
+    "offset_v": "offset",
+    "probe_ratio": "probe ratio",
+    "probe_type": "probe type",
+    "bandwidth_limit": "bandwidth limit",
+    "seconds_per_div": "time per division",
+    "delay_s": "delay",
+    "delay_on": "delay mode",
+    "record_length_nominal": "record length",
+    "record_length_actual": "acquired record length",
+}
+
+
+def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
+    """Refuse a record taken with other timebase or channel settings than the
+    arm's: a change at the panel while armed starts a new acquisition."""
+    pairs = [("the timebase", at_arm["timebase"], read["timebase"])]
+    pairs += [
+        (ch, settings, read["channels"].get(ch, {}))
+        for ch, settings in at_arm.get("channels", {}).items()
+    ]
+    for what, before, after in pairs:
+        # A setting read at the arm but not now: no evidence either way.
+        unread = [
+            _SETTING_LABELS.get(k, k.replace("_", " "))
+            for k, v in before.items()
+            if v is not None and after.get(k) is None
+        ]
+        if unread:
+            raise ToolError(
+                f"couldn't read {what}'s {', '.join(unread)}, so can't tell the"
+                " record is the arm's",
+                unit=unit,
+            )
+    for what, before, after in pairs:
+        changed = [k for k, v in before.items() if v is not None and after.get(k) != v]
+        if changed:
+            raise ToolError(
+                f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the arm,"
+                " so the scope began another acquisition",
+                unit=unit,
+            )
+
+
+def fetch_new(
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    arm: PendingArm,
+    args: FetchIn,
+    store: CaptureStore,
+    *,
+    refusal: str | None = None,
+    arrived: float | None = None,
+    stimulus: tuple[str, float, str] | None = None,
+) -> CaptureOut:
+    """Take the pending arm's record: the capture's steps 5 to 11, the timeout
+    counted from the call's arrival at the driver (``arrived``, on the worker
+    clock; this sequence's start without it). Whatever the outcome, the scope
+    is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
+    only that. The record's label is the watch's ``verdict`` against
+    ``stimulus``, the session's last write elsewhere since the arm."""
+    unit = ctx.unit.name
+    started = ctx.clock()
+    if arrived is None:
+        arrived = started
+    plan = replace(
+        arm.plan,
+        timeout_s=args.timeout_s,
+        force=args.if_no_trigger == "force",
+        ceiling=ctx.deadline,
+    )
+    watch = arm.watch
+    polls = 0
+
+    def note(seq: CaptureSequence) -> None:
+        nonlocal polls
+        polls += 1
+        if (
+            polls == 1
+            and (watch.done_wall is not None or watch.saw_stop)
+            and seq.running
+        ):
+            raise ToolError(STARTED_AGAIN, unit=unit)
+        watch.polls += 1
+        if (
+            seq.running
+            and not seq.restarted
+            and seq.ready_request_wall is not None
+            and watch.first_triggered_wall is None
+        ):
+            # A READY a later run read confirmed still running: no trigger came
+            # before its request.
+            watch.last_ready_wall = seq.ready_request_wall
+        if not seq.running:
+            if watch.done_wall is None:
+                # The first poll that read stopped (Design 5.4).
+                watch.done_wall = driver.services.wall()
+        elif seq.triggered_at is not None and watch.first_triggered_wall is None:
+            watch.first_triggered_wall = seq.trigger_wall
+
+    with store.stage() as stage:
+        before_stop = None
+        seq = None
+        try:
+            if refusal is not None:
+                raise ToolError(refusal, unit=unit)
+            after = driver.stop_after(ctx)
+            if after != "sequence":
+                raise ToolError(
+                    RUNSTOP if after == "runstop" else "couldn't read the run mode",
+                    unit=unit,
+                )
+            if watch.unexplained:
+                raise ToolError(
+                    f"the arm's watch saw {'; '.join(watch.unexplained)}, so its"
+                    " record can't be trusted",
+                    unit=unit,
+                )
+            seq = CaptureSequence(
+                driver,
+                ctx,
+                arm.run_at,
+                plan.pretrigger_s,
+                earliest_s=plan.spans.earliest,
+                shortest_record_s=plan.spans.shortest,
+                average=False,
+                normal_set=True,
+                on_poll=note,
+            )
+            # The arm's evidence: the count reset, and READY counted.
+            seq.reset_seen = True
+            seq.ready_wall = arm.ready.ready_wall
+            if arm.ready.timeline:
+                seq._previous = arm.ready.timeline[-1][3]
+            latest = arrived + plan.timeout_s
+            _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
+            judged = verdict(arm, stimulus, seq.forced)
+            if judged.refusal is not None:
+                raise ToolError(judged.refusal, unit=unit)
+            waited = ctx.clock() - started
+            driver.completed_acquisition()
+            taken = driver.services.wall()
+            settings = _settings(seq, plan, arm.channels)
+            _check_unchanged(arm.settings_at_arm, settings, unit)
+            waves = _fetch(driver, ctx, plan, stage, settings)
+        finally:
+            if ctx.transport is not None and not ctx.transport.poisoned:
+                before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore, seq)
+
+        # The first trigger the driver saw, the watch's or this fetch's, so it
+        # falls within the bracket (whose upper end is the watch's).
+        seen = [
+            w for w in (watch.first_triggered_wall, seq.trigger_wall) if w is not None
+        ]
+        return _publish(
+            ctx,
+            plan,
+            stage,
+            before_stop,
+            waves,
+            taken=taken,
+            session=arm.session_public_id,
+            trigger_wall=min(seen, default=None),
+            label=judged.label or "triggered",
+            bracket=watch.bracket,
+            waited=waited,
+            turn_on=[],
+            settings=settings,
+            stimulus=stimulus,
+            note=judged.note,
+        )

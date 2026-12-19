@@ -11,7 +11,7 @@ It's an MCP (Model Context Protocol) server. A service on the lab machine owns t
 
 To turn an output on or change what a live output delivers, you approve each call in Claude Code's own permission prompt or grant approval once for a bounded range of values and time. To raise a bench limit or drop a managed voltage cap through Beamfind, you approve each call individually.
 
-Version 0.1.0 is a preview. It supports the Keithley 2220/2230 power supply family.
+Version 0.1.0 is a preview. It supports Keithley 2220/2230 power supplies and Tektronix MSO/DPO2000 and 2000B oscilloscopes.
 
 > [!WARNING]
 > **Beamfind is safe to use only with Claude Code.** Its approval prompts depend on Claude Code honoring the `_meta["anthropic/requiresUserInteraction"]` mark on tools that can energize something or loosen protection. Another MCP client may ignore that mark and run those tools with no prompt at all, because the server takes a marked call as one the user approved. Don't connect any other client.
@@ -26,7 +26,7 @@ Version 0.1.0 is a preview. It supports the Keithley 2220/2230 power supply fami
 
 Keep Output Recall off and verify the output state after every power cycle. See the Keithley Series 2200 user manual, p. 20, for the setting.
 
-Beamfind includes the following note in the first result on each connection.
+Beamfind includes the following note in the first result on each supply connection.
 
 > If Output Recall is on (Menu > User Settings), outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up; Beamfind can't read that setting.
 
@@ -50,6 +50,8 @@ Beamfind includes the following note in the first result on each connection.
 To work on Beamfind itself (the checks, deploying a change, writing a driver), see [DEVELOPMENT.md](DEVELOPMENT.md).
 
 ## Status and supported instruments
+
+### Keithley 2220/2230 supplies
 
 The Keithley 2220/2230 driver uses USBTMC (USB Test and Measurement Class). Linux's `usbtmc` driver gives each supply a `/dev/usbtmcN` node.
 
@@ -77,6 +79,39 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 - **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
+### Tektronix MSO/DPO2000 and 2000B scopes
+
+The `tek_mso2000` driver uses USBTMC. The [scope tools](#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4). MSO digital channels aren't supported yet.
+
+| Model | Analog channels | Bandwidth | Bench-checked firmware |
+|---|---:|---:|---|
+| `DPO2002B` | 2 | 70 MHz | — |
+| `MSO2002B` | 2 | 70 MHz | — |
+| `DPO2004B` | 4 | 70 MHz | — |
+| `MSO2004B` | 4 | 70 MHz | — |
+| `DPO2012B` | 2 | 100 MHz | — |
+| `MSO2012B` | 2 | 100 MHz | — |
+| `DPO2014B` | 4 | 100 MHz | — |
+| `MSO2014B` | 4 | 100 MHz | — |
+| `DPO2022B` | 2 | 200 MHz | — |
+| `MSO2022B` | 2 | 200 MHz | — |
+| `DPO2024B` | 4 | 200 MHz | — |
+| `MSO2024B` | 4 | 200 MHz | `v1.56` |
+| `DPO2012` | 2 | 100 MHz | — |
+| `DPO2014` | 4 | 100 MHz | — |
+| `DPO2024` | 4 | 200 MHz | — |
+| `MSO2012` | 2 | 100 MHz | — |
+| `MSO2014` | 4 | 100 MHz | — |
+| `MSO2024` | 4 | 200 MHz | — |
+
+Beamfind accepts other firmware on these models. For any combination outside the one checked on the bench, `scope_status`, `bench_status` and the first tool result on each scope connection carry a notice like this one.
+
+> Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been checked only with an MSO2024B on firmware v1.56; this unit is model DPO2002B on firmware v1.56. The family shares one command set, so it should work; if the scope doesn't answer a query, Beamfind quarantines it and tries to recover it. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
+
+On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried. The 2230 probe is for supplies only.
+
+### Tested setup and roadmap
+
 **Tested setup:**
 - **Lab machine:** Arch Linux, kernel 7.2, Python 3.14 as a uv-managed interpreter that the deploy fetches.
 - **Claude Code:** 2.1.346, on a Mac, reaching the lab machine over ssh.
@@ -86,7 +121,7 @@ The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't fi
 The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions; the parts that differ between distributions are the groups and lingering (see [Requirements](#requirements)).
 
 **Roadmap** (no dates):
-- **Next:** the Tektronix MSO2024B scope (channels, timebase, edge trigger and captures first), the Tektronix DMM4020 meter and the Fluke 8808A it's based on (over serial, with logging jobs that only read), and the Tektronix AFG2021 generator.
+- **Next:** the Tektronix DMM4020 meter and the Fluke 8808A it's based on (over serial, with logging jobs that only read), and the Tektronix AFG2021 generator.
 - **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes; a guide for driver authors with a shared set of conformance tests; strict type checking.
 - **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
 
@@ -108,7 +143,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 
 ### The trust boundary: Claude Code's approval prompt
 
-Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. With the example bench file, seven of the 21 tools are marked. They are `bench_arm`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
+Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Seven tools are marked, both with the supply alone (24 tools) and with the example bench's supply and scope (33 tools). They are `bench_arm`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`.
 
 For a marked tool, Claude Code's documentation says it:
 - shows the permission prompt on every call, even in the `acceptEdits`, `auto` and `bypassPermissions` modes;
@@ -213,6 +248,7 @@ flowchart LR
         kern["usbtmc kernel driver<br/>/dev/usbtmcN"]
     end
     psu["Keithley 2220/2230"]
+    scope["Tektronix MSO/DPO2000(B)"]
     cc -->|"stdio over ssh"| bridge
     ccl -->|"stdio"| bridge
     bridge -->|"Unix socket"| sock
@@ -220,6 +256,7 @@ flowchart LR
     sock --> daemon
     daemon -->|"one worker per unit"| kern
     kern -->|"USB"| psu
+    kern -->|"USB"| scope
 ```
 
 - **Claude Code** starts `beamfind-bridge` as a stdio MCP server. On the lab machine itself it runs `~/.local/bin/beamfind-bridge` directly. From another computer it runs it over ssh, as `ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host '~/.local/bin/beamfind-bridge'`. The full path works even where `~/.local/bin` isn't on the `PATH` of a non-interactive ssh command. (Typed into a shell, the quotes stop your own shell expanding `~`; Claude Code runs ssh without a shell, so the server entry needs none.)
@@ -227,7 +264,7 @@ flowchart LR
 - **`beamfind.socket`** is a systemd user socket (mode 0600, in a 0700 directory). The first connection starts **`beamfindd`**, the service, which then keeps running. With lingering on, it runs with nobody logged in.
 - **Inside `beamfindd`:** the MCP server, the tool registry, leases, arming grants, the intent journal and audit log, and one worker thread and queue per unit. Each worker runs whole sequences for its instrument through the unit's driver.
 - **The driver** speaks SCPI (Standard Commands for Programmable Instruments, the text command language most bench instruments use, such as `VOLT 5` or `MEAS:CURR? CH1`) through the kernel's `usbtmc` driver. The instrument is found by USB vendor and product ID and serial number through sysfs on every open, since device numbers change when devices re-enumerate.
-- **The catalog** for each instrument model (`catalogs/keithley2230.json`) is written by hand: every command form with its effect class, arguments, ranges and whether the bench verified it. An index of the manual's command headers (header, group and page) beside it lets `command_search` say a command exists even when it isn't in the catalog.
+- **The catalog** for each instrument family (`catalogs/keithley2230.json` or `catalogs/tek_mso2000.json`) is written by hand: every command form with its effect class, arguments, ranges and whether the bench verified it. An index of the manual's command headers (header, group and page) beside it lets `command_search` say a command exists even when it isn't in the catalog.
 - **Drivers** are Python modules: the built-in ones, drop-in files in `~/.config/beamfind/instruments/` (the `instruments` folder beside the bench file), or packages that declare a `beamfind.instruments` entry point.
 - **The `beamfind` command line** on the lab machine talks to the same socket:
   - `beamfind status [--json]`: the bench's status; `beamfind status --idle` says whether it's idle (exit 0 idle, 3 busy, 4 no answer).
@@ -272,7 +309,9 @@ sudo install -m 0644 deploy/udev/70-beamfind.rules /etc/udev/rules.d/
 sudo loginctl enable-linger "$USER"
 ```
 
-The rule gives the 2220 and 2230 `/dev/usbtmcN` nodes (and those of the planned Tektronix scope and generator) to group `testgear`, mode 0660.
+The rule gives the `/dev/usbtmcN` nodes for the 2220, 2230, Tektronix scopes and planned AFG2021 generator to group `testgear`, mode 0660. For the Tektronix MSO/DPO2000 scope family it also lets `testgear` write each scope's USB `authorized` file in sysfs. That permission takes effect when a scope is plugged in or the machine boots.
+
+A USBTMC clear hung a busy MSO2024B on the bench, so Beamfind never sends a clear to this family. If a query goes unanswered, Beamfind quarantines the scope and tries once to re-authorize it by writing 0, then 1 after a pause, to `authorized`. The kernel resets the USB link without a power cycle. If recovery fails, power-cycle the scope when prompted. That loses the acquisition.
 
 Then **reboot.** The service runs under your systemd user manager, which picks up a new group only when it restarts: a reboot, or with lingering off, a full logout. The reboot also applies the udev rule. Until then the service can't open the instrument, and says so.
 
@@ -300,7 +339,7 @@ beamfindd --check
 sh deploy/install.sh
 ```
 
-Replace the serials and wiring and choose safe limits for every channel before you install. **The example leaves CH2 without a voltage or current limit below its rating** and asks for a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
+Remove any unit you don't have, replace the serials and wiring and choose safe limits for every supply channel before you install. **The example leaves CH2 without a voltage or current limit below its rating** and asks for a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
 
 `beamfindd --check` checks the file, drivers and catalogs, prints the tool count and lists quantities set to `"none"`. Review those warnings even if the check succeeds. It opens no device and writes nothing. Running `install.sh` again then enables the socket. See [The bench file](#the-bench-file).
 
@@ -351,7 +390,7 @@ Claude Code would otherwise ask before every Beamfind call. On the lab machine, 
 beamfindd --print-permissions
 ```
 
-Merge its `permissions.allow` list into `~/.claude/settings.json` on the machine where Claude Code runs. It names every unmarked tool, one by one, never a wildcard. The marked tools aren't in it, and would prompt anyway. Tool names follow your unit names, so regenerate it when you add or rename a unit or upgrade to get new unmarked tools such as `supply_limits_lower`. `deploy/claude/permissions.json` is the output for the example bench file.
+Merge its `permissions.allow` list into `~/.claude/settings.json` on the machine where Claude Code runs. It names every unmarked tool, one by one, never a wildcard. The marked tools aren't in it, and would prompt anyway. Tool names follow your unit names, so regenerate it when you add or rename a unit or upgrade to get new unmarked tools such as `supply_limits_lower`. `deploy/claude/permissions.json` shows the output for the supply alone. Run the command above for the example with both units.
 
 ### Updating
 
@@ -363,7 +402,9 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first.
 
-If your installed udev rule has no `05e6:2220` line, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). Then reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger`, to apply it.
+If your installed udev rule lacks the `05e6:2220` line, the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
+
+Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
 
 ### What lives where on the lab machine
 
@@ -408,12 +449,13 @@ CH2 = "nothing"
 CH3 = "nothing"
 ```
 
-- **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so this unit's are `supply_status`, `supply_output_on` and so on.
+- **Units.** Each instrument is a unit, named by its table key: 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<unit>_<tool>`, so the supply's are `supply_status`, `supply_output_on` and so on.
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
+- **Scope.** The [example bench](deploy/bench.example.toml) adds `[units.scope]` with `driver = "tek_mso2000"`, both serials set to `C000000` and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
 - **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
 - **High-voltage line.** Each row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
-- **Limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
+- **Supply limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. The service checks their form and acts on none of them. Update all of them, and the limits, whenever you rewire.
 - **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
 
@@ -453,7 +495,7 @@ At start-up Beamfind compares the loaded limits with its record in `limits-writt
 
 ## Using it
 
-With the example bench file there are 21 tools.
+The example bench has 33 tools, including [nine for the scope](#using-the-scope). Removing the scope leaves 24 tools. The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|
@@ -465,6 +507,9 @@ With the example bench file there are 21 tools.
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed a unit's local key |
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
+| `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each channel |
+| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows |
 | `command_search` | PASSIVE | Find a command in the unit's catalog and index |
 | `command_query` | PASSIVE | Send a verified query |
 | `command_set` | CONFIGURE | Send a setting that can't energize |
@@ -478,6 +523,28 @@ With the example bench file there are 21 tools.
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
+
+### Using the scope
+
+For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID, voltage statistics and a preview. Use `capture_window` for a closer look at the saved samples.
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `scope_status` | PASSIVE | Read the channels, timebase, trigger, acquisition and any pending arm |
+| `scope_configure` | CONFIGURE | Set channels, timebase, edge trigger or acquisition, and run or stop the scope |
+| `scope_capture` | CONFIGURE | Take a Single in Sample or Average, enabling requested channels as needed, and leave the scope stopped |
+| `scope_arm` | CONFIGURE | Start a Sample Single and wait until the scope is ready for a transient |
+| `scope_fetch` | CONFIGURE | Retrieve this session's armed record and report the trigger timing |
+| `scope_setup_snapshot` | PASSIVE | Save the current setup on the lab machine |
+| `scope_setup_list` | PASSIVE | List the saved setups for this scope |
+| `scope_setup_restore` | CONFIGURE | Save the current setup, restore one from the same model and firmware, and leave the scope stopped |
+| `scope_screenshot` | CONFIGURE | Return the screen as a PNG, restoring any image settings it changed |
+
+For a transient, call `scope_arm` first, then cause the event, then call `scope_fetch`. Beamfind refuses a record if it saw the trigger before the stimulus. With no trigger, a new capture or fetch fails by default. Request `if_no_trigger="force"` to allow a forced trigger, labelled `forced`. To inspect an existing trace, use `scope_capture(channels=["CH1"], record="on_screen")` with the scope stopped and CH1 already enabled. That record is labelled `reused`.
+
+Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divides both by `probe_ratio` (10 for a 10× probe) to check the scope input (Tektronix programmer manual, p. 2-105). Even after applying a new ratio or scale, `scope_configure` refuses a vertical offset if it can't read either setting or if the requested or rounded offset exceeds the input limit of ±1 V at 2–200 mV/div or ±25 V above 200 mV/div through 5 V/div (pp. 2-102, 2-109).
+
+The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a lease and restores it only on request.
 
 ### Turning an output on
 
@@ -541,7 +608,7 @@ bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expec
 
 ## The simulator
 
-`beamfindd --simulate` runs every unit on its simulator. The example bench file selects the three-channel 2230. Remove CH3 from the limits and wiring to use the two-channel 2220. Both have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
+`beamfindd --simulate` runs every unit on its simulator. The example bench file selects the three-channel 2230 and an MSO2024B on firmware v1.56. Remove CH3 from the limits and wiring to use the two-channel 2220. Both simulated supplies have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
 
 ```sh
 uv sync
@@ -556,25 +623,25 @@ In another terminal:
 uv run beamfind --socket /tmp/beamfind-sim/run/mcp.sock status
 ```
 
-The `state_dir` line keeps the simulator's journal and leases away from a real deployment's. Add `--sim-state DIR` to keep the simulated instrument's state between runs; without it, each run starts afresh. Ctrl-C stops the service. To try it from Claude Code, register the bridge with the same socket under another name, for example:
+The `state_dir` line keeps the simulator's journal and leases away from a real deployment's. Add `--sim-state DIR` to keep the simulated supply's state between runs; without it, each run starts afresh. The simulated scope always starts afresh. Ctrl-C stops the service. To try it from Claude Code, register the bridge with the same socket under another name, for example:
 
 ```sh
 claude mcp add-json beamfind-sim '{"type": "stdio", "command": "uv", "args": ["run", "--project", "/path/to/beamfind", "beamfind-bridge", "--socket", "/tmp/beamfind-sim/run/mcp.sock"]}'
 ```
 
-**What the simulator is, and isn't.** It follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in `SIM_ASSUMPTIONS` (`src/beamfind/sim/keithley2230.py`), with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling.
+**What the simulator is, and isn't.** The supply simulator follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in `SIM_ASSUMPTIONS` (`src/beamfind/sim/keithley2230.py`), with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling.
 
-The simulator uses a 2 s save delay. With Output Recall on, it restores every output that was live at any point in the last 2 s before power loss.
+The supply simulator uses a 2 s save delay. With Output Recall on, it restores every output that was live at any point in the last 2 s before power loss.
 
 ## How thoroughly it's tested
 
 Beamfind switches power into real circuits, so the testing is meant to be thorough, and its limits are stated as plainly.
 
-- **Automated tests** cover the drivers, the catalog and its parser, the simulator, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
-- **A safety property test.** Hypothesis drives a simulated service through the MCP SDK's client. On each layout, the 2220 and the 2230, one state machine gives no approval to energize and one checks that anything the service energizes stays within an arming grant. Each of those four runs draws up to 300 sequences of up to 40 steps. The 2230 grant machine also runs up to 100 sequences with the same step limit, testing the alternate timer behavior where a channel that went live with its timer off starts counting when the timer is turned on. Steps include tool calls, direct commands, front-panel presses, replugs, power cycles with Output Recall drawn on or off, lost replies, canceled calls and clock jumps. After each step an oracle checks the simulator's record for a matching approval journaled in the same step whenever the service turns an output on, changes a live setpoint or loosens a protection. It checks that every setpoint the service writes stays within the bench file's limits. It also checks current `bench_status` readings against the simulator to make sure outputs reported off are off, live outputs the service didn't turn on during this connection are reported as found on or unknown, timer claims match, and channels still unread after a held supply reconnects are reported as unknown. Synthetic records test the oracle itself (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
+- **Automated tests.** The suite collects 10,682 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
+- **A safety property test.** Hypothesis drives a simulated service through the MCP SDK's client. On each layout, the 2220 and the 2230, one state machine gives no approval to energize, one checks that anything the service energizes stays within an arming grant, and one also approves limits raises and checks that they never expand a grant. Each of those six runs draws up to 300 sequences of up to 40 steps. The 2230 grant machine also runs up to 100 sequences with the same step limit, testing the alternate timer behavior where a channel that went live with its timer off starts counting when the timer is turned on. Steps include tool calls, direct commands, front-panel presses, replugs, power cycles with Output Recall drawn on or off, lost replies, canceled calls and clock jumps. After each step an oracle checks the simulator's record for a matching approval journaled in the same step whenever the service turns an output on, changes a live setpoint or loosens a protection. It checks that every setpoint the service writes stays within the bench file's limits. It also checks current `bench_status` readings against the simulator to make sure outputs reported off are off, live outputs the service didn't turn on during this connection are reported as found on or unknown, timer claims match, and channels still unread after a held supply reconnects are reported as unknown. Synthetic records test the oracle itself (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **A simulator held to the bench.** Each query the catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. `SIM_ASSUMPTIONS` lists 48 behaviors. The bench has settled 17 and 31 are still assumptions.
-- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 99 mutations to a copy of the source, one at a time, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, and keeping the previous connection's record of which outputs Beamfind turned on. A test fails if a code change leaves a mutant with nothing to break.
+- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 48 behaviors. The bench has settled 17 and 31 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
+- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 136 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.
@@ -590,7 +657,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Limitations
 
 - **Linux only** for the service. Development and tests run on macOS and Linux.
-- **Bench checks cover one model and firmware combination.** The other combinations have the untested notice above.
+- **Bench checks cover one model and firmware combination per family.** The other combinations have the untested notice above.
 - **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
 - **Claude Code only,** for the approval prompts.
 - **Strict identity checks.** The unit's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
@@ -608,7 +675,7 @@ Issues are welcome: bugs, questions, and reports of how it behaves on your instr
 
 Beamfind is licensed under the Apache License, Version 2.0; see [LICENSE](LICENSE). It is provided "as is", without warranties or conditions of any kind.
 
-**Instrument documentation.** The catalog's facts (command headers, syntax, ranges, page numbers and error codes) come from Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B) and from tests on a real 2230. The repository doesn't copy the manual's prose: the catalog's descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page, and `tools/build_index.py` builds the command index from your own copy of the manual. Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
+**Instrument documentation.** The catalogs' facts (command headers, syntax, ranges, page numbers and error codes) come from Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B), Tektronix's *MSO2000B and DPO2000B Series Programmer Manual* (077-0738-00) and tests on a 2230 and an MSO2024B. The repository doesn't copy the manual's prose: the catalog's descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page, and `tools/build_index.py` builds the command index from your own copy of the manual. Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
 
 **Trademarks.** Keithley and Tektronix are trademarks of their owners. Beamfind is not affiliated with or endorsed by them.
 
