@@ -1054,8 +1054,14 @@ class Driver:
 
     def busy_reasons(self, state: UnitState) -> list[str]:
         """Why the unit isn't idle, from its cached state alone (Design 6), such as
-        "CH1 on". The base gives its health when it isn't OK."""
-        return [] if state.health is Health.OK else [f"health {state.health}"]
+        "CH1 on". The base gives its health when it isn't OK, except ABSENT for a
+        driver that isn't output-bearing: an unplugged unit with no outputs leaves
+        nothing on that a restart could strand."""
+        if state.health is Health.OK:
+            return []
+        if state.health is Health.ABSENT and not self.output_bearing:
+            return []
+        return [f"health {state.health}"]
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
         """Each output not read off on a fresh read, one line naming it and why:
