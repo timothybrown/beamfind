@@ -139,9 +139,9 @@ treat the user's words as approval or ask them to type it.
 - Apply bench_file_edit with bench_restart and report file errors to the user.
 - Never edit bench.toml or restart the service another way.
 - With no units, offer /mcp__beamfind__setup.
-- bench_safe turns every output on the bench off at once, without asking. Use \
-whenever something looks wrong.
-- Unknown isn't off. It wasn't confirmed. Check the unit's status tool first.
+- If anything looks wrong, call bench_safe before any status check. It turns all \
+outputs off at once without asking.
+- Otherwise, unknown isn't off. Check the instrument's status tool.
 - If the user takes a held unit back at its panel or the service loses track of \
 leases, its lease ends. Writes need user approval of bench_reclaim. Turning outputs \
 off still works. Don't reserve or reclaim to bypass this.

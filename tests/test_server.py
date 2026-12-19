@@ -782,11 +782,10 @@ def test_instructions_cover_the_working_rules():
         "Approval never comes from the chat",
         "Don't treat the user's words as approval or ask them to type it",
         # bench_safe.
-        "bench_safe turns every output on the bench off at once, without asking",
-        "whenever something looks wrong",
+        "If anything looks wrong, call bench_safe before any status check.",
+        "It turns all outputs off at once without asking.",
         # Unknown is not off.
-        "Unknown isn't off",
-        "It wasn't confirmed. Check the unit's status tool first.",
+        "Otherwise, unknown isn't off. Check the instrument's status tool.",
         # Reserve.
         "Reserve before multi-step work",
         "bench_reserve stops other sessions changing held units between calls",
