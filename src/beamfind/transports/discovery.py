@@ -72,10 +72,8 @@ def serial_matches(found: str | None, usb_serial: str) -> bool:
     return found == usb_serial.strip()
 
 
-def _usbtmc_entries(sysfs_root: Path) -> Iterator[tuple[str, Path]]:
-    """Each usbtmc node's name and its USB device directory in sysfs."""
-    for entry in sorted((sysfs_root / "class" / "usbmisc").glob("usbtmc*")):
-        yield entry.name, (entry / "device").resolve().parent
+def _usbtmc_entries(sysfs_root: Path) -> list[Path]:
+    return sorted((sysfs_root / "class" / "usbmisc").glob("usbtmc*"))
 
 
 @dataclass(frozen=True)
@@ -89,20 +87,60 @@ class ScannedNode:
     product: str
 
 
-def list_usbtmc(sysfs_root: Path, dev_root: Path = Path("/dev")) -> list[ScannedNode]:
-    """List USBTMC instruments from sysfs alone, without opening any device node."""
-    return [
-        ScannedNode(
-            node=str(dev_root / name),
-            usb_path=device.name,
-            vid=_read_attribute(device / "idVendor") or "",
-            pid=_read_attribute(device / "idProduct") or "",
-            usb_serial=_read_attribute(device / "serial") or "",
-            manufacturer=_read_attribute(device / "manufacturer") or "",
-            product=_read_attribute(device / "product") or "",
-        )
-        for name, device in _usbtmc_entries(sysfs_root)
-    ]
+_SCAN_ATTRIBUTES = {
+    "idVendor": "vendor ID",
+    "idProduct": "product ID",
+    "serial": "USB serial number",
+    "manufacturer": "manufacturer",
+    "product": "product name",
+}
+
+
+def _scan_attributes(device: Path, node: str, notes: list[str]) -> ScannedNode | None:
+    """Keep partial information for display only. Opening uses _read_attribute."""
+    values = {}
+    missing = []
+    for attribute, label in _SCAN_ATTRIBUTES.items():
+        try:
+            values[attribute] = (device / attribute).read_text().strip()
+        except OSError, UnicodeError:
+            values[attribute] = ""
+            missing.append(label)
+    if len(missing) == len(_SCAN_ATTRIBUTES):
+        return None
+    if missing:
+        notes.append(f"Couldn't read {', '.join(missing)} for {node}.")
+    return ScannedNode(
+        node=node,
+        usb_path=device.name,
+        vid=values["idVendor"],
+        pid=values["idProduct"],
+        usb_serial=values["serial"],
+        manufacturer=values["manufacturer"],
+        product=values["product"],
+    )
+
+
+def list_usbtmc(
+    sysfs_root: Path, dev_root: Path = Path("/dev"), *, notes: list[str] | None = None
+) -> list[ScannedNode]:
+    """List USBTMC instruments from sysfs alone, reporting gaps in ``notes``."""
+    if notes is None:
+        notes = []
+    devices = []
+    for entry in _usbtmc_entries(sysfs_root):
+        node = str(dev_root / entry.name)
+        try:
+            device = (entry / "device").resolve(strict=True).parent
+        except OSError, UnicodeError:
+            scanned = None
+        else:
+            scanned = _scan_attributes(device, node, notes)
+        if scanned is None:
+            notes.append(f"Skipped {node} because its details couldn't be read.")
+        else:
+            devices.append(scanned)
+    return devices
 
 
 def find_usbtmc(
@@ -124,7 +162,8 @@ def find_usbtmc(
     wanted_vid = vid.strip().lower()
     wanted_pids = {pid.strip().lower() for pid in pids}
     matches = []
-    for name, usb_device in _usbtmc_entries(sysfs_root):
+    for entry in _usbtmc_entries(sysfs_root):
+        usb_device = (entry / "device").resolve().parent
         found_vid = _read_attribute(usb_device / "idVendor")
         found_pid = _read_attribute(usb_device / "idProduct")
         if found_vid is None or found_vid.lower() != wanted_vid:
@@ -135,7 +174,7 @@ def find_usbtmc(
         if usb_serial is not None and not serial_matches(found_serial, usb_serial):
             continue
         node = DeviceNode(
-            path=dev_root / name,
+            path=dev_root / entry.name,
             usb_path=usb_device.name,
             vid=found_vid,
             pid=found_pid,

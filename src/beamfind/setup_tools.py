@@ -175,8 +175,10 @@ def _scan(app: App) -> ScanResult:
         return ScanResult(
             devices=[], notes=["There is no USB bus to scan in simulate mode."]
         )
-    devices = [_scanned_device(app, node) for node in list_usbtmc(app.scan_root)]
-    result = ScanResult(devices=devices)
+    notes = []
+    nodes = list_usbtmc(app.scan_root, notes=notes)
+    devices = [_scanned_device(app, node) for node in nodes]
+    result = ScanResult(devices=devices, notes=notes)
     if not devices:
         result.notes.append(
             "Check that the usbtmc module is loaded and the instrument is on and connected."

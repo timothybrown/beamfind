@@ -181,6 +181,25 @@ async def test_bench_scan_lists_usbtmc_devices(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_bench_scan_keeps_both_instruments_when_a_manufacturer_is_unreadable(
+    tmp_path,
+):
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", serial="1234567")
+    (sysfs.bus_devices / "3-2.1" / "manufacturer").write_bytes(b"\xff")
+    sysfs.add(1, "3-2.2", serial="7654321")
+    sysfs.set_attribute("3-2.2", "manufacturer", "Keithley")
+
+    result = await scan(write_bench(tmp_path), sysfs)
+    first, second = result["devices"]
+    assert first["manufacturer"] == ""
+    assert second["manufacturer"] == "Keithley"
+    assert any(
+        first["node"] in note and "manufacturer" in note for note in result["notes"]
+    )
+
+
+@pytest.mark.anyio
 async def test_bench_scan_with_no_units(tmp_path):
     sysfs = FakeSysfs(tmp_path / "sys")
     sysfs.add(0, "3-2.1")
