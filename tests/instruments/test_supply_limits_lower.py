@@ -108,7 +108,7 @@ def bench(tmp_path, layout, session):
             "monotonic": clock.monotonic,
             "sleep": clock.sleep,
             "wall": clock.wall,
-            "hand_back_poll_s": None,
+            "hand_back_poll_s": options.pop("hand_back_poll_s", None),
         }
         if file:
             app = daemon.build_app(
@@ -946,7 +946,7 @@ async def test_raise_caches_the_measured_verdict(bench, monkeypatch, volts):
 
 
 async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatch):
-    async with bench() as (app, _, path, client):
+    async with bench(hand_back_poll_s=0.05) as (app, sim, path, client):
         before = path.read_bytes()
         query = SequenceContext.query
 
@@ -961,13 +961,10 @@ async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatc
         )
         assert result.is_error and "interrupted before measuring CH2" in text(result)
         no_change(app, path, before)
-        # The failed raise can answer before its hand-back runs. If a busy
-        # lease lock skipped it, ask again as the fixture's disabled idle poll would.
-        async with asyncio.timeout(server.WAIT_S):
-            await settle(app)
-            while app.workers["supply"].state.remote == "held":
-                await asyncio.to_thread(app.request_hand_backs)
-                await settle(app)
+        # The failed raise can answer before the worker hands the panel back.
+        # Its idle poll retries if a busy lease lock skipped the first attempt.
+        await wait_for(lambda: app.workers["supply"].state.remote == "local")
+        assert not sim.remote
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
         assert unit["outputs"]["CH2"] == "unknown"
