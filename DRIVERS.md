@@ -1,0 +1,455 @@
+# Writing a Beamfind driver
+
+Open an issue before starting a new family. Read the [safety model](README.md#the-safety-model)
+and [bench safety rules](README.md#bench-safety-rules). A person at the bench checks the hardware.
+An agent works from the reports and simulator. Use uv. Write each test first and see it fail
+before changing the code.
+
+Follow the Keithley 2220/2230 example for switchable outputs and the Tek MSO2000 example for
+scopes.
+
+## 1. Research the family
+
+Use the programmer manual for the protocol and the user manual for the panel and wiring. Record
+the title, revision and page for each fact. Write in your own words from the start. Keep a
+separate list of questions for the bench.
+
+- List the models, channel layouts, ratings and USB vendor and product IDs. Flag any inferred
+  names or IDs. The Keithley driver's 2220 product ID still needs confirmation on hardware.
+- Sketch the command set. Separate sets from queries. Record exact headers, arguments, units,
+  ranges, rounding, reply formats, terminators and timeouts. Include commands that answer even
+  though their names have no question mark.
+- Record the identity query and reply fields. Learn how to drain the error queue, recognize an
+  empty queue and tell which reads clear state.
+- Find out which commands work in local mode, how to enter and leave remote, how the user takes
+  back the panel and how software can tell.
+- Trace each way an output can go live, including enables, combined channels, triggers, setup
+  recall and power cycles. List fixed outputs too. Find the limits, caps and timers, what resets
+  them and how to verify them.
+- Write down the physical stop action and how to tell whether it worked. Check for toggles. On the
+  Keithley, pressing Output when everything is off can turn enabled channels on (Series 2200 user
+  manual, pp. 7 and 16).
+
+## 2. Check the instrument before designing the driver
+
+Have a person at the bench check the wiring, identify the stop action and verify all switchable
+outputs off. Keep them off throughout the probe. The person stops the service and socket first so
+the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#trying-a-change-on-the-bench) for the service steps.
+
+Match the USB IDs and USB serial to the intended device. Check the maker, model, instrument serial
+and firmware in `*IDN?` before any settings change. Record the exact queries and replies,
+including panel mode and any errors. Record line endings separately where they matter: line
+replies drop a trailing LF (`src/beamfind/transports/usbtmc.py`). Check how control returns to the panel. Stop on
+a mismatch or uncertain output state. Never assume a clear is safe after a missing reply.
+
+Read the probe docstrings. Both tools support `--dry-run` without opening a device. Use their
+checks as examples when writing a probe for another family.
+
+- `tools/probe_2230.py` checks the master and measured channel voltages. It tries catalog queries
+  in their exact wire forms. It also selects channels, enters and leaves remote and can write back
+  selected settings it just read. It never enables a channel.
+- `tools/probe_mso2000.py` checks only `DATa:ENCdg?` and each analog channel's `CH<n>:POSition?`
+  after identity (Tek programmer manual 077-0738-00, pp. 2-127 and 2-102). It leaves settings
+  alone and stops on a bad reply without retrying or clearing the scope.
+
+Both mask serials by default. Inspect the report and any logs before sharing. Blank every serial,
+including the one inside the identity reply. Keep reports made with `--keep-serials` private.
+
+## 3. Split the code by equipment class, family and model
+
+Start in `src/beamfind/instruments/base.py`. A unit is one instrument named in a bench file.
+Write one `Driver` subclass per family. It can serve many units and models.
+
+### Reuse the equipment class
+
+Put shared tools and rules in a `Driver` subclass decorated with `@equipment_class`. Leave `model`
+unset there. For a scope, subclass the existing `ScopeDriver` in `src/beamfind/scope/driver.py`.
+It owns the tools and their sequencing. The family supplies the operations they call, such as
+`channel_get`, `channel_set`, `arm_single` and `waveform_read`.
+
+Describe the family with `ScopeCapabilities`. For instance, setting `supports_screenshots=True`
+requires `screen_image`. The class accepts a family with no acquisition counter only with
+`done_check="trigger_status"` and `record_triggered`, but the shared capture code in
+`src/beamfind/scope/capture.py` still reads the counter on every poll. A counterless family has to
+extend that code, with tests, before it can capture. Implement the required hooks and leave unsupported optional hooks
+raising `Unsupported` without I/O. `ScopeDriver.check_class` checks the declarations against the
+implementation.
+
+### Add the family
+
+Put the built-in module in `src/beamfind/instruments/`. The loader in
+`src/beamfind/instruments/loader.py` discovers modules there, skipping `base`, `loader` and names
+starting with `_`. Define the concrete class in that module. Choose a unique `model` for the bench
+file's `driver` key and a `catalog_file` naming a JSON file in `catalogs/`. Set the notice fields
+from step 10 even if no model has been checked yet.
+
+- `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, Driver)`,
+  model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
+- `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
+  `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
+
+### Fill the model table
+
+Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `KEITHLEY_ROWS` and
+`TEK_ROWS` in the family modules.
+
+- Use the first two identity fields for `idn_maker` and `idn_model`. Each pair must be unique.
+  Only the maker comparison ignores case.
+- Give each row its USB product ID `pid` where applicable, otherwise `None`. Declare the driver's
+  USB vendor ID `vid`. It can be `None` only when no row has a PID. Both IDs use four hex digits.
+  The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
+  the configured USB serial.
+- Set `name_seen` only for a name reported by a real unit. Start `bench_checked` at `frozenset()`
+  until you have evidence for that model.
+- Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
+  analog channel count, bandwidth and record lengths.
+
+### Implement the hooks
+
+Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
+inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
+`ScopeDriver.check_class` refuses an override. Implement the rest. Submit each instrument sequence to the unit's worker with the caller's
+authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
+waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
+
+1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
+   `identify(ctx)` reads `*IDN?`. `check_identity(reply)` checks the row, the configured
+   `instrument_serial` and the firmware without I/O. The `parse_firmware(field)` classmethod
+   accepts any nonempty fourth field by default. Tek extracts the version after `FV:`. Return a
+   mismatch reason or `None` from the instance hook `row_problem(row)`. Keithley compares the
+   row's channels with `self.layout`.
+2. Put protective connection setup in `on_connect(ctx)`. Frame writes with
+   `with self.write_sequence(ctx)`. Implement `begin_write(ctx, *, turning_off=False)` and
+   `end_write(ctx)` for remote mode and cleanup. Cleanup must handle partial entry. It is skipped
+   on a closed or poisoned transport. If the panel has a `local_key` such as Menu, implement
+   `hand_back(ctx)` too.
+3. Use `snapshot(ctx)` for current state, `collect_errors(ctx)` for queued errors and
+   `busy_reasons(state)` for idle checks from cached state. For outputs, follow
+   `Keithley2230._store`. The output summary in `bench_status` reads the cached
+   `ctx.unit.snapshot["channels"][name]["live"]`.
+4. After ambiguous I/O, send no more commands on that descriptor until cleared or reopened. The
+   base `recover(ctx, error)` quarantines without I/O. Keep it until the bench establishes a safe
+   recovery procedure.
+
+### Decide what turn-off must do
+
+Set `output_bearing=True` if the instrument has outputs to switch off. In
+`src/beamfind/bench_tools.py`, `bench_safe` asks only these drivers to turn everything off. It
+bypasses leases, drain and quarantine. Keep identity checks in place.
+
+- Implement `make_safe(ctx)` for a healthy unit and `emergency_off(ctx)` for a quarantined or
+  wedged unit. The Keithley emergency path clears the transport, verifies identity itself and
+  turns the master off without running connection setup first. Use `turning_off=True` for stop
+  sequences.
+- Both hooks return a `SafeReport`. Include `on`, `off` or `unknown` in `outputs` for each output
+  and the readings in `details`. List outputs you cannot switch in `cannot_switch`. Missing proof
+  means `unknown`. If the report omits an output named in the limits, `bench_safe` adds it as
+  unknown. Keithley's `off_verdict` needs state evidence and a settled voltage below 0.1 V in
+  magnitude. Zero current alone proves nothing.
+- Cover combined outputs too. If the Keithley pair might be joined, a stop targeting either member
+  uses the master. An unreadable channel or mode must never block a stop. A refused turn-off must
+  point to `bench_safe`. Set `ctx.unit.off_verified` only after verifying every output off.
+- Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
+  `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
+  `quarantine_exit="safe"`.
+
+Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
+Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
+clear hung a busy scope on the bench. The scope class requires `clear_safe_when_busy=False` and
+`stb_mode=StbMode.NONE`. `src/beamfind/app.py` wraps the transport in `NoClassRequests` to block
+USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
+`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine.
+
+## 4. Classify each tool and command form
+
+Choose the effect once, from what the operation can do. Never change it at run time. See
+`src/beamfind/effects.py` and `src/beamfind/registry.py`.
+
+| Effect | Use it for |
+|---|---|
+| PASSIVE | Read state or data. Connection setup may still install requested caps. |
+| CONFIGURE | Change settings without energizing, or turn outputs off. |
+| ENERGIZE | Turn on, change a live output or loosen protection. |
+| DESTRUCTIVE | Overwrite saved settings, as with a supply setup save. |
+| FORBIDDEN | Never send this form or offer a tool for it, for example panel lockout. |
+
+Declare tools as async methods. Here is Keithley's status tool with a shorter docstring.
+
+```python
+@tool(name="status", title="Supply status", effect=Effect.PASSIVE)
+async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
+    """Read the master output and each channel's settings and measurements."""
+    return await self._submit(call, "status", self._status, writes=False)
+```
+
+Use `ToolInput` for the arguments and nested input models to reject unknown keys. Return a
+`ToolResult` subclass. The docstring describes the tool. Beamfind adds the unit name, so `status`
+can become `supply_status`.
+
+Only ENERGIZE and DESTRUCTIVE tools get `_meta["anthropic/requiresUserInteraction"]` set to
+`true`. Claude Code prompts for each marked call. Only PASSIVE tools get `readOnlyHint` set
+to true. A PASSIVE tool that writes Beamfind's own store declares `read_only=False`, as the
+scope setup snapshot does. On an output-bearing unit, `bench_armed_call` can run a driver's
+ENERGIZE tool under a matching grant by default. Set `armable=False` for prompt-only actions
+such as raising limits.
+
+Before an energizing or destructive write, re-read the facts it depends on in the same sequence.
+Refuse a mismatch. Call `ctx.commit(effect, detail, values, timer_s=...)` before the write so the
+worker checks approval and syncs the intent. `values` maps each affected output to a
+`ChannelLimit`; for each quantity, use the larger of the requested value and what the instrument
+will hold. See step 9 for the limits gate.
+
+For a supply turn-on, check every output that will go live. Verify requested caps and read back
+the timer setting before switching on the master. Only a prompt can authorize disabling the timer.
+Above an output's high-voltage line, require the preview's exact `high_voltage` text and a
+prompt, and refuse an armed call even inside its grant (`src/beamfind/supply/high_voltage.py`).
+
+**A name that shipped unmarked must never become marked.** Assume Claude Code may keep an older
+tool list across a restart. Give a tool that starts to energize a new name. Add the example
+bench's unmarked names to `deploy/unmarked-tools.txt`, sorted, one per line. Keep old names.
+`tests/test_server.py` checks the list against the example bench.
+
+## 5. Write the catalog and verify the queries
+
+Write `catalogs/<model>.json` by hand. Compare `catalogs/keithley2230.json` and
+`catalogs/tek_mso2000.json` with `src/beamfind/catalog/model.py`. Set `model` to the driver's
+name, `dialect` to `"scpi"` and `queries_require_verification` to `true`. The schema defaults that
+flag to false. Both shipped catalogs turn it on.
+
+1. Start with `common.idn` for `*IDN?`. Give each entry a stable ID, the printed header, page,
+   group, your description and the parser's `pattern`. Give each `set` and `query` form its own
+   `wire`, effect and arguments. For a safety argument set `safety` to true and supply both `min`
+   and `max`. Specify `reply`, `max_bytes` and `deadline_s` for replies. A read that clears
+   state can be CONFIGURE, like Tek's internal `*ESR?` (programmer manual 077-0738-00, p. 2-147).
+2. Verify the exact text on the bench before allowing a query. Record the date and firmware in the
+   form's `verified_on_bench`. Omit that field for an unverified query so the worker refuses it.
+   A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with
+   verification on, it must also be verified.
+   Simulator replies never count as bench evidence.
+3. Use `ctx.query` for lines, `ctx.query_bytes` for blocks or binary replies, `ctx.send` for
+   ordinary sets and `ctx.request` for sets returning data. Pass entry IDs and arguments. Let
+   `src/beamfind/catalog/scpi.py` render the catalog wire. Never forward a direct command as
+   typed.
+4. Give `internal` a reason when only the worker or driver may send a form. Use `refused` for an
+   entry or form nobody may send. Test the direct paths in `src/beamfind/command_tools.py`. A 2220
+   must reject CH3 both before queuing (`check_parsed`) and before sending (`check_wire`).
+5. Declare each `refuse_when` predicate in the catalog and the driver's `predicates`. Read it in
+   `live_predicates(ctx, parsed)` for direct sets. Every predicate on the form must read false.
+   The base establishes none. Override `check_limits(ctx, parsed)` to enforce current limits. The
+   base refuses every safety argument. For example, the Keithley driver must check both
+   the channel's live state and its limits before a direct voltage change.
+
+Review the forms with `uv run python tools/coverage.py catalogs/keithley2230.json`, substituting
+your catalog. Build the separate search index from your own PDF with Poppler's `pdftotext`. An
+index entry gives the header, group and page. It never authorizes a send. For a local copy of the
+Tek manual, run
+
+```sh
+uv run python tools/build_index.py --layout tek2000 manual.pdf catalogs/tek_mso2000.index.json
+```
+
+The default layout is `k2200`. Add a layout and page fixtures for a different manual format. Check
+the headers against the manual before updating `<model>.headers.sha256` by hand. Follow
+`tests/catalog/test_index.py` for the hash, count and `<model>.index-review.json` checks.
+
+### Keep instructions and notes short
+
+- Put only what Claude needs before choosing a tool in `instructions_paragraph`.
+  `tests/test_server.py` holds shipped drivers to 600 characters each. `src/beamfind/server.py`
+  joins the paragraphs and rejects a bench reaching Claude Code's 4,096-character cutoff. Put
+  procedures in tool descriptions.
+- Optional catalog `notes` cover all direct commands on the model. Keep them within 300
+  characters. `command_search` shows them once when a hit has a catalog form.
+- Write `<unit>_set_live` in descriptions, reasons and notes. The tools substitute the configured
+  unit name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
+  `generator_` tool names.
+
+## 6. Build the simulator
+
+Implement `SimDevice` from `src/beamfind/sim/kernel.py`. Set the driver's `simulator` to a factory
+taking `(unit, state_file, kill_after, stall_after)`. The app uses it for `--simulate`. Give tests
+the same device and make its identity match the test unit. See `src/beamfind/sim/keithley2230.py`
+and `src/beamfind/sim/tek_mso2000.py`.
+
+Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the
+stricter way. For example, the simulated supply can stop answering until cleared. List each
+behavior in `SIM_ASSUMPTIONS`, including failures, timing and panel changes. Say what is assumed
+and whether a dated bench run settled it. Record messages and state transitions for tests to
+inspect.
+
+## 7. Test the driver and the safety checks
+
+Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path` and pass one
+fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
+hardware or use real bench state.
+
+- Where a class has a conformance suite, run it first. For a second scope, follow
+  `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize over `CHECKS` and await
+  `run_conformance(family, make_sim, tmp_path=..., only=check, channel_off=..., error_read=...)`
+  from `tests/scope/conformance.py`. Its `make_sim` takes `clock=` and `serial=`, unlike the
+  driver's `simulator` factory in step 6. It checks hook behavior through a worker, including
+  readbacks, optional hooks and waveform transfers. Its docstring lists assumptions from the first
+  family. Adapt those that do not hold for the next one.
+- Add family tests for identity mismatches, unavailable channels, malformed replies and lost
+  connections. For outputs, test a stop during a lease, drain and quarantine. Verify the commands
+  sent and the reported states.
+- `tests/safety_oracle.py` compares supply transitions with journaled approvals in the same step.
+  A turn-on, live setpoint change or loosening of protection needs a matching intent before the
+  write. It also checks limits and reported state. `tests/test_safety_oracle.py` feeds it
+  synthetic violations to show it catches them.
+- `tests/test_safety_property.py` uses Hypothesis to mix MCP calls, panel actions, faults and
+  clock changes on both supply layouts. Its machines run with no approval, with an arming grant and with a limits raise. For
+  scopes, `tests/test_scope_property.py` and `tests/scope_oracle.py` check captures, panel changes
+  and recovery. Extend the relevant tests to exercise the new family.
+- `tools/safety_mutants.py` breaks one guard at a time in temporary copies. A test must catch each
+  mutant with an assertion. A crash or import error does not count. The `MUTANTS` list is
+  **append-only**. Add a mutant for a new guard and a deterministic test if random steps rarely
+  reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
+
+Never weaken the oracle, property test or mutation check to make a test pass. Before submitting,
+run all five checks in [CLAUDE.md](CLAUDE.md) and read the results.
+
+| Command | What it checks |
+|---|---|
+| `uv run pytest` | Runs the suite, including simulator and end-to-end tests. |
+| `uv run pytest -W error` | Reruns it with warnings treated as errors. |
+| `uv run python tools/safety_mutants.py` | Requires every mutant to be caught. |
+| `uv run ruff check` | Checks the code against the lint rules. |
+| `uv run ruff format --check` | Reports files that need formatting. |
+
+## 8. Check the complete driver class
+
+Call `check_driver` on the family class in tests. The loader checks every driver before use and
+`Driver.__init__` checks again. See `src/beamfind/instruments/base.py` for the checks on
+attributes, rows, hook signatures, tools and their models. Leave `tool_specs` and `write_sequence`
+to the base.
+
+For family rules, define `check_class(cls)` as a `@classmethod`. Raise `TypeError` naming the
+problem. Each layer's check runs, families first, then the framework and equipment classes. A
+family cannot skip scope checks. Only inspect the class. The framework rejects and undoes attempts
+to rebind, add or delete class attributes.
+
+Test invalid classes too. See `tests/instruments/test_base.py` and
+`tests/scope/test_driver_layer.py`. To check a test configuration, run
+`uv run beamfindd --check --config PATH`. This builds the app, including drivers, catalogs and
+registry, without opening a device (`src/beamfind/daemon.py`).
+
+## 9. Handle limits for families that have them
+
+### Declaring a class's limits
+
+1. Set `limits_model` to a `LimitsModel` from `src/beamfind/limits.py`. Give each `LimitField` a
+   kind. A smaller ceiling or larger floor tightens protection. For either, `"none"` is loosest.
+   Enabling a cap tightens protection. A fixed field cannot change through the tools. Use
+   `needs_numeric` for cap dependencies and `cross_check` across fields.
+2. List only supported cap names in `caps`. Keithley restricts `SUPPLY_LIMITS` to
+   `supply_volts_cap` and rejects `supply_amps_cap` even when false. An omitted supported cap
+   defaults to false in the file. A true voltage cap needs numeric volts. Every row needs `volts`
+   and `amps`. The combined rows `V1+V2` and `I1+I2` take no caps.
+   The separate high-voltage confirmation line, `high_voltage_v`, defaults to 30 V.
+3. In `validate_unit`, check the layout and call `_read_policy(unit, channel)` for each row. Raise
+   `ConfigError` naming the invalid field. Have `check_policy(channel, policy)` return a reason
+   for an unsupported channel or a bound above its rating, or `None` on success. Use the same
+   checks at load and for proposed changes.
+4. Implement `resolve(channel, policy)` to return a numeric `ChannelLimit`. Substitute ratings for
+   `"none"` in volts and amps. Read `policy(channel)` and `ceilings(channel)` afresh each time. A
+   cache could bypass a lower. Use `limit_notices()` for standing warnings about missing limits
+   and their ratings. All of this must work before the first connection.
+5. Follow `SupplyLimitsTools` in `src/beamfind/instruments/_supply_limits.py`. For a lower, use
+   `parse_partial`, compare complete policies with `classify` and validate the merged result. For
+   a raise, use `parse_complete` on `before` and `after` for **every** row, including supported
+   cap flags and `high_voltage_v`. Compare loaded values. Refuse mixed directions and unchanged
+   requests.
+
+Run both tools on the unit's worker. Follow `_limits_sequence` for write framing. Changes to a
+physical channel's volts, amps or cap use a write sequence. A physical row's high-voltage line
+alone needs no setpoint check. For a changed combined row in use, check the state and setpoints on
+the channel controlling the pair. Defer member cap work while paired.
+
+- `limits_lower` is CONFIGURE and unmarked. For affected independent outputs, read the state and
+  both setpoints. Refuse unknown state or setpoints that are unreadable or too high. Record the
+  change with `ctx.record_change`, and finish it with `ctx.record_outcome` in a `finally` with
+  the real outcome. Publish the limits, revoke grants exceeding them, then check
+  requested caps and report what was verified. Keep tighter active caps.
+- Declare `limits_raise` as ENERGIZE with `armable=False`. Use
+  `ctx.commit_limits(before, after, detail, recheck=recheck)` before applying it. The prompt-only
+  gate compares the old policy with the one in force and checks proposed limits against ratings.
+  After the intent syncs, `recheck` reads identity and policy again, plus relevant mode, output
+  states, setpoints and caps.
+- Write caps only on channels verified off. Loosen an active managed cap only if it is at or above
+  the old voltage limit at the supply's resolution. Follow `_raised_cap_move` in
+  `src/beamfind/instruments/keithley2230.py` for rounding and tolerance. Keep and report a tighter
+  cap whoever set it.
+
+### The bench-file writer
+
+For changes through the running service, use `BenchFile` in `src/beamfind/benchfile.py`. Follow
+`_prepare_limits` in the supply tools and `App.commit_bench` in `src/beamfind/app.py`.
+
+1. Call `app.check_writable_bench()`. Use `BenchFile.prepare` and edit just the requested fields
+   with `set_limits` or `set_wiring`. This preserves comments and TOML table style. The writer
+   checks a temporary file beside the target with the service's drivers. In `allowed`, compare the
+   whole result with the expected change to the configuration in memory.
+2. Journal the candidate's before and after hashes in the intent. Call
+   `app.commit_bench(unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id)`, so a
+   cancelled call stops just before replacement. The writer rechecks the resolved path and contents.
+   It saves the old bytes under `bench-history/<time>-<operation ID>.toml` in the state directory,
+   syncs the new file beside the target and checks file identity again before replacement.
+   A symlink stays in place. Keep these checks even though an editor can still save between
+   the last check and replacement.
+3. Let `App.swap_unit` publish changes in replacement order. Preserve `Driver.replace_unit`'s
+   identity, channel and validation checks. A failure during commit after replacement freezes
+   normal writes across the service until restart. Keep reads, turn-offs and panel hand-backs
+   available. Check `bench_status` for the notice and unfinished operations. A failed call can
+   leave the new file in force.
+
+Take the writer lock from the worker. Never wait for a worker or re-enter the writer in a callback
+under that lock. Keep file reads, writes and syncs outside the journal lock, lease lock and every
+worker's commit barrier so turn-offs can proceed.
+
+## 10. Keep the untested notice accurate
+
+For each accepted identity, the `untested(identity)` classmethod checks the parsed firmware
+against that row's `bench_checked`. For an unchecked pair it builds a notice from `family_label`,
+`checked_text` and `untested_sentence`. Check that the notice appears on the first delivered
+result and stays visible in `bench_status` and the unit's status on that connection. See
+`tests/instruments/test_tek_mso2000_base.py` for an example. The instance hook
+`connection_notes(identity)` adds first-result notes on each connection, such as Keithley's Output
+Recall warning, even on checked units.
+
+When a report arrives, compare its serial-blanked `*IDN?` and probe results with the maker, model
+and layout in the table. Add or correct rows for different names or product IDs. Update
+`deploy/udev/70-beamfind.rules` for a new PID and test discovery as in
+`tests/transports/test_discovery.py`.
+
+Seeing the name establishes only `name_seen`. For example, in `KEITHLEY_ROWS` the 2230G-30-1 name
+has been seen but its firmware remains unchecked. Add a version to `bench_checked` only after
+bench verification. List every checked model and firmware combination in `checked_text`, or use
+`None` if there are none.
+
+## 11. Leave hardware and approvals to the person at the bench
+
+The person checks the wiring, load, protection and stop action, runs live probes and verifies
+turn-on, turn-off and recovery. They stay within reach of the stop action and read each approval
+prompt.
+
+An agent must never touch real hardware from a test, run a live probe, edit a bench file, restart
+the service or answer an approval prompt. Chat never grants approval. Only Claude Code's prompt or
+an applicable grant approved through that prompt can authorize energizing.
+
+## 12. Check public content
+
+Paraphrase manuals everywhere, including code, comments, docstrings, fixtures, tests and catalogs.
+Preserve values, units, ranges and conditions. Cite the manual and page. Report any disagreement
+with the bench. Command syntax, headers, instrument error strings and manual titles in citations
+may appear verbatim. Publish no personal details or real serials. Use `1234567` for a 2230 in
+examples and tests.
+
+## 13. Submit the pull request
+
+- Link the issue you opened first (see [Contributing](README.md#contributing)).
+- Include the output of all five checks and the probe report with serials blanked.
+- List the catalog forms verified, the model and firmware and what remains refused.
+- Include the `SIM_ASSUMPTIONS` entries and identify what still needs a bench check.
+- Show the untested notice for unchecked models and firmware.
+- Add the family to [INSTRUMENTS.md](INSTRUMENTS.md) under its class, with its models and what was bench-checked.

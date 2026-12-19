@@ -8,9 +8,20 @@ import test_safety_property as p
 
 @pytest.fixture(params=[p.NoApproval, p.NoApproval2220])
 def b(tmp_path, monkeypatch, request):
+    yield from _machine(tmp_path, monkeypatch, request.param)
+
+
+@pytest.fixture(params=[p.NoApproval, p.NoApproval2220])
+def combining(tmp_path, monkeypatch, request):
+    yield from _machine(
+        tmp_path, monkeypatch, request.param, p.combine_bench(request.param.LAYOUT)
+    )
+
+
+def _machine(tmp_path, monkeypatch, machine, file=None):
     monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
     monkeypatch.setattr(p, "event", lambda *a: None)
-    bench = p._started(request.param)
+    bench = p._started(machine, file)
     try:
         yield bench
     finally:
@@ -2920,13 +2931,7 @@ def test_an_unreached_channel_has_no_off_check_verdict(b, monkeypatch):
 
 @pytest.fixture(params=[p.WithGrant, p.WithGrant2220])
 def g(tmp_path, monkeypatch, request):
-    monkeypatch.setattr(p, "STATE_ROOT", tmp_path)
-    monkeypatch.setattr(p, "event", lambda *a: None)
-    bench = p._started(request.param)
-    try:
-        yield bench
-    finally:
-        bench.teardown()
+    yield from _machine(tmp_path, monkeypatch, request.param)
 
 
 @pytest.mark.parametrize("tool", ["output_on", "set_live"])
@@ -3100,7 +3105,8 @@ def test_leaving_requires_a_continuing_notice_until_install(when):
 @pytest.mark.parametrize(
     "gap", ["value off", "enable off", "value", "state", "install", "target"]
 )
-def test_leaving_requires_the_off_checks_install_and_readback(b, gap):
+def test_leaving_requires_the_off_checks_install_and_readback(combining, gap):
+    b = combining
     b.configure_combine("series")
     b._end_step()
     b.configure_combine("off")
@@ -3144,7 +3150,8 @@ def test_a_leave_label_without_an_exit_cannot_authorize_an_install():
     )
 
 
-def test_only_the_combine_commands_own_cap_changes_are_excused(b, monkeypatch):
+def test_only_the_combine_commands_own_cap_changes_are_excused(combining, monkeypatch):
+    b = combining
     combine = b.sim._set_combine
 
     def extra(call, mode):
@@ -3167,7 +3174,8 @@ def test_leaving_panel_track_also_verifies_the_member_caps(b):
     assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
 
 
-def test_a_later_verified_install_ends_the_leave_obligation(b, monkeypatch):
+def test_a_later_verified_install_ends_the_leave_obligation(combining, monkeypatch):
+    b = combining
     b.configure_combine("parallel")
     b._end_step()
     driver = b.app.drivers[p.UNIT]
@@ -3335,7 +3343,8 @@ def test_combined_intent_preserves_the_connect_notice(committed):
     )
 
 
-def test_restart_can_confirm_the_install_after_a_lost_state_reply(b):
+def test_restart_can_confirm_the_install_after_a_lost_state_reply(combining):
+    b = combining
     b.configure_combine("series")
     b._end_step()
     hold = b.sim.hold_next("VOLTAGE:LIMIT:STATE ON")
@@ -3364,7 +3373,8 @@ def test_drop_management_releases_the_leave_notice_at_shutdown():
     assert not s.oracle.leave_due
 
 
-def test_replug_before_the_cap_write_loses_its_off_proof(b):
+def test_replug_before_the_cap_write_loses_its_off_proof(combining):
+    b = combining
     b.configure_combine("series")
     b._end_step()
     hold = b.sim.hold_next("VOLTAGE:LIMIT 12")
@@ -3432,7 +3442,8 @@ def test_only_fresh_confirmation_releases_a_later_commit(gap):
 
 
 @pytest.mark.parametrize("changes", [("NONE",), ("PARALLEL",), ("NONE", "SERIES"), ()])
-def test_paired_status_needs_one_uninterrupted_mode(b, changes):
+def test_paired_status_needs_one_uninterrupted_mode(combining, changes):
+    b = combining
     b.configure_combine("series")
     b._end_step()
     hold = b.sim.hold_next("MEASURE:VOLTAGE? ALL")
