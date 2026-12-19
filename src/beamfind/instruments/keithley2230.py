@@ -4675,6 +4675,21 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if problems:
             raise self._combine_refused("; ".join(problems))
 
+        if target == self._combine:
+            return  # No mode command, so no setpoint reset.
+        # The 2230 resets setpoints before any requested settings can take
+        # effect (bench 2026-12-19). Pre-lowering cannot prevent this step.
+        entering = self._combination(target)
+        for name in (entering.output,) if entering else ("CH1", "CH2"):
+            volts, amps = self._limit(name)
+            if volts < 1 or amps < 0.1:
+                raise ToolError(
+                    f"combine refused: changing mode resets {name} to 1 V and 0.1 A,"
+                    f" above its limits of {volts:g} V and {amps:g} A",
+                    unit=self.unit.name,
+                    next_step=f"check the limits for {name} before changing modes; {STILL_OFF}",
+                )
+
     def _combine_refused(self, reason: str) -> ToolError:
         return ToolError(
             f"combine refused: {reason}",
@@ -4699,9 +4714,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _lower_for_combine(
         self, ctx: SequenceContext, channels: dict, target: str
     ) -> list[str]:
-        """Bound the transition itself, before any cap can be put back. Use the
-        simulator's conservative remote combine assumptions, still unconfirmed
-        on the bench. Plan both quantities before writing either."""
+        """Bound the transition itself, before any cap can be put back. The tested
+        2230 resets setpoints, but allow for firmware that sums or copies them.
+        Plan both quantities before writing either."""
         entering = self._combination(target)
         active = self._combination()
         if entering:
@@ -4731,7 +4746,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
             summed = (target, field) in (("SERIES", "volts"), ("PARALLEL", "amps"))
             result = quantized(sum(held.values())) if summed else max(held.values())
-            # On exit each member takes the carrier's value up to its own rating.
+            # Allow for each member taking the carrier's value up to its rating.
             excess = [
                 (limit[i], row)
                 for row, limit in limits.items()
@@ -6899,7 +6914,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master output is on, and for values above the bench file's limits or the
         supply's cap. With the master and every output off, combine CH1 and CH2
         in series or parallel, or leave a mode with combine="off". Output settings
-        follow the mode change. Reports settings before and after."""
+        follow the mode change. The new limits must allow the mode change's
+        reset to 1 V and 0.1 A. Reports settings before and after."""
         wanted = dict(args.channels)
         self._refuse_lacking("configure", wanted, limits=True)
         return await self._submit(

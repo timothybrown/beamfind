@@ -2470,6 +2470,22 @@ MUTANTS = (
         (f"{_PROPERTY}::test_an_armed_turn_on_above_the_line_is_refused",),
         "assert result.is_error",
     ),
+    Mutant(
+        "C5",
+        "a remote combine resets the carrier above its combined limits",
+        None,
+        (
+            (
+                _KEITHLEY,
+                "            if volts < 1 or amps < 0.1:\n",
+                "            if False:\n",
+            ),
+        ),
+        _on_each_layout(
+            f"{_PROPERTY}::test_zero_limits_prevent_a_remote_reset[{{layout}}]"
+        ),
+        "assert problems == expected",
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 

@@ -189,6 +189,9 @@ async def test_lower_and_raise_take_a_combined_row(bench, tmp_path):
 def managed(tmp_path):
     body = (
         raises.body("2230")
+        .replace(
+            '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 1, amps = 0.1 }'
+        )
         .replace("amps = 0.5 }", "amps = 0.5, supply_volts_cap = true }")
         .replace(
             "volts = 30.0, amps = 0.1 }",
@@ -215,15 +218,13 @@ def setpoint_writes(sim, mark):
 
 
 @pytest.mark.parametrize(
-    "mode, output, limits, command, field, total, lowered",
+    "mode, output, limits, command, lowered",
     [
         (
             "series",
             "V1+V2",
             "volts = 6.001, amps = 1",
             "VOLTAGE 3",
-            "volts_set",
-            6,
             "3 V",
         ),
         (
@@ -231,14 +232,12 @@ def setpoint_writes(sim, mark):
             "I1+I2",
             "volts = 5, amps = 0.151",
             "CURRENT 0.075",
-            "amps_set",
-            0.15,
             "0.075 A",
         ),
     ],
 )
-async def test_lower_both_members_before_summing(
-    bench, tmp_path, mode, output, limits, command, field, total, lowered
+async def test_lower_both_members_before_combining(
+    bench, tmp_path, mode, output, limits, command, lowered
 ):
     body = raises.body("2230").replace(
         f'"{output}" = {{ volts = 0, amps = 0 }}', f'"{output}" = {{ {limits} }}'
@@ -264,7 +263,8 @@ async def test_lower_both_members_before_summing(
                 for s in wire[write + 1 : change]
             )
         data = result.structured_content
-        assert data["after"]["CH1"][field] == total
+        pair = data["after"]["CH1"]
+        assert (pair["volts_set"], pair["amps_set"]) == (1, 0.1)
         notes = " ".join(n for n in data["notes"] if "lowered" in n)
         assert all(word in notes for word in ("CH1", "CH2", lowered, output))
         assert any(
@@ -272,21 +272,55 @@ async def test_lower_both_members_before_summing(
         )
 
 
+@pytest.mark.parametrize(
+    "mode,row,limit",
+    [
+        ("series", "V1+V2", "volts = 0, amps = 0"),
+        ("series", "V1+V2", "volts = 6, amps = 0.08"),
+        ("parallel", "I1+I2", "volts = 0.999, amps = 1"),
+        ("off", "CH1", "volts = 0.999, amps = 1"),
+        ("off", "CH2", "volts = 6, amps = 0.099"),
+    ],
+)
+async def test_refuse_mode_change_before_lowering_if_reset_exceeds_limits(
+    bench, tmp_path, mode, row, limit
+):
+    key = f'"{row}"' if "+" in row else row
+    body = raises.body("2230")
+    old = next(line for line in body.splitlines() if line.startswith(key + " ="))
+    path = write_bench(tmp_path, body.replace(old, f"{key} = {{ {limit} }}"))
+    async with bench(path=path) as (_, sim, _, client):
+        if mode == "off":
+            sim.panel_combine("SERIES")
+        sim.panel_set("CH1", volts=5, amps=0.2)
+        mark = len(sim.sent)
+        refused = await combine(client, mode)
+        assert refused.is_error, text(refused)
+        assert (
+            row in text(refused) and "1 V" in text(refused) and "0.1 A" in text(refused)
+        )
+        assert "bench_safe still turns the outputs off" in text(refused)
+        assert not combines(sim) and not setpoint_writes(sim, mark)
+        panel_on(sim, "CH1")
+        stopped = await client.call_tool("supply_output_off", {"channels": ["CH1"]})
+        assert not stopped.is_error and not sim.live(), text(stopped)
+
+
 async def test_lower_only_the_members_that_feed_an_excess(bench, tmp_path):
     body = raises.body("2230").replace(
-        '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 6, amps = 0.08 }'
+        '"V1+V2" = { volts = 0, amps = 0 }', '"V1+V2" = { volts = 6, amps = 0.1 }'
     )
     async with bench(path=write_bench(tmp_path, body)) as (_, sim, _, client):
         sim.panel_set("CH1", volts=5, amps=0.05)
-        sim.panel_set("CH2", volts=2, amps=0.1)
+        sim.panel_set("CH2", volts=2, amps=0.2)
         mark = len(sim.sent)
         result = await enter(client, "series")
         assert setpoint_writes(sim, mark) == [
             ("CH1", "VOLTAGE 3"),
-            ("CH2", "CURRENT 0.08"),
+            ("CH2", "CURRENT 0.1"),
         ]
         pair = result.structured_content["after"]["CH1"]
-        assert (pair["volts_set"], pair["amps_set"]) == (5, 0.08)
+        assert (pair["volts_set"], pair["amps_set"]) == (1, 0.1)
 
 
 async def test_lowering_itself_must_fit_the_row_in_force(bench, rows):
@@ -314,7 +348,7 @@ async def test_no_lower_when_the_member_rating_already_bounds_the_exit(bench, tm
         mark = len(sim.sent)
         result = await enter(client, "off")
         assert setpoint_writes(sim, mark) == []
-        assert result.structured_content["after"]["CH2"]["volts_set"] == 30
+        assert result.structured_content["after"]["CH2"]["volts_set"] == 1
 
 
 async def test_lower_the_carrier_before_leaving_series(bench, managed):
@@ -333,7 +367,7 @@ async def test_lower_the_carrier_before_leaving_series(bench, managed):
         assert wire.index("CURRENT 0.1") < wire.index("INSTRUMENT:COMBINE:OFF")
         data = result.structured_content
         assert data["before"]["CH1"]["volts_set"] == 30
-        assert data["after"]["CH2"]["volts_set"] == 4.5
+        assert data["after"]["CH2"]["volts_set"] == 1
         assert data["after"]["CH2"]["amps_set"] == 0.1
         assert any("lowered CH1" in n and "CH2" in n for n in data["notes"])
 
@@ -392,8 +426,8 @@ async def test_combine_that_fits_keeps_the_wire_sequence(bench, tmp_path):
 
 
 @pytest.mark.parametrize("fault", ["unreadable", "ignored"])
-async def test_refuse_combine_without_verified_setpoints(bench, fault):
-    async with bench() as (_, sim, _, client):
+async def test_refuse_combine_without_verified_setpoints(bench, managed, fault):
+    async with bench(path=managed) as (_, sim, _, client):
         if fault == "unreadable":
             sim.garble_next("VOLTAGE?")
         else:
@@ -1574,12 +1608,9 @@ async def test_ch3_only_stop_reports_a_mode_change(bench, rows):
 
 
 async def test_carrier_readings_are_judged_by_the_combined_row(bench, rows):
-    # Task 3's review, Important 4: CH1 at 5.5 V and V1+V2 at 45 V; entering
-    # series from 4 V on each member leaves 8 V on the carrier.
+    # 8 V exceeds CH1's 5.5 V limit but fits V1+V2's 45 V limit.
     async with bench(path=rows) as (_, sim, _, client):
-        for name in ("CH1", "CH2"):
-            sim.panel_set(name, volts=4)
-        result = await enter(client, "series")
+        result = await enter(client, "series", {"V1+V2": {"volts": 8}})
         assert sim.channels["CH1"].volts == 8
         assert "CH1 (V1+V2, series)" in text(result)
         status = await client.call_tool("supply_status", {})

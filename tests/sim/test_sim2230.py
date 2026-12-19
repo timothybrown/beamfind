@@ -1628,6 +1628,54 @@ def test_an_active_carrier_cap_refuses_a_series_setpoint_above_it(bench):
     assert bench.ask("SYSTEM:ERROR?") == OVERFLOWED
 
 
+@pytest.mark.parametrize(
+    "mode, first, second, volts, amps, cap",
+    [
+        ("SERIES", "0.1", "0.1", "7", "0.05", "50.1"),
+        ("PARALLEL", "0.2", "0.3", "4", "0.5", "20"),
+    ],
+)
+def test_remote_combine_resets_setpoints_and_restores_unequal_caps(
+    bench, mode, first, second, volts, amps, cap
+):
+    bench.remote("CH2")
+    bench.send(
+        "VOLTAGE 3",
+        f"CURRENT {second}",
+        "INSTRUMENT:SELECT CH1",
+        "VOLTAGE 2",
+        f"CURRENT {first}",
+        "VOLTAGE:LIMIT 20",
+        f"INSTRUMENT:COMBINE:{mode}",
+    )
+    assert bench.ask("VOLTAGE:LIMIT?") == cap
+    assert (bench.ask("VOLTAGE?"), bench.ask("CURRENT?")) == ("1", "0.1")
+    bench.send(f"VOLTAGE {volts}", f"CURRENT {amps}", "INSTRUMENT:COMBINE:OFF")
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["20", "30.1", "6.1"]
+    assert bench.per_channel("VOLTAGE:LIMIT:STATE?") == ["0", "0", "0"]
+    assert bench.per_channel("VOLTAGE?") == ["1", "1", "1"]
+    assert bench.per_channel("CURRENT?") == ["0.1", "0.1", "0.1"]
+    bench.send("INSTRUMENT:SELECT CH1", f"INSTRUMENT:COMBINE:{mode}")
+    assert (bench.ask("VOLTAGE?"), bench.ask("CURRENT?")) == ("1", "0.1")
+    assert bench.ask("VOLTAGE:LIMIT?") == cap
+    assert bench.ask("SYSTEM:ERROR?") == NO_ERROR
+
+
+def test_remote_off_restores_unequal_caps_unless_the_series_cap_changed(bench):
+    bench.remote("CH1")
+    bench.send(
+        "VOLTAGE:LIMIT 20", "INSTRUMENT:COMBINE:SERIES", "INSTRUMENT:COMBINE:OFF"
+    )
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["20", "30.1", "6.1"]
+    bench.send(
+        "INSTRUMENT:SELECT CH1",
+        "INSTRUMENT:COMBINE:SERIES",
+        "VOLTAGE:LIMIT 45",
+        "INSTRUMENT:COMBINE:OFF",
+    )
+    assert bench.per_channel("VOLTAGE:LIMIT?") == ["22.5", "22.5", "6.1"]
+
+
 def test_combine_sums_and_halves_cap_values(bench):
     bench.remote()
     assert bench.per_channel("VOLTAGE:LIMIT?") == ["30.1", "30.1", "6.1"]
@@ -2888,6 +2936,7 @@ SETTLED_BY = {
     "Combined setpoints:": "2026-12-17 14:01Z",
     "Cap values across a remote combine:": "2026-12-17 14:01Z",
     "Live SERIES timer:": "2026-12-17 14:01Z",
+    "Remote combine setpoints and caps:": "2026-12-19",
     "Remote combine assumptions:": None,
     "Paired-mode extrapolations:": None,
     "Leaving combined mode at the panel:": None,
