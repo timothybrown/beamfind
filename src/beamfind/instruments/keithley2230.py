@@ -4413,8 +4413,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         else "could not verify the whole unit off"
                     )
                     ctx.note(
-                        f"{reason} A per-channel stop of CH1 took a 2230 out of SERIES"
-                        " on the bench. To stop the output, Beamfind sent the master"
+                        f"{reason} A per-channel stop of CH1 can end combined mode."
+                        " On the bench it took a 2230 out of SERIES."
+                        " To stop the output, Beamfind sent the master"
                         f" OUTPUT OFF command and {result}."
                     )
                 if read_mode:

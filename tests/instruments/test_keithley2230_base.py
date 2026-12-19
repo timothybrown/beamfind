@@ -3059,9 +3059,8 @@ async def test_named_paired_stop_uses_the_master(
         mode in note
         and "CH1 and CH2 form one output" in note
         and "master OUTPUT OFF" in note
-        and "per-channel stop" in note
-        and "out of SERIES" in note
-        and "on the bench" in note
+        and "A per-channel stop of CH1 can end combined mode" in note
+        and "On the bench it took a 2230 out of SERIES" in note
         and "may leave CH2 on" not in note
         and "turned off the whole unit" in note
         for note in report.notes
@@ -3253,6 +3252,8 @@ async def test_bad_mode(make_rig, unit_config, layout, mode, names):
         "couldn't read" in note
         and "mode" in note
         and "CH1 and CH2 may form one output" in note
+        and "A per-channel stop of CH1 can end combined mode" in note
+        and "On the bench it took a 2230 out of SERIES" in note
         and "master OUTPUT OFF" in note
         and "turned off the whole unit" in note
         for note in report.notes
