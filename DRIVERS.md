@@ -98,7 +98,8 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Give each row its USB product ID `pid` where applicable, otherwise `None`. Declare the driver's
   USB vendor ID `vid`. It can be `None` only when no row has a PID. Both IDs use four hex digits.
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
-  the configured USB serial.
+  the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
+  anything to the instrument. Only the identity check can confirm the model.
 - Set `name_seen` only for a name reported by a real unit. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
@@ -130,6 +131,10 @@ waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
 4. After ambiguous I/O, send no more commands on that descriptor until cleared or reopened. The
    base `recover(ctx, error)` quarantines without I/O. Keep it until the bench establishes a safe
    recovery procedure.
+
+For an instrument with outputs, implement `outputs_not_off(ctx)` so `bench_file_edit` can
+remove it. Read every output afresh and return a reason for each one that's on or unknown.
+See [how setup checks removals](DEVELOPMENT.md#bench-file-edits).
 
 ### Decide what turn-off must do
 
@@ -205,8 +210,10 @@ Above an output's high-voltage line, require the preview's exact `high_voltage` 
 prompt, and refuse an armed call even inside its grant (`src/beamfind/supply/high_voltage.py`).
 
 **A name that shipped unmarked must never become marked.** Assume Claude Code may keep an older
-tool list across a restart. Give a tool that starts to energize a new name. Add the example
-bench's unmarked names to `deploy/unmarked-tools.txt`, sorted, one per line. Keep old names.
+tool list across a restart. Drivers that share a tool name such as `status` must agree on
+whether it is marked, even if they control different kinds of instruments. Give a tool that
+starts to energize a new name. Add the example bench's unmarked names to
+`deploy/unmarked-tools.txt`, sorted, one per line. Keep old names.
 `tests/test_server.py` checks the list against the example bench.
 
 ## 5. Write the catalog and verify the queries

@@ -99,6 +99,16 @@ git push lab main                        # or HEAD:main from a branch
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
 - **Builds work offline** once uv's cache holds everything `uv.lock` names.
 
+## Bench file edits
+
+`bench_file_read` uses `unit_tables` in `src/beamfind/benchfile.py` to show the settings Beamfind last loaded or wrote. Each instrument's name is its table key. `bench_file_edit` uses the same writer as the limits tools. `add_unit` appends the instrument, its limits and its wiring. `set_unit_field` changes a single value and `set_wiring` updates one channel. `remove_unit` leaves an empty `[units]` table when the last instrument goes. The writer checks the proposed file before replacing the original.
+
+A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
+
+The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
+
+See [supported instruments](INSTRUMENTS.md) for model coverage and [the setup instructions](README.md#5-set-up-the-bench-with-claude) for applying edits with `bench_restart`.
+
 ## Writing a driver
 
 Follow [Writing a Beamfind driver](DRIVERS.md) from the first bench check
