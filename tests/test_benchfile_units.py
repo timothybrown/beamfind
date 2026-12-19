@@ -68,6 +68,14 @@ def test_remove_unit_keeps_the_rest(tmp_path):
         original[original.index(b"\n\n# Remove this unit") :]
     )
 
+    # A note after the file's last table is the file's, not the unit's.
+    note = "\n# Supply CH1 needs the external fuse.\n"
+    path.write_text(path.read_text() + note)
+    candidate = prepare(path, lambda doc: remove_unit(doc, "scope"))
+    assert list(candidate.config.units) == ["supply"]
+    assert b"[units.scope" not in candidate.text
+    assert candidate.text.endswith(note.encode())
+
 
 def test_remove_unit_out_of_order_tables(tmp_path):
     path = write_bench(

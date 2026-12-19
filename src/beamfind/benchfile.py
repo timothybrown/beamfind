@@ -568,27 +568,43 @@ def _headers(
             yield from _headers(item.value, keys)
 
 
-def _keep_following_comments(doc: tomlkit.TOMLDocument, unit: str) -> None:
+def _trailing_lines(table: Table) -> list[Comment | Whitespace]:
+    """The comment and blank lines after a table's last entry, in file order."""
+    lines = []
+    for _, item in reversed(table.value.body):
+        if not isinstance(item, (Comment, Whitespace)):
+            break
+        lines.append(item)
+    return lines[::-1]
+
+
+def _keep_following_comments(
+    doc: tomlkit.TOMLDocument, unit: str
+) -> list[Comment | Whitespace]:
     """tomlkit puts the lines introducing a header at the end of the preceding
-    table. If that table goes, carry those lines with the surviving header."""
+    table, and the lines after the file's last entry at the end of its last
+    table. If that table goes, carry those lines with the surviving header; with
+    none after it, return them, for the end of the file once the unit has gone (a
+    note on the whole file stays)."""
     removed = ("units", unit)
-    for (before, table), (after, following) in pairwise(_headers(doc)):
+    headers = list(_headers(doc))
+    for (before, table), (after, following) in pairwise(headers):
         if before[:2] != removed or after[:2] == removed:
             continue
-        lines = []
-        for _, item in reversed(table.value.body):
-            if not isinstance(item, (Comment, Whitespace)):
-                break
-            lines.append(item.as_string())
-        following.trivia.indent = "".join(reversed(lines)) + following.trivia.indent
+        lines = "".join(item.as_string() for item in _trailing_lines(table))
+        following.trivia.indent = lines + following.trivia.indent
+    if headers and headers[-1][0][:2] == removed:
+        return _trailing_lines(headers[-1][1])
+    return []
 
 
 def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
-    """Remove every part of a unit, keeping the required units table."""
+    """Remove every part of a unit, keeping the required units table and the
+    comments that aren't the unit's own."""
     units = _table(doc, ("units",), "units table")
     if unit not in units:
         raise BenchFileRefused(f"the bench file has no unit {unit}")
-    _keep_following_comments(doc, unit)
+    trailing = _keep_following_comments(doc, unit)
     if len(units) == 1 and _headed(units) is None:
         doc["units"] = _units_header(units)
     elif isinstance(units, OutOfOrderTableProxy):
@@ -599,6 +615,8 @@ def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
                 del part[unit]
     else:
         del units[unit]
+    for line in trailing:
+        doc.append(None, line)
 
 
 def set_unit_field(
