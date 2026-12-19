@@ -836,8 +836,16 @@ def _next(app: App, plan: _Plan) -> str:
         change = f"{unit} is in the bench file. Its tools load at the next restart."
     elif plan.action == "remove":
         driver = app.drivers.get(unit)
-        outputs = driver is None or driver.output_bearing
-        change = f"Removed {unit} from the bench file. {_still_usable(outputs)}"
+        if driver is None:
+            change = (
+                f"Removed {unit} from the bench file. Beamfind never loaded it, so"
+                " it has no tools to use."
+            )
+        else:
+            change = (
+                f"Removed {unit} from the bench file."
+                f" {_still_usable(driver.output_bearing)}"
+            )
     else:
         change = f"{unit} keeps its current settings until the restart."
     return (

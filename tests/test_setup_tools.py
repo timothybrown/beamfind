@@ -319,6 +319,18 @@ async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_removing_an_instrument_added_since_start_up_offers_no_tools(tmp_path):
+    path = example_path(tmp_path)
+    async with served(path) as (_app, client):
+        edited(await edit(client, "supply2", after=SUPPLY2))
+        result = edited(await edit(client, "supply2", before=SUPPLY2))
+    assert result["action"] == "remove"
+    assert "never loaded" in result["next"]
+    assert "status" not in result["next"]
+    assert "outputs off" not in result["next"]
+
+
+@pytest.mark.anyio
 async def test_change_names_old_and_new(tmp_path):
     path = example_path(tmp_path)
     original = path.read_bytes()
