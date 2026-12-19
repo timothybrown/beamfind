@@ -273,7 +273,9 @@ class App:
         self.frozen_reason: str | None = None
         self.hand_raised: dict[str, list[str]] = {}
         self._frozen_limit_units: dict[str, tuple[UnitConfig, UnitConfig]] = {}
-        self._limits_written: _LimitsRecord = {}
+        # None until start-up records it (``_open_limits_record``); empty once
+        # Beamfind has written it with no unit's limits in it.
+        self._limits_written: _LimitsRecord | None = None
         # The drivers folder the check loads from, for the setup tools.
         self.drivers_dir = None if drivers_dir is None else Path(drivers_dir)
         # One line for each edit bench_file_edit wrote since start-up, and the units
@@ -477,6 +479,16 @@ class App:
             self.notices.append(message)
         if self.bench_file is not None:
             self._open_limits_record(self.bench_file)
+
+    def _limits_record_now(self) -> _LimitsRecord:
+        """The limits record as Beamfind last wrote it, which may be empty (every
+        unit with limits removed); only before start-up has recorded it, each
+        running driver's policies."""
+        if self._limits_written is not None:
+            return self._limits_written
+        return {
+            name: self._unit_policies(driver) for name, driver in self.drivers.items()
+        }
 
     def _unit_policies(self, driver: Driver) -> dict[str, dict[str, PolicyValue]]:
         if driver.limits_model is None:
@@ -733,10 +745,7 @@ class App:
         self.file_config = config
         self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
         if action == "remove":
-            limits = self._limits_written or {
-                name: self._unit_policies(driver)
-                for name, driver in self.drivers.items()
-            }
+            limits = self._limits_record_now()
             if unit in limits:
                 limits = {name: kept for name, kept in limits.items() if name != unit}
                 self._write_limits_record(limits)
@@ -854,10 +863,7 @@ class App:
             worker.unit = unit_config
         self.limits_revision[unit] += 1
         self.file_config = config
-        limits = self._limits_written or {
-            name: self._unit_policies(other) for name, other in self.drivers.items()
-        }
-        limits = {**limits, unit: self._unit_policies(driver)}
+        limits = {**self._limits_record_now(), unit: self._unit_policies(driver)}
         self._write_limits_record(limits)
         self._limits_written = limits
         notices = self.hand_raised.pop(unit, [])

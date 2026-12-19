@@ -1039,3 +1039,32 @@ async def test_before_takes_wiring_over_two_lines_from_the_file(tmp_path):
     assert load_bench(path).units["supply"].wiring["CH2"] == (
         "scope CH2, AC coupled, no load"
     )
+
+
+@pytest.mark.anyio
+async def test_an_emptied_limits_record_brings_back_no_old_limits(tmp_path):
+    """Removing both instruments empties the limits record. Adding the supply back
+    with CH1 at 6 V, then adding and removing the scope, brings back none of the
+    old limits, so the next start on the edited file raises no notice."""
+    path = example_path(tmp_path)
+    first = from_file(path)
+    session = new_session()
+    async with running(first, session), connected(first, "legacy", session) as client:
+        await settle(first)
+        supply = await table(client, "supply")
+        scope = await table(client, "scope")
+        edited(await edit(client, "supply", before=supply))
+        edited(await edit(client, "scope", before=scope))
+        again = copy.deepcopy(supply)
+        assert again["limits"]["CH1"]["volts"] == 5.5
+        again["limits"]["CH1"]["volts"] = 6.0
+        edited(await edit(client, "supply", after=again))
+        scope2 = {
+            **{name: value for name, value in scope.items() if value != {}},
+            "usb_serial": "7654321",
+        }
+        edited(await edit(client, "scope", after=scope2))
+        edited(await edit(client, "scope", before=await table(client, "scope")))
+    second = from_file(path)
+    async with running(second):
+        assert second.hand_raised == {}
