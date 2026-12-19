@@ -1342,12 +1342,59 @@ def test_a_late_count_lands_after_the_next_run_before_its_zeroing(gap):
     assert row_at(scope, rerun, 1.0)[::2] == ("1", "0")
 
 
+@pytest.mark.parametrize("count,delay", [(16, 0), (4, 0.5)])
+def test_average_count_and_rearm_at_one_mhz(scope, count, delay):
+    # Bench 2026-12-19 at 400 ns/div. Poll more often to catch short READYs.
+    setup(scope, tdiv="4e-7", acq="AVErage")
+    scope.send(f"ACQ:NUMAV {count};:HOR:DEL:TIM {delay};:TRIG:A:LEV:CH1 0")
+    scope.sim.signals["CH1"] = Signal("sine", 1, 1e6)
+    start = run(scope)
+    seen = []
+    for i in range(1, 501):
+        state, trigger, n = row_at(scope, start, i / 100)
+        if int(n):
+            seen.append((state, trigger, int(n)))
+        if state == "0":
+            break
+    assert seen[-1][::2] == ("0", count)
+    assert {n for _, _, n in seen} == set(range(1, count + 1))
+    assert ("READY" in {trig for _, trig, _ in seen}) == bool(delay)
+    ends = [r.end_t for r in scope.sim.acquisitions]
+    for a, b in itertools.pairwise(ends):
+        assert b - a == pytest.approx(0.65 if delay else 0.06, abs=0.005)
+
+
+@pytest.mark.parametrize("setting", ["ACQ:MOD AVE", "ACQ:NUMAV 8"])
+def test_acquisition_change_restarts_a_waiting_single(scope, setting):
+    # Bench 2026-12-19, owner's panel Single at 1 s/div.
+    setup(scope, tdiv="1", acq="AVE" if "NUMAV" in setting else "SAM")
+    scope.send("ACQ:NUMAV 4")
+    scope.sim.press_single()
+    scope.clock.sleep(7)
+    assert row(scope) == ("1", "READY", "0")
+    scope.send(setting)
+    start = scope.clock.monotonic()
+    assert row_at(scope, start, 0.8) == ("1", "READY", "0")
+    assert row_at(scope, start, 2) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 6.6) == ("1", "READY", "0")
+
+
+@pytest.mark.parametrize("mode,width", [("SAM", 1), ("SAM", 2), ("AVE", 2)])
+def test_negative_clip_is_distinct_from_missing_data(scope, mode, width):
+    # Bench 2026-12-19. Average is approximated by the high byte alone.
+    setup(scope, acq=mode)
+    scope.sim.signals["CH1"] = Signal("dc", -10)
+    scope.sim.acquire()
+    scope.send(f"DAT:WID {width}")
+    if mode == "AVE":
+        assert scope.ask("DAT:COMP:AVAIL?") == "SINGULAR_YT"
+        scope.send("DAT:COMP SINGULAR_YT")
+    _, data = fetch(scope)
+    assert data == (b"\x81" + bytes(width - 1)) * 125000
+
+
 def test_an_average_single_counts_each_acquisition(scope):
-    # Bench 2026-12-13 12:52Z: Average 4 on the line at 1 ms/div ended at 4, and
-    # one 16-average Single read 15 just as it ended and 16 on the next (the count
-    # lags). Each acquisition after the first re-arms in 60 ms and 5 divisions, and
-    # from the first trigger TRIG shows to the end ([0.665, 1, TRIG], [1.875, 0,
-    # TRIG] in Average 16).
+    # Bench 2026-12-13 12:52Z and 2026-12-19. Count each completed acquisition.
     setup(scope, source="LINE", acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1359,12 +1406,11 @@ def test_an_average_single_counts_each_acquisition(scope):
     assert all(0.07 - 1e-9 <= g <= 0.07 + 1 / 60 + 1e-9 for g in gaps), gaps
     assert row(scope) == ("0", "SAV", "4")
     assert scope.sim.record.id == acquisitions[-1].detail["id"]
-    # Mid-Single the count shows the acquisitions done, each 0.67 s after its end.
+    # The first count is visible during the first re-arm.
     scope.send("ACQuire:NUMAVg 16")
     start = run(scope)
     first = next_line_edge(start + 1.505) + 5e-3
-    assert row_at(scope, first, 0.66) == ("1", "TRIG", "0")
-    assert row_at(scope, first, 0.68) == ("1", "TRIG", "1")
+    assert row_at(scope, first, 0.01) == ("1", "TRIG", "1")
 
 
 @pytest.mark.parametrize("stale_s", [None, 0.4])
@@ -1549,10 +1595,7 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
     # Bench 2026-12-13 13:29Z, Average 4 with nothing to trigger on, a force every
     # 0.46 s: [0.415, 1, TRIG, 1], [0.88, 1, TRIG, 2], [1.346, 1, TRIG, 3], [1.802,
     # 0, TRIG, 4]. Each force adds one acquisition; the Single ends at the fourth;
-    # TRIG shows between them although the scope waits for the next force. The sim
-    # takes the slowest force (0.27 s) and count (0.67 s) the bench showed, so its
-    # count keeps up only with a force about every second; it is read 0.95 s after
-    # each, by when the last one's TRIG has given way to SAV.
+    # TRIG still shows while waiting for another force.
     setup(scope, acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1561,12 +1604,12 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
     for _ in range(4):
         scope.send("TRIGger FORCe")
         force = scope.clock.monotonic()
-        seen.append(row_at(scope, force, 0.95))
+        seen.append(row_at(scope, force, 0.46))
     assert seen == [
         ("1", "TRIG", "1"),
         ("1", "TRIG", "2"),
         ("1", "TRIG", "3"),
-        ("0", "SAV", "4"),
+        ("0", "TRIG", "4"),
     ]
     acquisitions = [e for e in kinds(scope.sim, "acquisition") if e.t > start]
     assert len(acquisitions) == 4
@@ -2164,9 +2207,9 @@ SETTLED_BY = {
     "Power-cycle details:": None,
     "A new sim:": None,
     "The panel lock:": None,
-    "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z",
+    "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z, 16:18Z and 2026-12-19",
     "Trigger states:": (
-        "2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z, 13:30Z, 16:18Z and 16:20Z"
+        "2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z, 13:30Z, 16:18Z, 16:20Z and 2026-12-19"
     ),
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",

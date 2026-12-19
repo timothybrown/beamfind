@@ -138,11 +138,14 @@ async def test_slow_retry_keeps_worker_ceiling_and_transfer_reserve(bench):
         def drop_fourth(cmd):
             if cmd == FORCE:
                 attempts.append(r.clock.now)
+                if len(attempts) == 5:
+                    # Average no longer waits for the count. Delay the retry
+                    # itself to leave less than the transfer reserve.
+                    r.clock.sleep(0.7)
                 return len(attempts) == 4
 
         r.tap.drop = drop_fourth
-        # 60 s waiting plus five attempts leaves less than the transfer
-        # reserve in the two-minute ceiling, even with a complete record.
+        # 60 s waiting plus five attempts with a delayed retry.
         await r.call(timeout_s=60, if_no_trigger="force", refusal="time left to fetch")
         assert len(attempts) == 5 and attempts[-1] - attempts[-2] >= 10.35 - 1e-6
         assert r.clock.now - start <= 120

@@ -34,7 +34,7 @@ What it models:
   ``STATE RUN``) zeroes ``NUMACQ`` after a lag, shows the previous trigger state for
   a while, fills its pre-trigger part (``ARMED``), waits (``READY``), triggers on
   the source's signal crossing the level (``TRIG``) or on a force, fills the rest,
-  stops, and counts the record a moment later. Average counts each acquisition;
+  stops, and in Sample counts the record a moment later. Average counts at completion.
   Auto at slow timebases rolls; running continuously repeats. Settings changed while
   stopped zero the count and keep the record; changed while running, they restart
   it. A stop can leave the last trace on screen. Tests set inputs (``signals``)
@@ -131,7 +131,7 @@ RESET_LAG_S = 0.46  # NUMACq drops this long after a RUN or a panel press
 ZERO_LAG_S = 1.0  # and this long after a setting change, stopped or running
 STALE_S = 1.4  # TRIGger:STATE? shows the previous state this long after a RUN
 FILL_S = 1.5  # the pre-trigger fill takes PRE_DIVS divisions and this
-COUNT_LAG_S = 0.67  # NUMACq counts an acquisition this long after it ends
+COUNT_LAG_S = 0.67  # Sample only, from completion to NUMACq
 LATE_COUNT_S = 0.17  # or by this long after a RUN, before the RUN zeroes it
 FORCE_LAG_S = 0.27  # a force in READY triggers this long after it
 ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
@@ -428,8 +428,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " and leaves at full bandwidth (the bench's 200000000 for CH2 with its"
         " 20 MHz limit, 13:06Z). An unavailable composition's codes are the same as"
         " an available one's. DATa:COMPosition:AVAILable? reads COMPOSITE_YT,"
-        "COMPOSITE_ENV in Sample, as on the bench, with no record or a complete"
-        " one, and SINGULAR_YT in Average (p. B-2). Not yet settled on the bench."
+        "COMPOSITE_ENV in Sample except after a cut or READY stop. Average"
+        " showed SINGULAR_YT at width 2 on 2026-12-19 (p. B-2). Not yet settled"
+        " on the bench. Compare unavailable data and FilterVu at both widths."
     ),
     (
         "Transfer times: WAVFrm? took 0.75 to 0.96 s for 125,000 points (0.79 s"
@@ -471,14 +472,15 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Counting: NUMACq drops to 0 within 0.1 to 0.5 s of a RUN, always before a"
-        " Single ends; when ACQuire:STATE? first reads 0 the count can still read 0,"
-        " and it reaches 1 in Sample, or the average count in Average, within half"
-        " a second. A forced Single counts the same way; in Average each"
-        " acquisition, forced or triggered, adds one; running, the scope counts"
+        " Single ends. In Sample the count can still be 0 at STATE 0 before"
+        " rising to 1. In Average count each finished acquisition immediately,"
+        " forced or triggered. At 400 ns/div with a 1 MHz trigger polls showed"
+        " 5, 7, 10, 13 and 16, the last with STATE 0. With a 0.5 s delay the"
+        " final count was 4 at STATE 0. Running, the scope counts"
         " each acquisition, and a stop keeps the count. A count still to come"
         " when the next RUN arrives can land after it, before the RUN's zeroing"
         " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0]). Settled"
-        " on the bench (2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z)."
+        " on the bench (2026-12-13 12:52Z, 13:29Z, 13:30Z, 16:18Z and 2026-12-19)."
     ),
     (
         "Trigger states: a Single reads ARMED while it fills the pre-trigger part,"
@@ -489,11 +491,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " ended, its last state (TRIG, or READY after a quick force) showed for"
         " 0.06 to 0.27 s before SAV; after a remote STOP in READY, READY read within"
         " about 70 ms of it; after a stop from the panel's Run/Stop in READY, SAV"
-        " read at once. In an Average Single TRIG shows from the first trigger to"
-        " the end, while the scope re-arms or waits for the next force ([0.665,"
-        " TRIG] to [1.875, 0, TRIG] in Average 16; TRIG at every read between four"
-        " forces). Settled on the bench (2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z,"
-        " 13:30Z, 16:18Z and 16:20Z)."
+        " read at once. In Average, TRIG appeared between four forces on"
+        " December 13. On December 19 a centred 1 MHz trigger gave ARMED or"
+        " TRIG between acquisitions at 400 ns/div. With a 0.5 s delay READY"
+        " also appeared. Settled on the bench (2026-12-13 12:52Z, 12:55Z,"
+        " 13:06Z, 13:29Z, 13:30Z, 16:18Z, 16:20Z and 2026-12-19)."
     ),
     (
         "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
@@ -546,7 +548,7 @@ SIM_ASSUMPTIONS: list[str] = [
         "Acquisition timing: each the slowest the bench saw. NUMACq drops 0.46 s"
         " after a RUN or a panel press (as late as 0.41 to 0.46 s, 13:30Z) and"
         " 1.0 s after a setting change, stopped or restarting a run (anywhere from"
-        " 0.05 to 1.0 s, 13:29Z), and counts an acquisition 0.67 s after it ends"
+        " 0.05 to 1.0 s, 13:29Z), and counts Sample 0.67 s after it ends"
         " (the bench's count came within about 0.53 to 0.62 s of the end: a forced"
         " Sample Single at 13:29Z read 0 at 0.16 s and 1 at 0.67 s after the force,"
         " having ended within 0.15 s of it);"
@@ -573,7 +575,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
         " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and the"
         " pre-trigger part of the record (Average 16 at 1 ms a division took about 75 ms each)."
-        " Each is a constructor parameter. Assume the scope ignores further"
+        " For Average the 2026-12-19 fit uses two points. Keep 60 ms plus"
+        " pre-trigger fill for the centred 1 MHz case. With delay on and no"
+        " pre-trigger part allow another 90 ms before a further edge, giving"
+        " about 0.65 s per acquisition with 0.5 s delay. Poll across delays"
+        " around the end of the pre-trigger fill to check the fit."
+        " Assume the scope ignores further"
         " forces while a trigger is pending or during the post-trigger fill."
         " To check the spacing, force Average 4 at 40 ms and 1 s a division,"
         " comparing 0.4 s gaps with ten divisions plus 0.35 s. Track NUMACq"
@@ -593,7 +600,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "Other changes: the level, the offset, the coupling and the position zero"
         " NUMACq while stopped as the settled changes do; any write of these does,"
         " even of the value already set, and turning a channel off doesn't. A"
-        " change during a run starts the run over, the count zeroing 1.0 s later"
+        " change during a run starts the run over. On 2026-12-19 a waiting"
+        " panel Single at 1 s/div restarted on Sample to Average and NUMAVG"
+        " 4 to 8. Both showed stale READY, ARMED, then READY with count 0."
+        " Assume every such write restarts a waiting Single. Check identical"
+        " writes in each phase. Model restarts with the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
         " panel Single do the same, with the count zeroing 0.46 s later. Since"
         " gain preserves input settings (2026-12-19), conservatively count any"
@@ -615,19 +626,24 @@ SIM_ASSUMPTIONS: list[str] = [
         " zeroing drops only a zeroing still to come after it, and a restore drops"
         " only a zeroing still to come; running, each"
         " acquisition is counted, but a roll run's count stays at 1 (the bench read"
-        " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
+        " 1 while rolling). Between Sample acquisitions TRIGger:STATE? shows"
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
+        " Average still shows TRIG during re-arm. The 2026-12-19 ARMED"
+        " readings would be taken for a panel restart. Check the sequence"
+        " with closely spaced trigger and count reads across a re-arm."
         " Not yet settled on the bench."
     ),
     (
         "Record data: the codes come from each channel's signal and its scale,"
         " offset, position and coupling at the time, 25 digitizing levels a"
-        " division, with noise of one level drawn from the seed, held to -128 to"
-        " 127; at width 2 the 8-bit code is the high byte, in Average too (the"
-        " sim doesn't average, so a clipped channel reads 0x7F00 or 0x8000 there,"
-        " where the scope's averaged 16-bit data may differ). A sine's period is"
+        " division, with seeded one-level noise. Sample clipped at ±127"
+        " on 2026-12-19. Reserve -128 for interrupted traces. At width 2"
+        " the code is the high byte. The sim doesn't average, so it clips"
+        " at ±32512, inside the clip bands seen on averaged traces. Verify"
+        " the noise and low byte by repeating DC and clipped sine captures"
+        " at both widths and several average counts. A sine's period is"
         " fitted to a whole number of points over at least 4096 points. A channel"
         " gives the data of the last record it was in since the last power cycle,"
         " or zeros. Not yet settled on the bench."
@@ -900,8 +916,8 @@ def _quoted(label: str) -> str:
 
 
 def _byte(code: int) -> int:
-    """A code as the 8-bit ADC holds it, -128 to 127, as an unsigned byte."""
-    return min(127, max(-128, code)) & 0xFF
+    """A digitized sample as a byte. Reserve -128 for missing data."""
+    return min(127, max(-127, code)) & 0xFF
 
 
 def _waveform_codes(
@@ -1496,6 +1512,8 @@ class SimMSO2000(SimDevice):
             run.latched = None
         elif what == "filled":
             run.phase, run.scan_from, run.force_at = "READY", t, None
+            if self._delayed_rearm(run):
+                run.scan_from += 0.09  # fit to the December 19 delayed Average
             auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
             run.phase_end = t + self.auto_wait_s if auto else math.inf
         elif what == "force":
@@ -1540,7 +1558,8 @@ class SimMSO2000(SimDevice):
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)
         run.done += 1
-        self._count_at(t + self.count_lag_s, min(run.done, 1) if run.roll else run.done)
+        lag = 0 if self.acq_mode == "AVE" else self.count_lag_s
+        self._count_at(t + lag, min(run.done, 1) if run.roll else run.done)
         target = 1 if self.acq_mode == "SAM" else self.num_avg
         if self.stop_after == "SEQ" and run.done >= target:
             self._halt(run, t)
@@ -1636,10 +1655,18 @@ class SimMSO2000(SimDevice):
         else:
             self._count_at(self.clock() + self.zero_lag_s, 0, supersede=True)
 
+    def _delayed_rearm(self, run: _Acquiring) -> bool:
+        return (
+            self.acq_mode == "AVE"
+            and run.done > 0
+            and self.delay_mode
+            and self._spans()[0] == 0
+        )
+
     def _shown(self, now: float) -> str:
         """What TRIGger:STATE? reads at ``now``: while running, the stale state,
-        then the phase, except that once a run has triggered its re-arms show TRIG
-        (bench 12:52Z and 13:29Z)."""
+        then the phase. Re-arms show the preceding trigger state except for
+        Average's delayed READY window (bench 2026-12-19)."""
         run = self._acquiring
         if run is not None:
             if now < run.started + self.stale_s or (
@@ -1647,6 +1674,8 @@ class SimMSO2000(SimDevice):
             ):
                 return run.stale
             if run.phase in ("ARMED", "READY") and run.between is not None:
+                if run.phase == "READY" and self._delayed_rearm(run):
+                    return run.phase
                 return run.between
             return run.phase
         return self._linger_state if now < self._linger_until else self._stopped_state
@@ -2163,6 +2192,7 @@ class SimMSO2000(SimDevice):
 
     def _set_acq_mode(self, call: Call) -> None:
         self.acq_mode = call.keyword("SAMple", "AVErage")
+        self._restart_waiting_single()
 
     def _acq_mode(self, call: Call) -> str:
         call.none()
@@ -2173,6 +2203,12 @@ class SimMSO2000(SimDevice):
         if count not in AVERAGE_COUNTS:
             raise call.refuse(222, "Data out of range")
         self.num_avg = count
+        self._restart_waiting_single()
+
+    def _restart_waiting_single(self) -> None:
+        run = self._acquiring
+        if run is not None and run.single and run.phase == "READY":
+            self._setting_changed()
 
     def _numavg(self, call: Call) -> str:
         call.none()
