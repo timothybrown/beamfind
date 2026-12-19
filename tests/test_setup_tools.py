@@ -323,7 +323,8 @@ async def test_removing_an_instrument_added_since_start_up_offers_no_tools(tmp_p
     path = example_path(tmp_path)
     async with served(path) as (_app, client):
         edited(await edit(client, "supply2", after=SUPPLY2))
-        result = edited(await edit(client, "supply2", before=SUPPLY2))
+        before = await table(client, "supply2")
+        result = edited(await edit(client, "supply2", before=before))
     assert result["action"] == "remove"
     assert "never loaded" in result["next"]
     assert "status" not in result["next"]
