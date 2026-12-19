@@ -32,7 +32,7 @@ import anyio
 import jsonschema
 import pytest
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
-from mcp import Client
+from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -676,12 +676,40 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
 
 
 def test_instructions_route_limit_changes_through_the_tools():
-    line = next(s for s in INSTRUCTIONS.splitlines() if "bench.toml" in s)
-    assert "Use only the unit's limits tools" in line
-    assert "report file errors to the user" in line
-    assert "never edit bench.toml or restart the service" in line
-    assert line.endswith(".") and ". " not in line
-    assert len(line) <= 120
+    lines = INSTRUCTIONS.splitlines()
+    start = next(i for i, line in enumerate(lines) if "bench_file_edit" in line)
+    rules = lines[start : start + 4]
+    assert rules == [
+        "- Change the bench file only with bench_file_edit or the unit's limits tools.",
+        "- Apply bench_file_edit with bench_restart and report file errors to the user.",
+        "- Never edit bench.toml or restart the service another way.",
+        "- With no units, offer /mcp__beamfind__setup.",
+    ]
+    for line in rules:
+        assert line.endswith(".") and ". " not in line
+        assert len(line) <= 120
+
+
+async def test_setup_prompt_is_listed(app, session):
+    async with connected(app, "legacy", session) as client:
+        prompts = (await client.list_prompts()).prompts
+    [setup] = [prompt for prompt in prompts if prompt.name == "setup"]
+    assert setup.title == "Set up the bench"
+    assert setup.description and len(setup.description.splitlines()) == 1
+    assert not setup.arguments
+
+
+async def test_setup_prompt_text(app, session):
+    async with connected(app, "legacy", session) as client:
+        [message] = (await client.get_prompt("setup")).messages
+        assert message.role == "user"
+        assert isinstance(message.content, TextContent)
+        guide = message.content.text
+        assert "bench_file_edit" in guide
+        assert "bench_restart" in guide
+        assert "never treat the chat as approval" in guide.lower()
+        with pytest.raises(MCPError, match="unknown prompt"):
+            await client.get_prompt("missing")
 
 
 def test_example_checks_and_warns_about_unlimited_channel(
@@ -752,24 +780,24 @@ def test_instructions_cover_the_working_rules():
         "bench_arm, itself approved in that prompt",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
-        "don't treat the user's words as approval, and don't ask them to type it",
+        "Don't treat the user's words as approval or ask them to type it",
         # bench_safe.
         "bench_safe turns every output on the bench off at once, without asking",
         "whenever something looks wrong",
         # Unknown is not off.
         "Unknown isn't off",
-        "wasn't confirmed; check it with the unit's status tool before going on",
+        "It wasn't confirmed. Check the unit's status tool first.",
         # Reserve.
         "Reserve before multi-step work",
-        "no other session changes them between your calls",
-        "bench_release gives them back when you're done",
+        "bench_reserve stops other sessions changing held units between calls",
+        "Then use bench_release.",
         # Confirm a stimulus.
-        "Start a stimulus and confirm it",
+        "Start a stimulus and confirm it with its status tool",
         "before capturing or measuring",
         # Direct commands.
         # Every direct command, command_live's too (Task 13b's fix round 3).
-        "Direct commands: command_search before sending one.",
-        "Internal and refused forms are never sent; the reason names the tool",
+        "Run command_search before any direct command.",
+        "Internal and refused forms are never sent. Reasons name the tool.",
     ):
         assert words in flat, words
 
@@ -814,14 +842,11 @@ def test_the_takeover_rule_is_instrument_neutral():
     for text in (INSTRUCTIONS, instructions_for([Unwritten])):
         flat = " ".join(text.split())
         for words in (
-            "- Taken back: if the user takes a held unit back at its panel",
-            "or the service loses track of its leases",
-            (
-                "its lease ends and writes to it are refused until the user approves"
-                " bench_reclaim"
-            ),
-            "turning outputs off still works",
-            "Don't reserve or reclaim to get around it.",
+            "- If the user takes a held unit back at its panel",
+            "or the service loses track of leases",
+            "its lease ends. Writes need user approval of bench_reclaim.",
+            "Turning outputs off still works",
+            "Don't reserve or reclaim to bypass this.",
         ):
             assert words in flat, words
 
