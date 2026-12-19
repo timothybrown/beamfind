@@ -1407,7 +1407,23 @@ def test_trigger_state_reads_sav_a_moment_after_a_stop(scope):
     assert start < stop
 
 
-def test_stop_in_ready_leaves_a_new_incomplete_record(scope):
+def test_stop_in_ready_preserves_the_previous_record_by_default(scope):
+    # Bench 2026-12-19. A plausible trace can survive a Single with count zero.
+    setup(scope, tdiv="0.1")
+    old = scope.sim.acquire()
+    before = fetch(scope)
+    assert row_at(scope, run(scope), 2.1) == ("1", "READY", "0")
+    scope.send("ACQuire:STATE STOP")
+    assert row(scope) == ("0", "READY", "0")
+    assert scope.ask("DATa:COMPosition:AVAILable?") == "COMPOSITE_YT"
+    assert scope.sim.record is old and fetch(scope) == before
+    interrupted = scope.sim.acquisitions[-1]
+    assert not interrupted.complete and not interrupted.displayed
+    assert kinds(scope.sim, "stop")[-1].detail["record"] == interrupted.id
+
+
+def test_stop_in_ready_leaves_a_new_incomplete_record():
+    scope = Scope(keep_ready_record=False)
     # Bench 2026-12-13 13:06Z: after a Single stopped in READY, WAVFrm? returned
     # data that wasn't the previous record's, its first codes -128 (the sim's are
     # all -128), with DATa:COMPosition:AVAILable? listing COMPOSITE_YT alone, and
@@ -1877,6 +1893,37 @@ def test_codes_are_deterministic_and_differ_between_records():
     assert record_codes(1)[0] != first
 
 
+@pytest.mark.parametrize("single", [True, False])
+def test_usb_replug_preserves_acquisition(scope, single):
+    # Bench 2026-12-19. READY survives, or a continuous count advances.
+    setup(scope, source="CH1" if single else "LINE")
+    if not single:
+        scope.send("ACQ:STOPA RUNST")
+    before = row_at(scope, run(scope), 4)
+    scope.sim.gone = True
+    scope.clock.sleep(3)
+    scope.sim.gone = False
+    scope.reopen()
+    after = row(scope)
+    if single:
+        assert before == after == ("1", "READY", "0")
+    else:
+        assert after[0] == "1" and int(after[2]) > int(before[2]) > 0
+
+
+def test_panel_stop_during_a_ten_second_run_keeps_the_trace(scope):
+    # Bench 2026-12-19. Stop about halfway into the fourth record.
+    setup(scope, source="LINE", tdiv="1")
+    scope.sim.press_run()
+    scope.clock.sleep(36.7)
+    last = scope.sim.record
+    scope.sim.press_stop()
+    assert scope.sim.record is last and last.complete
+    assert scope.ask("ACQuire:NUMACq?") == "3"
+    _, data = fetch(scope)
+    assert len(data) == 125000 and b"\x80" not in data
+
+
 def test_continuous_running_counts_each_acquisition_and_stop_keeps_it(scope):
     # Bench 2026-12-13 12:52Z: running (STOPAfter RUNSTop) counted acquisitions
     # (14 in one second in Average 16), and stopping kept the count.
@@ -1889,7 +1936,7 @@ def test_continuous_running_counts_each_acquisition_and_stop_keeps_it(scope):
     scope.clock.sleep(1.0)
     done = [e for e in kinds(scope.sim, "acquisition") if e.detail["complete"]]
     assert int(scope.ask("ACQuire:NUMACq?")) == len(done)
-    assert not scope.sim.record.complete  # stopped mid-acquisition
+    assert scope.sim.record.complete and scope.sim.record.id == done[-1].detail["id"]
     assert all(e.detail["origin"] == "remote" for e in kinds(scope.sim, "run"))
     assert start < scope.clock.monotonic()
 
@@ -2104,7 +2151,8 @@ SETTLED_BY = {
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",
-    "Stop in READY:": "2026-12-13 13:06Z",
+    "Stop in READY:": None,
+    "USB replug:": "2026-12-19",
     "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,

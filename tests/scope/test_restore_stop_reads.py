@@ -65,7 +65,7 @@ async def test_the_marker_covers_40_s_from_the_write_however_slow_the_reads(
 async def test_a_single_started_during_the_save_is_not_said_kept(bench):
     # Stopped before the restore; a panel Single pressed while SET? is read is
     # waiting when the setup goes. The restore stops it: its record isn't kept.
-    async with bench() as r:
+    async with bench(keep_ready_record=False) as r:
         snap = await tool(r, "scope_setup_snapshot")
         old = r.sim.acquire()
         r.sim.trigger_mode = "NORM"

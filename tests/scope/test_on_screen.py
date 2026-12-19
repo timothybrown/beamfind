@@ -1140,7 +1140,7 @@ def restore_refusal(ch, *, read=True):
 async def test_restore_that_finds_the_scope_running_refuses_every_channel(
     bench, running
 ):
-    async with bench() as r:
+    async with bench(keep_ready_record=False) as r:
         r.sim.turn("SELect:CH1", "ON")
         panel_single(r)
         snap = await tool(r, "scope_setup_snapshot")
@@ -1160,7 +1160,9 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
         )
         await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         r.tap.rewrite = None
-        if running != "unread":
+        if running == "continuous":
+            assert r.sim.record.complete and "CH1" in r.sim.record.channels
+        elif running == "single":
             assert "CH1" not in r.sim.record.channels
             assert r.sim._source_record("CH1").id != r.sim.record.id
         for ch in ("CH4", "CH1"):

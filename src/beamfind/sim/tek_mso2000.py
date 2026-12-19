@@ -37,7 +37,7 @@ What it models:
   stops, and counts the record a moment later. Average counts each acquisition;
   Auto at slow timebases rolls; running continuously repeats. Settings changed while
   stopped zero the count and keep the record; changed while running, they restart
-  it. A stop cuts the record short. Tests put signals on the inputs (``signals``)
+  it. A stop can leave the last trace on screen. Tests set inputs (``signals``)
   and press the panel's buttons (``press_*``, ``turn``), which queue no events.
 - **Records:** each acquisition is kept with its times, how it triggered and the
   settings it was made with, so the preamble describes the record as acquired; its
@@ -508,10 +508,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " (2026-12-13 12:53Z, 13:29Z and 13:30Z)."
     ),
     (
-        "Stop in READY: STATE 0, TRIGger:STATE? READY and NUMACq 0; WAVFrm? then"
-        " returns data that isn't the previous record's, its first codes -128, with"
-        " DATa:COMPosition:AVAILable? reading COMPOSITE_YT alone. Settled on the"
-        " bench (2026-12-13 13:06Z)."
+        "Stop in READY: both Singles left NUMACq 0 and only COMPOSITE_YT."
+        " On 2026-12-13 13:06Z the new data began with -128. On 2026-12-19"
+        " the previous trace survived byte for byte. Default to that harder"
+        " case because the data looks valid. keep_ready_record=False selects"
+        " the incomplete trace. Not yet settled on the bench. Repeat with"
+        " the same prior trace at different times in READY to isolate the cause."
+    ),
+    (
+        "USB replug: continuous acquisition carried on (NUMACq 65 to 3117)."
+        " A waiting Single stayed READY with zero count and unchanged settings."
+        " Settled on the bench (2026-12-19)."
     ),
     (
         "Records as acquired: after V/div or time/div changed while stopped,"
@@ -588,16 +595,20 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "Stops and runs: any stop during an acquisition, in any state, leaves a new"
-        " incomplete record whose codes are all -128 (the bench stopped only in"
-        " READY, and the report kept only the first codes); a run starting brings a"
+        "Stops and runs: a continuous run keeps its last complete trace and"
+        " count (2026-12-19, Normal at 1 s/div, stopped halfway through the"
+        " next acquisition with 125000 valid points and count 3). Assume all"
+        " -128 for a Single stopped during a fill or partway through Average,"
+        " the incomplete READY case"
+        " or a stop with no previous trace. A run starting brings a"
         " count still to come forward so it lands before the run's zeroing, a"
         " zeroing drops only a zeroing still to come after it, and a restore drops"
         " only a zeroing still to come; running, each"
         " acquisition is counted, but a roll run's count stays at 1 (the bench read"
         " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
-        " included. An acquisition continues across a USB unplug and replug."
+        " included. Check by stopping during each fill with and without a"
+        " prior trace, reading the whole record and polling the count."
         " Not yet settled on the bench."
     ),
     (
@@ -640,7 +651,7 @@ class SimEvent:
       ``replug``, ``clear`` or ``read_stb``;
     - ``run`` (``origin``: ``remote`` or ``panel``, ``single``, ``restart``: it
       started over a run in progress), ``stop`` (``origin``, ``record``: the
-      incomplete record it left), ``force`` (``origin``, ``outcome``:
+      interrupted acquisition, even if the previous trace stayed on screen), ``force`` (``origin``, ``outcome``:
       ``triggers``, ``latched`` or ``ignored``) or ``panel`` (``action``:
       ``force``, ``single``, ``run_stop`` with ``running`` after it, or ``turn``
       with ``setting`` and ``value``; ``origin`` ``panel``);
@@ -747,6 +758,7 @@ class Acquisition:
     settings: dict[str, ChannelState] = field(default_factory=dict)
     signals: dict[str, Signal] = field(default_factory=dict)
     codes: dict[str, bytes] = field(default_factory=dict)
+    displayed: bool = True  # an interrupted acquisition may never replace the trace
 
 
 @dataclass
@@ -763,6 +775,7 @@ class _Acquiring:
     phase_end: float
     acq_start: float
     roll: bool
+    single: bool  # a restore can overwrite STOPAfter before it sends STATE 0
     scan_from: float = -math.inf  # READY: triggers count from here
     trigger_t: float | None = None
     force_origin: str | None = None  # what forced the trigger under way
@@ -950,6 +963,8 @@ class SimMSO2000(SimDevice):
       ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``late_count_s``,
       ``force_lag_s``, ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``;
       they stay attributes a test may change.
+    - ``keep_ready_record``: keep the previous trace after stopping a Single in
+      READY (2026-12-19). False selects the incomplete trace (2026-12-13).
     - ``trigger_position``: the percentage of the record before the trigger while
       the delay is off, 0 to 100 (HORizontal:POSition, p. 2-169; the sim takes no
       command for it). The bench has shown only 50, with the delay on at 0 s.
@@ -999,6 +1014,7 @@ class SimMSO2000(SimDevice):
         rearm_s: float = REARM_S,
         linger_s: float = LINGER_S,
         auto_wait_s: float = AUTO_WAIT_S,
+        keep_ready_record: bool = True,
         trigger_position: float = TRIGGER_POSITION,
         seed: int = 0,
         signals: Mapping[str, Signal] | None = None,
@@ -1034,6 +1050,7 @@ class SimMSO2000(SimDevice):
         self.rearm_s = rearm_s
         self.linger_s = linger_s
         self.auto_wait_s = auto_wait_s
+        self.keep_ready_record = keep_ready_record
         self.trigger_position = trigger_position
         self.seed = seed
 
@@ -1053,6 +1070,7 @@ class SimMSO2000(SimDevice):
         self._stopped_state = "SAV"  # TRIGger:STATE? while stopped, once settled
         self._linger_state = "SAV"  # and just after a stop, until _linger_until
         self._linger_until = -math.inf
+        self._stopped_ready = False
         self._record: Acquisition | None = None
         self._acquisitions: list[Acquisition] = []
         self._live_from = 0  # records from this index on survived the last power cycle
@@ -1123,6 +1141,7 @@ class SimMSO2000(SimDevice):
     @record.setter
     def record(self, value: Acquisition | None) -> None:
         with self._mutex:
+            self._stopped_ready = False
             self._record = value
 
     @property
@@ -1308,7 +1327,7 @@ class SimMSO2000(SimDevice):
             self._acquiring = None
             self._stopped_state = "SAV"
             self._linger_until = -math.inf
-            self._record = None
+            self.record = None
             self._live_from = len(self._acquisitions)
             self._codes_cache.clear()
             self._count = 0
@@ -1528,7 +1547,14 @@ class SimMSO2000(SimDevice):
         else:
             phase, end = "ARMED", now + self._spans()[0] + self.fill_s
         self._acquiring = _Acquiring(
-            origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
+            origin,
+            now,
+            self._shown(now),
+            phase,
+            end,
+            acq_start=now,
+            roll=roll,
+            single=self.stop_after == "SEQ",
         )
         lag = self.reset_lag_s if lag is None else lag
         # A count still to come lands soon after the RUN, before its zeroing
@@ -1540,13 +1566,19 @@ class SimMSO2000(SimDevice):
         self._log("run", origin=origin, single=single, restart=restart)
 
     def _end_run(self, origin: str) -> None:
-        """A STOP or a panel press: a run cut short leaves a new, incomplete record
-        (bench 13:06Z); the count is left alone."""
+        """Stop without changing the count. READY has two observed outcomes."""
         run = self._acquiring
         if run is None:
             return
         now = self.clock()
-        record = self._record_run(run, now, complete=False)
+        ready = run.single and not run.done and run.phase == "READY"
+        keep = not run.single or (ready and self.keep_ready_record)
+        # Record the interruption in the acquisition history even when the
+        # interrupted acquisition never reaches the display or WAVFrm?.
+        record = self._record_run(
+            run, now, complete=False, displayed=not keep or self._record is None
+        )
+        self._stopped_ready = ready
         self._halt(run, now)
         self._log("stop", origin=origin, record=record.id)
 
@@ -1610,7 +1642,9 @@ class SimMSO2000(SimDevice):
             self._count = due[-1][1]
             self._counts = [c for c in self._counts if c[0] > now]
 
-    def _record_run(self, run: _Acquiring, t: float, *, complete: bool) -> Acquisition:
+    def _record_run(
+        self, run: _Acquiring, t: float, *, complete: bool, displayed: bool = True
+    ) -> Acquisition:
         return self._add_record(
             start_t=run.acq_start,
             trigger_t=run.trigger_t,
@@ -1619,6 +1653,7 @@ class SimMSO2000(SimDevice):
             force_origin=run.force_origin,
             untriggered=run.trigger_t is None,
             complete=complete,
+            displayed=displayed,
             origin=run.origin,
         )
 
@@ -1637,7 +1672,8 @@ class SimMSO2000(SimDevice):
             **facts,
         )
         self._acquisitions.append(record)
-        self._record = record
+        if record.displayed:
+            self.record = record
         self._log(
             "acquisition",
             t=record.end_t,
@@ -1844,7 +1880,9 @@ class SimMSO2000(SimDevice):
     def _compositions(self) -> tuple[str, ...]:
         if self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
-        if self._record is not None and not self._record.complete:
+        if self._stopped_ready or (
+            self._record is not None and not self._record.complete
+        ):
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
@@ -1914,7 +1952,9 @@ class SimMSO2000(SimDevice):
         if record is not None and ch in record.channels:
             return record
         live = self._acquisitions[self._live_from :]
-        return next((r for r in reversed(live) if ch in r.channels), None)
+        return next(
+            (r for r in reversed(live) if r.displayed and ch in r.channels), None
+        )
 
     def _codes(self, ch: str) -> bytes:
         """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its

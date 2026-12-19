@@ -825,7 +825,7 @@ async def test_status_sees_a_whole_single_after_lease(bench, target):
     "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
 )
 async def test_first_screen_a_minute_after_lease_end(bench, case):
-    async with bench() as r:
+    async with bench(keep_ready_record=False) as r:
         warning = ZERO
         if case == "panel_after_stop":
             await interrupted(r)
