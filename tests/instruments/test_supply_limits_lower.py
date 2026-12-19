@@ -961,6 +961,13 @@ async def test_raise_interrupted_during_the_second_measurement(bench, monkeypatc
         )
         assert result.is_error and "interrupted before measuring CH2" in text(result)
         no_change(app, path, before)
+        # The failed raise can answer before its hand-back runs. If a busy
+        # lease lock skipped it, ask again as the fixture's disabled idle poll would.
+        async with asyncio.timeout(server.WAIT_S):
+            await settle(app)
+            while app.workers["supply"].state.remote == "held":
+                await asyncio.to_thread(app.request_hand_backs)
+                await settle(app)
         status = await client.call_tool("bench_status", {})
         [unit] = status.structured_content["units"]
         assert unit["outputs"]["CH2"] == "unknown"
