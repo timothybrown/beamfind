@@ -969,6 +969,25 @@ async def test_rendered_gain_with_truncated_scale_precedes_io(bench):
         assert not tap.received
 
 
+@pytest.mark.parametrize("ratio", [2.3, 2.301])
+async def test_truncated_scale_refusal_explains_gain_steps(bench, ratio):
+    async with bench() as (client, _, tap, *_):
+        tap.received.clear()
+        change = {"probe_ratio": ratio, "volts_per_div": 0.4609, "offset_v": 3}
+        text = await refused(client, channels={"CH1": change})
+        assert not tap.received
+        assert "truncated to 0.46 V/div" in text
+        assert "may round the gain to a step Beamfind can't predict" in text
+        assert "in its own call first" in text
+        assert "scale and offset against the gain the scope kept" in text
+
+        await configure(client, channels={"CH1": {"probe_ratio": ratio}})
+        result = await configure(
+            client, channels={"CH1": {"volts_per_div": 0.4609, "offset_v": 3}}
+        )
+        assert result["channels"]["CH1"]["offset_v"]["accepted"] == 3
+
+
 async def test_hidden_gain_digits_leave_the_offset_to_the_scope(bench):
     async with bench() as (client, sim, tap, *_):
         accept_unsnapped_gain(tap)

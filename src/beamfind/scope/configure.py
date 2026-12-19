@@ -134,6 +134,7 @@ def _check_offset_limit(
     source: str,
     evidence: str,
     gain: Fraction,
+    next_step: str | None,
 ) -> None:
     # Prog 2-102, 2-105. Select the band at the scope input and compare
     # in tip volts. Without a scale only the largest limit can rule it out.
@@ -149,6 +150,7 @@ def _check_offset_limit(
             f"{offset} exceeds the limit of ±{tip:.17g} V at the probe tip"
             f" (±{float(limit)} V at the scope input) with {evidence}",
             unit=driver.unit.name,
+            next_step=next_step,
         )
 
 
@@ -196,6 +198,7 @@ def check_offset(
 
     for source in ("requested", "rendered"):
         wire_scale = None
+        next_step = None
         if source == "rendered":
             if ratio is not None:
                 if driver.capabilities.probe_convention == "gain":
@@ -218,6 +221,15 @@ def check_offset(
                 if predicted != exact_scale:
                     scale_text += f" truncated to {float(predicted)} V/div"
                     exact_scale = predicted
+                    if (
+                        ratio is not None
+                        and driver.capabilities.probe_convention == "gain"
+                    ):
+                        next_step = (
+                            "The scope may round the gain to a step Beamfind can't predict."
+                            " Set probe_ratio in its own call first so the next call can"
+                            " check the scale and offset against the gain the scope kept."
+                        )
             if input_scale is None:
                 input_scale = exact_scale / exact_ratio
 
@@ -233,6 +245,7 @@ def check_offset(
             source="rendered" if use_wire else "requested",
             evidence=f"{probe} and {scale_text}",
             gain=1 / exact_ratio,
+            next_step=next_step,
         )
 
 
