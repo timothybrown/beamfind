@@ -68,10 +68,18 @@ chmod 0755 "$hook.new"
 mv -T "$hook.new" "$hook"
 
 systemctl --user daemon-reload
-if [ ! -e "$bench" ]; then
-    printf 'write the bench file %s, starting from %s, then rerun install.sh\n' \
-        "$bench" "$deploy/bench.example.toml"
-elif "$current/.venv/bin/beamfindd" --check --config "$bench"; then
+if [ ! -e "$bench" ] && [ ! -L "$bench" ]; then
+    (
+        umask 077
+        mkdir -p "$(dirname "$bench")"
+        set -C
+        cat > "$bench" <<'EOF'
+# To set up the bench, ask Claude or copy and adapt deploy/bench.example.toml.
+[units]
+EOF
+    )
+fi
+if "$current/.venv/bin/beamfindd" --check --config "$bench"; then
     systemctl --user enable --now beamfind.socket
 else
     printf '%s failed its check (above), so beamfind.socket was not enabled: fix it, then rerun install.sh\n' "$bench" >&2

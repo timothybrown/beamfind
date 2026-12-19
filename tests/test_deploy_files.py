@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import tomllib
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -502,16 +503,29 @@ def test_claude_server_runs_the_shim_install_writes(sandbox):
     assert sandbox.calls()[-1][-4:] == ["-I", "-m", "beamfind.bridge", "--help"]
 
 
-def test_install_never_creates_bench_file(sandbox):
+def test_install_writes_a_starter_bench_file(sandbox, bench_config, monkeypatch):
+    monkeypatch.setenv("HOME", str(sandbox.home))
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    example = sandbox.checkout / "deploy/bench.example.toml"
-    assert (
-        f"write the bench file {sandbox.bench}, starting from {example},"
-        " then rerun install.sh"
-    ) in done.stdout
-    assert not sandbox.bench.exists()
-    assert sandbox.systemctl_calls() == [RELOAD]
+    starter = sandbox.bench.read_text()
+    assert "ask Claude" in starter and "deploy/bench.example.toml" in starter
+    assert tomllib.loads(starter) == {"units": {}}
+    assert daemon.main(["--check", "--config", str(sandbox.bench)]) == 0
+    assert sandbox.systemctl_calls() == [RELOAD, ENABLE]
+
+    shutil.copyfile(bench_config, sandbox.bench)
+    before = sandbox.bench.stat()
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    assert sandbox.bench.read_bytes() == bench_config.read_bytes()
+    assert sandbox.bench.stat().st_ino == before.st_ino
+    assert sandbox.bench.stat().st_mtime_ns == before.st_mtime_ns
+
+
+def test_install_sets_up_the_release_and_shims(sandbox):
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    assert sandbox.systemctl_calls() == [RELOAD, ENABLE]
     assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
     assert not (sandbox.base / "pending").is_symlink()
     archived = sandbox.release(FIRST) / "deploy"
@@ -545,6 +559,14 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
     release = sandbox.release(FIRST)
     assert (release / "RELEASE").read_text() == FIRST + "\n"
     assert (release / "COMPLETE").is_file()
+    check = [
+        str(sandbox.base / "current/.venv/bin/beamfindd"),
+        str(sandbox.checkout),
+        "complete",
+        "--check",
+        "--config",
+        str(sandbox.bench),
+    ]
     assert sandbox.calls() == [
         [
             "uv",
@@ -573,14 +595,17 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
             "--help",
         ],
         RELOAD,
+        check,
+        ENABLE,
     ]
     sandbox.log.unlink()
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    daemon_call, bridge_call, reload = sandbox.calls()
+    daemon_call, bridge_call, reload, checked, enable = sandbox.calls()
     assert daemon_call[:3] == [str(release / ".venv/bin/beamfindd"), "/", "complete"]
     assert bridge_call[:3] == [str(release / ".venv/bin/python"), "/", "complete"]
     assert reload == RELOAD
+    assert checked == check and enable == ENABLE
 
 
 @pytest.mark.parametrize("rebuild_fails", [False, True])
@@ -610,7 +635,7 @@ def test_unlinked_complete_release_with_failed_smoke_is_rebuilt(sandbox, rebuild
     assert calls[1][:3] == [str(release / ".venv/bin/python"), "/", "complete"]
     assert calls[2][0] == "uv"
     assert calls[4][:3] == [str(release / ".venv/bin/python"), "/", "building"]
-    assert sandbox.systemctl_calls() == ([] if rebuild_fails else [RELOAD])
+    assert sandbox.systemctl_calls() == ([] if rebuild_fails else [RELOAD, ENABLE])
 
 
 @pytest.mark.parametrize("links", [("current",), ("pending",), ("current", "pending")])
@@ -727,7 +752,7 @@ def test_second_install_sets_pending_not_current(sandbox):
         assert (
             sandbox.release(SECOND) / "deploy/systemd" / name
         ).read_bytes() != original
-    assert sandbox.systemctl_calls() == [RELOAD, RELOAD]
+    assert sandbox.systemctl_calls() == [RELOAD, ENABLE, RELOAD, ENABLE]
 
 
 def test_commissioning_enables_socket_with_the_promoted_releases_units(
@@ -768,8 +793,7 @@ def test_commissioning_enables_socket_with_the_promoted_releases_units(
     ]
     assert sandbox.systemctl_calls() == promotion_calls
 
-    assert not sandbox.bench.exists()
-    sandbox.bench.parent.mkdir(parents=True)
+    assert tomllib.loads(sandbox.bench.read_text()) == {"units": {}}
     shutil.copyfile(bench_config, sandbox.bench)
     done = sandbox.install(SECOND, TEST_ENABLE_UNITS=str(second_units))
     assert done.returncode == 0, done.stderr
@@ -808,7 +832,7 @@ def test_socket_enable_requires_valid_bench(sandbox, bench_config):
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
     sandbox.log.unlink()
-    sandbox.bench.parent.mkdir(parents=True)
+    assert tomllib.loads(sandbox.bench.read_text()) == {"units": {}}
     shutil.copyfile(bench_config, sandbox.bench)
     current_daemon = str(sandbox.base / "current/.venv/bin/beamfindd")
     # Build pending against the live bench, then commission the current release.
@@ -831,7 +855,7 @@ def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
     release = sandbox.release(FIRST)
     marker = release / "from-complete-build"
     marker.touch()
-    sandbox.bench.parent.mkdir(parents=True)
+    assert tomllib.loads(sandbox.bench.read_text()) == {"units": {}}
     sandbox.bench.write_text("invalid bench\n")
     sandbox.log.unlink()
 
