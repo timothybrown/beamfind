@@ -220,6 +220,35 @@ class BenchFile:
                 return False
             return True
 
+    def read_status(
+        self, published: Callable[[], BenchConfig]
+    ) -> tuple[BenchConfig, bool]:
+        """Return the published configuration and whether its file has changed.
+
+        A limits change can wait for this lock on a worker that also handles
+        turn-offs. Keep the entire disk check outside the lock and retry if a
+        publish crossed it. The callback only reads the configuration reference.
+        """
+        while True:
+            with self._lock:
+                target, digest, config = self._target, self._sha256, published()
+            try:
+                changed = (
+                    target is None
+                    or digest is None
+                    or self._resolved() != target
+                    or _sha256(_read(target).data) != digest
+                )
+            except BenchFileChanged, OSError:
+                changed = True
+            with self._lock:
+                if (
+                    target == self._target
+                    and digest == self._sha256
+                    and config is published()
+                ):
+                    return config, changed
+
     def prepare(
         self,
         operation: str,

@@ -24,13 +24,7 @@ def _read_file(app: App) -> BenchFileView:
     file = app.bench_file
     if file is None:
         raise ToolError(NO_BENCH_FILE)
-    # A writer may publish while unchanged() waits for the file lock. Pair
-    # its answer with the configuration that held throughout the check.
-    while True:
-        config = app.file_config
-        changed = not file.unchanged()
-        if config is app.file_config:
-            break
+    config, changed = file.read_status(lambda: app.file_config)
     return BenchFileView(
         path=str(file.path),
         changed_on_disk=changed,
