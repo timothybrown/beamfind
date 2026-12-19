@@ -69,15 +69,16 @@ import stat
 import tempfile
 import threading
 import tomllib
-from collections.abc import Callable, Mapping, MutableMapping
+from collections.abc import Callable, Iterator, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
+from itertools import pairwise
 from pathlib import Path
 
 import tomlkit
-from tomlkit.container import OutOfOrderTableProxy
+from tomlkit.container import Container, OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
-from tomlkit.items import InlineTable, Table, Whitespace
+from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
 from beamfind.config import BenchConfig, ConfigError
 
@@ -555,13 +556,47 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
     doc.append("units", parent)
 
 
+def _headers(
+    container: Container, path: tuple[str, ...] = ()
+) -> Iterator[tuple[tuple[str, ...], Table]]:
+    """Explicit table headers in file order, including parts of split tables."""
+    for key, item in container.body:
+        if key is not None and isinstance(item, Table):
+            keys = (*path, key.key)
+            if not item.is_super_table():
+                yield keys, item
+            yield from _headers(item.value, keys)
+
+
+def _keep_following_comments(doc: tomlkit.TOMLDocument, unit: str) -> None:
+    """tomlkit puts the lines introducing a header at the end of the preceding
+    table. If that table goes, carry those lines with the surviving header."""
+    removed = ("units", unit)
+    for (before, table), (after, following) in pairwise(_headers(doc)):
+        if before[:2] != removed or after[:2] == removed:
+            continue
+        lines = []
+        for _, item in reversed(table.value.body):
+            if not isinstance(item, (Comment, Whitespace)):
+                break
+            lines.append(item.as_string())
+        following.trivia.indent = "".join(reversed(lines)) + following.trivia.indent
+
+
 def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
     """Remove every part of a unit, keeping the required units table."""
     units = _table(doc, ("units",), "units table")
     if unit not in units:
         raise BenchFileRefused(f"the bench file has no unit {unit}")
-    if len(units) == 1 and _headed(units) is not units:
+    _keep_following_comments(doc, unit)
+    if len(units) == 1 and _headed(units) is None:
         doc["units"] = _units_header(units)
+    elif isinstance(units, OutOfOrderTableProxy):
+        # Deleting through the proxy prunes empty parts, including an explicit
+        # [units] header. Delete from the parts themselves to keep it in place.
+        for part in units._tables:
+            if unit in part:
+                del part[unit]
     else:
         del units[unit]
 

@@ -62,6 +62,12 @@ def test_remove_unit_keeps_the_rest(tmp_path):
     assert b"[units.scope.wiring]" not in candidate.text
     assert candidate.text.startswith(original.split(b"# Remove this unit")[0])
 
+    candidate = prepare(path, lambda doc: remove_unit(doc, "supply"))
+    assert list(candidate.config.units) == ["scope"]
+    assert candidate.text.endswith(
+        original[original.index(b"\n\n# Remove this unit") :]
+    )
+
 
 def test_remove_unit_out_of_order_tables(tmp_path):
     path = write_bench(
@@ -94,6 +100,9 @@ def test_remove_the_last_unit(tmp_path):
     candidate = prepare(example_path(tmp_path), remove_both)
     assert b"[units]" in candidate.text.splitlines()
     assert candidate.config.units == {}
+    path = example_path(tmp_path)
+    path.write_text(path.read_text() + "\n[units] # inventory\n")
+    assert b"[units] # inventory" in prepare(path, remove_both).text.splitlines()
 
 
 def test_set_unit_field_changes_one_line(tmp_path):
