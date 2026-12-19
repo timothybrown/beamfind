@@ -427,6 +427,7 @@ class ScopeBench(RuleBasedStateMachine):
         def observe():
             attach()
             self.observer.attach(app, patch, usb)
+            self._track_background(app.workers["scope"], patch)
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -440,6 +441,28 @@ class ScopeBench(RuleBasedStateMachine):
             enter(srv.connected(app, "2026-07-28", self.session))
         )
 
+    def _track_background(self, worker, patch):
+        # Install before the worker starts. Use its lock for the counter and
+        # the idle check so a claim can't slip between the two observations.
+        self._in_flight = 0
+
+        def tracked(run):
+            def wrapped():
+                with worker._lock:
+                    self._in_flight += 1
+                try:
+                    return run()
+                finally:
+                    with worker._lock:
+                        self._in_flight -= 1
+
+            return wrapped
+
+        # A claim moves next_due before busy is set. Reporting takes the
+        # drops off the list before their callbacks can end a pending arm.
+        patch.setattr(worker, "_run_background", tracked(worker._run_background))
+        patch.setattr(worker, "_report_drops", tracked(worker._report_drops))
+
     def _stop(self):
         # As in Bench, a timed stop would move the fake clock while waiting.
         self.app.leases.session_ended(self.session.token)
@@ -450,16 +473,26 @@ class ScopeBench(RuleBasedStateMachine):
     def _settle(self):
         worker = self.worker
         end = time.monotonic() + srv.WAIT_S
-        with worker._lock:
-            worker._wake()
+        woken = False
         while True:
             with worker._lock:
                 due = any(
                     s.next_due <= self.clock.monotonic()
                     for s in worker._background.values()
                 )
-                if not due and worker.state.busy is None and not worker.state.queued:
+                if (
+                    not due
+                    and not self._in_flight
+                    and worker.state.busy is None
+                    and not worker.state.queued
+                    and worker._queue.empty()
+                    and not worker._drops
+                ):
                     return
+                if due and not woken:
+                    # A fake clock jump doesn't end a real queue wait.
+                    worker._wake()
+                    woken = True
             assert time.monotonic() < end, "scope watch did not settle"
             time.sleep(0.0005)
 
@@ -487,7 +520,8 @@ class ScopeBench(RuleBasedStateMachine):
         self.observer.check()
         # ArmWindow has a wall-time boundary. Keep the next step strictly
         # after it even when both calls take no simulated time.
-        self.clock.sleep(0.001)
+        # Settle any watch the tick makes due before the next rule draw.
+        self._advance(0.001)
 
     @rule()
     def scope_status(self):
@@ -790,6 +824,73 @@ def draw(machine, name, *args):
 def check_panel(machine, allowed):
     for name in ("panel", "panel_auto", "single_after_done"):
         assert eligible(machine, name) == allowed, name
+
+
+@pytest.mark.parametrize("machine", [ScopeWithHangs], indirect=True)
+@pytest.mark.parametrize("pause", ["claimed", "drop"])
+def test_settle_waits_for_the_arm_watch(machine, monkeypatch, pause):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "power_cycle")
+    worker = machine.worker
+    held, release = threading.Event(), threading.Event()
+    started, returned = threading.Event(), threading.Event()
+
+    def hold():
+        held.set()
+        assert release.wait(srv.WAIT_S)
+
+    if pause == "claimed":
+        run = worker._run_item
+
+        def run_item(item, **kwargs):
+            if item.background:
+                hold()  # next_due advanced, busy still clear
+            return run(item, **kwargs)
+
+        monkeypatch.setattr(worker, "_run_item", run_item)
+    else:
+        watch = worker._background["arm-watch:scope"]
+        drop = watch.on_drop
+
+        def on_drop(why):
+            hold()  # the worker has emptied _drops
+            drop(why)
+
+        monkeypatch.setattr(watch, "on_drop", on_drop)
+
+    def settle():
+        started.set()
+        machine._settle()
+        returned.set()
+        return eligible(machine, "panel")
+
+    machine.clock.sleep(WATCH_INTERVAL_S)
+    with worker._lock:
+        worker._wake()
+    try:
+        assert held.wait(srv.WAIT_S)
+        task = machine.portal.start_task_soon(anyio.to_thread.run_sync, settle)
+        assert started.wait(srv.WAIT_S)
+        early = returned.wait(0.1)
+    finally:
+        release.set()
+    before = task.result(timeout=srv.WAIT_S)
+    assert not early
+    # The first settled observation must already include the lost arm.
+    machine.safety()
+    assert before == eligible(machine, "panel")
+    assert before
+
+
+@pytest.mark.parametrize("machine", [ScopeWithHangs], indirect=True)
+def test_invariant_settles_a_watch_due_on_its_tick(machine):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "power_cycle")
+    watch = machine.worker._background["arm-watch:scope"]
+    machine.clock.sleep(watch.next_due - machine.clock.monotonic() - 0.0005)
+    assert not eligible(machine, "panel")
+    machine.safety()
+    assert eligible(machine, "panel")
 
 
 def replay_while_settling(machine, name, *args):
