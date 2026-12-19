@@ -951,6 +951,8 @@ def _wait(
         end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
         return max(latest, end) + plan.remaining_average_s
 
+    counted = 0
+    extension = 0.0
     # The last state read goes out at or after the deadline, so a trigger just
     # before it is seen, and then given its fill.
     while True:
@@ -958,9 +960,27 @@ def _wait(
         if seq.restarted or not seq.running:
             break
         assert seq.state_at is not None
-        if seq.state_at >= deadline():
+        until = deadline() + extension
+        if (
+            seq.average
+            and not plan.force
+            and seq.triggered_at is not None
+            and counted < seq._high_count < plan.expected
+        ):
+            # Each natural acquisition can wait for another edge, even
+            # on LINE. A new credible count earns time for the next record
+            # and rearm plus the same second of grace as the first record.
+            # Move both deadlines equally to preserve the transfer reserve.
+            counted = seq._high_count
+            next_by = seq.state_at + plan.spans.longest + plan.spans.rearm_s + 1
+            extra = min(next_by - until, plan.ceiling - ctx.deadline)
+            if extra > 0:
+                ctx.deadline += extra
+                extension += extra
+                until += extra
+        if seq.state_at >= until:
             break
-        seq.pause(deadline())
+        seq.pause(until)
     if seq.running and not seq.restarted and seq.reset_seen:
         if plan.force:
             _force(seq, plan)
