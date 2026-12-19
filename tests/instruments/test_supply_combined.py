@@ -298,10 +298,14 @@ async def test_refuse_mode_change_before_lowering_if_reset_exceeds_limits(
         mark = len(sim.sent)
         refused = await combine(client, mode)
         assert refused.is_error, text(refused)
-        assert (
-            row in text(refused) and "1 V" in text(refused) and "0.1 A" in text(refused)
-        )
-        assert "bench_safe still turns the outputs off" in text(refused)
+        said = text(refused)
+        verb = "leave series" if mode == "off" else f"switch to {mode}"
+        assert f"Can't {verb}:" in said, said
+        assert "resets the supply's channels to 1 V and 0.1 A" in said, said
+        assert f"above the limit set for {row}" in said, said
+        assert "Raise that limit with supply_limits_raise, then try again." in said
+        assert "bench_safe still turns the outputs off" in said
+        assert "unit" not in said, said  # plain words, as the owner asked
         assert not combines(sim) and not setpoint_writes(sim, mark)
         panel_on(sim, "CH1")
         stopped = await client.call_tool("supply_output_off", {"channels": ["CH1"]})

@@ -4690,11 +4690,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         for name in (entering.output,) if entering else ("CH1", "CH2"):
             volts, amps = self._limit(name)
             if volts < 1 or amps < 0.1:
+                # Plain words, as the owner asked (2026-12-19). Enough digits
+                # that a limit just under 0.1 A doesn't print as 0.1 A.
+                change = (
+                    f"switch to {entering.mode.lower()}"
+                    if entering
+                    else f"leave {self._combine.lower()}"
+                )
                 raise ToolError(
-                    f"combine refused: changing mode resets {name} to 1 V and 0.1 A,"
-                    f" above its limits of {volts:g} V and {amps:g} A",
-                    unit=self.unit.name,
-                    next_step=f"check the limits for {name} before changing modes; {STILL_OFF}",
+                    f"Can't {change}: doing so resets the supply's channels to 1 V"
+                    f" and 0.1 A, which is above the limit set for {name}"
+                    f" ({volts:.8g} V, {amps:.8g} A).",
+                    next_step="Raise that limit with supply_limits_raise, then try"
+                    f" again. Turning outputs off still works: {STILL_OFF}.",
                 )
 
     def _combine_refused(self, reason: str) -> ToolError:
