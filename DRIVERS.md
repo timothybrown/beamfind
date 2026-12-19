@@ -307,12 +307,11 @@ hardware or use real bench state.
   reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
 
 Never weaken the oracle, property test or mutation check to make a test pass. Before submitting,
-run all five checks in [CLAUDE.md](CLAUDE.md) and read the results.
+run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
 
 | Command | What it checks |
 |---|---|
-| `uv run pytest` | Runs the suite, including simulator and end-to-end tests. |
-| `uv run pytest -W error` | Reruns it with warnings treated as errors. |
+| `uv run pytest -W error` | Runs the suite, including simulator and end-to-end tests, with warnings treated as errors. |
 | `uv run python tools/safety_mutants.py` | Requires every mutant to be caught. |
 | `uv run ruff check` | Checks the code against the lint rules. |
 | `uv run ruff format --check` | Reports files that need formatting. |
@@ -448,7 +447,7 @@ examples and tests.
 ## 13. Submit the pull request
 
 - Link the issue you opened first (see [Contributing](README.md#contributing)).
-- Include the output of all five checks and the probe report with serials blanked.
+- Include the output of all four checks and the probe report with serials blanked.
 - List the catalog forms verified, the model and firmware and what remains refused.
 - Include the `SIM_ASSUMPTIONS` entries and identify what still needs a bench check.
 - Show the untested notice for unchecked models and firmware.
