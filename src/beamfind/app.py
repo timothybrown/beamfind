@@ -47,6 +47,10 @@ App is built once, before the first is accepted (Design 5.1).
   standing "raised by hand" line in that unit's notices, until Beamfind next
   changes that unit's limits. A file that is the newest unfinished limits change's
   own (a crash between its rename and its record) is adopted for that unit only.
+  A file that the newest bench-file change that didn't fail wrote (a limits change
+  or bench_file_edit) is Beamfind's own: a unit it has that the record doesn't, one
+  an edit added, is recorded with no notice. Every unit the record has is compared
+  as usual, so its standing lines stay.
 - **Bench-file changes and the freeze.** ``commit_bench`` renames a unit's change
   into the bench file and publishes it with ``swap_unit``, under the writer's lock.
   Any failure once the rename has landed freezes the service (``frozen_reason``,
@@ -198,6 +202,10 @@ _LIMITS_WRITTEN = "limits-written.json"
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
 # How waiting_for_restart names each edit's action.
 _EDITED = {"add": "added", "change": "changed", "remove": "removed"}
+# The journal's kinds of intent that write the bench file: the limits tools', and
+# bench_file_edit's.
+_LIMITS_KINDS = ("limits_lower", "limits_raise")
+_BENCH_FILE_KINDS = (*_LIMITS_KINDS, "bench_edit")
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
@@ -499,12 +507,15 @@ class App:
         else:
             # A crash between a limits change's rename and its record: the file is
             # that change's, so its unit's limits are adopted with no notice. Every
-            # other unit is compared with the record as usual.
-            adopted = self._adopt_limits(writer.sha256)
+            # other unit is compared with the record as usual. A unit that a file of
+            # Beamfind's own has and the record doesn't is recorded quietly.
+            adopted, own = self._adopt_limits(writer.sha256)
             baselines = raw
             if adopted in current:
                 baselines = {**raw, adopted: current[adopted]}
-            self._limits_written, repaired = self._compare_limits(baselines, current)
+            self._limits_written, repaired = self._compare_limits(
+                baselines, current, quiet_new=own
+            )
             # JSON numbers and booleans can compare equal even after type repair.
             if not repaired and self._limits_written == raw:
                 return
@@ -513,32 +524,37 @@ class App:
         except OSError as e:
             self._limits_record_problem(f"couldn't save {_LIMITS_WRITTEN}: {e}")
 
-    def _adopt_limits(self, loaded_hash: str | None) -> str | None:
-        """The unit whose limits change wrote the loaded file, if the newest limits
-        intent did and didn't fail (nothing is renamed on a failure); else None."""
+    def _adopt_limits(self, loaded_hash: str | None) -> tuple[str | None, bool]:
+        """What the journal says of the loaded file: the unit whose limits change
+        wrote it, if the newest limits intent did and didn't fail (nothing is
+        renamed on a failure), else None; and whether it is Beamfind's own, written
+        by the newest bench-file change that didn't fail (``_own_file``)."""
         assert self.journal is not None
         if loaded_hash is None:
-            return None
+            return None, False
         try:
             operations = self.journal.operations()
         except JournalError as e:
             self._limits_record_problem(f"couldn't check the last limits change: {e}")
-            return None
+            return None, False
+        own = _own_file(operations, loaded_hash)
         for op in reversed(operations):
             detail = op["detail"]
-            if detail.get("kind") in ("limits_lower", "limits_raise"):
+            if detail.get("kind") in _LIMITS_KINDS:
                 if (
                     op["status"] in ("pending", "done", "unknown")
                     and detail.get("sha256_after") == loaded_hash
                 ):
-                    return op["unit"]
-                return None
-        return None
+                    return op["unit"], own
+                return None, own
+        return None, own
 
     def _compare_limits(
-        self, raw: dict, current: _LimitsRecord
+        self, raw: dict, current: _LimitsRecord, *, quiet_new: bool = False
     ) -> tuple[_LimitsRecord, bool]:
-        """Keep comparable baselines and replace unusable entries from the file."""
+        """Keep comparable baselines and replace unusable entries from the file.
+        With ``quiet_new`` (the file is Beamfind's own), a unit the record lacks
+        is recorded with no notice: an edit added it."""
         baseline: _LimitsRecord = {}
         repaired = False
         for unit, policies in current.items():
@@ -549,6 +565,8 @@ class App:
                 # isn't a table: one line for the unit, and its limits recorded now.
                 baseline[unit] = dict(policies)
                 repaired = True
+                if previous is None and quiet_new:
+                    continue  # an edit added it to a file of Beamfind's own
                 self.hand_raised.setdefault(unit, []).append(
                     f"no limits are recorded for {unit} in {_LIMITS_WRITTEN} yet,"
                     " so none were compared; they are recorded now"
@@ -1404,6 +1422,16 @@ def _session_hash(token: str) -> str:
     """The name a session's stamps and running calls are kept under: its token's
     SHA-256."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _own_file(operations: list[dict], loaded_hash: str) -> bool:
+    """Whether the newest bench-file intent that didn't fail (nothing is renamed on
+    a failure) wrote the file whose hash is ``loaded_hash``: then nobody has edited
+    it since Beamfind did."""
+    for op in reversed(operations):
+        if op["detail"].get("kind") in _BENCH_FILE_KINDS and op["status"] != "failed":
+            return op["detail"].get("sha256_after") == loaded_hash
+    return False
 
 
 def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:

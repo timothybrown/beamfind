@@ -22,7 +22,7 @@ from beamfind.journal import Journal
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Authority, Refused
 from tests import test_command_tools as commands
-from tests.conftest import FakeClock
+from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock
 from tests.test_benchfile import DROP_IN, anything
 from tests.test_benchfile import write_bench as write_test_bench
 from tests.test_server import connected, running, settle, sim_on, text, wait_for
@@ -1497,4 +1497,51 @@ async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
         assert saved["second"] == {
             ch: dict(app.drivers["second"].policy(ch))
             for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
+        }
+
+
+ADD_SUPPLY2 = {
+    "unit": "supply2",
+    "after": {
+        "driver": "keithley2230",
+        "usb_serial": "7654321",
+        "instrument_serial": "7654321",
+        "wiring_date": "2026-12-19",
+        "limits": LIMITS_2220,
+        "wiring": WIRING_2220,
+    },
+    "reason": "a second supply",
+}
+
+
+async def test_startup_records_an_added_unit_quietly(tmp_path, session):
+    """A file bench_file_edit wrote is Beamfind's own: at the next start the unit
+    it added, which the limits record doesn't have yet, is recorded with no notice.
+    ``supply``, which the record has, is compared as before: its standing
+    hand-raise line, from before the edit, stays."""
+    path = write_bench(tmp_path)
+    first = from_file(path)
+    recorded = {
+        ch: dict(first.drivers["supply"].policy(ch))
+        for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
+    }
+    recorded["CH1"] = policy(5.0)
+    record(limits_record(tmp_path), {"supply": recorded})
+    async with (
+        running(first, session),
+        connected(first, "legacy", session) as client,
+    ):
+        await settle(first)
+        [line] = first.hand_raised["supply"]
+        added = await client.call_tool("bench_file_edit", ADD_SUPPLY2)
+        assert not added.is_error, text(added)
+    second = from_file(path)
+    async with running(second):
+        assert "supply2" in second.drivers
+        assert "supply2" not in second.hand_raised
+        assert second.hand_raised["supply"] == [line]
+        saved = json.loads(limits_record(tmp_path).read_text())
+        assert saved["supply"]["CH1"] == policy(5.0)
+        assert saved["supply2"] == {
+            ch: dict(second.drivers["supply2"].policy(ch)) for ch in LIMITS_2220
         }
