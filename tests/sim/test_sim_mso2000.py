@@ -2228,6 +2228,21 @@ SETTLED_BY = {
 }
 
 
+@pytest.mark.parametrize("delay,observed", [(5, 1.38), (0, 5.99)])
+def test_remote_single_fill_covers_december_19_observations(scope, delay, observed):
+    # 1 s/div, trigger at the left edge or in the centre. The sim uses the
+    # slowest observed overhead, so both readings fit inside its fill budget.
+    setup(scope, tdiv="1")
+    scope.send(f"HOR:DEL:TIM {delay}")
+    start = run(scope)
+    pre = 5 - delay
+    assert pre <= observed <= pre + scope.sim.fill_s
+    assert row_at(scope, start, pre + scope.sim.fill_s - 0.01)[1] == "ARMED"
+    assert row_at(scope, start, pre + scope.sim.fill_s + 0.01)[1] == "READY"
+    timing = next(a for a in SIM_ASSUMPTIONS if a.startswith("Acquisition timing:"))
+    assert "2026-12-19" in timing and f"{observed} s" in timing
+
+
 def test_sim_assumptions_name_what_settles_them():
     # Plan 1's rule, reused: each entry says once whether the bench has settled it,
     # a settled one names the dated bench runs that did, as SETTLED_BY has them, and

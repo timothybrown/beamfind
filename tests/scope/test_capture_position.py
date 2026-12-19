@@ -3,8 +3,8 @@
 With the delay off, HORizontal:POSition (Prog 2-169) puts the trigger anywhere in
 the record, and it isn't read. With the delay on, HORizontal:DELay:TIMe (Prog
 2-168) puts the record's centre that long after the trigger. The bench has shown
-only the delay on at 0 s, the trigger mid-record. The sim's trigger_position and
-delay model the rest (SIM_ASSUMPTIONS, Acquisition timing)."""
+the delay on at 0 and 5 s at 1 s/div (2026-12-19). The sim's trigger_position
+models the delay-off case (SIM_ASSUMPTIONS, Acquisition timing)."""
 
 import pytest
 from conftest import FakeClock

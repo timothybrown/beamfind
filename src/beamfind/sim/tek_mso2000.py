@@ -559,18 +559,18 @@ SIM_ASSUMPTIONS: list[str] = [
         " 1.416 s, 13:30Z), and the last for 0.3 s after any stop, a Single's end,"
         " a STOP or a panel press alike (the bench's longest, 0.27 s, followed an"
         " end; its stops showed less), so a stale READY at the next RUN"
-        " shows only if the RUN comes within those 0.3 s. With the delay on at"
-        " 0 s, the only setting the bench has shown (its stored position 50),"
-        " the pre-trigger fill takes 5 divisions and 1.5 s (READY at 2.399 and"
-        " 2.508 s at 0.2 s a division and up to 1.899 s at 0.1 s, 13:30Z; the"
-        " line-triggered Singles at 1 ms a division ended sooner, in 0.6 to"
-        " 0.95 s), the post-trigger fill 5 divisions. Other settings follow the"
-        " manual's description, a guess (pp. 2-167 to 2-169): with the delay on,"
-        " the record's centre is the delay after the trigger, so the pre-trigger"
-        " fill takes the part of the record before the trigger and 1.5 s, and the"
-        " post-trigger fill the rest; with the delay off, the trigger_position"
+        " shows only if the RUN comes within those 0.3 s. With delay on,"
+        " the record centre falls at the delay from the trigger. On 2026-12-19"
+        " a remote Single at 1 s/div reached READY after 1.38 s with 5 s delay"
+        " (no pre-trigger fill) and 5.99 s with zero delay (5 s before the"
+        " trigger). This confirms the delay's effect on fill time. Allow the"
+        " part before the trigger plus 1.5 s, the slowest overhead seen"
+        " (2026-12-13 13:30Z, READY at 2.399 and 2.508 s at 0.2 s/div)."
+        " The rest fills after the trigger. With delay off, assume the"
+        " trigger_position"
         " parameter (default 50) is the percentage of the record before the"
-        " trigger. A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
+        " trigger (pp. 2-167 to 2-169). Check at both ends with delay off."
+        " A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
         " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
         " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and the"
@@ -1006,7 +1006,7 @@ class SimMSO2000(SimDevice):
       READY (2026-12-19). False selects the incomplete trace (2026-12-13).
     - ``trigger_position``: the percentage of the record before the trigger while
       the delay is off, 0 to 100 (HORizontal:POSition, p. 2-169; the sim takes no
-      command for it). The bench has shown only 50, with the delay on at 0 s.
+      command for it). Check with the delay off and several panel positions.
     - ``seed``: the codes' noise comes from it, so the same seed and the same steps
       give the same codes.
     - ``signals``: what is on the inputs to begin with (nothing but the line).
