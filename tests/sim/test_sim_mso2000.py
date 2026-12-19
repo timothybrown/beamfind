@@ -221,7 +221,7 @@ def test_a_new_sim_answers_as_the_bench_scope_did(scope, query, reply):
         ("TRIGger:A:EDGE:SLOpe FALL", "TRIGger:A:EDGE:SLOpe?", "FALL"),
         ("TRIGger:A:MODe NORMal", "TRIGger:A:MODe?", "NORM"),
         ("TRIGger:A:EDGE:SOUrce CH1", "TRIGger:A:EDGE:SOUrce?", "CH1"),
-        ("TRIGger:A:LEVel:CH1 4.5", "TRIGger:A:LEVel:CH1?", "4.5000"),
+        ("TRIGger:A:LEVel:CH1 4.5", "TRIGger:A:LEVel:CH1?", "2.4600"),
         ("SELect:CH1 ON", "SELect:CH1?", "1"),
         ("HORizontal:DELay:MODe OFF", "HORizontal:DELay:MODe?", "0"),
         ("HORizontal:SCAle 1.000000E-03", "HORizontal:SCAle?", "1.0000E-3"),
@@ -356,6 +356,29 @@ def test_every_handler_in_the_command_tables_is_a_method():
     sim = SimMSO2000()  # on an instance, where an attribute would shadow a method
     for name in sorted(names):
         assert inspect.ismethod(getattr(sim, name, None)), name
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_trigger_level_tracks_the_source_scale_and_restore(scope, sign):
+    # Bench 2026-12-19. Negative half steps use the same rounding guess.
+    scope.port.set_timeout(30000)
+    scope.send("TRIG:A:EDGE:SOU CH1")
+    for scale, level, expected in [(0.1, 2.5, 0.492), (1, 0.5, 0.52), (5, 1.4, 1.4)]:
+        scope.send(f"CH1:SCA {scale};:TRIG:A:LEV:CH1 {sign * level}")
+        assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * expected
+    learn = scope.ask("SET?")
+    scope.send("CH1:SCA 2")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * 1.44
+    scope.send(learn)
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * 1.4
+
+
+def test_trigger_limits_follow_screen_centre(scope):
+    # Guess from p. 2-102. Centre is 1 V minus two 0.1 V divisions.
+    scope.send("CH1:SCA 0.1;OFFS 1;POS 2;:TRIG:A:LEV:CH1 10")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == 1.292
+    scope.send("TRIG:A:LEV:CH1 -10")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == 0.308
 
 
 # --- Events ---------------------------------------------------------------------

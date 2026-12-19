@@ -223,8 +223,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " 2026-12-09); time/div snaps to the nearest 1, 2, 4 step from 2 ns to 100 s;"
         " holdoff is held to 20 ns to 8 s (p. 2-315), and a channel's position to"
         " 4 divisions either way (p. 2-103); a bandwidth number rounds"
-        " geometrically to 20 MHz or full. In-range offsets, levels and the delay"
-        " are kept as sent. Not yet settled on the bench."
+        " geometrically to 20 MHz or full. Keep in-range offsets and delay."
+        " On 2026-12-19 the trigger level rounded to V/div divided by 25 and"
+        " stopped at ±123 steps (2.5 V became 0.492 at 0.1 V/div, 0.5 became"
+        " 0.52 at 1 V/div, and 1.4 became 1.44 going from 5 to 2 V/div)."
+        " Assume ties round away from zero and limits follow the displayed"
+        " centre with offset and position (p. 2-102). Not yet settled on the"
+        " bench. Sweep both signs through half steps and screen edges with"
+        " shifted traces, and read settings either side of rounding boundaries."
     ),
     (
         "Channel limits: on 2026-12-19 changing gain kept input V/div (CH1"
@@ -719,6 +725,19 @@ class ChannelState:
             1, 5
         )
         return self._tip_limit(1 if low_band else 25)
+
+    def set_level(self, value: float) -> None:
+        """Round to a digitizing step, then hold to the displayed screen."""
+        scale = Fraction(str(self.scale))
+        step = scale / LEVELS_PER_DIV[1]
+        centre = Fraction(str(self.offset)) - Fraction(str(self.position)) * scale
+        # Exact decimal inputs keep half steps such as 1.4 / 0.08 at 17.5.
+        steps = abs(Fraction(str(value))) / step
+        nearest = (steps + Fraction(1, 2)) // 1
+        rounded = (-nearest if value < 0 else nearest) * step
+        self.trigger_level = float(
+            min(max(rounded, centre - 123 * step), centre + 123 * step)
+        )
 
     def clip_settings(self) -> None:
         low, high = VOLTS_RANGE
@@ -2222,7 +2241,7 @@ class SimMSO2000(SimDevice):
         return nr3(self.holdoff)
 
     def _set_level(self, call: Call) -> None:
-        self.channels[call.channel].trigger_level = call.number()
+        self.channels[call.channel].set_level(call.number())
         self._setting_changed()
 
     def _level(self, call: Call) -> str:
@@ -2245,6 +2264,7 @@ class SimMSO2000(SimDevice):
         value = call.number()
         state.scale = value if learned else truncate(value)
         state.clip_settings()
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _scale(self, call: Call) -> str:
@@ -2258,6 +2278,7 @@ class SimMSO2000(SimDevice):
         if abs(offset) > limit and not learned:
             raise call.refuse(222, "Data out of range")
         state.offset = min(max(offset, -limit), limit)
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _offset(self, call: Call) -> str:
@@ -2266,7 +2287,9 @@ class SimMSO2000(SimDevice):
 
     def _set_position(self, call: Call) -> None:
         low, high = POSITION_RANGE
-        self.channels[call.channel].position = min(max(call.number(), low), high)
+        state = self.channels[call.channel]
+        state.position = min(max(call.number(), low), high)
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _position(self, call: Call) -> str:
@@ -2307,6 +2330,7 @@ class SimMSO2000(SimDevice):
             state.scale = float(Fraction(str(state.scale)) * factor)
             state.offset = float(Fraction(str(state.offset)) * factor)
             state.gain = snapped
+            state.set_level(state.trigger_level)
             self._setting_changed()
 
     def _gain(self, call: Call) -> str:

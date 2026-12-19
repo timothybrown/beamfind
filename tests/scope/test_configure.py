@@ -86,7 +86,9 @@ async def test_configure_round_trip_reports_requested_and_accepted(bench):
             for key, value in asked.items():
                 assert got[key] == {
                     "requested": value,
-                    "accepted": 0.123 if key == "volts_per_div" else value,
+                    "accepted": {"volts_per_div": 0.123, "level_v": 0.25092}.get(
+                        key, value
+                    ),
                 }
         assert sim.running and result["run"] == {"requested": True, "accepted": True}
         assert tap.received[0] == "HEADer OFF"
@@ -197,7 +199,9 @@ async def test_trigger_field_sets_edge(bench, field, value):
         result = await configure(client, trigger={field: value})
         assert settings(tap.received)[0] == "TRIGger:A:TYPe EDGE"
         assert result["trigger"]["type"]["accepted"] == "edge"
-        assert result["trigger"][field]["accepted"] == value
+        assert result["trigger"][field]["accepted"] == (
+            0.26 if field == "level_v" else value
+        )
 
 
 @pytest.mark.parametrize("source", [b"LINE", b"UNKNOWN"])

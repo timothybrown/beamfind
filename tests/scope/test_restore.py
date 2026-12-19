@@ -1345,7 +1345,8 @@ async def test_restore_reports_edge_applicability_on_each_side(bench, before, af
     async with bench() as (client, sim, tap, _app, _clock):
         sim.turn("TRIG:A:TYP", "VID" if after == "video" else "EDG")
         sim.trigger_source = "LINE" if after == "line" else "CH2"
-        sim.channels["CH2"].trigger_level = 1.0
+        sim.turn("CH2:SCA", "0.5")  # put 1 V on screen
+        sim.turn("TRIG:A:LEV:CH2", "1")
         setup_id = await snapshot(client)
         if before == "video":
             sim.turn("TRIG:A:TYP", "VID")
