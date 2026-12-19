@@ -159,3 +159,22 @@ async def test_armed_with_confirmed_zero_after_trigger_refuses(bench):
         i = len(r.sent) - 1 - r.sent[::-1].index(TRIGGER)
         assert r.sent[i + 1] == COUNT
         assert WAVE not in r.sent
+
+
+@pytest.mark.parametrize("timeout", [0, 0.025, 0.25])
+@pytest.mark.parametrize("delay", [0.001, 0.01, 0.05])
+async def test_average_progress_at_ready_without_a_trigger_poll(bench, delay, timeout):
+    async with bench(fill_s=1.42) as r:
+        average(r, 4e-7, 16)
+        r.sim.delay_time = delay
+        seen = []
+
+        def note(cmd):
+            if cmd == TRIGGER and r.sim.running:
+                seen.append((r.sim.trigger_state, r.sim.numacq))
+
+        r.tap.after = note
+        data = await r.call(timeout_s=timeout)
+        assert ("ARMED", 0) in seen and ("READY", 1) in seen
+        assert data["trigger"] == "triggered"
+        assert r.store.get(data["capture_id"]).numacq == 16

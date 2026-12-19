@@ -313,8 +313,8 @@ class CaptureSequence:
             # A restart can show ARMED before NUMACq zeroes (0.46 s for
             # Single, up to 1 s for settings). Its own READY takes at least
             # 1.3 s, leaving about 0.3 s at zero to catch at 0.1 s polls.
-            # Require a later count past the last refill's, or a count
-            # requested at least 1 s later, before accepting completion.
+            # Track the refill until progress or a poll past that window.
+            # Reaching the target always advances past a partial count.
             shown, progress = self._refill
             if count > progress or at >= shown + COUNT_SETTLE_S:
                 self._refill = None
@@ -417,11 +417,16 @@ class CaptureSequence:
             and self.expected is not None
             and 0 < self.count == self._high_count
         )
-        refill = state == "armed" and progress and self.count < self.expected
-        if refill:
+        # With delay on, the trigger and rearm can both fall between
+        # polls. READY with partial progress also proves a trigger, subject
+        # to the early READY restart check below.
+        between = (
+            progress and self.count < self.expected and state in ("armed", "ready")
+        )
+        if between and state == "armed":
             self._refill = (now, self.count)
         if (
-            (state == "armed" and not refill and (armed_once or progress))
+            (state == "armed" and not between and (armed_once or progress))
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
@@ -472,13 +477,13 @@ class CaptureSequence:
         # interval. Include it in the lower bound for a later Average trigger.
         if (
             state != "triggered"
-            and not refill
+            and not between
             and self.triggered_at is None
             and self._current(state_at, 0.0)
         ):
             self._untriggered_at = state_at
         if (
-            (self.possible_trigger or held_trigger or refill)
+            (self.possible_trigger or held_trigger or between)
             and self.triggered_at is None
             and self._current(state_at, self.earliest)
         ):
@@ -556,7 +561,7 @@ def settle_count(
         seq.observe_count(count, at)
         if seq.restarted or count > expected:
             return None
-        if count == expected and seq._refill is None:
+        if count == expected:
             return count
         if not seq.pause(deadline):
             return None
