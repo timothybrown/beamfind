@@ -250,7 +250,6 @@ class CaptureSequence:
     # refuse with a ToolError.
     on_poll: Callable[[CaptureSequence], None] | None = None
     _high_count: int = 0
-    _refill: tuple[float, int] | None = None
     _previous: str | None = None
     _ready_since: float | None = None
     # When the last poll that showed no trigger on a current display read the
@@ -309,15 +308,6 @@ class CaptureSequence:
             # to acquire the whole of its first record.
             self._high_count = max(self._high_count, count)
         self.count = count
-        if self._refill is not None:
-            # A restart can show ARMED before NUMACq zeroes (0.46 s for
-            # Single, up to 1 s for settings). Its own READY takes at least
-            # 1.3 s, leaving about 0.3 s at zero to catch at 0.1 s polls.
-            # Track the refill until progress or a poll past that window.
-            # Reaching the target always advances past a partial count.
-            shown, progress = self._refill
-            if count > progress or at >= shown + COUNT_SETTLE_S:
-                self._refill = None
 
     def poll(self) -> None:
         self._poll()
@@ -423,8 +413,6 @@ class CaptureSequence:
         between = (
             progress and self.count < self.expected and state in ("armed", "ready")
         )
-        if between and state == "armed":
-            self._refill = (now, self.count)
         if (
             (state == "armed" and not between and (armed_once or progress))
             or (state == "auto" and established)
