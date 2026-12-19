@@ -47,7 +47,7 @@ Beamfind includes the following note in the first result on each supply connecti
 - [License, trademarks and acknowledgments](#license-trademarks-and-acknowledgments)
 - [Reporting safety issues](#reporting-safety-issues)
 
-To work on Beamfind itself (the checks, deploying a change, writing a driver), see [DEVELOPMENT.md](DEVELOPMENT.md).
+For checks and deployment, see [DEVELOPMENT.md](DEVELOPMENT.md). For a new instrument family, see [Writing a driver](DRIVERS.md).
 
 ## Status and supported instruments
 
@@ -122,7 +122,7 @@ The test suite runs on macOS and Linux. The service itself is Linux-only. It's m
 
 **Roadmap** (no dates):
 - **Next:** the Tektronix DMM4020 meter and the Fluke 8808A it's based on (over serial, with logging jobs that only read), and the Tektronix AFG2021 generator.
-- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes; a guide for driver authors with a shared set of conformance tests; strict type checking.
+- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
 - **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
 
 ## The safety model
@@ -670,6 +670,10 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Contributing
 
 Issues are welcome: bugs, questions, and reports of how it behaves on your instruments. Please open an issue before a pull request. Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. Pull requests should pass the five checks in [DEVELOPMENT.md](DEVELOPMENT.md#checks), with tests written first.
+
+### Writing a driver
+
+Open an issue before starting a new family. [DRIVERS.md](DRIVERS.md) walks through the bench checks, code and tests using the Keithley 2220/2230 supplies and Tek MSO2000 scopes.
 
 ## License, trademarks and acknowledgments
 
