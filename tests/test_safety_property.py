@@ -9630,6 +9630,14 @@ def test_raise_after_a_live_lower(machine, new, monkeypatch):
 # within its budget, so each regression aims at one, on the 2230.
 
 
+def combine_bench(layout: Layout) -> BenchFile:
+    """Allow the remote reset so tests reach the combine and cap guards."""
+    bench = fixture_bench(layout)
+    for name in COMBINED_RATINGS:
+        bench.limits[name] = {"volts": 1, "amps": 0.1}
+    return bench
+
+
 def _judged_combines(
     monkeypatch, modes: list[str], master_on: bool = False
 ) -> dict[str, tuple[float, bool]]:
@@ -9637,7 +9645,7 @@ def _judged_combines(
     each combine of ``modes`` through supply_configure, the oracle judging every
     step (``_end_step``). Returns the members' caps at the end, (volts, on)."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
-    bench = _started(NoApproval)
+    bench = _started(NoApproval, combine_bench(NoApproval.LAYOUT))
     try:
         if master_on:
             bench.panel_output()
@@ -9646,10 +9654,26 @@ def _judged_combines(
         for mode in modes:
             bench.configure_combine(mode)
             bench._end_step()
+            if not master_on:
+                assert bench.sim.combine == ("NONE" if mode == "off" else mode.upper())
         channels = bench.sim.channels
         return {
             name: (channels[name].vlimit, channels[name].vlimit_on) for name in channels
         }
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("machine", [NoApproval, NoApproval2220], ids=["2230", "2220"])
+def test_zero_limits_prevent_a_remote_reset(monkeypatch, machine):
+    """C5: pre-lowering to zero cannot keep the supply from resetting to 1 V."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(machine)
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        assert bench.sim.combine == "NONE"
+        assert "INSTRUMENT:COMBINE:SERIES" not in bench.sim.received
     finally:
         bench.teardown()
 
@@ -9847,7 +9871,7 @@ def test_current_only_lower_leaves_a_notice_for_the_paired_cap(monkeypatch):
 
 
 def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
-    """The saved WithRaise2220 draw. The pair holds 0.2 A on a 0 A grant."""
+    """Replay the WithRaise2220 refusal with the reset allowed and a 0 A grant."""
     monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
     bench = WithRaise2220()
     try:
@@ -9857,7 +9881,7 @@ def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
                 limits={
                     "CH1": {"volts": "none", "amps": "none"},
                     "CH2": {"volts": 5.0, "amps": "none", "supply_volts_cap": True},
-                    "I1+I2": {"volts": 0.0, "amps": 1.1586494055585008},
+                    "I1+I2": {"volts": 1.0, "amps": 1.1586494055585008},
                 },
                 envelope={
                     "CH1": {"volts": 5.0, "amps": 0.5},
@@ -9869,7 +9893,12 @@ def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
         bench._end_step()
         bench.configure_combine(mode="parallel")
         bench._end_step()
+        assert bench.sim.channels["CH1"].amps == 0.1
+        # Keep voltage inside the grant so only current causes the refusal.
+        bench.configure({"channels": {"I1+I2": {"volts": 0, "amps": 0.2}}})
+        bench._end_step()
         assert _would_run(bench, "armed_combined_on_from_preview")
+        assert bench.sim.channels["CH1"].volts == 0
         assert bench.sim.channels["CH1"].amps == 0.2
         bench.armed_combined_on_from_preview(timer_s=1)
         assert bench.sim.channels["CH1"].enabled and not bench.sim.live()

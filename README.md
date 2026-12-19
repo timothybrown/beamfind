@@ -32,7 +32,7 @@ Beamfind includes the following note in the first result on each supply connecti
 
 ## Contents
 
-- [Status and supported instruments](#status-and-supported-instruments)
+- [Status](#status)
 - [The safety model](#the-safety-model)
 - [Bench safety rules](#bench-safety-rules)
 - [How it works](#how-it-works)
@@ -47,68 +47,11 @@ Beamfind includes the following note in the first result on each supply connecti
 - [License, trademarks and acknowledgments](#license-trademarks-and-acknowledgments)
 - [Reporting safety issues](#reporting-safety-issues)
 
-To work on Beamfind itself (the checks, deploying a change, writing a driver), see [DEVELOPMENT.md](DEVELOPMENT.md).
+For checks and deployment, see [DEVELOPMENT.md](DEVELOPMENT.md). For a new instrument family, see [Writing a driver](DRIVERS.md).
 
-## Status and supported instruments
+## Status
 
-### Keithley 2220/2230 supplies
-
-The Keithley 2220/2230 driver uses USBTMC (USB Test and Measurement Class). Linux's `usbtmc` driver gives each supply a `/dev/usbtmcN` node.
-
-| Model | Channels | CH1 and CH2 (each) | CH3 | Bench-checked firmware |
-|---|---:|---|---|---|
-| `2220-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220G-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220J-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220GJ-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2230-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | `1.15-1.03` |
-| `2230G-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-| `2230J-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-| `2230GJ-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-
-Beamfind accepts any firmware version on a listed model. It sends only queries whose exact text was verified on the bench-checked 2230-30-1. A supply that doesn't answer a query may lock up its USB interface until cleared.
-
-Every model and firmware combination outside the one checked on the bench gets the untested notice. For example:
-
-> Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model 2230G-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs you turn on. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
-
-If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#checks) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
-
-The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
-
-- **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](#series-and-parallel). In track mode it can turn outputs off and leave the mode.
-- **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
-
-### Tektronix MSO/DPO2000 and 2000B scopes
-
-The `tek_mso2000` driver uses USBTMC. The [scope tools](#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4). MSO digital channels aren't supported yet.
-
-| Model | Analog channels | Bandwidth | Bench-checked firmware |
-|---|---:|---:|---|
-| `DPO2002B` | 2 | 70 MHz | — |
-| `MSO2002B` | 2 | 70 MHz | — |
-| `DPO2004B` | 4 | 70 MHz | — |
-| `MSO2004B` | 4 | 70 MHz | — |
-| `DPO2012B` | 2 | 100 MHz | — |
-| `MSO2012B` | 2 | 100 MHz | — |
-| `DPO2014B` | 4 | 100 MHz | — |
-| `MSO2014B` | 4 | 100 MHz | — |
-| `DPO2022B` | 2 | 200 MHz | — |
-| `MSO2022B` | 2 | 200 MHz | — |
-| `DPO2024B` | 4 | 200 MHz | — |
-| `MSO2024B` | 4 | 200 MHz | `v1.56` |
-| `DPO2012` | 2 | 100 MHz | — |
-| `DPO2014` | 4 | 100 MHz | — |
-| `DPO2024` | 4 | 200 MHz | — |
-| `MSO2012` | 2 | 100 MHz | — |
-| `MSO2014` | 4 | 100 MHz | — |
-| `MSO2024` | 4 | 200 MHz | — |
-
-Beamfind accepts other firmware on these models. For any combination outside the one checked on the bench, `scope_status`, `bench_status` and the first tool result on each scope connection carry a notice like this one.
-
-> Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been checked only with an MSO2024B on firmware v1.56; this unit is model DPO2002B on firmware v1.56. The family shares one command set, so it should work; if the scope doesn't answer a query, Beamfind quarantines it and tries to recover it. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
-
-On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried. The 2230 probe is for supplies only.
+Beamfind drives two classes of instrument today: power supplies (the Keithley 2220/2230 family) and oscilloscopes (the Tektronix MSO/DPO2000 and 2000B family). [INSTRUMENTS.md](INSTRUMENTS.md) lists every supported model by class, what has been checked on a bench, and how to report a model that hasn't.
 
 ### Tested setup and roadmap
 
@@ -122,7 +65,7 @@ The test suite runs on macOS and Linux. The service itself is Linux-only. It's m
 
 **Roadmap** (no dates):
 - **Next:** the Tektronix DMM4020 meter and the Fluke 8808A it's based on (over serial, with logging jobs that only read), and the Tektronix AFG2021 generator.
-- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes; a guide for driver authors with a shared set of conformance tests; strict type checking.
+- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
 - **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
 
 ## The safety model
@@ -186,8 +129,8 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 - **One sequence at a time per instrument.** Each unit has its own worker thread and queue, so commands from different calls never interleave.
 - **Leases.** A session that writes to a unit holds it for 3 minutes after its last write. `bench_reserve` holds units for 1 to 240 minutes, all or none. While another session holds a unit, reads, `bench_safe` and stops naming a combined output stay open to everyone. Other writes are refused with who holds the unit and why. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
-- **Remote while held.** While a session holds the 2230, it stays in remote mode, so its display shows REM and its panel ignores every key but Menu. REM on the display means software has control. When the last hold ends, the service hands the panel back.
-- **Taking the panel back.** Pressing Menu while a session holds the 2230 takes it back. Beamfind notices at the next call: the lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
+- **Remote while held.** If the 2230 starts in local mode, `bench_reserve` and `supply_status` leave it there until the session's first write. Once in remote under a hold, it stays there across reads. The display shows REM and only Menu, the 2230's local key, works. When the last hold ends, the service hands the panel back.
+- **Taking the panel back.** Pressing Menu while REM is displayed takes the panel back. On the bench-tested 2230, you can reach the combine modes only through Menu, so changing mode at the panel always ends the remote hold. Beamfind notices at the next call. The lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
 
 ### Identity, journal and crashes
 
@@ -563,14 +506,14 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 
 - **The master switch turns on every enabled channel.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
-- **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. So Beamfind sets the delay to the time the channel has been live plus `timer_s`, rounded down to a whole second, and reads it back armed before it writes the new values. For a channel Beamfind turned on and has held in remote since, the channel turns off at most `timer_s` after the change. Otherwise Beamfind can only count from when it first saw the channel live, so the timer may fire sooner, even at once if the channel had been on that long before Beamfind first saw it; the result's notes say so. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If what Beamfind has already seen shows the delay would switch the channel off at once, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep an exact count from one call to the next, reserve the supply before turning the channel on: it then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
+- **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values. For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If the delay could already have elapsed given the master command time or an earlier sighting, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep the count between calls, reserve the supply before turning the channel on. It then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
 - **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(units=["supply"])`.
 
 ### Series and parallel
 
-Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. If entering or leaving a mode could put a setpoint above its new limit, Beamfind lowers and verifies the affected setpoints first. Check the resulting setpoints, enables and caps in `supply_status`.
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. On the bench-tested 2230, a remote mode change reset the pair on entry and both members on exit to 1 V and 0.1 A, before any settings requested in the same call. Beamfind refuses a mode change if that reset would be above the limits set for the destination; raise them with `supply_limits_raise`, then try again. You can still turn the outputs off. For supplies that may sum or copy settings, Beamfind also lowers and verifies any setpoints that could exceed the new limits. Check the resulting setpoints, enables and caps in `supply_status`.
 
-Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
+Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. In `supply_status`, CH1 shows the combined output's limits and CH2 keeps its own. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
 
 Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
 
@@ -637,11 +580,11 @@ The supply simulator uses a 2 s save delay. With Output Recall on, it restores e
 
 Beamfind switches power into real circuits, so the testing is meant to be thorough, and its limits are stated as plainly.
 
-- **Automated tests.** The suite collects 10,682 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
+- **Automated tests.** The suite collects 11,490 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
 - **A safety property test.** Hypothesis drives a simulated service through the MCP SDK's client. On each layout, the 2220 and the 2230, one state machine gives no approval to energize, one checks that anything the service energizes stays within an arming grant, and one also approves limits raises and checks that they never expand a grant. Each of those six runs draws up to 300 sequences of up to 40 steps. The 2230 grant machine also runs up to 100 sequences with the same step limit, testing the alternate timer behavior where a channel that went live with its timer off starts counting when the timer is turned on. Steps include tool calls, direct commands, front-panel presses, replugs, power cycles with Output Recall drawn on or off, lost replies, canceled calls and clock jumps. After each step an oracle checks the simulator's record for a matching approval journaled in the same step whenever the service turns an output on, changes a live setpoint or loosens a protection. It checks that every setpoint the service writes stays within the bench file's limits. It also checks current `bench_status` readings against the simulator to make sure outputs reported off are off, live outputs the service didn't turn on during this connection are reported as found on or unknown, timer claims match, and channels still unread after a held supply reconnects are reported as unknown. Synthetic records test the oracle itself (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 48 behaviors. The bench has settled 17 and 31 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
-- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 136 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
+- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 49 behaviors. The bench has settled 18 and 31 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
+- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 137 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.
@@ -657,12 +600,12 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Limitations
 
 - **Linux only** for the service. Development and tests run on macOS and Linux.
-- **Bench checks cover one model and firmware combination per family.** The other combinations have the untested notice above.
+- **Bench checks cover one model and firmware combination per family.** The other combinations show the untested notice described in [INSTRUMENTS.md](INSTRUMENTS.md).
 - **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
 - **Claude Code only,** for the approval prompts.
 - **Strict identity checks.** The unit's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
 - **A dead-man timer runs 1 to 60,000 s** (about 16.7 hours). An output that must stay on longer needs `timer_s` `"none"`, approved in the prompt, and then no timer turns it off: you have to. A channel turned on at the panel runs with whatever timer settings the 2230 already holds, which may be left from an earlier Beamfind call; Beamfind sets none for it until an approved `supply_set_live` does.
-- **The 2230's panel is locked while a session holds it** (REM), by design. Menu takes it back.
+- **The 2230's panel is locked while REM is displayed.** Menu takes it back.
 - **Beamfind owns the 2230's error queue.** Every sequence that enters remote clears its status registers and error queue (`*CLS`).
 - **No CI yet.** Run the checks yourself before sending a change.
 - **Not on PyPI.** It deploys from a git clone.
@@ -670,6 +613,10 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Contributing
 
 Issues are welcome: bugs, questions, and reports of how it behaves on your instruments. Please open an issue before a pull request. Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. Pull requests should pass the five checks in [DEVELOPMENT.md](DEVELOPMENT.md#checks), with tests written first.
+
+### Writing a driver
+
+Open an issue before starting a new family. [DRIVERS.md](DRIVERS.md) walks through the bench checks, code and tests using the Keithley 2220/2230 supplies and Tek MSO2000 scopes.
 
 ## License, trademarks and acknowledgments
 

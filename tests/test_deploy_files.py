@@ -224,6 +224,19 @@ def test_udev_install_comment_distinguishes_the_two_events():
     assert 'on "add" events only' in comment and "replug the scope" in comment
 
 
+def test_push_to_deploy_explains_how_to_refresh_the_tool_list():
+    guide = (DEPLOY.parent / "DEVELOPMENT.md").read_text()
+    push = guide.split("### Push to deploy")[1].split("## ")[0]
+    for cue in (
+        "arguments",
+        "descriptions",
+        "each Claude Code session",
+        "/mcp",
+        "old tool list",
+    ):
+        assert cue in push
+
+
 def test_readme_upgrade_covers_scope_permissions():
     readme = (DEPLOY.parent / "README.md").read_text()
     updating = readme.split("### Updating")[1].split("###")[0]

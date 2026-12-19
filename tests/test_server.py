@@ -774,6 +774,15 @@ def test_instructions_cover_the_working_rules():
         assert words in flat, words
 
 
+async def test_reservation_distinguishes_a_lease_from_remote_control(app):
+    description = app.registry.get("bench_reserve").description
+    assert "first write" in description and "remote" in description
+    readme = (ROOT / "README.md").read_text()
+    remote = readme.split("**Remote while held.**")[1].splitlines()[0]
+    for cue in ("bench_reserve", "supply_status", "first write", "local key", "Menu"):
+        assert cue in remote
+
+
 def test_instructions_cover_remote_mode():
     """Task 32: REM and bench_release handing the panel back, in the paragraph of
     the supply's driver, the one family with a remote mode (Task 8); its local key
@@ -784,11 +793,14 @@ def test_instructions_cover_remote_mode():
         assert words in paragraph, words
     flat = " ".join(paragraph.split())
     for words in (
-        "- Remote mode: a unit stays in it while a session holds it",
-        "(bench_reserve, or for 3 minutes after a write)",
-        "its panel shows REM and only its local key works",
+        "If local, the supply stays local after bench_reserve and reads",
+        "first write keeps it in remote while held",
+        "3 minutes after a write",
+        "REM",
+        "only the local key works",
         "bench_release hands the panel back",
-        "That key, pressed while held, takes it back",
+        "Menu is the 2230's local key",
+        "changing the combine mode at the panel ends the remote hold",
     ):
         assert words in flat, words
     assert "bench_reclaim" not in paragraph  # the neutral rule's
