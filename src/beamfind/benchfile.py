@@ -656,8 +656,9 @@ def set_limits(
 def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) -> None:
     """Set ``unit``'s wiring for ``channel`` to ``text``, in place. A channel without
     wiring gets a key. A unit without wiring gets it in its own style: an inline
-    table in an inline unit, otherwise a dotted key (``wiring.CH1 = …``) in the
-    table that holds the unit's own keys, so no table header lands among them.
+    table in an inline unit or under an inline ``units`` (as ``set_unit_field``),
+    otherwise a dotted key (``wiring.CH1 = …``) in the table that holds the unit's
+    own keys, so no table header lands among them.
     tomlkit escapes the string, so no text can add a key. Refused if the file has
     no such unit."""
     unit_table = _table(doc, ("units", unit), f"instrument named {unit}")
@@ -665,7 +666,7 @@ def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) ->
         _set(
             _table(doc, ("units", unit, "wiring"), f"wiring for {unit}"), channel, text
         )
-    elif isinstance(unit_table, InlineTable):
+    elif isinstance(unit_table, InlineTable) or isinstance(doc["units"], InlineTable):
         wiring = tomlkit.inline_table()
         wiring[channel] = text
         _set(unit_table, "wiring", wiring)
