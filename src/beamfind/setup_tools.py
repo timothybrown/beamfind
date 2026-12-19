@@ -95,16 +95,16 @@ PROMPT_ONLY = (
     " an arming grant never covers it"
 )
 SERIALS_REFUSAL = (
-    "to change an instrument's serials or driver, remove the unit and add it again"
+    "to change an instrument's serials or driver, remove it and add it again"
 )
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
     " again: run beamfind restart on the lab machine"
 )
 RESTART_NEXT = (
-    "Beamfind restarts now and reads the bench file again. The bridge reconnects by"
-    " itself within seconds: check bench_status. A newly added instrument's tools"
-    " appear after /mcp in Claude Code"
+    "Beamfind is restarting to load the bench file. The bridge reconnects within"
+    " seconds. Check bench_status, then ask the owner to run /mcp in Claude Code"
+    " to see a new instrument's tools."
 )
 # The real seconds a removal's item may take: a read of the unit, then the check,
 # which builds the whole service over the edited file.
@@ -268,8 +268,7 @@ WiringText = Annotated[str, Field(max_length=200), AfterValidator(_one_line)]
 
 
 class UnitFields(ToolInput):
-    """A unit's table, or the part of it an edit names. A field left out (null) is
-    no part of the edit."""
+    """An instrument's settings. Omit fields you aren't changing."""
 
     driver: str | None = Field(
         None, description="The driver's model, such as keithley2230"
@@ -298,19 +297,19 @@ class UnitFields(ToolInput):
 
 
 class EditArgs(ToolInput):
-    unit: str = Field(description="The unit's name, its table's key under [units]")
+    unit: str = Field(description="The instrument's name under [units]")
     before: UnitFields | None = Field(
         None,
         description=(
-            "The values the bench file holds now, as bench_file_read shows them: the"
-            " whole table to remove a unit, the fields a change names to change one"
+            "Copy the current values from bench_file_read. Give the whole table to"
+            " remove an instrument or just the fields you want to change."
         ),
     )
     after: UnitFields | None = Field(
         None,
         description=(
-            "The new values: the whole table to add a unit, the fields named in before"
-            " to change one"
+            "Give the whole table to add an instrument or the new values for the"
+            " fields named in before."
         ),
     )
     reason: Annotated[
@@ -324,7 +323,7 @@ class EditArgs(ToolInput):
     def _unit_name(cls, unit: str) -> str:
         if not UNIT_NAME.fullmatch(unit) or unit in RESERVED_UNIT_NAMES:
             raise ValueError(
-                "a unit's name is 2 to 16 lower-case letters and digits, starting"
+                "an instrument's name is 2 to 16 lower-case letters and digits, starting"
                 " with a letter, and not bench, capture, command or job"
             )
         return unit
@@ -344,10 +343,7 @@ class EditResult(ToolResult):
     next: str
     allow_rules: list[str] = Field(
         default_factory=list,
-        description=(
-            "For an addition: the new unit's unmarked tools, as Claude Code's"
-            " permission rules name them"
-        ),
+        description="Claude Code allow rules for the new instrument's unmarked tools.",
     )
 
 
@@ -389,7 +385,7 @@ def _as_json(fields: UnitFields | None) -> dict[str, Any] | None:
 def _action(args: EditArgs) -> Literal["add", "change", "remove"]:
     if args.before is None and args.after is None:
         raise ToolError(
-            "give after to add a unit, before to remove one, or both to change one"
+            "give after to add an instrument, before to remove one, or both to change one"
         )
     if args.before is None:
         return "add"
@@ -443,9 +439,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError("before and after must name the same wiring channels")
     _no_absent(after, "a change's after")
     if all(_same(before[name], after[name]) for name in before):
-        raise ToolError(
-            "after gives the values before gives: there is nothing to change"
-        )
+        raise ToolError("before and after are the same. There is nothing to change")
     return _Plan("change", unit, before, after, *shown)
 
 
@@ -485,8 +479,7 @@ def _remove_on_worker(
     lines = driver.outputs_not_off(ctx)
     if lines:
         raise ToolError(
-            f"{unit} can't be removed while an output isn't read off:"
-            f" {'; '.join(lines)}",
+            f"{unit} can't be removed until every output reads off: {'; '.join(lines)}",
             next_step=(
                 f"turn its outputs off ({unit}_output_off, or bench_safe), check"
                 f" {unit}_status, then remove it again"
@@ -648,13 +641,13 @@ def _allowed(
     seen["old"] = old
     if plan.action == "add":
         if old is not None:
-            return f"the bench file already has unit {unit}"
+            return f"{unit} is already in the bench file"
         serial = plan.after["usb_serial"].strip()
         for name, other in current.units.items():
             if other.usb_serial.strip() == serial:
                 return (
-                    f"the USB serial {serial} is {name}'s already: each unit has"
-                    " its own"
+                    f"{name} already uses USB serial {serial}. Each instrument"
+                    " needs its own."
                 )
         try:
             added = UnitConfig.model_validate({"name": unit, **plan.after})
@@ -663,7 +656,7 @@ def _allowed(
         units = {**current.units, unit: added}
     else:
         if old is None:
-            return f"the bench file has no unit {unit}"
+            return f"{unit} isn't in the bench file"
         problems = _mismatches(plan, old)
         if problems:
             return (
@@ -694,8 +687,8 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
     problems = []
     if plan.action == "remove":
         problems.extend(
-            f"{name} is missing: a removal's before is the unit's whole table, as"
-            " bench_file_read shows it"
+            f"{name} is missing. To remove {plan.unit}, copy the whole table"
+            " from bench_file_read into before"
             for name in _FIELDS
             if name not in given and not (name in _TABLES and not loaded[name])
         )
@@ -802,21 +795,19 @@ def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
 
 
 def _next(plan: _Plan) -> str:
-    restart = "call bench_restart when the bench is idle to load it"
     unit = plan.unit
     if plan.action == "add":
-        return (
-            f"{unit} is in the bench file, and gets its tools at the restart:"
-            f" {restart}. Until then the limits tools refuse"
+        change = f"{unit} is in the bench file. Its tools load at the next restart."
+    elif plan.action == "remove":
+        change = (
+            f"{unit} is out of the bench file. Until the restart it only reads and"
+            " turns off."
         )
-    if plan.action == "remove":
-        return (
-            f"{unit} is out of the bench file, and until the restart it only reads and"
-            f" turns off: {restart}. Until then the limits tools refuse"
-        )
+    else:
+        change = f"{unit} keeps its current settings until the restart."
     return (
-        f"{unit} keeps what it loaded until the restart: {restart}. Until then the"
-        " limits tools refuse"
+        f"{change} Call bench_restart when the bench is idle. Until then the limits"
+        " tools are unavailable."
     )
 
 
@@ -908,7 +899,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="List connected USB instruments",
             description=(
                 "List the USB instruments connected to the lab machine without"
-                " sending them anything. Only USBTMC instruments appear. The models"
+                " sending them anything. Only instruments using the USB"
+                " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
             ),
@@ -925,9 +917,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             name="bench_file_read",
             title="Read the bench file",
             description=(
-                "Show the unit tables Beamfind last loaded or wrote, the bench file's"
-                " path and whether it has changed on disk. Hand edits appear only"
-                " after a restart. Sends nothing to any instrument."
+                "Show the instruments and settings in the bench file. This shows what"
+                " Beamfind last loaded or wrote, the file path and whether the file"
+                " changed on disk. Hand edits appear only after a restart. This sends"
+                " nothing to any instrument."
             ),
             input_model=NoArgs,
             output_model=BenchFileView,
@@ -942,15 +935,17 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             name="bench_file_edit",
             title="Edit the bench file",
             description=(
-                "Add, change or remove one unit in the bench file. after alone adds"
-                " the unit's whole table; before alone removes the unit, giving its"
-                " whole table as bench_file_read shows it; both change the fields"
-                " they name (fixture_revision, timer_default_s, wiring_date, wiring)."
-                " before must match the file. A removal needs every output read off."
-                " Limits change only through the unit's limits tools, and serials or"
-                " the driver only by removing and adding the unit. Nothing reaches a"
-                " running unit until bench_restart; a removed unit only reads and"
-                " turns off until then. The user approves each call."
+                "Add, change or remove an instrument in the bench file for the next"
+                " restart. The user approves each edit in Claude Code. To add an"
+                " instrument, give its whole table in after alone. To remove it, give"
+                " the whole table from bench_file_read in before alone. Every output"
+                " must read off. To change fixture_revision, timer_default_s,"
+                " wiring_date or wiring, give the same fields in before and after."
+                " Match before to the file. Change limits only with the instrument's"
+                " limits tools. To change serials or the driver, remove the instrument"
+                " and add it again. Running settings stay in place until"
+                " bench_restart. Until then a removed instrument only reads and turns"
+                " off."
             ),
             input_model=EditArgs,
             output_model=EditResult,
@@ -965,13 +960,13 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             name="bench_restart",
             title="Restart Beamfind",
             description=(
-                "Restart Beamfind so bench file edits take effect; only when nothing"
-                " is running. Refused while a call, a lease (this session's too:"
-                " bench_release ends it), an arming grant or an output not read off"
-                " keeps the bench busy, and after a hand edit of the bench file, which"
-                " the user loads with beamfind restart on the lab machine. It changes"
-                " nothing on any instrument. The bridge reconnects by itself: then"
-                " check bench_status; a new instrument's tools appear after /mcp."
+                "Restart Beamfind to load the new instrument list and settings."
+                " This changes nothing on the instruments themselves. Wait"
+                " for calls, reservations and arming grants to end and every output to"
+                " read off. Release your own reservations with bench_release. If the"
+                " file was edited by hand, only the owner should run beamfind restart"
+                " on the lab machine. After the bridge reconnects automatically, check"
+                " bench_status. Ask the owner to run /mcp to see new tools."
             ),
             input_model=NoArgs,
             output_model=RestartResult,

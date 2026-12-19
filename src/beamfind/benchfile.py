@@ -515,7 +515,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
     """Append the unit, its limits and its wiring in the example file's layout."""
     units = _table(doc, ("units",), "units table")
     if unit in units:
-        raise BenchFileRefused(f"the bench file already has unit {unit}")
+        raise BenchFileRefused(f"{unit} is already in the bench file")
 
     added = tomlkit.table()
     for key in (
@@ -603,7 +603,7 @@ def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
     comments that aren't the unit's own."""
     units = _table(doc, ("units",), "units table")
     if unit not in units:
-        raise BenchFileRefused(f"the bench file has no unit {unit}")
+        raise BenchFileRefused(f"{unit} isn't in the bench file")
     trailing = _keep_following_comments(doc, unit)
     if len(units) == 1 and _headed(units) is None:
         doc["units"] = _units_header(units)
@@ -623,7 +623,7 @@ def set_unit_field(
     doc: tomlkit.TOMLDocument, unit: str, key: str, value: object
 ) -> None:
     """Change one scalar in place, adding a missing key in the unit's own style."""
-    table = _table(doc, ("units", unit), f"unit {unit}")
+    table = _table(doc, ("units", unit), f"instrument named {unit}")
     value = _scalar(key, value)
     if (
         key in table
@@ -660,7 +660,7 @@ def set_wiring(doc: tomlkit.TOMLDocument, unit: str, channel: str, text: str) ->
     table that holds the unit's own keys, so no table header lands among them.
     tomlkit escapes the string, so no text can add a key. Refused if the file has
     no such unit."""
-    unit_table = _table(doc, ("units", unit), f"unit {unit}")
+    unit_table = _table(doc, ("units", unit), f"instrument named {unit}")
     if "wiring" in unit_table:
         _set(
             _table(doc, ("units", unit, "wiring"), f"wiring for {unit}"), channel, text

@@ -37,7 +37,7 @@ EDIT_WAITING = (
 )
 LIMITS_REFUSAL = "change limits with supply_limits_lower or supply_limits_raise"
 SERIALS_REFUSAL = (
-    "to change an instrument's serials or driver, remove the unit and add it again"
+    "to change an instrument's serials or driver, remove it and add it again"
 )
 REMOVED = (
     "supply is removed from the bench file: until the restart it only reads and"
