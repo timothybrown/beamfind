@@ -452,3 +452,4 @@ examples and tests.
 - List the catalog forms verified, the model and firmware and what remains refused.
 - Include the `SIM_ASSUMPTIONS` entries and identify what still needs a bench check.
 - Show the untested notice for unchecked models and firmware.
+- Add the family to [INSTRUMENTS.md](INSTRUMENTS.md) under its class, with its models and what was bench-checked.
