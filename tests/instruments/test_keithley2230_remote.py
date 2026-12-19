@@ -1153,6 +1153,34 @@ async def test_a_replug_while_taken_back_connects_reading_only(make_rig):
     assert len(rig.takeovers) == 1
 
 
+@base.layouts
+@pytest.mark.parametrize(
+    "mode, expected",
+    [
+        ("SERIES", "unknown"),
+        ("PARALLEL", "unknown"),
+        (None, "unknown"),
+        ("NONE", "off"),
+        ("TRACK", "off"),
+    ],
+)
+async def test_local_connect_with_ch2_selected_at_the_panel(
+    make_rig, unit_config, layout, mode, expected
+):
+    """A cancelled status can leave just local setup's snapshot. A paired
+    CH2 needs the master and its ALL voltage even if the panel names it."""
+    rig = make_rig(**base.rig_options(unit_config, layout))
+    rig.worker.mark_taken_back(rig.clock.wall())
+    rig.sim.panel_combine(mode or "SERIES")
+    rig.sim.panel_select("CH2")
+    if mode is None:
+        rig.sim.garble_next("INSTRUMENT:COMBINE?")
+    await rig.run(lambda ctx: None, writes=False)  # stop after on_connect
+    snapshot = rig.state.snapshot
+    assert (snapshot["master"], snapshot["selected"]) == (False, "CH2")
+    assert snapshot["channels"]["CH2"]["live"] == expected
+
+
 async def test_a_frozen_replug_while_taken_back_still_says_it_was_only_read(
     make_rig,
 ):
