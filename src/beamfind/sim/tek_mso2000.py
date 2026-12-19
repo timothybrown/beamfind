@@ -282,8 +282,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " read *ESR? first. Other texts are the sim's, '<message>; <header>'. The"
         " 2026-12-19 start-up reply exceeded 4096 bytes. Pending and readable"
         " events share 128 slots (p. 3-4). Further events replace slot 128 with"
-        " 350 Queue Overflow. Not yet settled on the bench. Queue 129 errors"
-        " across an *ESR? and read both parts to check the limit and messages."
+        " 350 Queue Overflow. If slot 128 was already readable, a second *ESR?"
+        " before ALLEv? discards that entire unread group, including 350"
+        " (p. 3-5). If the slot was pending, the second read makes that group"
+        " readable instead. The driver pairs each *ESR? with ALLEv?. Not yet"
+        " settled on the bench. Queue 129 errors with the first *ESR? after"
+        " 64 or 128 errors and compare draining before and after a second *ESR?."
     ),
     (
         "Interrupted replies: a message arriving while part of a reply is unread"
