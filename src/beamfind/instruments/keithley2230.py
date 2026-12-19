@@ -491,6 +491,9 @@ class LiveSince:
     confirmed: bool
     timer_on: bool | None
     source: str = "when this service first saw it live"
+    # Only for a delayed confirmation. The command bounds how early the
+    # count could have started, but never adds credit to the delay.
+    command_at: float | None = None
 
 
 TURNED_ON = "when this service turned it on"
@@ -638,9 +641,10 @@ class ChannelStatus(BaseModel):
     )
     limits: dict[str, float | str | bool] = Field(
         description=(
-            "Its limits from the bench file: volts and amps, each a number or"
-            ' "none" (only its rating bounds it), and whether the supply\'s own'
-            " voltage cap is asked for"
+            "Bench limits for this output, including its high-voltage line."
+            " While paired, CH1 shows the combined output's limits. Independent"
+            " rows also say whether the supply's own voltage cap is requested."
+            ' A limit of "none" uses the output rating.'
         )
     )
     part_of: str | None = Field(
@@ -1140,9 +1144,11 @@ def _simulator(
 # refuses).
 INSTRUCTIONS_PARAGRAPH = """\
 Keithley 2220/2230 supplies:
-- Remote mode: a unit stays in it while a session holds it (bench_reserve, or for 3 \
-minutes after a write), so its panel shows REM and only its local key works; \
-bench_release hands the panel back. That key, pressed while held, takes it back.
+- If local, the supply stays local after bench_reserve and reads. A session's \
+first write keeps it in remote while held (by reservation or for 3 minutes after a write). \
+While REM shows, only the local key works. It takes the panel back. \
+Menu is the 2230's local key, so changing the combine mode at the panel ends the remote hold. \
+bench_release hands the panel back.
 - Turning on: the master switch turns on every enabled channel, so turn on every \
 channel you want in one <unit>_output_on call, from every output off; \
 <unit>_preview_output_on gives its arguments.
@@ -4413,8 +4419,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         else "could not verify the whole unit off"
                     )
                     ctx.note(
-                        f"{reason} A per-channel stop of CH1 took a 2230 out of SERIES"
-                        " on the bench. To stop the output, Beamfind sent the master"
+                        f"{reason} A per-channel stop of CH1 can end combined mode."
+                        " On the bench it took a 2230 out of SERIES."
+                        " To stop the output, Beamfind sent the master"
                         f" OUTPUT OFF command and {result}."
                     )
                 if read_mode:
@@ -4675,6 +4682,58 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if problems:
             raise self._combine_refused("; ".join(problems))
 
+        if target == self._combine:
+            return  # No mode command, so no setpoint reset.
+        # The 2230 resets setpoints before any requested settings can take
+        # effect (bench 2026-12-19). Pre-lowering cannot prevent this step.
+        entering = self._combination(target)
+        for name in (entering.output,) if entering else ("CH1", "CH2"):
+            volts, amps = self._limit(name)
+            if volts < 1 or amps < 0.1:
+                raise self._reset_refused(entering, name, volts, amps)
+
+    def _reset_refused(
+        self, entering: Combination | None, name: str, volts: float, amps: float
+    ) -> ToolError:
+        """The mode change's refusal in plain words, as the owner asked
+        (2026-12-19): what the reset would do, which limit it passes, how to
+        raise it, and that turning off still works. Each limit is printed
+        exactly, so one just under 0.1 A doesn't read as 0.1 A."""
+
+        def exact(value: float) -> str:
+            short = f"{value:g}"
+            return short if float(short) == float(value) else repr(float(value))
+
+        passed = [
+            text
+            for over, text in (
+                (volts < 1, f"{exact(volts)} V"),
+                (amps < 0.1, f"{exact(amps)} A"),
+            )
+            if over
+        ]
+        limits = " and ".join(passed) + (" limits" if len(passed) > 1 else " limit")
+        if entering is not None:
+            change = (
+                f"Switching to {entering.mode.lower()} would reset {name}"
+                f" to 1 V and 0.1 A, above its {limits}."
+            )
+        else:
+            leaving = (
+                f"Leaving {self._combine.lower()}"
+                if self._combine in PAIRED_MODES
+                else "Returning to independent channels"
+            )
+            change = (
+                f"{leaving} would reset CH1 and CH2 to 1 V and 0.1 A each,"
+                f" above {name}'s {limits}."
+            )
+        return ToolError(
+            change,
+            next_step=f"Raise that limit with {self.unit.name}_limits_raise, then"
+            f" try again. {STILL_OFF}.",
+        )
+
     def _combine_refused(self, reason: str) -> ToolError:
         return ToolError(
             f"combine refused: {reason}",
@@ -4699,9 +4758,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
     def _lower_for_combine(
         self, ctx: SequenceContext, channels: dict, target: str
     ) -> list[str]:
-        """Bound the transition itself, before any cap can be put back. Use the
-        simulator's conservative remote combine assumptions, still unconfirmed
-        on the bench. Plan both quantities before writing either."""
+        """Bound the transition itself, before any cap can be put back. The tested
+        2230 resets setpoints, but allow for firmware that sums or copies them.
+        Plan both quantities before writing either."""
         entering = self._combination(target)
         active = self._combination()
         if entering:
@@ -4731,7 +4790,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     )
             summed = (target, field) in (("SERIES", "volts"), ("PARALLEL", "amps"))
             result = quantized(sum(held.values())) if summed else max(held.values())
-            # On exit each member takes the carrier's value up to its own rating.
+            # Allow for each member taking the carrier's value up to its rating.
             excess = [
                 (limit[i], row)
                 for row, limit in limits.items()
@@ -5971,13 +6030,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # reply after it is when each channel went live, at the latest
                 # (set_live counts its timer from there; bench 2026-12-12).
                 snap = self._mark_unknown(ctx, snap, self.layout.channels)
+                command_at = ctx.clock()
                 ctx.send("output.state", {"state": True})
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
                 # 11 and 12.
                 self.sleep(SETTLE_S)
                 snap = self._framed()
-                result = self._read_on(ctx, snap, channels, timer_s, op_id, lit_at)
+                result = self._read_on(
+                    ctx, snap, channels, timer_s, op_id, lit_at, command_at
+                )
                 result.notes[:0] = self._found_notes(ctx, found)
                 if (carried := self._carried_note(channels)) is not None:
                     result.notes.insert(0, carried)
@@ -5993,6 +6055,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         timer_s: int | str,
         op_id: str,
         lit_at: float | None,
+        command_at: float,
     ) -> OutputOnResult:
         """After the master went on (brief steps 11 and 12): every channel read and
         judged, ``turned_on_by`` for each asked for that reads on, and the outcome:
@@ -6002,6 +6065,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
         confirmed the master on (``LiveSince``, confirmed)."""
         unit = self.unit.name
         snap["master"] = master = _bit(ctx.query("output.state"))
+        delayed = lit_at is None and master is True
+        if delayed:
+            # The first OUTPUT? may not have confirmed ON yet. Count only
+            # from this confirmation, never from the unconfirmed command.
+            lit_at = ctx.clock()
         failed = self._read_each(ctx, snap, master)
         reasons = self._read_measured(ctx, snap, master)
         # Each output usable in the mode, a combined one read through its carrier.
@@ -6033,9 +6101,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
             timer_on = states[name]["timer_on"]
             # Timers are the carrier's: set_live reads them there.
             physical = carrier[name]
-            self._live_first[physical] = LiveSince(lit_at, True, timer_on, TURNED_ON)
+            start = LiveSince(
+                lit_at,
+                True,
+                timer_on,
+                "when this service confirmed the output on" if delayed else TURNED_ON,
+                command_at if delayed else None,
+            )
+            self._live_first[physical] = start
             if timer_on is True:
-                self._live_since[physical] = LiveSince(lit_at, True, True, TURNED_ON)
+                self._live_since[physical] = start
         ctx.set_outcome(status, {"master": master, "live": live})
         notes = []
         for name in outputs:
@@ -6296,6 +6371,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             basis = "confirmed" if seen.confirmed else "sighting"
             if delay > TIMER_MAX_S:
                 self._too_long(ctx, channel, seen, elapsed, delay, timer_s)
+            if seen.command_at is not None:
+                # The delay is rounded down. Even a sub-second confirmation
+                # gap can put a one-second request in the past.
+                longest = clock - seen.command_at
+                shortest = math.floor(longest) + 1
+                if now["timer_on"] is True and delay_now is not None:
+                    # Still live, so the current delay hasn't elapsed either.
+                    shortest = min(shortest, math.ceil(delay_now))
+                if delay < shortest:
+                    need = shortest - math.floor(elapsed)
+                    raise ToolError(
+                        f"{channel}'s timer may have counted {longest:g} s since the"
+                        f" master command. With timer_s {timer_s} the {delay:g} s"
+                        " delay could switch it off at once. Nothing was written.",
+                        unit=unit,
+                        next_step=(
+                            f"Increase timer_s. The shortest that keeps it on now is {need}."
+                            f" Check again before retrying. {STILL_OFF}"
+                        ),
+                    )
         first, hint = self._live_first.get(channel), self._live_hints.get(channel)
         local = hint is not None and (first is None or hint.at < first.at)
         earliest = hint if local else first
@@ -6401,8 +6496,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         base: float,
     ) -> str:
         """What set_live's result says of the deadline it set, honestly: by when
-        (``due_text``, rounded up, dated unless today), and, unless this service
-        turned the channel on, that it may fire sooner, and why; with an earlier
+        (``due_text``, rounded up, dated unless today), and, for a delayed
+        confirmation or a sighting, how early it may fire. With an earlier
         sighting, when the bench's model has it turn off. ``base`` turns the
         worker's clock into wall time."""
         unit = self.unit.name
@@ -6426,6 +6521,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" turns off by about {due_text(base + earliest.at + timer.delay)}"
             )
         if timer.basis == "confirmed" and seen is not None:
+            if seen.command_at is not None:
+                gap = math.ceil((seen.at - seen.command_at) * 1000) / 1000
+                return (
+                    f"{channel} turns itself off by {due_text(due_wall)} unless"
+                    f" {unit}_output_off comes first. This service counts from {seen.source}"
+                    f" and rounds the delay down to {timer.delay:g} s."
+                    f" The timer may fire up to {gap:g} s sooner than due_by"
+                    " because it could have started at the master command."
+                )
             return (
                 f"{off}: {self._name(ctx)} counts the timer from when {channel} went live,"
                 f" {timer.elapsed:.0f} s before this change ({seen.source}), so its"
@@ -6847,7 +6951,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 cap=cap,
                 found_on=c["live"] == "on" and name not in turned_on_by,
                 no_timer=c["live"] == "on" and c["timer_on"] is False,
-                limits=dict(self.policy(name)),
+                limits=dict(
+                    self.policy(output_for(self.layout, name, snap["combine"]))
+                ),
                 part_of=(
                     pair.label if pair is not None and name in pair.members else None
                 ),
@@ -6899,7 +7005,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         master output is on, and for values above the bench file's limits or the
         supply's cap. With the master and every output off, combine CH1 and CH2
         in series or parallel, or leave a mode with combine="off". Output settings
-        follow the mode change. Reports settings before and after."""
+        follow the mode change. The new limits must allow the mode change's
+        reset to 1 V and 0.1 A. Reports settings before and after."""
         wanted = dict(args.channels)
         self._refuse_lacking("configure", wanted, limits=True)
         return await self._submit(
@@ -7080,17 +7187,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         the supply counts its output timer from when the channel went live, so the
         timer's delay becomes the time it has been live plus timer_s (refused past
         the supply's 60000 s), read back armed before the setpoints are written, a
-        lowered one first. For a channel this service turned on, and has held in
-        remote since, that is exactly timer_s; otherwise it counts from when it first
-        saw the channel live, so the timer may fire sooner, at once if the channel
-        was on longer than timer_s before then. due_by and the notes say when.
-        If it would switch off at once a channel this service saw on before the
-        supply was last in local mode, the call is refused, naming the shortest
-        timer_s that keeps it on. To keep the exact count between calls, reserve the
-        supply first (bench_reserve): it then stays in remote, where nothing
-        restarts a count unseen. timer_s "none" turns the channel's timer off
-        instead, so it stays on until turned off: only with the user's approval,
-        never under an arming grant.
+        lowered one first. The delay rounds down to whole seconds. For a channel
+        this service turned on and held in remote, it counts from confirmation.
+        If confirmation was delayed, the timer may fire sooner by up to the time
+        from the master command to confirmation. A channel first seen live may
+        have been counting even longer. due_by and the notes say when.
+        If the delay could already have elapsed given the command time or an
+        earlier sighting, the refusal names the shortest timer_s that keeps it on.
+        To keep the count between calls, reserve the supply first (bench_reserve).
+        It then stays in remote, where nothing restarts a count unseen.
+        timer_s "none" turns the channel's timer off instead, so it stays on until
+        turned off. Only the user can approve this, never an arming grant.
         Reports the channel before and after, its measured volts and amps, and its
         timer. Like every supply tool that writes, it clears the supply's status event
         registers and error queue (*CLS)."""

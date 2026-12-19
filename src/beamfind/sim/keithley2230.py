@@ -400,15 +400,24 @@ SIM_ASSUMPTIONS: list[str] = [
         " Settled on the bench (2026-12-17 14:01Z)."
     ),
     (
-        "Remote combine assumptions: every combine switches both member caps"
-        " off and enables CH2, so a driver cannot count on protection or on"
-        " CH2 staying off with the master on. The sim keeps CH2's timer"
-        " settings and cap value unchanged while paired. On entry CH1 takes the sum of"
-        " the voltages in SERIES or currents in PARALLEL and the larger of the"
-        " other settings. On :OFF each member takes both CH1 settings, up to"
-        " 30 V / 1.5 A. These guesses expose missed readbacks by leaving higher"
-        " setpoints than the 1 V seen on entering SERIES from 2 V each and on"
-        " leaving it from 2.5 V. Not yet settled on the bench."
+        "Remote combine setpoints and caps: on the 2230-30-1 with outputs and"
+        " caps off, :SERIES and :PARALLEL set CH1 to 1 V / 0.1 A even from"
+        " 2 V and 3 V. :OFF reset both members to 1 V / 0.1 A even from"
+        " 7 V / 0.05 A in SERIES or 4 V / 0.5 A in PARALLEL. Re-entering"
+        " SERIES did not recall 7 V. From caps of 20 V and 30.1 V, CH1 read"
+        " their sum in SERIES and 20 V in PARALLEL. Without a cap change,"
+        " :OFF restored each member's own value. Both caps stayed off."
+        " Settled on the bench (2026-12-19)."
+    ),
+    (
+        "Remote combine assumptions: the sim switches both caps off even if"
+        " active, keeps CH1's enable and enables CH2, so the driver cannot"
+        " count on protection or on CH2 staying off with the master on."
+        " It keeps CH2's timer settings and hidden cap value, applies the same"
+        " rules even with live outputs and leaves the master alone. Entering"
+        " TRACK from a pair splits a SERIES cap equally and bounds CH1's"
+        " setpoints to the member rating. Beamfind refuses the direct TRACK"
+        " command. Not yet settled on the bench."
     ),
     (
         "Paired-mode extrapolations: neither per-channel write alone stops a"
@@ -614,6 +623,8 @@ class ChannelState:
     # A panel entry leaves the two member caps separate. Only split a cap
     # that was summed or written on the carrier in SERIES.
     series_cap: bool = False
+    # Only a remote :OFF restores this value, and only until the sum changes.
+    pre_series_cap: float | None = None
     timer_on: bool = False
     timer_delay: float = DEFAULT_TIMER_S
     timer_deadline: float | None = None
@@ -1656,6 +1667,8 @@ class Sim2230(SimDevice):
         if old == value:
             return
         setattr(target, name, value)
+        if name == "vlimit":
+            target.pre_series_cap = None
         # Rearming on a fresh master or enable edge is the unsettled choice.
         if name == "master" and value:
             for ch in self.channel_names:
@@ -2088,32 +2101,30 @@ class Sim2230(SimDevice):
             for name in ("CH1", "CH2"):
                 self._set(name, "vlimit_on", False)
             self._set("CH2", "enabled", True)
-            if mode != self.combine:
-                if self.combine in PAIRED_RATINGS:
-                    self._uncombine_members()
-                if mode in PAIRED_RATINGS:
-                    self._combine_members(mode)
+            if mode == "NONE":
+                self._uncombine_members()
+            else:
+                self._combine_members(mode)
         self._set_combine_mode(mode)
 
     def _combine_members(self, mode: str) -> None:
         ch1, ch2 = self.channels["CH1"], self.channels["CH2"]
-        if mode == "SERIES":
-            self._set("CH1", "vlimit", self._quantize(ch1.vlimit + ch2.vlimit))
+        if mode == "SERIES" and self.combine != "SERIES":
+            original = ch1.vlimit
+            self._set("CH1", "vlimit", self._quantize(original + ch2.vlimit))
+            ch1.pre_series_cap = original
             ch1.series_cap = True
-            volts, amps = self._quantize(ch1.volts + ch2.volts), max(ch1.amps, ch2.amps)
-        else:
-            volts, amps = max(ch1.volts, ch2.volts), self._quantize(ch1.amps + ch2.amps)
-        max_volts, max_amps = PAIRED_RATINGS[mode]
-        self._set("CH1", "volts", min(volts, max_volts))
-        self._set("CH1", "amps", min(amps, max_amps))
+        self._set("CH1", "volts", DEFAULT_VOLTS)
+        self._set("CH1", "amps", DEFAULT_AMPS)
 
     def _uncombine_members(self) -> None:
         ch1 = self.channels["CH1"]
-        max_volts, max_amps = MEMBER_RATING
-        volts, amps = min(ch1.volts, max_volts), min(ch1.amps, max_amps)
+        if self.combine == "SERIES" and ch1.pre_series_cap is not None:
+            self._set("CH1", "vlimit", ch1.pre_series_cap)
+            ch1.series_cap = False
         for name in ("CH1", "CH2"):
-            self._set(name, "volts", volts)
-            self._set(name, "amps", amps)
+            self._set(name, "volts", DEFAULT_VOLTS)
+            self._set(name, "amps", DEFAULT_AMPS)
 
     def _set_combine_mode(
         self, mode: str, *, split: tuple[float, float] | None = None

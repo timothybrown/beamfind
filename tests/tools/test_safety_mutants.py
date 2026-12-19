@@ -83,6 +83,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
             assert mutant.machine == "ScopeNoTrouble"
         else:
             assert mutant.tests and mutant.expect, name
+    kept |= {"C1", "C2", "C3", "C4", "C5"}
     kept |= scope
     assert kept <= set(names)
     assert len(set(names)) == len(names)

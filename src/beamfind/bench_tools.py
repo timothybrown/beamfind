@@ -1644,7 +1644,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " other session can change them between your calls (reads stay open to"
             " everyone). label names you to other sessions and purpose says why."
             " Refused if another session holds any of them. Call it before"
-            " multi-step work; bench_release gives them back.",
+            " multi-step work. If a Keithley 2220/2230 supply starts in local mode,"
+            " a reservation and reads leave it there. The session's first write"
+            " keeps it in remote while held. bench_release gives the units back.",
             _bench_reserve,
             ReserveArgs,
             ReserveResult,
