@@ -21,14 +21,14 @@ body:
   - type: input
     id: usb-strings
     attributes:
-      label: USB manufacturer and product strings
+      label: Manufacturer and product names reported over USB
       description: Copy the manufacturer and product names, omitting any serial numbers.
   - type: dropdown
     id: interface
     attributes:
       label: How does it connect?
       options:
-        - USBTMC
+        - USB test and measurement standard (USBTMC)
         - Serial
         - Other
     validations:

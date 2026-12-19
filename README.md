@@ -106,7 +106,7 @@ So **the human approval prompt is the trust boundary.** Everything else Beamfind
 
 For work that needs many energizing calls, `bench_arm` asks you once for a grant: named units and channels, the most volts and amps each may be left at (within the bench file's limits), for 1 to 60 minutes. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. An armed call's output timer must end within the grant, and a grant never covers turning a timer off (`timer_s` `"none"`).
 
-A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `bench_file_edit`, `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when an instrument covered by the grant reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `bench_file_edit`, `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
 
 ### Protections the instrument enforces itself
 
@@ -318,7 +318,7 @@ Run `/mcp__beamfind__setup` in Claude Code or ask Claude to set up the bench. Ha
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
-When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the allow rules for its unmarked tools.
+When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its tools that never energize an output.
 
 To set up by hand instead, adapt [the example](deploy/bench.example.toml) using the [hand-edit steps](#editing-the-file-by-hand). Remove instruments you don't have, replace the serials and wiring and choose safe limits for every supply channel. **The example leaves CH2 without a voltage or current limit below its rating** and requests a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
 
@@ -412,10 +412,10 @@ Check `supply_status` for the actual cap value (`vlimit`) and whether it's activ
 Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the running bench. The second shows the file as Beamfind last loaded or wrote it, any edits waiting for a restart and whether the file changed on disk.
 
 - **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
-- **Wiring, wiring date, fixture revision and default timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
+- **Wiring, the date it was recorded, the setup version and the default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
 - **To remove an instrument**, turn off its outputs and verify them. Check that `before` matches its entire entry in `bench_file_read`. Until the restart, a removed instrument can still be read and turned off. To change a serial or driver, remove the instrument and add it again.
 
-Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every output reads off, all reservations and arming grants have ended and no other call is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
+Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
 ### Changing limits through Beamfind
 

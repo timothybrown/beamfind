@@ -102,8 +102,8 @@ NOT_ACTIVATED = (
     " again: run beamfind restart on the lab machine"
 )
 RESTART_NEXT = (
-    "Beamfind is restarting to load the bench file. The bridge reconnects within"
-    " seconds. Check bench_status, then ask the owner to run /mcp in Claude Code"
+    "Beamfind is restarting to load the bench file. Claude Code reconnects"
+    " automatically within seconds. Check bench_status, then ask the owner to run /mcp"
     " to see a new instrument's tools."
 )
 # The real seconds a removal's item may take: a read of the unit, then the check,
@@ -290,8 +290,8 @@ class UnitFields(ToolInput):
     wiring: dict[Channel, WiringText | None] | None = Field(
         None,
         description=(
-            "What each channel is wired to, one line of at most 200 characters. Null"
-            " only in a change's before: the file has no such channel"
+            "What each channel is wired to, one line of at most 200 characters."
+            " Use null in before only when adding a channel's first wiring entry."
         ),
     )
 
@@ -301,14 +301,14 @@ class EditArgs(ToolInput):
     before: UnitFields | None = Field(
         None,
         description=(
-            "Copy the current values from bench_file_read. Give the whole table to"
+            "Copy the current values from bench_file_read. Include all settings to"
             " remove an instrument or just the fields you want to change."
         ),
     )
     after: UnitFields | None = Field(
         None,
         description=(
-            "Give the whole table to add an instrument or the new values for the"
+            "Give all settings to add an instrument or the new values for the"
             " fields named in before."
         ),
     )
@@ -418,10 +418,10 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
             missing.append("limits")
         if missing:
             raise ToolError(f"to add {unit}, after needs {', '.join(missing)}")
-        _no_absent(after, "an addition's after")
+        _no_absent(after, "after")
         return _Plan("add", unit, {}, after, *shown, driver)
     if action == "remove":
-        _no_absent(before, "a removal's before")
+        _no_absent(before, "before")
         return _Plan("remove", unit, before, {}, *shown)
     named = before.keys() | after.keys()
     if "limits" in named:
@@ -437,7 +437,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         )
     if "wiring" in before and before["wiring"].keys() != after["wiring"].keys():
         raise ToolError("before and after must name the same wiring channels")
-    _no_absent(after, "a change's after")
+    _no_absent(after, "after")
     if all(_same(before[name], after[name]) for name in before):
         raise ToolError("before and after are the same. There is nothing to change")
     return _Plan("change", unit, before, after, *shown)
@@ -447,8 +447,8 @@ def _no_absent(fields: dict[str, Any], what: str) -> None:
     for channel, text in fields.get("wiring", {}).items():
         if text is None:
             raise ToolError(
-                f"{what} gives wiring {channel} as null: null is only for a change's"
-                " before, to say the file has no wiring for that channel"
+                f"The wiring for {channel} is null in {what}. Use null only in"
+                " before when adding wiring for a channel that has no entry yet."
             )
 
 
@@ -479,10 +479,11 @@ def _remove_on_worker(
     lines = driver.outputs_not_off(ctx)
     if lines:
         raise ToolError(
-            f"{unit} can't be removed until every output reads off: {'; '.join(lines)}",
+            f"Beamfind must confirm every output is off before removing {unit}."
+            f" {'; '.join(lines)}",
             next_step=(
-                f"turn its outputs off ({unit}_output_off, or bench_safe), check"
-                f" {unit}_status, then remove it again"
+                f"Turn off the outputs with {unit}_output_off or bench_safe."
+                f" Check {unit}_status, then try removing {unit} again."
             ),
         )
     _check_holder(app, unit, authority)
@@ -574,7 +575,8 @@ def _write(
     except JournalError as e:
         _journal_failed(journal, op_id, f"couldn't journal the intent: {e}")
         raise ToolError(
-            f"couldn't journal the intent, so nothing was written: {e}"
+            "Beamfind couldn't record the planned change, so the bench file is"
+            f" unchanged. {e}"
         ) from e
     status: Literal["done", "failed", "unknown"] = "unknown"
     outcome: dict[str, Any] = {"file": "unchanged"}
@@ -603,7 +605,7 @@ def _write(
             journal.outcome(op_id, status, outcome)
         except JournalError as e:
             log.error("couldn't journal the outcome of %s: %s", op_id, e)
-            notes.append(f"couldn't journal the outcome of {op_id}: {e}")
+            notes.append(f"Beamfind couldn't record the result of change {op_id}. {e}")
     return EditResult(
         action=plan.action,
         unit=unit,
@@ -672,8 +674,8 @@ def _allowed(
             units = {**current.units, unit: old.model_copy(update=update)}
     if candidate != current.model_copy(update={"units": units}):
         return (
-            f"the edited file would change more than {unit}'s table as asked, so"
-            " nothing was written"
+            f"The edit for {unit} would also change other settings, so Beamfind"
+            " left the file unchanged."
         )
     return None
 
@@ -687,7 +689,7 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
     problems = []
     if plan.action == "remove":
         problems.extend(
-            f"{name} is missing. To remove {plan.unit}, copy the whole table"
+            f"{name} is missing. To remove {plan.unit}, copy all its settings"
             " from bench_file_read into before"
             for name in _FIELDS
             if name not in given and not (name in _TABLES and not loaded[name])
@@ -786,8 +788,9 @@ def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
         specs = plan.driver(unit, sleep=app.sleep).tool_specs(unit.name)
     except Exception as e:
         raise ToolError(
-            f"the {plan.driver.model} driver couldn't give {unit.name}'s tools, so"
-            f" nothing was written: {describe_error(e)}"
+            f"Beamfind couldn't list the tools for {unit.name} using the"
+            f" {plan.driver.model} driver. The bench file is unchanged."
+            f" {describe_error(e)}"
         ) from e
     return sorted(
         f"mcp__{SERVER_NAME}__{spec.name}" for spec in specs if not spec.marked
@@ -800,8 +803,8 @@ def _next(plan: _Plan) -> str:
         change = f"{unit} is in the bench file. Its tools load at the next restart."
     elif plan.action == "remove":
         change = (
-            f"{unit} is out of the bench file. Until the restart it only reads and"
-            " turns off."
+            f"Removed {unit} from the bench file. Until the restart, you can still"
+            " read its status and turn its outputs off."
         )
     else:
         change = f"{unit} keeps its current settings until the restart."
@@ -827,12 +830,12 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         plan = _planned(app, args, action)  # a removal's checks read nothing
         if type(driver).outputs_not_off is Driver.outputs_not_off:
             raise ToolError(
-                f"{args.unit}'s driver ({driver.model}) can't read its outputs off,"
-                " so bench_file_edit can't remove it",
+                f"The {driver.model} driver can't confirm that every output on"
+                f" {args.unit} is off, so bench_file_edit can't remove it.",
                 next_step=(
-                    f"ask the user to turn its outputs off ({args.unit}_output_off,"
-                    " or bench_safe), remove its tables from the bench file by hand"
-                    " and run `beamfind restart`"
+                    f"Ask the owner to turn off the outputs with {args.unit}_output_off"
+                    f" or bench_safe, verify they're off, remove {args.unit}'s entry"
+                    " from the bench file by hand and run `beamfind restart`."
                 ),
             )
         return await worker.submit(
@@ -883,8 +886,8 @@ async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
     return ToolError(
         f"Beamfind can't restart now: {'; '.join(reasons)}",
         next_step=(
-            f"this session holds {', '.join(held)}: bench_release ends that hold,"
-            " then call bench_restart again"
+            f"This session has reserved {', '.join(held)}. Call bench_release,"
+            " then try bench_restart again."
             if held
             else None
         ),
@@ -937,15 +940,15 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             description=(
                 "Add, change or remove an instrument in the bench file for the next"
                 " restart. The user approves each edit in Claude Code. To add an"
-                " instrument, give its whole table in after alone. To remove it, give"
-                " the whole table from bench_file_read in before alone. Every output"
-                " must read off. To change fixture_revision, timer_default_s,"
-                " wiring_date or wiring, give the same fields in before and after."
-                " Match before to the file. Change limits only with the instrument's"
+                " instrument, put all its settings in after and omit before. To remove"
+                " it, confirm every output is off, copy all its settings from"
+                " bench_file_read into before and omit after. To change wiring,"
+                " wiring_date, fixture_revision or timer_default_s, copy the current"
+                " values from bench_file_read into before and put the new values for"
+                " the same fields in after. Change limits only with the instrument's"
                 " limits tools. To change serials or the driver, remove the instrument"
-                " and add it again. Running settings stay in place until"
-                " bench_restart. Until then a removed instrument only reads and turns"
-                " off."
+                " and add it again. Settings stay in effect until bench_restart."
+                " Until then, a removed instrument allows only readings and turn-offs."
             ),
             input_model=EditArgs,
             output_model=EditResult,

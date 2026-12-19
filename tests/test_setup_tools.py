@@ -694,7 +694,7 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert "can't read its outputs off" in text(refused)
+        assert "can't confirm that every output on supply is off" in text(refused)
         assert "beamfind restart" in text(refused)
         assert bench_edits(app) == []
         assert app.retiring == set()
@@ -884,8 +884,8 @@ async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
         assert refused.is_error
         assert f"supply: held by {RESERVE['label']} ({me.public_id})" in text(refused)
         assert (
-            "next step: this session holds supply: bench_release ends that hold"
-            in text(refused)
+            "next step: This session has reserved supply. Call bench_release, then"
+            " try bench_restart again." in text(refused)
         )
         stays_up(app, stop)
         released = await client.call_tool("bench_release", {"units": ["supply"]})
