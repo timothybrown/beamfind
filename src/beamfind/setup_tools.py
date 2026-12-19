@@ -886,7 +886,7 @@ async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
     return ToolError(
         f"Beamfind can't restart now: {'; '.join(reasons)}",
         next_step=(
-            f"This session has reserved {', '.join(held)}. Call bench_release,"
+            f"This session holds {', '.join(held)}. Call bench_release,"
             " then try bench_restart again."
             if held
             else None

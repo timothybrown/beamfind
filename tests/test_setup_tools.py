@@ -884,7 +884,7 @@ async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
         assert refused.is_error
         assert f"supply: held by {RESERVE['label']} ({me.public_id})" in text(refused)
         assert (
-            "next step: This session has reserved supply. Call bench_release, then"
+            "next step: This session holds supply. Call bench_release, then"
             " try bench_restart again." in text(refused)
         )
         stays_up(app, stop)
