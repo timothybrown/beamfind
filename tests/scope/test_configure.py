@@ -462,7 +462,7 @@ async def test_offset_at_exact_upper_limit_is_allowed(bench):
     "change,gain,scale",
     [
         ({"volts_per_div": 0.8 - 0.6, "offset_v": 2}, 1, 1),
-        ({"probe_ratio": 2.8, "offset_v": 3}, 1, 0.56),
+        ({"probe_ratio": 2.8, "offset_v": 3}, 1, 0.2),
         ({"offset_v": 1.69999998}, 0.5882353, 0.1),
     ],
 )
@@ -1224,8 +1224,6 @@ async def test_inclusive_offset_limits(
         ch = sim.channels["CH1"]
         ch.gain, ch.scale = gain, scale
         if path in ("ratio", "both"):
-            # Start at twice the requested ratio so both the preflight with
-            # the old tip scale and the readback cover the requested offset.
             # Preserve the input V/div at the boundary under test.
             ch.gain = gain / 2
             ch.scale = float(
@@ -1350,4 +1348,56 @@ async def test_changed_gain_reply_lists_only_the_basis_writes(bench):
         assert (
             "Settings sent before the failure: " + ", ".join(settings(tap.received))
             in text
+        )
+
+
+@pytest.mark.parametrize("scale", [0.5, 0.202])
+async def test_gain_preserves_input_band_above_boundary(bench, scale):
+    async with bench() as (client, sim, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = 1, scale
+        await configure(client, channels={"CH1": {"probe_ratio": 10, "offset_v": 20}})
+        assert (ch.gain, ch.scale, ch.offset) == (0.1, scale * 10, 20)
+
+
+@pytest.mark.parametrize("earlier", [False, True])
+async def test_gain_preserves_input_band_at_boundary_before_any_write(bench, earlier):
+    async with bench() as (client, sim, tap, *_):
+        ch = sim.channels["CH1"]
+        ch.gain, ch.scale = 0.1, 2
+        channels = {"CH2": {"enabled": True}} if earlier else {}
+        channels["CH1"] = {"probe_ratio": 1, "offset_v": 2}
+        tap.received.clear()
+        text = await refused(client, channels=channels)
+        assert "exceeds" in text
+        assert not settings(tap.received) and "SET?" not in tap.received
+        assert (ch.gain, ch.scale) == (0.1, 2)
+
+
+async def test_gain_with_and_without_replacement_scale(bench):
+    async with bench() as (client, sim, tap, *_):
+        for ch in ("CH1", "CH2"):
+            sim.channels[ch].gain, sim.channels[ch].scale = 1, 0.5
+        change = {"probe_ratio": 10, "offset_v": 20}
+        channels = {"CH1": change, "CH2": change | {"volts_per_div": 2}}
+        tap.received.clear()
+        assert "CH2" in await refused(client, channels=channels)
+        assert not settings(tap.received)
+        channels["CH2"]["volts_per_div"] = 2.02
+        await configure(client, channels=channels)
+        assert [sim.channels[ch].scale for ch in channels] == [5, 2.02]
+
+
+async def test_snapped_gain_reports_partial_change_without_offset(bench):
+    async with bench() as (client, sim, tap, *_):
+        # At 0.5 input V/div, 60 V fits at 2.8x but exceeds 50 V at 2x.
+        tap.received.clear()
+        text = await refused(
+            client, channels={"CH1": {"probe_ratio": 2.8, "offset_v": 60}}
+        )
+        assert settings(tap.received) == ["CH1:PRObe:GAIN 3.571429E-01"]
+        assert sim.channels["CH1"].gain == 0.5
+        assert (
+            "exceeds" in text
+            and "Settings sent before the failure: CH1:PRObe:GAIN" in text
         )

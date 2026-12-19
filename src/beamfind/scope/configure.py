@@ -129,7 +129,7 @@ def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
     volts: Fraction,
-    scale: Fraction | None,
+    input_scale: Fraction | None,
     *,
     source: str,
     evidence: str,
@@ -137,7 +137,7 @@ def _check_offset_limit(
 ) -> None:
     # Prog 2-102, 2-105. Select the band at the scope input and compare
     # in tip volts. Without a scale only the largest limit can rule it out.
-    limit = driver.capabilities.offset_limit(None if scale is None else scale * gain)
+    limit = driver.capabilities.offset_limit(input_scale)
     offset = f"{ch}'s {source} offset {float(volts)} V"
     if limit is None:
         raise ToolError(
@@ -167,6 +167,7 @@ def check_offset(
     ratio = change.probe_ratio
     exact_ratio = None if ratio is None else Fraction(str(ratio))
     scale = change.volts_per_div
+    live_input = None
     if current is not None:
         # A new ratio cannot establish whether a scale read before that
         # change was possible at the old gain.
@@ -177,6 +178,10 @@ def check_offset(
                 f"couldn't read {ch}'s {missing} to check its offset",
                 unit=driver.unit.name,
             )
+        # A gain change preserves input V/div (bench 2026-12-19).
+        # Recover it at the old gain before checking either new gain.
+        if change.volts_per_div is None:
+            live_input = Fraction(str(scale)) / current.exact_probe_ratio
         exact_ratio = exact_ratio or current.exact_probe_ratio
     if exact_ratio is None:
         return  # Needs a live probe reading.
@@ -201,8 +206,11 @@ def check_offset(
             if change.volts_per_div is not None:
                 exact_scale = Fraction(render_nr3(change.volts_per_div))
 
+        input_scale = live_input
         scale_text = "any scale"
         if exact_scale is not None:
+            if input_scale is None:
+                input_scale = exact_scale / exact_ratio
             origin = "read" if change.volts_per_div is None else source
             scale_text = f"{origin} scale {float(exact_scale)} V/div"
 
@@ -214,7 +222,7 @@ def check_offset(
             driver,
             ch,
             rendered if use_wire else requested,
-            exact_scale,
+            input_scale,
             source="rendered" if use_wire else "requested",
             evidence=f"{probe} and {scale_text}",
             gain=1 / exact_ratio,
