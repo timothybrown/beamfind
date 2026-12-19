@@ -158,9 +158,9 @@ def check_offset(
     change: ChannelIn | ChannelChange,
     current: ChannelSettings | None = None,
 ) -> None:
-    """Check both the decimal request and the exact numbers on the wire.
-    The gain is rounded *after* inversion (Tek Prog 2-105). Don't render
-    readings again, including when rechecking the basis after a write."""
+    """Check the decimal request, then account for wire rounding and any
+    known scale truncation. The gain is rounded *after* inversion (Tek
+    Prog 2-105). Don't render readings again, even after a write."""
     volts = change.offset_v
     if volts is None:
         return
@@ -195,6 +195,7 @@ def check_offset(
     )
 
     for source in ("requested", "rendered"):
+        wire_scale = None
         if source == "rendered":
             if ratio is not None:
                 if driver.capabilities.probe_convention == "gain":
@@ -204,15 +205,21 @@ def check_offset(
                     exact_ratio = Fraction(render_nr3(ratio))
                     probe = f"rendered probe ratio {render_nr3(ratio)}"
             if change.volts_per_div is not None:
-                exact_scale = Fraction(render_nr3(change.volts_per_div))
+                wire_scale = render_nr3(change.volts_per_div)
+                exact_scale = Fraction(wire_scale)
 
         input_scale = live_input
         scale_text = "any scale"
         if exact_scale is not None:
-            if input_scale is None:
-                input_scale = exact_scale / exact_ratio
             origin = "read" if change.volts_per_div is None else source
             scale_text = f"{origin} scale {float(exact_scale)} V/div"
+            if wire_scale is not None:
+                predicted = driver.scale_for_offset(wire_scale)
+                if predicted != exact_scale:
+                    scale_text += f" truncated to {float(predicted)} V/div"
+                    exact_scale = predicted
+            if input_scale is None:
+                input_scale = exact_scale / exact_ratio
 
         # At the wire gain and scale, both the request and what we send
         # must fit, just as they must at read-back. Rounding the offset

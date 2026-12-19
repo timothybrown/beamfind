@@ -380,13 +380,46 @@ async def test_ambiguous_write_is_not_confirmed(bench, monkeypatch):
         assert "Delivery uncertain: ACQuire:STATE RUN" in text
 
 
-async def test_offset_rechecks_a_rounded_scale(bench):
+@pytest.mark.parametrize(
+    "ratio,scale,volts,allowed,accepted",
+    [
+        (10, 2.001, 20, 2.019, 2.01),
+        (None, 0.2001, 2, 0.2019, 0.201),
+        # NR3 rounds this retry up to 2.01 before the scope truncates.
+        (10, 2.009, 20, 2.0099999, 2.01),
+    ],
+)
+async def test_offset_checks_truncated_scale_before_any_write(
+    bench, ratio, scale, volts, allowed, accepted
+):
+    async with bench() as (client, sim, tap, *_):
+        change = {"volts_per_div": scale, "offset_v": volts}
+        if ratio is not None:
+            change["probe_ratio"] = ratio
+        channels = {"CH2": {"enabled": True}, "CH1": change}
+        sim.channels["CH2"].on = False
+        tap.received.clear()
+        text = await refused(client, channels=channels)
+        assert not settings(tap.received) and "SET?" not in tap.received, text
+        assert not sim.channels["CH2"].on
+        assert "exceeds" in text and "truncated" in text
+
+        change["volts_per_div"] = allowed
+        out = await configure(client, channels=channels)
+        assert sim.channels["CH2"].on
+        ch = out["channels"]["CH1"]
+        assert ch["volts_per_div"]["accepted"] == accepted
+        assert ch["offset_v"]["accepted"] == volts
+
+
+async def test_offset_rechecks_an_unexpected_scale(bench):
     async with bench() as (client, _, tap, *_rest):
+        tap.rewrite = lambda w: (lambda _: b"0.2\n") if w == "CH1:SCAle?" else None
         text = await refused(
-            client, channels={"CH1": {"volts_per_div": 0.2001, "offset_v": 2}}
+            client, channels={"CH1": {"volts_per_div": 0.201, "offset_v": 2}}
         )
         assert "CH1:SCAle" in text and "offset" in text
-        assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
+        assert settings(tap.received) == ["CH1:SCAle 2.010000E-01"]
 
 
 async def test_lost_probe_reply_says_why_no_ratio_was_set(bench):
@@ -762,12 +795,15 @@ async def test_bad_scale_cannot_authorize_offset(bench, set_scale):
         sim.channels["CH1"].scale = 0.1
         change = {"offset_v": 2}
         if set_scale:
-            change["volts_per_div"] = 0.2001  # scope truncates to 0.2
+            change["volts_per_div"] = 0.201
         tap.received.clear()
 
         def rewrite(wire):
             wrote_scale = any(w.startswith("CH1:SCAle ") for w in tap.received)
             if wire == "CH1:SCAle?" and wrote_scale == set_scale:
+                if set_scale:
+                    # Unexpected clamp, followed by a damaged scale reply.
+                    sim.channels["CH1"].scale = 0.2
                 tap.rewrite = None
                 return lambda reply: reply.replace(b"E-3", b"")
 
@@ -779,7 +815,7 @@ async def test_bad_scale_cannot_authorize_offset(bench, set_scale):
         assert not any(w.startswith("CH1:OFFSet ") for w in tap.received)
         assert result.is_error and "couldn't read CH1's scale" in srv.text(result)
         if set_scale:
-            assert "CH1:SCAle 2.001000E-01" in srv.text(result)
+            assert "CH1:SCAle 2.010000E-01" in srv.text(result)
         else:
             assert not settings(tap.received) and "SET?" not in tap.received
 
@@ -923,16 +959,22 @@ async def test_change_ratio_and_offset_on_bench_ch2(bench):
         assert "offset" in text and not settings(tap.received)
 
 
-@pytest.mark.parametrize("same_call", [False, True])
-async def test_hidden_gain_digits_leave_the_offset_to_the_scope(bench, same_call):
+async def test_rendered_gain_with_truncated_scale_precedes_io(bench):
+    async with bench() as (client, _, tap, *_):
+        accept_unsnapped_gain(tap)
+        change = {"probe_ratio": 11, "volts_per_div": 2.2001, "offset_v": 22}
+        tap.received.clear()
+        text = await refused(client, channels={"CH1": change})
+        assert "rendered gain" in text and "truncated" in text
+        assert not tap.received
+
+
+async def test_hidden_gain_digits_leave_the_offset_to_the_scope(bench):
     async with bench() as (client, sim, tap, *_):
         accept_unsnapped_gain(tap)
         change = {"offset_v": 22}
-        if same_call:
-            change.update(probe_ratio=11, volts_per_div=2.2001)
-        else:
-            first = {"probe_ratio": 11, "volts_per_div": 2.2}
-            await configure(client, channels={"CH1": first})
+        first = {"probe_ratio": 11, "volts_per_div": 2.2}
+        await configure(client, channels={"CH1": first})
         tap.received.clear()
         result = await client.call_tool(
             "scope_configure", {"channels": {"CH1": change}}

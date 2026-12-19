@@ -67,7 +67,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import ClassVar, Literal, NoReturn
@@ -834,6 +834,12 @@ class TekMSO2000Family(ScopeDriver):
         ctx.send("unlock", {"value": "ALL"})
 
     # Channels
+
+    def scale_for_offset(self, rendered: str) -> Fraction:
+        # CH<x>:SCAle truncates to three significant digits (Prog 2-108).
+        scale = Decimal(rendered)
+        step = Decimal(1).scaleb(scale.adjusted() - 2)
+        return Fraction(scale.quantize(step, rounding=ROUND_DOWN))
 
     @staticmethod
     def _channel_inputs(

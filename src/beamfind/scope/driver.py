@@ -486,6 +486,7 @@ _SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "panel_release": (("ctx",), ()),
     "channel_get": (("ctx", "ch"), ()),
     "channel_set": (("ctx", "ch", "change"), ()),
+    "scale_for_offset": (("rendered",), ()),
     "probe_ratio_settable": (("ctx", "ch"), ()),
     "require_probe_ratio": (("ctx", "ch"), ()),
     "level_channel": (("ctx",), ()),
@@ -1482,6 +1483,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> ChannelSettings:
         """Write only the fields ``change`` gives, then return the settings read
         back (the scope rounds and clamps)."""
+
+    def scale_for_offset(self, rendered: str) -> Fraction:
+        """Tip V/div for offset preflight after any known scale truncation."""
+        return Fraction(rendered)
 
     @abstractmethod
     def probe_ratio_settable(self, ctx: SequenceContext, ch: str) -> bool:
