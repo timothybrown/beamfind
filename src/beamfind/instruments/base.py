@@ -1659,6 +1659,12 @@ def _declaration(value: object) -> _Declaration | None:
     return None
 
 
+def tool_effects(cls: type[Driver]) -> dict[str, Effect]:
+    """Each tool ``cls`` declares, by its own name (the suffix after a unit's), with
+    its effect. Raises TypeError as ``check_driver`` does for a malformed tool."""
+    return {found.declaration.name: found.declaration.effect for found in _tools(cls)}
+
+
 def _tools(cls: type[Driver]) -> list[_Tool]:
     """The tools ``cls`` declares, sorted by name, with their models resolved.
 
