@@ -773,8 +773,8 @@ async def test_an_ascii_transfer_after_an_ignored_encoding_write_is_refused(
     tmp_path, encdg
 ):
     # A scope left on ASCII (by another program) that doesn't take DATa:ENCdg
-    # RIBinary sends a complete, well-formed ASCII transfer. The catalog has no
-    # bench-verified DATa:ENCdg? to read the encoding back first, so the transfer
+    # RIBinary sends a complete, well-formed ASCII transfer. Capture doesn't
+    # query DATa:ENCdg? to read the encoding back first, so the transfer
     # itself shows it: refused, saying the write didn't take and no data was
     # kept, with the scope left in service.
     async with rig(tmp_path) as r:

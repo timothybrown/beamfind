@@ -71,6 +71,7 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "select": ("SELECT:CH{X}", "SELECT:CH{X}?"),
     "channel.scale": ("CH{X}:SCALE", "CH{X}:SCALE?"),
     "channel.offset": ("CH{X}:OFFSET", "CH{X}:OFFSET?"),
+    "channel.position": (None, "CH{X}:POSITION?"),
     "channel.coupling": ("CH{X}:COUPLING", "CH{X}:COUPLING?"),
     "channel.gain": ("CH{X}:PROBE:GAIN", "CH{X}:PROBE:GAIN?"),
     "channel.probe_type": (None, "CH{X}:PROBE:ID:TYPE?"),
@@ -83,7 +84,7 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "data.composition": ("DATA:COMPOSITION", "DATA:COMPOSITION?"),
     "data.available": (None, "DATA:COMPOSITION:AVAILABLE?"),
     "data.resolution": ("DATA:RESOLUTION", None),
-    "data.encoding": ("DATA:ENCDG", None),
+    "data.encoding": ("DATA:ENCDG", "DATA:ENCDG?"),
     "data.width": ("DATA:WIDTH", None),
     "data.start": ("DATA:START", None),
     "data.stop": ("DATA:STOP", None),
@@ -154,6 +155,8 @@ SPECIAL_REPLIES = {
 # transfer, header, lock, error and image form is internal; LOCk's set is refused.
 OPEN = {
     ("common.idn", "query"),
+    ("data.encoding", "query"),
+    ("channel.position", "query"),
     *(
         (entry_id, kind)
         for entry_id in (
@@ -322,8 +325,7 @@ def test_entries_are_index_headers_with_their_page_and_group(cat):
 
 
 def test_the_catalog_holds_the_typed_tools_entries_and_the_refusals(cat):
-    """Only the commands the typed tools send, plus the permanent refusals (design
-    10): everything else is refused as not catalogued yet."""
+    """Cover typed tools, direct commands and permanent refusals."""
     by_header = {entry.header: entry.id for entry in cat.entries}
     permanent = {by_header[header] for header in PERMANENT}
     assert {entry.id for entry in cat.entries} == set(DRIVER_TABLE) | permanent
@@ -596,8 +598,8 @@ def test_headers_not_in_the_catalog_are_refused(cat):
 @pytest.mark.parametrize(
     "text,page",
     [
-        (":ch2:pos?", "2-102"),
-        ("CH<x>:POSition", "2-102"),
+        (":ch2:inv?", "2-101"),
+        ("CH<x>:INVert", "2-101"),
         ("DIAG:SEL:TEST?", "2-138"),
         ("MATH1:DEF?", "2-179"),
         ("MEASU:IMM:SOU1?", "2-189"),
@@ -615,8 +617,12 @@ def test_index_page_for_uncatalogued_spellings(cat, text, page):
 
 
 def answered_exchanges() -> set[str]:
-    """Every text the scope answered in the 2026-12-13 bench runs."""
+    """Every text answered in the December 13 runs and December 19 probe."""
     answered = set()
+    for path in BENCH_RESULTS.glob("probe-mso2000-2026*12*19*.json"):
+        report = json.loads(path.read_text(encoding="utf-8"))
+        if report["complete"]:
+            answered.update(q["query"] for q in report["queries"] if q["reply"])
     for path in sorted(BENCH_RESULTS.glob("scope-bench-*.json")):
         for exchange in json.loads(path.read_text(encoding="utf-8"))["exchanges"]:
             if exchange.get("kind") == "read" and "error" not in exchange:
@@ -629,7 +635,12 @@ def test_every_query_and_request_is_verified(cat):
     form needs no record (only queries and forms that answer do)."""
     for entry, kind, form in forms(cat):
         if kind == "query" or form.reply is not ReplyKind.NONE:
-            assert form.verified_on_bench == BENCH, (entry.id, kind)
+            date = (
+                "2026-12-19 fw v1.56"
+                if entry.id in {"data.encoding", "channel.position"}
+                else BENCH
+            )
+            assert form.verified_on_bench == date, (entry.id, kind)
             assert cat.unverified(form) is None
         else:
             assert form.verified_on_bench is None, (entry.id, kind)

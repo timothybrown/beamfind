@@ -20,6 +20,22 @@ async def test_status_describes_when_edge_fields_are_absent(bench):
         assert "omitted unless the trigger type reads as edge" in description
 
 
+@pytest.mark.parametrize(
+    "wire,reply",
+    [("DATa:ENCdg?", "RIB"), *((f"CH{x}:POSition?", "0.0E+0") for x in range(1, 5))],
+)
+async def test_december_19_direct_queries(bench, wire, reply):
+    async with bench() as (client, sim, tap, _app, _clock):
+        for channel in sim.channels.values():
+            channel.position = 0.0  # centre the traces as in the probe
+        result = await client.call_tool(
+            "command_query", {"unit": "scope", "command": wire}
+        )
+        assert not result.is_error, srv.text(result)
+        assert wire in tap.received
+        assert result.structured_content["reply"] == reply
+
+
 async def test_status_reads_every_section(bench):
     async with bench() as (client, sim, _tap, app, _clock):
         spec = app.registry.get("scope_status")

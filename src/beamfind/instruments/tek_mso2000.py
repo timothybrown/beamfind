@@ -1421,8 +1421,8 @@ class TekMSO2000Family(ScopeDriver):
     def _refuse_ascii(
         self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes
     ) -> NoReturn:
-        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take (the
-        catalog has no bench-verified DATa:ENCdg? to read it back before). A
+        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take.
+        Capture checks the transfer itself without querying DATa:ENCdg?. A
         complete one, NR_PT whole numbers, is well formed, so it is refused with
         the scope in service; one that isn't is a reply the driver can't parse."""
         encoding = preamble["ENCDG"].strip(_REPLY_SPACE)
