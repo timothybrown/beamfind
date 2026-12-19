@@ -34,11 +34,12 @@ separate list of questions for the bench.
 
 Have a person at the bench check the wiring, identify the stop action and verify all switchable
 outputs off. Keep them off throughout the probe. The person stops the service and socket first so
-the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#checks) for the service steps.
+the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#trying-a-change-on-the-bench) for the service steps.
 
 Match the USB IDs and USB serial to the intended device. Check the maker, model, instrument serial
 and firmware in `*IDN?` before any settings change. Record the exact queries and replies,
-including line endings, panel mode and any errors. Check how control returns to the panel. Stop on
+including panel mode and any errors. Record line endings separately where they matter: line
+replies drop a trailing LF (`src/beamfind/transports/usbtmc.py`). Check how control returns to the panel. Stop on
 a mismatch or uncertain output state. Never assume a clear is safe after a missing reply.
 
 Read the probe docstrings. Both tools support `--dry-run` without opening a device. Use their
@@ -67,8 +68,10 @@ It owns the tools and their sequencing. The family supplies the operations they 
 `channel_get`, `channel_set`, `arm_single` and `waveform_read`.
 
 Describe the family with `ScopeCapabilities`. For instance, setting `supports_screenshots=True`
-requires `screen_image`. With no acquisition counter, use `done_check="trigger_status"` and
-implement `record_triggered`. Implement the required hooks and leave unsupported optional hooks
+requires `screen_image`. The class accepts a family with no acquisition counter only with
+`done_check="trigger_status"` and `record_triggered`, but the shared capture code in
+`src/beamfind/scope/capture.py` still reads the counter on every poll. A counterless family has to
+extend that code, with tests, before it can capture. Implement the required hooks and leave unsupported optional hooks
 raising `Unsupported` without I/O. `ScopeDriver.check_class` checks the declarations against the
 implementation.
 
@@ -103,7 +106,9 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 
 ### Implement the hooks
 
-Write synchronous hooks. Submit each instrument sequence to the unit's worker with the caller's
+Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
+inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
+`ScopeDriver.check_class` refuses an override. Implement the rest. Submit each instrument sequence to the unit's worker with the caller's
 authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
 waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
 
@@ -190,11 +195,14 @@ such as raising limits.
 
 Before an energizing or destructive write, re-read the facts it depends on in the same sequence.
 Refuse a mismatch. Call `ctx.commit(effect, detail, values, timer_s=...)` before the write so the
-worker checks approval and syncs the intent. For each quantity in `values`, use the larger of the
-requested value and what the instrument will hold. See step 9 for the limits gate.
+worker checks approval and syncs the intent. `values` maps each affected output to a
+`ChannelLimit`; for each quantity, use the larger of the requested value and what the instrument
+will hold. See step 9 for the limits gate.
 
 For a supply turn-on, check every output that will go live. Verify requested caps and read back
 the timer setting before switching on the master. Only a prompt can authorize disabling the timer.
+Above an output's high-voltage line, require the preview's exact `high_voltage` text and a
+prompt, and refuse an armed call even inside its grant (`src/beamfind/supply/high_voltage.py`).
 
 **A name that shipped unmarked must never become marked.** Assume Claude Code may keep an older
 tool list across a restart. Give a tool that starts to energize a new name. Add the example
@@ -215,8 +223,8 @@ flag to false. Both shipped catalogs turn it on.
    state can be CONFIGURE, like Tek's internal `*ESR?` (programmer manual 077-0738-00, p. 2-147).
 2. Verify the exact text on the bench before allowing a query. Record the date and firmware in the
    form's `verified_on_bench`. Omit that field for an unverified query so the worker refuses it.
-   With verification on, the catalog rejects a set form returning data unless it is both
-   internal and verified.
+   A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with
+   verification on, it must also be verified.
    Simulator replies never count as bench evidence.
 3. Use `ctx.query` for lines, `ctx.query_bytes` for blocks or binary replies, `ctx.send` for
    ordinary sets and `ctx.request` for sets returning data. Pass entry IDs and arguments. Let
@@ -251,7 +259,7 @@ the headers against the manual before updating `<model>.headers.sha256` by hand.
   joins the paragraphs and rejects a bench reaching Claude Code's 4,096-character cutoff. Put
   procedures in tool descriptions.
 - Optional catalog `notes` cover all direct commands on the model. Keep them within 300
-  characters. `command_search` shows them once with catalog hits.
+  characters. `command_search` shows them once when a hit has a catalog form.
 - Write `<unit>_set_live` in descriptions, reasons and notes. The tools substitute the configured
   unit name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
   `generator_` tool names.
@@ -276,9 +284,10 @@ fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must neve
 hardware or use real bench state.
 
 - Where a class has a conformance suite, run it first. For a second scope, follow
-  `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize over `CHECKS` and call
-  `run_conformance` from `tests/scope/conformance.py` with the family, simulator factory,
-  channel-off action and error reads. It checks hook behavior through a worker, including
+  `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize over `CHECKS` and await
+  `run_conformance(family, make_sim, tmp_path=..., only=check, channel_off=..., error_read=...)`
+  from `tests/scope/conformance.py`. Its `make_sim` takes `clock=` and `serial=`, unlike the
+  driver's `simulator` factory in step 6. It checks hook behavior through a worker, including
   readbacks, optional hooks and waveform transfers. Its docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
 - Add family tests for identity mismatches, unavailable channels, malformed replies and lost
@@ -289,7 +298,7 @@ hardware or use real bench state.
   write. It also checks limits and reported state. `tests/test_safety_oracle.py` feeds it
   synthetic violations to show it catches them.
 - `tests/test_safety_property.py` uses Hypothesis to mix MCP calls, panel actions, faults and
-  clock changes on both supply layouts. It exercises no approval, grants and limits raises. For
+  clock changes on both supply layouts. Its machines run with no approval, with an arming grant and with a limits raise. For
   scopes, `tests/test_scope_property.py` and `tests/scope_oracle.py` check captures, panel changes
   and recovery. Extend the relevant tests to exercise the new family.
 - `tools/safety_mutants.py` breaks one guard at a time in temporary copies. A test must catch each
@@ -359,7 +368,8 @@ the channel controlling the pair. Defer member cap work while paired.
 
 - `limits_lower` is CONFIGURE and unmarked. For affected independent outputs, read the state and
   both setpoints. Refuse unknown state or setpoints that are unreadable or too high. Record the
-  change with `ctx.record_change`, publish the limits, revoke grants exceeding them, then check
+  change with `ctx.record_change`, and finish it with `ctx.record_outcome` in a `finally` with
+  the real outcome. Publish the limits, revoke grants exceeding them, then check
   requested caps and report what was verified. Keep tighter active caps.
 - Declare `limits_raise` as ENERGIZE with `armable=False`. Use
   `ctx.commit_limits(before, after, detail, recheck=recheck)` before applying it. The prompt-only
@@ -381,7 +391,8 @@ For changes through the running service, use `BenchFile` in `src/beamfind/benchf
    checks a temporary file beside the target with the service's drivers. In `allowed`, compare the
    whole result with the expected change to the configuration in memory.
 2. Journal the candidate's before and after hashes in the intent. Call
-   `app.commit_bench(unit, candidate, op_id)`. The writer rechecks the resolved path and contents.
+   `app.commit_bench(unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id)`, so a
+   cancelled call stops just before replacement. The writer rechecks the resolved path and contents.
    It saves the old bytes under `bench-history/<time>-<operation ID>.toml` in the state directory,
    syncs the new file beside the target and checks file identity again before replacement.
    A symlink stays in place. Keep these checks even though an editor can still save between
