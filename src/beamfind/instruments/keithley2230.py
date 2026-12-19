@@ -207,6 +207,8 @@ from beamfind.workers import (
 )
 
 PAIRED_MODES = frozenset({"SERIES", "PARALLEL"})
+# Every mode INSTRUMENT:COMBINE? reads as, once normalized (``_combine_mode``).
+KNOWN_MODES = frozenset({"NONE", "TRACK", *PAIRED_MODES})
 # The channels series and parallel join into one, carried by CH1.
 COMBINED_CHANNELS = frozenset({"CH1", "CH2"})
 
@@ -1095,6 +1097,13 @@ def _settings(channel: dict[str, Any]) -> ChannelSettings:
 
 def _shown_bit(value: bool | None) -> str:
     return "unreadable" if value is None else str(int(value))
+
+
+def _shown_mode(mode: str | None) -> str:
+    """A combine mode as a reason names it: unreadable, or quoted if unknown."""
+    if mode in KNOWN_MODES:
+        return mode
+    return "unreadable" if mode is None else f"{mode!r}, which isn't a mode"
 
 
 def _shown_number(value: float | None, unit: str) -> str:
@@ -3775,7 +3784,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         which has no state bits, judged as status judges it
         (``_judge_paired_member``, which reads the mode again), then the master and
         the mode read again. A channel whose verdict rests on a master or mode
-        that didn't read the same afterwards is unknown, with why in ``reasons``."""
+        that didn't read the same afterwards is unknown, with why in ``reasons``. A
+        mode that isn't one the driver knows (``KNOWN_MODES``), before or after,
+        counts as unreadable: two identical garbled replies say nothing about
+        whether it changed."""
         paired = snap["channels"].get("CH2")
         was = None if paired is None else paired["live"]
         self._judge_paired_member(ctx, snap, measure=False)
@@ -3792,11 +3804,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f"the master read {_shown_bit(snap['master'])} before the measurement"
                 f" and {_shown_bit(master)} after it"
             )
-        elif mode is None or mode != snap["combine"]:
+        elif mode not in KNOWN_MODES or mode != snap["combine"]:
             names = [name for name in self.layout.channels if name in COMBINED_CHANNELS]
             why = (
-                f"the mode read {snap['combine'] or 'unreadable'} before the measurement"
-                f" and {mode or 'unreadable'} after it"
+                f"the mode read {_shown_mode(snap['combine'])} before the measurement"
+                f" and {_shown_mode(mode)} after it"
             )
         else:
             return

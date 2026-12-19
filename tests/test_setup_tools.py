@@ -447,6 +447,44 @@ async def test_remove_reads_the_mode_and_master_again(tmp_path):
     assert path.read_bytes() == original
 
 
+@pytest.mark.anyio
+async def test_remove_needs_a_mode_it_recognizes(tmp_path):
+    """Two identical garbled mode replies aren't the same mode. In TRACK with the
+    master on and every channel disabled, leaving TRACK while the removal measures
+    enables CH2 below 0.1 V; the removal is refused naming it."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    async with served(path) as (app, client):
+        await settle(app)
+        whole = await table(client, "supply")
+        sim = app.sims["supply"]
+        sim.panel_set("CH1", volts=0.05)
+        sim.panel_combine("TRACK")
+        for name in ("CH1", "CH2", "CH3"):
+            sim.panel_enable(name, False)
+        sim.panel_press_output()
+        assert sim.master and sim.live() == set()
+        sim.garble_next("INSTRUMENT:COMBINE?")
+        sim.garble_next("INSTRUMENT:COMBINE?")
+        mark = len(sim.received)
+        held = sim.hold_next("MEASURE:VOLTAGE? ALL")
+        removing = asyncio.create_task(edit(client, "supply", before=whole))
+        try:
+            await wait_for(lambda: "MEASURE:VOLTAGE? ALL" in sim.received[mark:])
+            sim.panel_combine("NONE")
+            assert sim.live() == {"CH2"}
+        finally:
+            held.set()
+        refused = await removing
+        assert refused.is_error
+        assert "CH2 reads unknown" in text(refused)
+        assert bench_edits(app) == []
+        assert app.retiring == set()
+        safe = await client.call_tool("bench_safe")
+        assert not safe.is_error, text(safe)
+    assert path.read_bytes() == original
+
+
 OLD_DROP_IN = '''\
 from beamfind.instruments.base import Driver
 from beamfind.instruments.keithley2230 import Keithley2230
