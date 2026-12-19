@@ -604,6 +604,63 @@ async def test_command_set_on_a_member_is_refused_while_combined(bench):
         assert sim.channels["CH3"].volts == 3
 
 
+@pytest.mark.parametrize(
+    "mode,pair,volts", [("series", "V1+V2", 35), ("parallel", "I1+I2", 8)]
+)
+@pytest.mark.parametrize("delayed", [False, True])
+async def test_held_pair_counts_from_output_on(
+    bench, rows, monkeypatch, mode, pair, volts, delayed
+):
+    async with bench(path=rows) as (app, sim, _, client):
+        reserved = await client.call_tool(
+            "bench_reserve",
+            {"units": ["supply"], "minutes": 10, "purpose": "timer", "label": "sweep"},
+        )
+        assert not reserved.is_error, text(reserved)
+        before = {"volts": 5, "amps": 0.05}
+        await enter(client, mode, {pair: before})
+        if delayed:
+            # Exercise a master that first confirms ON at the settled read.
+            master = sim._master
+
+            def read_master(call):
+                reply = master(call)
+                if reply == "1":
+                    monkeypatch.setattr(sim, "_master", master)
+                    return "0"
+                return reply
+
+            monkeypatch.setattr(sim, "_master", read_master)
+        on = await turn_on(client, {pair: (5, 0.05)}, timer_s=300)
+        assert not on.is_error and sim.remote, text(on)
+        carrier = sim.channels["CH1"]
+        start = carrier.timer_start
+        app.sleep(22)
+        preview = await client.call_tool(
+            "supply_preview_output_on",
+            {"channels": [pair], "proposed": {pair: {"volts": volts, "amps": 0.05}}},
+        )
+        assert not preview.is_error and sim.remote, text(preview)
+        change = app.monotonic()
+        result = await client.call_tool(
+            "supply_set_live",
+            {
+                "channel": pair,
+                "volts": volts,
+                "expect_before": before,
+                "timer_s": 240,
+                "high_voltage": preview.structured_content["high_voltage"],
+            },
+        )
+        assert not result.is_error, text(result)
+        notes = " ".join(result.structured_content["notes"])
+        assert "when this service turned it on" in notes, notes
+        assert "may fire sooner" not in notes
+        assert carrier.timer_start == start
+        assert carrier.timer_delay == int(change - start + 240)
+        assert carrier.timer_deadline <= change + 240
+
+
 async def test_paired_readback_keeps_ch3s_continuous_timer(bench):
     async with bench() as (app, sim, _, client):
         sim.panel_combine("SERIES")

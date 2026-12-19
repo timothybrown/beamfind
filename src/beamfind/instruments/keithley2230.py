@@ -6017,6 +6017,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         confirmed the master on (``LiveSince``, confirmed)."""
         unit = self.unit.name
         snap["master"] = master = _bit(ctx.query("output.state"))
+        if lit_at is None and master is True:
+            # The first OUTPUT? may not have confirmed ON yet. Count only
+            # from this confirmation, never from the unconfirmed command.
+            lit_at = ctx.clock()
         failed = self._read_each(ctx, snap, master)
         reasons = self._read_measured(ctx, snap, master)
         # Each output usable in the mode, a combined one read through its carrier.
