@@ -381,6 +381,26 @@ def test_trigger_limits_follow_screen_centre(scope):
     assert float(scope.ask("TRIG:A:LEV:CH1?")) == 0.308
 
 
+@pytest.mark.parametrize(
+    "offset,position,low,high",
+    [
+        (0.001, 0, -0.488, 0.492),
+        (-0.001, 0, -0.492, 0.488),
+        (0, 0.01, -0.492, 0.488),
+        (0, -0.01, -0.488, 0.492),
+    ],
+)
+def test_shifted_trigger_limits_stay_on_grid_when_rewritten(
+    scope, offset, position, low, high
+):
+    scope.send(f"CH1:SCA 0.1;OFFS {offset};POS {position}")
+    for requested, limit in [(10, high), (-10, low)]:
+        scope.send(f"TRIG:A:LEV:CH1 {requested}")
+        edge = scope.ask("TRIG:A:LEV:CH1?")
+        scope.send(f"TRIG:A:LEV:CH1 {edge}")
+        assert float(edge) == float(scope.ask("TRIG:A:LEV:CH1?")) == limit
+
+
 # --- Events ---------------------------------------------------------------------
 
 

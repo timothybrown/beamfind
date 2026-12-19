@@ -228,8 +228,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " stopped at ±123 steps (2.5 V became 0.492 at 0.1 V/div, 0.5 became"
         " 0.52 at 1 V/div, and 1.4 became 1.44 going from 5 to 2 V/div)."
         " Assume ties round away from zero and limits follow the displayed"
-        " centre with offset and position (p. 2-102). Not yet settled on the"
-        " bench. Sweep both signs through half steps and screen edges with"
+        " centre with offset and position (p. 2-102). Assume steps stay"
+        " anchored at zero volts and each shifted limit rounds inward to"
+        " a whole step. Not yet settled on the bench. Sweep both signs"
+        " through half steps and screen edges with"
         " shifted traces, and read settings either side of rounding boundaries."
     ),
     (
@@ -758,10 +760,11 @@ class ChannelState:
         # Exact decimal inputs keep half steps such as 1.4 / 0.08 at 17.5.
         steps = abs(Fraction(str(value))) / step
         nearest = (steps + Fraction(1, 2)) // 1
-        rounded = (-nearest if value < 0 else nearest) * step
-        self.trigger_level = float(
-            min(max(rounded, centre - 123 * step), centre + 123 * step)
-        )
+        rounded = -nearest if value < 0 else nearest
+        # Shift the screen limits, keeping the grid anchored at zero.
+        low = math.ceil(centre / step - 123)
+        high = math.floor(centre / step + 123)
+        self.trigger_level = float(min(max(rounded, low), high) * step)
 
     def clip_settings(self) -> None:
         low, high = VOLTS_RANGE
