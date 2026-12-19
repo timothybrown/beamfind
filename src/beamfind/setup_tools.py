@@ -298,9 +298,28 @@ class UnitFields(ToolInput):
     )
 
 
+class CurrentFields(UnitFields):
+    """An instrument's settings as the bench file holds them now. Omit fields you
+    aren't changing."""
+
+    # Checked for type only, then compared exactly with the file as loaded
+    # (``_mismatches``): a valid file can hold a serial with spaces around it, or
+    # wiring over several lines, which after's rules for new values refuse.
+    usb_serial: str | None = Field(
+        None, description="The USB device's serial number, as bench_file_read shows it"
+    )
+    wiring: dict[str, str | None] | None = Field(
+        None,
+        description=(
+            "What each channel is wired to, as bench_file_read shows it. Use null"
+            " only when adding a channel's first wiring entry."
+        ),
+    )
+
+
 class EditArgs(ToolInput):
     unit: str = Field(description="The instrument's name under [units]")
-    before: UnitFields | None = Field(
+    before: CurrentFields | None = Field(
         None,
         description=(
             "Copy the current values from bench_file_read. Include all settings to"

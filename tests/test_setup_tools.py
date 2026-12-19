@@ -993,3 +993,49 @@ async def test_a_removal_reads_no_file_before_every_output_reads_off(
             release.set()
         assert not (await reading).is_error
         assert bench_edits(app) == []
+
+
+@pytest.mark.anyio
+async def test_before_takes_a_usb_serial_with_spaces_from_the_file(tmp_path):
+    """The file's USB serial has spaces around it, which after refuses but the
+    file may hold: bench_file_read's entry, copied into before, removes it."""
+    path = write_bench(
+        tmp_path,
+        EXAMPLE.read_text().replace(
+            'usb_serial = "1234567"', 'usb_serial = " 1234567 "'
+        ),
+    )
+    async with served(path) as (app, client):
+        await settle(app)
+        whole = await table(client, "supply")
+        assert whole["usb_serial"] == " 1234567 "
+        edited(await edit(client, "supply", before=whole))
+    assert "[units.supply]" not in path.read_text()
+
+
+@pytest.mark.anyio
+async def test_before_takes_wiring_over_two_lines_from_the_file(tmp_path):
+    """The file's CH2 wiring spans two lines, which after refuses but the file may
+    hold: it changes to one line with its text from bench_file_read in before."""
+    path = write_bench(
+        tmp_path,
+        EXAMPLE.read_text().replace(
+            'CH2 = "scope CH2, AC coupled, no load"',
+            'CH2 = """scope CH2, AC coupled,\nno load"""',
+        ),
+    )
+    async with served(path) as (app, client):
+        await settle(app)
+        old = (await table(client, "supply"))["wiring"]["CH2"]
+        assert old == "scope CH2, AC coupled,\nno load"
+        edited(
+            await edit(
+                client,
+                "supply",
+                before={"wiring": {"CH2": old}},
+                after={"wiring": {"CH2": "scope CH2, AC coupled, no load"}},
+            )
+        )
+    assert load_bench(path).units["supply"].wiring["CH2"] == (
+        "scope CH2, AC coupled, no load"
+    )
