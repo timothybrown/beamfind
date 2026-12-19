@@ -1275,6 +1275,31 @@ async def test_a_panel_uncombine_during_set_live_refuses_before_the_commit(bench
         assert len(app.journal.operations()) == done
 
 
+@pytest.mark.parametrize(
+    "mode,pair,volts,amps", [("series", "V1+V2", 45, 1), ("parallel", "I1+I2", 12, 2.5)]
+)
+async def test_status_uses_the_active_limits_only_on_the_carrier(
+    bench, rows, mode, pair, volts, amps
+):
+    async with bench(path=rows) as (_, _, _, client):
+
+        async def limits():
+            status = await client.call_tool("supply_status", {})
+            assert not status.is_error, text(status)
+            channels = status.structured_content["channels"]
+            return {name: row["limits"] for name, row in channels.items()}
+
+        independent = await limits()
+        await enter(client, mode)
+        paired = await limits()
+        assert (paired[pair]["volts"], paired[pair]["amps"]) == (volts, amps)
+        assert paired["CH1"] == paired[pair] != independent["CH1"]
+        assert paired["CH2"] == independent["CH2"]
+        assert paired["CH3"] == independent["CH3"]
+        await enter(client, "off")
+        assert await limits() == independent
+
+
 async def test_status_shows_the_combined_output(bench, rows):
     async with bench(path=rows) as (_, _sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})

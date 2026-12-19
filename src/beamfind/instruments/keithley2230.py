@@ -638,9 +638,10 @@ class ChannelStatus(BaseModel):
     )
     limits: dict[str, float | str | bool] = Field(
         description=(
-            "Its limits from the bench file: volts and amps, each a number or"
-            ' "none" (only its rating bounds it), and whether the supply\'s own'
-            " voltage cap is asked for"
+            "Bench limits for this output, including its high-voltage line."
+            " While paired, CH1 shows the combined output's limits. Independent"
+            " rows also say whether the supply's own voltage cap is requested."
+            ' A limit of "none" uses the output rating.'
         )
     )
     part_of: str | None = Field(
@@ -6869,7 +6870,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 cap=cap,
                 found_on=c["live"] == "on" and name not in turned_on_by,
                 no_timer=c["live"] == "on" and c["timer_on"] is False,
-                limits=dict(self.policy(name)),
+                limits=dict(
+                    self.policy(output_for(self.layout, name, snap["combine"]))
+                ),
                 part_of=(
                     pair.label if pair is not None and name in pair.members else None
                 ),
