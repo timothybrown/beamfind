@@ -475,7 +475,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " Single ends. In Sample the count can still be 0 at STATE 0 before"
         " rising to 1. In Average count each finished acquisition immediately,"
         " forced or triggered. At 400 ns/div with a 1 MHz trigger polls showed"
-        " 5, 7, 10, 13 and 16, the last with STATE 0. With a 0.5 s delay the"
+        " 5, 7, 10, 13 and 16, ARMED at 5 and STATE 0 at 16. With a 0.5 s delay the"
         " final count was 4 at STATE 0. Running, the scope counts"
         " each acquisition, and a stop keeps the count. A count still to come"
         " when the next RUN arrives can land after it, before the RUN's zeroing"
@@ -492,10 +492,13 @@ SIM_ASSUMPTIONS: list[str] = [
         " 0.06 to 0.27 s before SAV; after a remote STOP in READY, READY read within"
         " about 70 ms of it; after a stop from the panel's Run/Stop in READY, SAV"
         " read at once. In Average, TRIG appeared between four forces on"
-        " December 13. On December 19 a centred 1 MHz trigger gave ARMED or"
-        " TRIG between acquisitions at 400 ns/div. With a 0.5 s delay READY"
-        " also appeared. Settled on the bench (2026-12-13 12:52Z, 12:55Z,"
-        " 13:06Z, 13:29Z, 13:30Z, 16:18Z, 16:20Z and 2026-12-19)."
+        " 2026-12-13 at a fast timebase. On 2026-12-19 a centred 1 MHz"
+        " trigger gave ARMED at count 5 of 16 at 400 ns/div. With a 0.5 s"
+        " delay READY also appeared. Show ARMED through natural Average"
+        " re-arm and pre-trigger refill. After a force keep TRIG for re-arm"
+        " and assume ARMED during the refill only if it takes longer than"
+        " a 0.1 s poll. Check by polling the trigger state and count between"
+        " forces at slow timebases. Not yet settled on the bench."
     ),
     (
         "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
@@ -630,9 +633,6 @@ SIM_ASSUMPTIONS: list[str] = [
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
-        " Average still shows TRIG during re-arm. The 2026-12-19 ARMED"
-        " readings would be taken for a panel restart. Check the sequence"
-        " with closely spaced trigger and count reads across a re-arm."
         " Not yet settled on the bench."
     ),
     (
@@ -823,7 +823,8 @@ class _Acquiring:
     latched: str | None = None  # ARMED: a force waiting for the fill, by its origin
     hide_rearm: bool = False  # trigger mode changed mid-Single
     done: int = 0  # acquisitions this run has completed
-    between: str | None = None  # shown while it re-arms: the last trigger's state
+    between: str | None = None  # the last trigger state between acquisitions
+    after_force: bool = False
 
 
 class _Signals(dict[str, Signal]):
@@ -1565,6 +1566,7 @@ class SimMSO2000(SimDevice):
             self._halt(run, t)
             return
         run.between = "AUTO" if run.trigger_t is None else "TRIG"
+        run.after_force = run.force_origin is not None
         run.acq_start, run.trigger_t, run.force_origin = t, None, None
         run.force_at = run.latched = None
         if run.roll:
@@ -1665,8 +1667,8 @@ class SimMSO2000(SimDevice):
 
     def _shown(self, now: float) -> str:
         """What TRIGger:STATE? reads at ``now``: while running, the stale state,
-        then the phase. Re-arms show the preceding trigger state except for
-        Average's delayed READY window (bench 2026-12-19)."""
+        then the phase. Average can show a refill or delayed READY between
+        acquisitions (SIM_ASSUMPTIONS, Trigger states)."""
         run = self._acquiring
         if run is not None:
             if now < run.started + self.stale_s or (
@@ -1674,6 +1676,16 @@ class SimMSO2000(SimDevice):
             ):
                 return run.stale
             if run.phase in ("ARMED", "READY") and run.between is not None:
+                if (
+                    self.acq_mode == "AVE"
+                    and run.phase == "ARMED"
+                    and run.between == "TRIG"
+                ):
+                    pre = self._spans()[0]
+                    if not run.after_force or (
+                        pre > 0.1 and now >= run.phase_end - pre
+                    ):
+                        return "ARMED"
                 if run.phase == "READY" and self._delayed_rearm(run):
                     return run.phase
                 return run.between

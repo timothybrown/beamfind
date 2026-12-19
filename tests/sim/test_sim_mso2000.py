@@ -1357,6 +1357,7 @@ def test_average_count_and_rearm_at_one_mhz(scope, count, delay):
         if state == "0":
             break
     assert seen[-1][::2] == ("0", count)
+    assert ("1", "ARMED", 5 if not delay else 1) in seen
     assert {n for _, _, n in seen} == set(range(1, count + 1))
     assert ("READY" in {trig for _, trig, _ in seen}) == bool(delay)
     ends = [r.end_t for r in scope.sim.acquisitions]
@@ -1410,7 +1411,18 @@ def test_an_average_single_counts_each_acquisition(scope):
     scope.send("ACQuire:NUMAVg 16")
     start = run(scope)
     first = next_line_edge(start + 1.505) + 5e-3
-    assert row_at(scope, first, 0.01) == ("1", "TRIG", "1")
+    assert row_at(scope, first, 0.01) == ("1", "ARMED", "1")
+
+
+def test_forced_average_shows_only_a_slow_refill(scope):
+    setup(scope, tdiv="0.04", acq="AVE")
+    start = run(scope)
+    assert row_at(scope, start, 1.8) == ("1", "READY", "0")
+    scope.send("TRIGger FORCe")
+    end = scope.clock.monotonic() + scope.sim.force_lag_s + 0.2
+    assert row_at(scope, end, 0.01) == ("1", "TRIG", "1")
+    assert row_at(scope, end, 0.15) == ("1", "ARMED", "1")
+    assert row_at(scope, end, 0.3) == ("1", "TRIG", "1")
 
 
 @pytest.mark.parametrize("stale_s", [None, 0.4])
@@ -2208,9 +2220,7 @@ SETTLED_BY = {
     "A new sim:": None,
     "The panel lock:": None,
     "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z, 16:18Z and 2026-12-19",
-    "Trigger states:": (
-        "2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z, 13:30Z, 16:18Z, 16:20Z and 2026-12-19"
-    ),
+    "Trigger states:": None,
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",
