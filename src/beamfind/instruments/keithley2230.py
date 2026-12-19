@@ -3171,9 +3171,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """on_connect on a unit the user took back (final review F13, backlog 3): it
         reads only what the 2230 answers in local mode (Task 30's local-queries run,
         bench 2026-12-11 16:17Z) and sets nothing, so the panel stays the user's.
-        Local mode refuses a selection, so the panel's own channel is read in full
-        and the others stay unknown. The generic notice stands until the next
-        on_connect. Each target stays until confirmed or no longer requested."""
+        Local mode refuses a selection, so only the panel's own channel is
+        read. CH2 stays unknown if it may be paired. The generic notice stands
+        until the next on_connect. Each target stays until confirmed or no
+        longer requested."""
         self._pending_cap_notices(ctx)
         # Frozen or not, the caps weren't checked, whether or not the reading below
         # fails, so this is said first. This notice stands until the next
@@ -3196,6 +3197,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             selected = ctx.query("instrument.select").strip()
             if selected in self.layout.channels:
                 snap["selected"] = selected
+                # The panel can name CH2 even when it has no independent state
+                # bits. Local setup has no ALL voltage to prove it off.
+                if selected == "CH2" and self._may_be_paired():
+                    return
                 self._read_settings(ctx, master, snap["channels"][selected], selected)
         finally:
             self._store(ctx, snap)
