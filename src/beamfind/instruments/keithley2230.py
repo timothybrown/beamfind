@@ -4690,20 +4690,49 @@ class Keithley2230(SupplyLimitsTools, Driver):
         for name in (entering.output,) if entering else ("CH1", "CH2"):
             volts, amps = self._limit(name)
             if volts < 1 or amps < 0.1:
-                # Plain words, as the owner asked (2026-12-19). Enough digits
-                # that a limit just under 0.1 A doesn't print as 0.1 A.
-                change = (
-                    f"switch to {entering.mode.lower()}"
-                    if entering
-                    else f"leave {self._combine.lower()}"
-                )
-                raise ToolError(
-                    f"Can't {change}: doing so resets the supply's channels to 1 V"
-                    f" and 0.1 A, which is above the limit set for {name}"
-                    f" ({volts:.8g} V, {amps:.8g} A).",
-                    next_step="Raise that limit with supply_limits_raise, then try"
-                    f" again. Turning outputs off still works: {STILL_OFF}.",
-                )
+                raise self._reset_refused(entering, name, volts, amps)
+
+    def _reset_refused(
+        self, entering: Combination | None, name: str, volts: float, amps: float
+    ) -> ToolError:
+        """The mode change's refusal in plain words, as the owner asked
+        (2026-12-19): what the reset would do, which limit it passes, how to
+        raise it, and that turning off still works. Each limit is printed
+        exactly, so one just under 0.1 A doesn't read as 0.1 A."""
+
+        def exact(value: float) -> str:
+            short = f"{value:g}"
+            return short if float(short) == float(value) else repr(float(value))
+
+        passed = [
+            text
+            for over, text in (
+                (volts < 1, f"{exact(volts)} V"),
+                (amps < 0.1, f"{exact(amps)} A"),
+            )
+            if over
+        ]
+        limits = " and ".join(passed) + (" limits" if len(passed) > 1 else " limit")
+        if entering is not None:
+            change = (
+                f"Switching to {entering.mode.lower()} would reset {name}"
+                f" to 1 V and 0.1 A, above its {limits}."
+            )
+        else:
+            leaving = (
+                f"Leaving {self._combine.lower()}"
+                if self._combine in PAIRED_MODES
+                else "Returning to independent channels"
+            )
+            change = (
+                f"{leaving} would reset CH1 and CH2 to 1 V and 0.1 A each,"
+                f" above {name}'s {limits}."
+            )
+        return ToolError(
+            change,
+            next_step=f"Raise that limit with {self.unit.name}_limits_raise, then"
+            f" try again. {STILL_OFF}.",
+        )
 
     def _combine_refused(self, reason: str) -> ToolError:
         return ToolError(

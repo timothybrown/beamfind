@@ -275,17 +275,57 @@ async def test_lower_both_members_before_combining(
 
 
 @pytest.mark.parametrize(
-    "mode,row,limit",
+    "mode,row,limit,first",
     [
-        ("series", "V1+V2", "volts = 0, amps = 0"),
-        ("series", "V1+V2", "volts = 6, amps = 0.08"),
-        ("parallel", "I1+I2", "volts = 0.999, amps = 1"),
-        ("off", "CH1", "volts = 0.999, amps = 1"),
-        ("off", "CH2", "volts = 6, amps = 0.099"),
+        (
+            "series",
+            "V1+V2",
+            "volts = 0, amps = 0",
+            (
+                "Switching to series would reset V1+V2 to 1 V and 0.1 A,"
+                " above its 0 V and 0 A limits."
+            ),
+        ),
+        (
+            "series",
+            "V1+V2",
+            "volts = 6, amps = 0.08",
+            (
+                "Switching to series would reset V1+V2 to 1 V and 0.1 A,"
+                " above its 0.08 A limit."
+            ),
+        ),
+        (
+            "parallel",
+            "I1+I2",
+            "volts = 0.999, amps = 1",
+            (
+                "Switching to parallel would reset I1+I2 to 1 V and 0.1 A,"
+                " above its 0.999 V limit."
+            ),
+        ),
+        (
+            "off",
+            "CH1",
+            "volts = 0.999, amps = 1",
+            (
+                "Leaving series would reset CH1 and CH2 to 1 V and 0.1 A each,"
+                " above CH1's 0.999 V limit."
+            ),
+        ),
+        (
+            "off",
+            "CH2",
+            "volts = 6, amps = 0.0999999999",
+            (
+                "Leaving series would reset CH1 and CH2 to 1 V and 0.1 A each,"
+                " above CH2's 0.0999999999 A limit."
+            ),
+        ),
     ],
 )
 async def test_refuse_mode_change_before_lowering_if_reset_exceeds_limits(
-    bench, tmp_path, mode, row, limit
+    bench, tmp_path, mode, row, limit, first
 ):
     key = f'"{row}"' if "+" in row else row
     body = raises.body("2230")
@@ -299,17 +339,59 @@ async def test_refuse_mode_change_before_lowering_if_reset_exceeds_limits(
         refused = await combine(client, mode)
         assert refused.is_error, text(refused)
         said = text(refused)
-        verb = "leave series" if mode == "off" else f"switch to {mode}"
-        assert f"Can't {verb}:" in said, said
-        assert "resets the supply's channels to 1 V and 0.1 A" in said, said
-        assert f"above the limit set for {row}" in said, said
-        assert "Raise that limit with supply_limits_raise, then try again." in said
-        assert "bench_safe still turns the outputs off" in said
-        assert "unit" not in said, said  # plain words, as the owner asked
+        # Plain words, as the owner asked (2026-12-19).
+        assert said.startswith(first), said
+        assert (
+            "Raise that limit with supply_limits_raise, then try again."
+            " bench_safe still turns the outputs off." in said
+        ), said
+        assert "unit" not in said and "still works" not in said, said
         assert not combines(sim) and not setpoint_writes(sim, mark)
         panel_on(sim, "CH1")
         stopped = await client.call_tool("supply_output_off", {"channels": ["CH1"]})
         assert not stopped.is_error and not sim.live(), text(stopped)
+
+
+async def test_reset_refusal_with_an_unreadable_mode_names_independent_channels(
+    bench, tmp_path
+):
+    body = raises.body("2230")
+    old = next(line for line in body.splitlines() if line.startswith("CH2 ="))
+    path = write_bench(tmp_path, body.replace(old, "CH2 = { volts = 6, amps = 0.05 }"))
+    async with bench(path=path) as (_, sim, _, client):
+        sim.panel_combine("SERIES")
+        sim.garble_next("INSTRUMENT:COMBINE?")
+        refused = await combine(client, "off")
+        assert refused.is_error, text(refused)
+        said = text(refused)
+        assert "AttributeError" not in said and "?#!" not in said, said
+        assert said.startswith(
+            "Returning to independent channels would reset CH1 and CH2"
+        ), said
+
+
+async def test_reset_refusal_names_this_supplys_limits_tool(tmp_path, session):
+    body = raises.body("2230").replace("units.supply", "units.aux")
+    clock = raises.FakeClock()
+    sim = raises.Sim2230(model="2230-30-1", clock=clock.monotonic)
+    app = daemon.build_app(
+        write_bench(tmp_path, body),
+        drivers_dir=tmp_path / daemon.DRIVERS_FOLDER,
+        simulate=True,
+        sims={"aux": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    async with (
+        raises.running(app, session),
+        connected(app, "legacy", session) as client,
+    ):
+        await settle(app)
+        refused = await client.call_tool("aux_configure", {"combine": "series"})
+        assert refused.is_error, text(refused)
+        assert "aux_limits_raise" in text(refused), text(refused)
 
 
 async def test_lower_only_the_members_that_feed_an_excess(bench, tmp_path):
