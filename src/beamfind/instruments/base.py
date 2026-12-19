@@ -1061,9 +1061,14 @@ class Driver:
         """Each output not read off on a fresh read, one line naming it and why:
         what removing the unit from the bench file needs to be empty. An output
         whose state can't be read counts as not off; a read that fails raises. It
-        only reads, as ``snapshot`` does. The base has no outputs, so it gives none;
-        an output-bearing driver implements it (``check_driver``)."""
-        return []
+        only reads, as ``snapshot`` does. The base reads nothing: with no outputs it
+        gives none, and for an output-bearing driver one line saying its outputs
+        can't be read off, so none ever counts as off. bench_file_edit refuses to
+        remove a unit whose output-bearing driver doesn't implement it; it isn't
+        required (``check_driver``), so a driver written before it still loads."""
+        if not self.output_bearing:
+            return []
+        return [f"{self.model}'s driver can't read its outputs off"]
 
     # Write sequences
 
@@ -1598,7 +1603,6 @@ _OUTPUT_HOOKS = (
     "collect_errors",
     "begin_write",
     "end_write",
-    "outputs_not_off",
 )
 # The hooks a driver with a limits_model must implement itself: the base has no
 # ratings to resolve "none" by, or to check a policy against.

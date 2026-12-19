@@ -14,7 +14,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import BenchFileView
 from beamfind.workers import Authority
 from tests.conftest import LIMITS_2220, WIRING_2220
-from tests.test_app_swap import from_file, write_bench
+from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_benchfile_units import example_path
 from tests.test_server import (
     WAIT_S,
@@ -444,6 +444,42 @@ async def test_remove_reads_the_mode_and_master_again(tmp_path):
         assert app.retiring == set()
         safe = await client.call_tool("bench_safe")
         assert not safe.is_error, text(safe)
+    assert path.read_bytes() == original
+
+
+OLD_DROP_IN = '''\
+from beamfind.instruments.base import Driver
+from beamfind.instruments.keithley2230 import Keithley2230
+
+
+class Old2230(Keithley2230):
+    """A drop-in written before outputs_not_off, so with the base's."""
+
+    model = "old2230"
+    outputs_not_off = Driver.outputs_not_off
+'''
+
+
+@pytest.mark.anyio
+async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
+    path = write_bench(
+        tmp_path,
+        EXAMPLE.read_text().replace('driver = "keithley2230"', 'driver = "old2230"'),
+    )
+    folder = path.parent / "instruments"
+    folder.mkdir()
+    (folder / "old2230.py").write_text(OLD_DROP_IN)
+    original = path.read_bytes()
+    async with served(path) as (app, client):
+        await settle(app)
+        assert type(app.drivers["supply"]).model == "old2230"
+        whole = await table(client, "supply")
+        refused = await edit(client, "supply", before=whole)
+        assert refused.is_error
+        assert "can't read its outputs off" in text(refused)
+        assert "beamfind restart" in text(refused)
+        assert bench_edits(app) == []
+        assert app.retiring == set()
     assert path.read_bytes() == original
 
 

@@ -11,7 +11,8 @@
   records its outcome; a refusal writes nothing and journals nothing.
 - **A removal of a unit with outputs** runs as an item on its worker, which reads
   every output off first (``Driver.outputs_not_off``): unknown counts as on, so a
-  unit that can't be read can't be removed this way. Every other edit, and every
+  unit that can't be read can't be removed this way, nor one whose driver doesn't
+  implement the hook (the user removes it by hand). Every other edit, and every
   read, runs in the setup tools' own thread (``App.setup_limiter``), never on the
   event loop.
 """
@@ -738,6 +739,16 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         and driver.output_bearing
     ):
         plan = _planned(app, args, action)  # a removal's checks read nothing
+        if type(driver).outputs_not_off is Driver.outputs_not_off:
+            raise ToolError(
+                f"{args.unit}'s driver ({driver.model}) can't read its outputs off,"
+                " so bench_file_edit can't remove it",
+                next_step=(
+                    f"ask the user to turn its outputs off ({args.unit}_output_off,"
+                    " or bench_safe), remove its tables from the bench file by hand"
+                    " and run `beamfind restart`"
+                ),
+            )
         return await worker.submit(
             partial(_remove_on_worker, app, call.authority, args.reason, plan, driver),
             label="bench_file_edit",
