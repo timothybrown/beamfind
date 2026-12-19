@@ -1,5 +1,7 @@
 """Setup tools for the bench file.
 
+- **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
+  them to loaded drivers and the bench file.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -27,7 +29,7 @@
 import json
 import logging
 import re
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, Literal
@@ -68,6 +70,7 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import taken_back_cause
+from beamfind.transports.discovery import ScannedNode, list_usbtmc, serial_matches
 from beamfind.workers import Authority, Cancelled
 
 if TYPE_CHECKING:
@@ -130,6 +133,60 @@ def removed_refusal(unit: str) -> str:
     return (
         f"{unit} is removed from the bench file: until the restart it only reads and"
         " turns off"
+    )
+
+
+# bench_scan
+
+
+@dataclass(frozen=True)
+class ScannedDevice(ScannedNode):
+    driver: str | None
+    models: list[str]
+    unit: str | None
+
+
+class ScanResult(ToolResult):
+    devices: list[ScannedDevice]
+
+
+def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
+    for name, cls in app.driver_classes.items():
+        if cls.vid is None or cls.vid.lower() != node.vid.lower():
+            continue
+        if node.pid.lower() not in cls.pids():
+            continue
+        models = [row.idn_model for row in cls.rows_for_pid(node.pid)]
+        unit = next(
+            (
+                u.name
+                for u in app.file_config.units.values()
+                if u.driver == name
+                and serial_matches(node.usb_serial or None, u.usb_serial)
+            ),
+            None,
+        )
+        return ScannedDevice(**asdict(node), driver=name, models=models, unit=unit)
+    return ScannedDevice(**asdict(node), driver=None, models=[], unit=None)
+
+
+def _scan(app: App) -> ScanResult:
+    if app.scan_root is None:
+        return ScanResult(
+            devices=[], notes=["There is no USB bus to scan in simulate mode."]
+        )
+    devices = [_scanned_device(app, node) for node in list_usbtmc(app.scan_root)]
+    result = ScanResult(devices=devices)
+    if not devices:
+        result.notes.append(
+            "Check that the usbtmc module is loaded and the instrument is on and connected."
+        )
+    return result
+
+
+async def _bench_scan(call: CallContext, args: NoArgs) -> ScanResult:
+    return await anyio.to_thread.run_sync(
+        _scan, call.app, limiter=call.app.setup_limiter
     )
 
 
@@ -824,6 +881,24 @@ async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
 def setup_tool_specs(app: App) -> list[ToolSpec]:
     """The setup tools for the bench's registry."""
     return [
+        ToolSpec(
+            name="bench_scan",
+            title="List connected USB instruments",
+            description=(
+                "List connected USB instruments from system files alone without"
+                " sending them anything. Only USBTMC instruments appear. Treat"
+                " models as candidates. Use usb_serial for setup and don't assume"
+                " it matches instrument_serial."
+            ),
+            input_model=NoArgs,
+            output_model=ScanResult,
+            effect=Effect.PASSIVE,
+            read_only=True,
+            always_load=False,
+            handler=_bench_scan,
+            unit=None,
+            targets=lambda args: [],
+        ),
         ToolSpec(
             name="bench_file_read",
             title="Read the bench file",

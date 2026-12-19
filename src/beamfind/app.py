@@ -286,6 +286,7 @@ class App:
         self._editor: int | None = None
         self._bench_users = 0
         self.simulate = simulate
+        self.scan_root: Path | None = None if simulate else Path("/sys")
         self.sleep = sleep
         self.monotonic = monotonic
         self.wall = wall
@@ -342,14 +343,14 @@ class App:
         self._started = False
         self._hand_back_poll_s = hand_back_poll_s
 
-        classes = load_drivers(None if drivers_dir is None else Path(drivers_dir))
+        self.driver_classes: dict[str, type[Driver]] = load_drivers(self.drivers_dir)
         catalogs: dict[type[Driver], Catalog] = {}
         for name, unit in config.units.items():
-            cls = classes.get(unit.driver)
+            cls = self.driver_classes.get(unit.driver)
             if cls is None:
                 raise ConfigError(
                     f"unit {name}: there is no driver for {unit.driver!r}; the drivers"
-                    f" are {', '.join(sorted(classes)) or 'none'}"
+                    f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
             catalog = catalogs.get(cls)

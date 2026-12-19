@@ -436,6 +436,7 @@ def test_example_permissions_match_the_unmarked_list(bench_config, capsys):
     assert captured.err == ""
     names = (DEPLOY / "unmarked-tools.txt").read_text().splitlines()
     assert "bench_file_read" in names
+    assert "bench_scan" in names
     expected = {"permissions": {"allow": [f"mcp__beamfind__{n}" for n in names]}}
     assert captured.out == json.dumps(expected, indent=2) + "\n"
 

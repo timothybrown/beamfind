@@ -848,6 +848,7 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     unmarked = {name for name, spec in specs.items() if not spec.marked}
     assert "bench_file_read" in unmarked
     assert "bench_restart" in unmarked
+    assert "bench_scan" in unmarked
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
@@ -1076,6 +1077,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "bench_reclaim", {"units": ["supply"]}
         )
         results["bench_file_read"] = await c.call_tool("bench_file_read")
+        results["bench_scan"] = await c.call_tool("bench_scan")
         # Last of the writes: the limits tools refuse once an edit waits.
         results["bench_file_edit"] = await c.call_tool(
             "bench_file_edit",
@@ -1114,6 +1116,9 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         for form in hit["forms"]
     }
     assert "ENERGIZE" in effects
+    scan = results["bench_scan"].structured_content
+    assert scan["devices"] == []
+    assert any("no USB bus to scan" in note for note in scan["notes"])
     assert results["supply_set_live"].structured_content["after"]["volts_set"] == 2.5
     armed = results["bench_armed_call"].structured_content["result"]
     assert armed["after"]["volts_set"] == 3.0

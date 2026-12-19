@@ -10,12 +10,13 @@ import anyio
 import pytest
 
 from beamfind import benchfile, daemon
+from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
 from beamfind.workers import Authority, Health, SequenceContext
-from tests.conftest import LIMITS_2220, WIRING_2220
+from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_benchfile_units import example_path
 from tests.test_server import (
@@ -135,6 +136,67 @@ async def turn_on_ch1(client) -> None:
     assert not configured.is_error, text(configured)
     on = await client.call_tool("supply_output_on", ON_ARGS)
     assert not on.is_error, text(on)
+
+
+async def scan(path, sysfs):
+    clock = FakeClock()
+    app = App(
+        load_bench(path),
+        simulate=True,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    app.scan_root = sysfs.root
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        result = await client.call_tool("bench_scan")
+        assert not result.is_error, text(result)
+        return result.structured_content
+
+
+@pytest.mark.anyio
+async def test_bench_scan_lists_usbtmc_devices(tmp_path):
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", serial="1234567")
+    sysfs.set_attribute("3-2.1", "manufacturer", "Keithley")
+    sysfs.add(1, "3-2.2", serial="7654321")
+    sysfs.add(2, "3-2.3", vid="ffff", serial=None, product=None)
+
+    result = await scan(write_bench(tmp_path), sysfs)
+    first, second, third = result["devices"]
+    assert first["unit"] == "supply"
+    assert first["node"] == "/dev/usbtmc0" and first["usb_path"] == "3-2.1"
+    assert (first["vid"], first["pid"], first["usb_serial"]) == (
+        "05e6",
+        "2230",
+        "1234567",
+    )
+    assert first["manufacturer"] == "Keithley" and first["product"] == "2230-30-1"
+    assert first["models"] == ["2230-30-1", "2230G-30-1", "2230J-30-1", "2230GJ-30-1"]
+    assert second["driver"] == "keithley2230" and second["unit"] is None
+    assert second["usb_serial"] == "7654321"
+    assert third["driver"] is None and third["models"] == []
+    assert third["usb_serial"] == third["product"] == ""
+
+
+@pytest.mark.anyio
+async def test_bench_scan_with_no_units(tmp_path):
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1")
+    result = await scan(write_bench(tmp_path, "[units]\n"), sysfs)
+    (device,) = result["devices"]
+    assert device["driver"] == "keithley2230" and device["unit"] is None
+
+
+@pytest.mark.anyio
+async def test_bench_scan_on_an_empty_bus(tmp_path):
+    result = await scan(write_bench(tmp_path), FakeSysfs(tmp_path / "sys"))
+    assert result["devices"] == []
+    assert any(
+        "usbtmc module is loaded" in note and "instrument is on and connected" in note
+        for note in result["notes"]
+    )
 
 
 @pytest.mark.anyio

@@ -5,6 +5,7 @@ bench_release
 bench_reserve
 bench_restart
 bench_safe
+bench_scan
 bench_status
 capture_info
 capture_list

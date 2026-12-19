@@ -10,8 +10,8 @@ all. The kernel lays sysfs out like this, for the 2230 on hub port 4::
     devices/.../usb1/1-8/1-8.4/1-8.4:1.0/  its interface: usb488_*, ep_*
         usbmisc/usbtmc1/device             -> ../../../1-8.4:1.0
 
-Instruments are matched on VID:PID and serial only. The AFG has no product string,
-so ``product`` is never read.
+Instruments are matched on VID:PID and serial only. Only ``list_usbtmc`` reads
+the optional product string for display.
 
 The ``1-8.4`` in those names is the device's USB path. Kernel log lines name it, so
 ``is_on_path`` and ``is_hub_line`` pick out the lines about one instrument and its
@@ -72,6 +72,39 @@ def serial_matches(found: str | None, usb_serial: str) -> bool:
     return found == usb_serial.strip()
 
 
+def _usbtmc_entries(sysfs_root: Path) -> Iterator[tuple[str, Path]]:
+    """Each usbtmc node's name and its USB device directory in sysfs."""
+    for entry in sorted((sysfs_root / "class" / "usbmisc").glob("usbtmc*")):
+        yield entry.name, (entry / "device").resolve().parent
+
+
+@dataclass(frozen=True)
+class ScannedNode:
+    node: str
+    usb_path: str
+    vid: str
+    pid: str
+    usb_serial: str
+    manufacturer: str
+    product: str
+
+
+def list_usbtmc(sysfs_root: Path, dev_root: Path = Path("/dev")) -> list[ScannedNode]:
+    """List USBTMC instruments from sysfs alone, without opening any device node."""
+    return [
+        ScannedNode(
+            node=str(dev_root / name),
+            usb_path=device.name,
+            vid=_read_attribute(device / "idVendor") or "",
+            pid=_read_attribute(device / "idProduct") or "",
+            usb_serial=_read_attribute(device / "serial") or "",
+            manufacturer=_read_attribute(device / "manufacturer") or "",
+            product=_read_attribute(device / "product") or "",
+        )
+        for name, device in _usbtmc_entries(sysfs_root)
+    ]
+
+
 def find_usbtmc(
     vid: str,
     pids: Iterable[str],
@@ -91,8 +124,7 @@ def find_usbtmc(
     wanted_vid = vid.strip().lower()
     wanted_pids = {pid.strip().lower() for pid in pids}
     matches = []
-    for entry in sorted((sysfs_root / "class" / "usbmisc").glob("usbtmc*")):
-        usb_device = (entry / "device").resolve().parent
+    for name, usb_device in _usbtmc_entries(sysfs_root):
         found_vid = _read_attribute(usb_device / "idVendor")
         found_pid = _read_attribute(usb_device / "idProduct")
         if found_vid is None or found_vid.lower() != wanted_vid:
@@ -103,7 +135,7 @@ def find_usbtmc(
         if usb_serial is not None and not serial_matches(found_serial, usb_serial):
             continue
         node = DeviceNode(
-            path=dev_root / entry.name,
+            path=dev_root / name,
             usb_path=usb_device.name,
             vid=found_vid,
             pid=found_pid,
