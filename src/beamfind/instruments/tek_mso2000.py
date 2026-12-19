@@ -85,6 +85,7 @@ from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeDriver,
     ScopeModelRow,
+    ScopeStatus,
     StopAfter,
     TimedScreenImage,
     unchanged,
@@ -1561,6 +1562,53 @@ class TekMSO2000Family(ScopeDriver):
         come once, and the run state must come, or there's nothing to force."""
         return _learn_check(text, learn_headers(self.catalog_path()))
 
+    def _restore_warnings(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        # A restore can silently clip OFFS before applying gain and scale
+        # (20 V became 2 V on 2026-12-19). Compare with SET?, even when
+        # before and after agree. Each channel keeps its own trigger level.
+        targets = dict(check.targets)
+        warnings = []
+
+        def compare(path: str, name: str, read: float | None, unit: str = "") -> None:
+            saved = targets.get(path)
+            if saved is None or saved == read:
+                return
+
+            def display(value: float) -> str:
+                return str(value).removesuffix(".0") + unit
+
+            actual = (
+                "could not be read back"
+                if read is None
+                else f"read back as {display(read)}"
+            )
+            warnings.append(
+                f"Restore warning for {name}, saved as {display(saved)} and {actual}."
+            )
+
+        compare(
+            ":HOR:SCA", "horizontal scale", after.timebase.seconds_per_div, " s/div"
+        )
+        for ch, channel in after.channels.items():
+            ratio = channel.exact_probe_ratio
+            gain = None if ratio is None else float(1 / ratio)
+            compare(f":{ch}:OFFS", f"{ch} offset", channel.offset_v, " V")
+            compare(f":{ch}:SCA", f"{ch} scale", channel.volts_per_div, " V/div")
+            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain)
+            path = f":TRIG:A:LEV:{ch}"
+            if path in targets:
+                level = (
+                    after.trigger.level_v
+                    if after.trigger.source == ch
+                    else _setting_number(
+                        self._q(ctx, "trigger.level", self._channel(ctx, ch))
+                    )
+                )
+                compare(path, f"{ch} trigger level", level, " V")
+        return warnings
+
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
         """Send a learn string ``learn_check`` passed, in one write, and wait out
         the scope's silence after it (bench: 10.5 s with the ``*RST``, 8.7 s
@@ -1852,6 +1900,7 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     group: str | None = None
     seen: set[str] = set()
     first = True
+    targets = {}
     out = []
     for unit in units:
         if not unit.strip(" "):  # an empty message unit: nothing to send
@@ -1907,6 +1956,10 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             return refuse(f"{name} must read {_REQUIRED[listed]}, not {value}")
         if listed in _FORCED:
             value = _FORCED[listed]
+        if re.fullmatch(
+            r":(?:CH[1-4]:(?:OFFS|SCA|PRO:GAIN)|TRIG:A:LEV:CH[1-4]|HOR:SCA)", listed
+        ):
+            targets[listed] = _setting_number(value)
         out.append(f"{before}{header}{gap}{value}{after}")
     if ":ACQ:STATE" not in seen:
         return refuse(
@@ -1919,7 +1972,13 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             f"the setup is {len(body)} characters, more than the {LEARN_MAX} a"
             " restore sends"
         )
-    return LearnCheck(ok=True, problem=None, body=body, model_hint=None)
+    return LearnCheck(
+        ok=True,
+        problem=None,
+        body=body,
+        model_hint=None,
+        targets=tuple((path, v) for path, v in targets.items() if v is not None),
+    )
 
 
 def _unclean_header(text: str) -> str:

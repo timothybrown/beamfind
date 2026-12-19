@@ -71,7 +71,7 @@ implements the hooks.
 - **A restore** (``setup_restore``) refuses before any I/O a setup the family's
   ``learn_check`` refuses, or one kept from another unit, model or firmware. In
   its sequence it reads the setup once and keeps it as "asked for" (what the
-  restore replaces, to undo it with), then, as the lease's first write, as its
+  restore replaces, for a possible replay), then, as the lease's first write, as its
   automatic save from the same text, before ``setup_send``; it reports the
   settings status's readers read before and after.
 - **A pending arm** (Task 22). ``<unit>_arm`` leaves a Sample Single waiting for its
@@ -2614,7 +2614,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Send a setup kept by <unit>_setup_snapshot or kept automatically back to
         the scope, from the same model and firmware only. It keeps the current
         setup first, with the reason "asked for", and returns that record as
-        replaced, so restoring it undoes the restore. Every header is checked
+        replaced. Replaying it puts the earlier settings back as far as the
+        scope allows. Channel offsets can be clipped. Notes warn when saved
+        values differ from the readings after restore. Every header is checked
         before anything is sent. The setup comes back stopped, the panel unlocked
         and aliases off; on the bench, a scope already stopped kept the record on
         screen when the restore sent its run state stopped. The scope is silent
@@ -2658,8 +2660,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f" set the scope with {unit}_configure"
                 ),
             )
-        body = check.body
-        assert body is not None
         worker = call.app.workers[unit]
         if worker.state.identity is not None:  # else checked once identified
             self._check_origin(record, worker.state.identity)
@@ -2669,7 +2669,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._check_origin(record, ctx.unit.identity)
 
         def restore(ctx: SequenceContext) -> SetupRestoreOut:
-            return self._restore(ctx, record, body)
+            return self._restore(ctx, record, check)
 
         result = await self.sequence_call(
             call,
@@ -2706,12 +2706,20 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ),
             )
 
+    def _restore_warnings(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        """Compare the family's readable setup targets with the restored settings."""
+        return []
+
     def _restore(
-        self, ctx: SequenceContext, record: SetupRecord, body: str
+        self, ctx: SequenceContext, record: SetupRecord, check: LearnCheck
     ) -> SetupRestoreOut:
+        body = check.body
+        assert body is not None
         unit = self.unit.name
         before = self._status(ctx)
-        # One SET? for both saves: what this restore replaces, to undo it with;
+        # One SET? for both saves: what this restore replaces, for replay,
         # then, on the lease's first write, its automatic save, last before the
         # send as for every write (so a refused save keeps no automatic one).
         text = self.setup_text(ctx)
@@ -2736,7 +2744,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         undo = (
             f"Setup {record.id} may have been sent, and {unit}'s settings weren't"
             f" read back after it (not read). Setup {replaced.id} holds what it"
-            f" replaced: restore it to undo."
+            " replaced. Replaying it puts the earlier settings back as far as the"
+            " scope allows. Channel offsets can be clipped."
         )
         at_stop = _StopObservation()
         # A restore can cancel a zero still to come (the evidence table).
@@ -2748,6 +2757,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # (the bench's restore silence is far longer than that).
             settled = ctx.clock() >= at_stop.at + COUNT_SETTLE_S
             after = self._status(ctx)
+            warnings = self._restore_warnings(ctx, check, after)
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)
         except BaseException as e:
@@ -2762,7 +2772,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             changed=_changes(before, after),
             running=after.running,
             trigger_state=after.trigger_state,
-            notes=[_record_note(unit, before, at_stop, after)],
+            notes=[_record_note(unit, before, at_stop, after), *warnings],
         )
         result._generation = after._generation
         return result
