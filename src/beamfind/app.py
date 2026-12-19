@@ -1151,7 +1151,9 @@ class App:
         route: never for a unit an edit removed from the bench file (``retiring``).
         In memory only."""
         if unit in self.retiring:
-            raise Refused(removed_refusal(unit))
+            driver = self.drivers.get(unit)
+            outputs = driver is None or driver.output_bearing
+            raise Refused(removed_refusal(unit, outputs=outputs))
         route = authority.route
         if route == "none":
             raise Refused(

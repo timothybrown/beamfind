@@ -30,11 +30,13 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
      a little above it. If they're unsure, suggest a low starting limit and
      explain that they can raise it later with one approval prompt.
    - For an unused channel the owner wants to control at the panel, offer no
-     limits. To keep Claude off it, suggest 0 V and 0.1 A.
+     limits. To stop Claude setting a positive voltage on it, suggest 0 V and
+     0.1 A. This doesn't keep the output off: it can still be turned on at 0 V.
    - Suggest `supply_volts_cap` only if the owner wants the supply itself to
      enforce the voltage limit. It also restricts the front panel.
    - Include both combined outputs, `V1+V2` and `I1+I2`. Suggest 0 V and 0 A
-     for both to keep them off until the owner raises the limits.
+     for both, so Claude can't set a positive voltage or current on them until
+     the owner raises the limits. They can still be turned on at 0 V.
 
 4. Ask what to call the instrument, when the wiring was recorded (`wiring_date`,
    YYYY-MM-DD), which version of the setup this is (`fixture_revision`) and
@@ -47,13 +49,14 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
-5. Release your own reservations with `bench_release`. When the bench is idle,
-   call `bench_restart`. If refused, explain why and wait. Never restart another
-   way. After reconnecting, check `bench_status`. Ask the owner to run `/mcp`
-   in Claude Code to see a new instrument's tools. Show the owner its status
-   using its status tool. Offer the permission settings in `allow_rules` for
-   the instrument's unmarked tools. These tools never energize an output, so
-   the owner can let Claude Code use them without asking each time.
+5. Use `bench_release` to give back any instrument this session holds. When the
+   bench is idle, call `bench_restart`. If refused, explain why and wait. Never
+   restart another way. After reconnecting, check `bench_status`. Ask the owner
+   to run `/mcp` in Claude Code to see a new instrument's tools. Show the owner
+   its status using its status tool. Offer the permission settings in
+   `allow_rules` for the instrument's unmarked tools. These tools never
+   energize an output, so the owner can let Claude Code use them without
+   asking each time.
 
 6. For later changes, start with a fresh `bench_file_read`.
    - Use the instrument's limits tools for live changes, without a restart.

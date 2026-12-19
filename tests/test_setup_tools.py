@@ -40,8 +40,8 @@ SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove it and add it again"
 )
 REMOVED = (
-    "supply is removed from the bench file: until the restart it only reads and"
-    " turns off"
+    "supply has been removed from the bench file. Until Beamfind restarts, you can"
+    " still check its status and turn its outputs off."
 )
 SUPPLY2 = {
     "driver": "keithley2230",

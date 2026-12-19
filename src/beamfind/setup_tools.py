@@ -129,13 +129,21 @@ _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def removed_refusal(unit: str) -> str:
+def removed_refusal(unit: str, *, outputs: bool = True) -> str:
     """Why an energizing commit on ``unit``, removed from the bench file, is
-    refused (``App.authorize``)."""
-    return (
-        f"{unit} is removed from the bench file: until the restart it only reads and"
-        " turns off"
-    )
+    refused (``App.authorize``); turning off is named only for a unit with
+    ``outputs``."""
+    return f"{unit} has been removed from the bench file. {_still_usable(outputs)}"
+
+
+def _still_usable(outputs: bool) -> str:
+    """What a removed instrument can still do until the restart."""
+    if outputs:
+        return (
+            "Until Beamfind restarts, you can still check its status and turn its"
+            " outputs off."
+        )
+    return "Until Beamfind restarts, you can still check its status."
 
 
 # bench_scan
@@ -638,7 +646,7 @@ def _write(
         op_id=op_id,
         history=str(written.history),
         waiting_for_restart=list(app.waiting_for_restart),
-        next=_next(plan),
+        next=_next(app, plan),
         allow_rules=allow_rules,
         notes=notes,
     )
@@ -822,15 +830,14 @@ def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
     )
 
 
-def _next(plan: _Plan) -> str:
+def _next(app: App, plan: _Plan) -> str:
     unit = plan.unit
     if plan.action == "add":
         change = f"{unit} is in the bench file. Its tools load at the next restart."
     elif plan.action == "remove":
-        change = (
-            f"Removed {unit} from the bench file. Until the restart, you can still"
-            " read its status and turn its outputs off."
-        )
+        driver = app.drivers.get(unit)
+        outputs = driver is None or driver.output_bearing
+        change = f"Removed {unit} from the bench file. {_still_usable(outputs)}"
     else:
         change = f"{unit} keeps its current settings until the restart."
     return (
@@ -989,9 +996,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="Restart Beamfind",
             description=(
                 "Restart Beamfind to load the new instrument list and settings."
-                " Beamfind restarts only when every output is confirmed off and all"
-                " other calls, reservations and arming grants have ended. Release"
-                " your own reservations with bench_release. The service stops and"
+                " Beamfind restarts only when every output is confirmed off, no other"
+                " call is running, no session holds an instrument and no arming grant"
+                " is active. Use bench_release to give back any instrument this"
+                " session holds. The service stops and"
                 " closes its connections to the instruments. When it starts again,"
                 " it reconnects to each instrument in the bench file, checks its"
                 " identity and applies the file's settings, including approved limits."
