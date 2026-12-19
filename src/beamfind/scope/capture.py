@@ -43,9 +43,10 @@ STALE_DISPLAY_S = 1.4
 # interval (ARMED first at 1.249 to 1.416 s after a RUN, bench 2026-12-13).
 SETTLED_S = 2.0
 FILL_MARGIN_S = 1.5
-# The simulator's estimate between Average acquisitions (SIM_ASSUMPTIONS,
-# Acquisition timing). The bench hasn't settled the rearm time.
+# Fit to the two Average runs on 2026-12-19. With delay on and no
+# pre-trigger fill, each 0.5 s delay took about 0.65 s including rearm.
 REARM_S = 0.06
+DELAYED_REARM_S = 0.15
 FORCE_S = 0.4
 # An arm's READY must then hold this long, over at least HOLD_POLLS polls, with
 # no trigger and no stop: a source triggering more than about twice a second
@@ -209,6 +210,7 @@ class CaptureSequence:
     # Average rearms between its acquisitions, and only its count tells a
     # restart there. A Sample Single acquires once.
     average: bool = False
+    expected: int | None = field(default=None, kw_only=True)
     # Normal trigger mode was confirmed before the RUN, so every running poll
     # reads the setting. Otherwise only once a trigger may have been seen.
     normal_set: bool = False
@@ -247,7 +249,7 @@ class CaptureSequence:
     # Called after each wait poll (a fetch's, to update its arm's watch). It may
     # refuse with a ToolError.
     on_poll: Callable[[CaptureSequence], None] | None = None
-    _count_rose: bool = False
+    _high_count: int = 0
     _previous: str | None = None
     _ready_since: float | None = None
     # When the last poll that showed no trigger on a current display read the
@@ -294,9 +296,9 @@ class CaptureSequence:
         return at >= self.started + max(minimum, settling)
 
     def observe_count(self, count: int, at: float) -> None:
+        if count < self._high_count and (self.average or count == 0):
+            self.restarted = True
         if count == 0:
-            if self._count_rose:
-                self.restarted = True
             self.reset_seen = True
         elif self.reset_seen and (
             not self.running or self._current(at, self.shortest_record)
@@ -304,7 +306,7 @@ class CaptureSequence:
             # The old count can arrive even after a zero (2026-12-13,
             # 0, 1 at 0.179 s, 0 at 0.458 s). A running scope needs time
             # to acquire the whole of its first record.
-            self._count_rose = True
+            self._high_count = max(self._high_count, count)
         self.count = count
 
     def poll(self) -> None:
@@ -341,6 +343,22 @@ class CaptureSequence:
         if self.running and state == "ready":
             self._ready_unconfirmed = state_wall
         now = self.ctx.clock()
+        established = self.triggered_at is not None
+        armed_once = (
+            self.ready_wall is not None or self.settled_at is not None or established
+        )
+        # The first Average record can finish between NUMACq? and ARMED.
+        # Confirm a zero immediately, before the mode query. A fall from
+        # an established count already proves a restart and stays final.
+        if (
+            self.average
+            and self.running
+            and state == "armed"
+            and armed_once
+            and self.count == 0
+            and not self.restarted
+        ):
+            self.observe_count(self.driver.poll_acquisition_counter(self.ctx), now)
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
             self._ready_since = None
@@ -348,7 +366,6 @@ class CaptureSequence:
             self._ready_since = now
         if self._previous is not None and self._previous != state:
             self.fresh = True
-        established = self.triggered_at is not None
         if self.running and (self.normal_set or self.possible_trigger or established):
             # The setting has no stale display. Anything but the Normal set
             # before the RUN is a panel change (Design 5.3), whatever the
@@ -381,19 +398,30 @@ class CaptureSequence:
         # A poll isn't atomic. A rearm can show between the acquisition
         # state read and the trigger read, even on the completion poll. Once
         # stopped, READY and AUTO can be left over (bench 2026-12-12).
-        armed_once = (
-            self.ready_wall is not None or self.settled_at is not None or established
+        # On 2026-12-19 a natural Average showed ARMED at count 5 of
+        # 16. An entire acquisition can pass between polls. A credible,
+        # nondecreasing partial count identifies an inter-record refill
+        # even if no TRIG was sampled. At the target it must be a new run.
+        progress = (
+            self.average
+            and self.expected is not None
+            and 0 < self.count == self._high_count
+        )
+        # With delay on, the trigger and rearm can both fall between
+        # polls. READY with partial progress also proves a trigger, subject
+        # to the early READY restart check below.
+        between = (
+            progress and self.count < self.expected and state in ("armed", "ready")
         )
         if (
-            (state == "armed" and armed_once)
+            (state == "armed" and not between and (armed_once or progress))
             or (state == "auto" and established)
             # Only Auto mode shows AUTO. Inside the display window it can be
             # the previous Single's.
             or (self.running and state == "auto" and self._current(state_at, 0.0))
             # Once a Sample Single has triggered it fills and stops, so READY
-            # again is a rearm. An Average Single shows TRIG from its first
-            # trigger to its end (bench 2026-12-13), so READY before it could
-            # have ended is another Single's. The reply came by now.
+            # again is a rearm. Keep the early READY guard for Average:
+            # it can't have finished two acquisitions yet.
             or (
                 self.running
                 and state == "ready"
@@ -437,12 +465,13 @@ class CaptureSequence:
         # interval. Include it in the lower bound for a later Average trigger.
         if (
             state != "triggered"
+            and not between
             and self.triggered_at is None
             and self._current(state_at, 0.0)
         ):
             self._untriggered_at = state_at
         if (
-            (self.possible_trigger or held_trigger)
+            (self.possible_trigger or held_trigger or between)
             and self.triggered_at is None
             and self._current(state_at, self.earliest)
         ):
@@ -538,6 +567,7 @@ class _Spans:
     after: float
     shortest: float
     longest: float
+    rearm_s: float = REARM_S
 
 
 def _spans(base: Timebase, unit: str) -> _Spans:
@@ -560,7 +590,10 @@ def _spans(base: Timebase, unit: str) -> _Spans:
         # Attribution relies on no more than a whole record before the trigger,
         # however far past the record's end the delay puts it: the manual's
         # account of such a delay hasn't been checked on the bench.
-        cases.append(_Spans(min(before, record), before, after, record, before + after))
+        rearm = DELAYED_REARM_S if before == 0 else REARM_S
+        cases.append(
+            _Spans(min(before, record), before, after, record, before + after, rearm)
+        )
     if base.delay_on is not True:
         cases.append(_Spans(0.0, record, record, record, record))
     return _Spans(
@@ -569,6 +602,7 @@ def _spans(base: Timebase, unit: str) -> _Spans:
         max(c.after for c in cases),
         record,
         max(c.longest for c in cases),
+        max(c.rearm_s for c in cases),
     )
 
 
@@ -665,13 +699,13 @@ class _Plan(_Transfer):
         Forced captures reserve their own cadence for the missing records."""
         if self.force:
             return 0.0
-        return (self.expected - 1) * (self.spans.longest + REARM_S)
+        return (self.expected - 1) * (self.spans.longest + self.spans.rearm_s)
 
     @property
     def force_gap_s(self) -> float:
-        # The bench's 0.4 s cadence works at 1 ms/div. For slower averages
-        # allow a whole record between triggers, plus the model's force and
-        # rearm delays (0.27 + 0.06 s rounded up to 0.35 s).
+        # Allow a record plus 0.06 s to rearm, 0.27 s for a force in
+        # READY and 0.02 s margin. The extra 0.09 s before a delayed
+        # natural edge can trigger overlaps the force wait.
         return max(FORCE_S, self.spans.longest + 0.35)
 
     def budget(self, ctx: SequenceContext, channels: int) -> None:
@@ -683,7 +717,7 @@ class _Plan(_Transfer):
             later = self.expected - 1
             more = (
                 f"{self.spans.longest * later:g} s for the {later} records after the first"
-                f" + {REARM_S * later:g} s to rearm, {self.expected} acquisitions"
+                f" + {self.spans.rearm_s * later:g} s to rearm, {self.expected} acquisitions"
             )
         transfer = channels * self.transfer_s
         if self.placed:
@@ -801,7 +835,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     )
     if seq.restarted or not seq.running or not ready.reset_seen:
         return
-    # Average reads TRIG between acquisitions (bench 2026-12-13). Even
+    # Average can read TRIG between acquisitions (bench 2026-12-13). Even
     # the first natural trigger may have preceded the first READY poll.
     if not ready.ready and not ready.triggered_first and seq.settled_at is None:
         return
@@ -830,10 +864,19 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
             seq.forced = True
             if remaining > 1:
                 until = ctx.clock() + plan.force_gap_s
-                while seq.pause(until):
+                # Fit the last poll inside the gap. Starting it when the
+                # next force is due adds four query times to every record.
+                poll_s = 0.0
+                while seq.pause(until - poll_s):
+                    start = ctx.clock()
                     seq.poll()
                     if not seq.running or seq.restarted:
                         return
+                    poll_s = ctx.clock() - start
+                # A shorter poll can leave time to wait, but too little
+                # for another poll at the observed cost.
+                while seq.pause(until):
+                    pass
         if missing > 0 and ctx.remaining_s() < 5:
             raise ToolError(
                 "can't finish the forces with 5 s left", unit=seq.driver.unit.name
@@ -896,6 +939,8 @@ def _wait(
         end = min(seq.triggered_at + plan.fill_s + 1, plan.end(seq.started))
         return max(latest, end) + plan.remaining_average_s
 
+    counted = 0
+    extension = 0.0
     # The last state read goes out at or after the deadline, so a trigger just
     # before it is seen, and then given its fill.
     while True:
@@ -903,9 +948,27 @@ def _wait(
         if seq.restarted or not seq.running:
             break
         assert seq.state_at is not None
-        if seq.state_at >= deadline():
+        until = deadline() + extension
+        if (
+            seq.average
+            and not plan.force
+            and seq.triggered_at is not None
+            and counted < seq._high_count < plan.expected
+        ):
+            # Each natural acquisition can wait for another edge, even
+            # on LINE. A new credible count earns time for the next record
+            # and rearm plus the same second of grace as the first record.
+            # Move both deadlines equally to preserve the transfer reserve.
+            counted = seq._high_count
+            next_by = seq.state_at + plan.spans.longest + plan.spans.rearm_s + 1
+            extra = min(next_by - until, plan.ceiling - ctx.deadline)
+            if extra > 0:
+                ctx.deadline += extra
+                extension += extra
+                until += extra
+        if seq.state_at >= until:
             break
-        seq.pause(deadline())
+        seq.pause(until)
     if seq.running and not seq.restarted and seq.reset_seen:
         if plan.force:
             _force(seq, plan)
@@ -1187,6 +1250,7 @@ def capture_new(
                 earliest_s=plan.spans.earliest,
                 shortest_record_s=plan.spans.shortest,
                 average=plan.width == 2,
+                expected=plan.expected,
                 normal_set=True,
             )
             if driver.stop_after(ctx) != "sequence":

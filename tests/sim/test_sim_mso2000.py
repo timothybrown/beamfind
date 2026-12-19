@@ -221,7 +221,7 @@ def test_a_new_sim_answers_as_the_bench_scope_did(scope, query, reply):
         ("TRIGger:A:EDGE:SLOpe FALL", "TRIGger:A:EDGE:SLOpe?", "FALL"),
         ("TRIGger:A:MODe NORMal", "TRIGger:A:MODe?", "NORM"),
         ("TRIGger:A:EDGE:SOUrce CH1", "TRIGger:A:EDGE:SOUrce?", "CH1"),
-        ("TRIGger:A:LEVel:CH1 4.5", "TRIGger:A:LEVel:CH1?", "4.5000"),
+        ("TRIGger:A:LEVel:CH1 4.5", "TRIGger:A:LEVel:CH1?", "2.4600"),
         ("SELect:CH1 ON", "SELect:CH1?", "1"),
         ("HORizontal:DELay:MODe OFF", "HORizontal:DELay:MODe?", "0"),
         ("HORizontal:SCAle 1.000000E-03", "HORizontal:SCAle?", "1.0000E-3"),
@@ -358,6 +358,49 @@ def test_every_handler_in_the_command_tables_is_a_method():
         assert inspect.ismethod(getattr(sim, name, None)), name
 
 
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_trigger_level_tracks_the_source_scale_and_restore(scope, sign):
+    # Bench 2026-12-19. Negative half steps use the same rounding guess.
+    scope.port.set_timeout(30000)
+    scope.send("TRIG:A:EDGE:SOU CH1")
+    for scale, level, expected in [(0.1, 2.5, 0.492), (1, 0.5, 0.52), (5, 1.4, 1.4)]:
+        scope.send(f"CH1:SCA {scale};:TRIG:A:LEV:CH1 {sign * level}")
+        assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * expected
+    learn = scope.ask("SET?")
+    scope.send("CH1:SCA 2")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * 1.44
+    scope.send(learn)
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == sign * 1.4
+
+
+def test_trigger_limits_follow_screen_centre(scope):
+    # Guess from p. 2-102. Centre is 1 V minus two 0.1 V divisions.
+    scope.send("CH1:SCA 0.1;OFFS 1;POS 2;:TRIG:A:LEV:CH1 10")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == 1.292
+    scope.send("TRIG:A:LEV:CH1 -10")
+    assert float(scope.ask("TRIG:A:LEV:CH1?")) == 0.308
+
+
+@pytest.mark.parametrize(
+    "offset,position,low,high",
+    [
+        (0.001, 0, -0.488, 0.492),
+        (-0.001, 0, -0.492, 0.488),
+        (0, 0.01, -0.492, 0.488),
+        (0, -0.01, -0.488, 0.492),
+    ],
+)
+def test_shifted_trigger_limits_stay_on_grid_when_rewritten(
+    scope, offset, position, low, high
+):
+    scope.send(f"CH1:SCA 0.1;OFFS {offset};POS {position}")
+    for requested, limit in [(10, high), (-10, low)]:
+        scope.send(f"TRIG:A:LEV:CH1 {requested}")
+        edge = scope.ask("TRIG:A:LEV:CH1?")
+        scope.send(f"TRIG:A:LEV:CH1 {edge}")
+        assert float(edge) == float(scope.ask("TRIG:A:LEV:CH1?")) == limit
+
+
 # --- Events ---------------------------------------------------------------------
 
 
@@ -376,6 +419,24 @@ def test_allev_returns_what_esr_has_summarized(scope):
     assert scope.ask("*ESR?") == "32"
     assert scope.ask("ALLEv?") == '113,"Undefined header; NOT:A:HEADER"'
     assert scope.ask("ALLEv?") == NO_EVENTS
+
+
+@pytest.mark.parametrize("ready", [0, 64, 128])
+def test_event_overflow_counts_pending_and_ready_together(scope, ready):
+    # Prog p. 3-4. Read the two parts separately if *ESR? split them.
+    scope.events()
+    for i in range(140):
+        if i == ready:
+            scope.ask("*ESR?")
+        scope.send(f"BAD{i}")
+    parts = [scope.ask("ALLEv?")] if ready else []
+    if ready < 128:
+        parts.append(scope.events()[1])
+    expected = [f'113,"Undefined header; BAD{i}"' for i in range(127)]
+    assert ",".join(parts) == ",".join([*expected, '350,"Queue Overflow"'])
+    assert scope.events()[1] == NO_EVENTS
+    scope.send("BAD")
+    assert scope.events()[1] == '113,"Undefined header; BAD"'
 
 
 def test_a_new_message_interrupts_an_unread_reply(scope):
@@ -420,7 +481,7 @@ def test_set_is_a_short_form_learn_string(scope):
     paths = resolve(learn)
     assert {":HEAD", ":LOC", ":ALI", ":ACQ:STATE"} <= set(paths)
     assert ";:HEAD 0;:LOC NON;" in learn and ";:ALI 0;" in learn
-    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:SCA " in learn
+    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:PRO:GAIN " in learn
     assert ":SET" not in learn
 
 
@@ -506,11 +567,11 @@ WHERE = ["bench", "first", "between", "last", "none"]
 
 @pytest.mark.parametrize("where", WHERE)
 @pytest.mark.parametrize("offset", [1, 2, 25])
-def test_a_saved_offset_is_checked_against_its_saved_scale_wherever_labels_sit(
+def test_a_saved_offset_clips_at_the_reset_scale_wherever_labels_sit(
     scope, where, offset
 ):
-    # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), its reset
-    # 2 mV/div only 1 V; the saved scale decides (SIM_ASSUMPTIONS: Saved channels).
+    # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), the reset
+    # input scale only 1 V. OFFS comes before SCA (bench 2026-12-19).
     scope.send(f"CH2:SCA 1;OFFS {offset}")
     text = moved_labels(scope.ask("SET?"), where)
     scope.send("*RST")
@@ -519,14 +580,12 @@ def test_a_saved_offset_is_checked_against_its_saved_scale_wherever_labels_sit(
     scope.send(text)
     ch = scope.sim.channels["CH2"]
     assert scope.events() == ("0", NO_EVENTS)
-    assert (ch.scale, ch.offset) == (1, offset)
+    assert (ch.scale, ch.offset) == (1, 1)
     assert scope.sim.channels["CH1"].label == ("" if where == "none" else "Vout")
 
 
 @pytest.mark.parametrize("where", WHERE)
-def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_sit(
-    scope, where
-):
+def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where):
     # CH1 at 200 mV/div takes an offset of 1 V at most (Prog 2-102, 2-105).
     scope.send("CH1:SCA 0.2;OFFS 1")
     learn = scope.ask("SET?")
@@ -535,9 +594,8 @@ def test_a_saved_offset_too_wide_for_its_saved_scale_is_refused_wherever_labels_
     scope.port.set_timeout(30000)
     scope.events()
     scope.send(text)
-    code, events = scope.events()
-    assert code != "0" and events.startswith('222,"Data out of range; :CH1:OFFS"')
-    assert scope.sim.channels["CH1"].offset != 2
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.sim.channels["CH1"].offset == 1
 
 
 @pytest.mark.parametrize("byte", ["\x00", "\t", "\n", "\x1b", "\x7f", "\x80", "é"])
@@ -1304,12 +1362,60 @@ def test_a_late_count_lands_after_the_next_run_before_its_zeroing(gap):
     assert row_at(scope, rerun, 1.0)[::2] == ("1", "0")
 
 
+@pytest.mark.parametrize("count,delay", [(16, 0), (4, 0.5)])
+def test_average_count_and_rearm_at_one_mhz(scope, count, delay):
+    # Bench 2026-12-19 at 400 ns/div. Poll more often to catch short READYs.
+    setup(scope, tdiv="4e-7", acq="AVErage")
+    scope.send(f"ACQ:NUMAV {count};:HOR:DEL:TIM {delay};:TRIG:A:LEV:CH1 0")
+    scope.sim.signals["CH1"] = Signal("sine", 1, 1e6)
+    start = run(scope)
+    seen = []
+    for i in range(1, 501):
+        state, trigger, n = row_at(scope, start, i / 100)
+        if int(n):
+            seen.append((state, trigger, int(n)))
+        if state == "0":
+            break
+    assert seen[-1][::2] == ("0", count)
+    assert ("1", "ARMED", 5 if not delay else 1) in seen
+    assert {n for _, _, n in seen} == set(range(1, count + 1))
+    assert ("READY" in {trig for _, trig, _ in seen}) == bool(delay)
+    ends = [r.end_t for r in scope.sim.acquisitions]
+    for a, b in itertools.pairwise(ends):
+        assert b - a == pytest.approx(0.65 if delay else 0.06, abs=0.005)
+
+
+@pytest.mark.parametrize("setting", ["ACQ:MOD AVE", "ACQ:NUMAV 8"])
+def test_acquisition_change_restarts_a_waiting_single(scope, setting):
+    # Bench 2026-12-19, owner's panel Single at 1 s/div.
+    setup(scope, tdiv="1", acq="AVE" if "NUMAV" in setting else "SAM")
+    scope.send("ACQ:NUMAV 4")
+    scope.sim.press_single()
+    scope.clock.sleep(7)
+    assert row(scope) == ("1", "READY", "0")
+    scope.send(setting)
+    start = scope.clock.monotonic()
+    assert row_at(scope, start, 0.8) == ("1", "READY", "0")
+    assert row_at(scope, start, 2) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 6.6) == ("1", "READY", "0")
+
+
+@pytest.mark.parametrize("mode,width", [("SAM", 1), ("SAM", 2), ("AVE", 2)])
+def test_negative_clip_is_distinct_from_missing_data(scope, mode, width):
+    # Bench 2026-12-19. Average is approximated by the high byte alone.
+    setup(scope, acq=mode)
+    scope.sim.signals["CH1"] = Signal("dc", -10)
+    scope.sim.acquire()
+    scope.send(f"DAT:WID {width}")
+    if mode == "AVE":
+        assert scope.ask("DAT:COMP:AVAIL?") == "SINGULAR_YT"
+        scope.send("DAT:COMP SINGULAR_YT")
+    _, data = fetch(scope)
+    assert data == (b"\x81" + bytes(width - 1)) * 125000
+
+
 def test_an_average_single_counts_each_acquisition(scope):
-    # Bench 2026-12-13 12:52Z: Average 4 on the line at 1 ms/div ended at 4, and
-    # one 16-average Single read 15 just as it ended and 16 on the next (the count
-    # lags). Each acquisition after the first re-arms in 60 ms and 5 divisions, and
-    # from the first trigger TRIG shows to the end ([0.665, 1, TRIG], [1.875, 0,
-    # TRIG] in Average 16).
+    # Bench 2026-12-13 12:52Z and 2026-12-19. Count each completed acquisition.
     setup(scope, source="LINE", acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1321,12 +1427,22 @@ def test_an_average_single_counts_each_acquisition(scope):
     assert all(0.07 - 1e-9 <= g <= 0.07 + 1 / 60 + 1e-9 for g in gaps), gaps
     assert row(scope) == ("0", "SAV", "4")
     assert scope.sim.record.id == acquisitions[-1].detail["id"]
-    # Mid-Single the count shows the acquisitions done, each 0.67 s after its end.
+    # The first count is visible during the first re-arm.
     scope.send("ACQuire:NUMAVg 16")
     start = run(scope)
     first = next_line_edge(start + 1.505) + 5e-3
-    assert row_at(scope, first, 0.66) == ("1", "TRIG", "0")
-    assert row_at(scope, first, 0.68) == ("1", "TRIG", "1")
+    assert row_at(scope, first, 0.01) == ("1", "ARMED", "1")
+
+
+def test_forced_average_shows_only_a_slow_refill(scope):
+    setup(scope, tdiv="0.04", acq="AVE")
+    start = run(scope)
+    assert row_at(scope, start, 1.8) == ("1", "READY", "0")
+    scope.send("TRIGger FORCe")
+    end = scope.clock.monotonic() + scope.sim.force_lag_s + 0.2
+    assert row_at(scope, end, 0.01) == ("1", "TRIG", "1")
+    assert row_at(scope, end, 0.15) == ("1", "ARMED", "1")
+    assert row_at(scope, end, 0.3) == ("1", "TRIG", "1")
 
 
 @pytest.mark.parametrize("stale_s", [None, 0.4])
@@ -1389,7 +1505,23 @@ def test_trigger_state_reads_sav_a_moment_after_a_stop(scope):
     assert start < stop
 
 
-def test_stop_in_ready_leaves_a_new_incomplete_record(scope):
+def test_stop_in_ready_preserves_the_previous_record_by_default(scope):
+    # Bench 2026-12-19. A plausible trace can survive a Single with count zero.
+    setup(scope, tdiv="0.1")
+    old = scope.sim.acquire()
+    before = fetch(scope)
+    assert row_at(scope, run(scope), 2.1) == ("1", "READY", "0")
+    scope.send("ACQuire:STATE STOP")
+    assert row(scope) == ("0", "READY", "0")
+    assert scope.ask("DATa:COMPosition:AVAILable?") == "COMPOSITE_YT"
+    assert scope.sim.record is old and fetch(scope) == before
+    interrupted = scope.sim.acquisitions[-1]
+    assert not interrupted.complete and not interrupted.displayed
+    assert kinds(scope.sim, "stop")[-1].detail["record"] == interrupted.id
+
+
+def test_stop_in_ready_leaves_a_new_incomplete_record():
+    scope = Scope(keep_ready_record=False)
     # Bench 2026-12-13 13:06Z: after a Single stopped in READY, WAVFrm? returned
     # data that wasn't the previous record's, its first codes -128 (the sim's are
     # all -128), with DATa:COMPosition:AVAILable? listing COMPOSITE_YT alone, and
@@ -1495,10 +1627,7 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
     # Bench 2026-12-13 13:29Z, Average 4 with nothing to trigger on, a force every
     # 0.46 s: [0.415, 1, TRIG, 1], [0.88, 1, TRIG, 2], [1.346, 1, TRIG, 3], [1.802,
     # 0, TRIG, 4]. Each force adds one acquisition; the Single ends at the fourth;
-    # TRIG shows between them although the scope waits for the next force. The sim
-    # takes the slowest force (0.27 s) and count (0.67 s) the bench showed, so its
-    # count keeps up only with a force about every second; it is read 0.95 s after
-    # each, by when the last one's TRIG has given way to SAV.
+    # TRIG still shows while waiting for another force.
     setup(scope, acq="AVErage")
     scope.send("ACQuire:NUMAVg 4")
     start = run(scope)
@@ -1507,12 +1636,12 @@ def test_average_counts_each_force_and_completes_at_numavg(scope):
     for _ in range(4):
         scope.send("TRIGger FORCe")
         force = scope.clock.monotonic()
-        seen.append(row_at(scope, force, 0.95))
+        seen.append(row_at(scope, force, 0.46))
     assert seen == [
         ("1", "TRIG", "1"),
         ("1", "TRIG", "2"),
         ("1", "TRIG", "3"),
-        ("0", "SAV", "4"),
+        ("0", "TRIG", "4"),
     ]
     acquisitions = [e for e in kinds(scope.sim, "acquisition") if e.t > start]
     assert len(acquisitions) == 4
@@ -1859,6 +1988,37 @@ def test_codes_are_deterministic_and_differ_between_records():
     assert record_codes(1)[0] != first
 
 
+@pytest.mark.parametrize("single", [True, False])
+def test_usb_replug_preserves_acquisition(scope, single):
+    # Bench 2026-12-19. READY survives, or a continuous count advances.
+    setup(scope, source="CH1" if single else "LINE")
+    if not single:
+        scope.send("ACQ:STOPA RUNST")
+    before = row_at(scope, run(scope), 4)
+    scope.sim.gone = True
+    scope.clock.sleep(3)
+    scope.sim.gone = False
+    scope.reopen()
+    after = row(scope)
+    if single:
+        assert before == after == ("1", "READY", "0")
+    else:
+        assert after[0] == "1" and int(after[2]) > int(before[2]) > 0
+
+
+def test_panel_stop_during_a_ten_second_run_keeps_the_trace(scope):
+    # Bench 2026-12-19. Stop about halfway into the fourth record.
+    setup(scope, source="LINE", tdiv="1")
+    scope.sim.press_run()
+    scope.clock.sleep(36.7)
+    last = scope.sim.record
+    scope.sim.press_stop()
+    assert scope.sim.record is last and last.complete
+    assert scope.ask("ACQuire:NUMACq?") == "3"
+    _, data = fetch(scope)
+    assert len(data) == 125000 and b"\x80" not in data
+
+
 def test_continuous_running_counts_each_acquisition_and_stop_keeps_it(scope):
     # Bench 2026-12-13 12:52Z: running (STOPAfter RUNSTop) counted acquisitions
     # (14 in one second in Average 16), and stopping kept the count.
@@ -1871,7 +2031,7 @@ def test_continuous_running_counts_each_acquisition_and_stop_keeps_it(scope):
     scope.clock.sleep(1.0)
     done = [e for e in kinds(scope.sim, "acquisition") if e.detail["complete"]]
     assert int(scope.ask("ACQuire:NUMACq?")) == len(done)
-    assert not scope.sim.record.complete  # stopped mid-acquisition
+    assert scope.sim.record.complete and scope.sim.record.id == done[-1].detail["id"]
     assert all(e.detail["origin"] == "remote" for e in kinds(scope.sim, "run"))
     assert start < scope.clock.monotonic()
 
@@ -2079,14 +2239,13 @@ SETTLED_BY = {
     "Power-cycle details:": None,
     "A new sim:": None,
     "The panel lock:": None,
-    "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z",
-    "Trigger states:": (
-        "2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z, 13:30Z, 16:18Z and 16:20Z"
-    ),
+    "Counting:": None,
+    "Trigger states:": None,
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
     "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",
-    "Stop in READY:": "2026-12-13 13:06Z",
+    "Stop in READY:": None,
+    "USB replug:": "2026-12-19",
     "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
@@ -2097,6 +2256,21 @@ SETTLED_BY = {
     "Panel details:": None,
     "Timing:": None,
 }
+
+
+@pytest.mark.parametrize("delay,observed", [(5, 1.38), (0, 5.99)])
+def test_remote_single_fill_covers_december_19_observations(scope, delay, observed):
+    # 1 s/div, trigger at the left edge or in the centre. The sim uses the
+    # slowest observed overhead, so both readings fit inside its fill budget.
+    setup(scope, tdiv="1")
+    scope.send(f"HOR:DEL:TIM {delay}")
+    start = run(scope)
+    pre = 5 - delay
+    assert pre <= observed <= pre + scope.sim.fill_s
+    assert row_at(scope, start, pre + scope.sim.fill_s - 0.01)[1] == "ARMED"
+    assert row_at(scope, start, pre + scope.sim.fill_s + 0.01)[1] == "READY"
+    timing = next(a for a in SIM_ASSUMPTIONS if a.startswith("Acquisition timing:"))
+    assert "2026-12-19" in timing and f"{observed} s" in timing
 
 
 def test_sim_assumptions_name_what_settles_them():
@@ -2127,7 +2301,52 @@ def test_no_real_serial_anywhere():
         assert not re.search(r"C0(?!00000)\d{5}", path.read_text()), path
 
 
-def test_gain_and_scale_keep_tip_settings_only_where_possible(scope):
+def test_gain_preserves_input_scale_on_both_channels(scope):
+    # Bench 2026-12-19, changing the ratio in both directions.
+    scope.send("CH1:PRO:GAIN 0.1")
+    assert float(scope.ask("CH1:SCA?")) == 5
+    scope.send("CH3:PRO:GAIN 0.1;:CH3:SCA 1;:CH3:PRO:GAIN 1")
+    assert float(scope.ask("CH3:SCA?")) == 0.1
+
+
+@pytest.mark.parametrize(
+    "gain,accepted",
+    [("3.571429E-01", 0.5), ("0.29", 0.2), ("1e-8", 0.0001), ("15", 10)],
+)
+def test_gain_snaps_without_an_event(scope, gain, accepted):
+    # Bench 2026-12-19 saw 2.8x become 2x. The extreme ratios are guesses.
+    scope.events()
+    scope.send(f"CH1:PRO:GAIN {gain}")
+    assert float(scope.ask("CH1:PRO:GAIN?")) == accepted
+    assert scope.events() == ("0", NO_EVENTS)
+
+
+def test_reset_uses_the_input_scale_from_the_restore_experiment(scope):
+    # Bench 2026-12-19. The found settings on December 13 were not a reset.
+    scope.port.set_timeout(30000)
+    scope.send("*RST")
+    assert float(scope.ask("CH1:SCA?")) == 0.1
+
+
+def test_restore_applies_offset_before_probe_gain_and_scale(scope):
+    # Bench 2026-12-19. The offset hits the reset band's input limit first.
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send("CH1:PRO:GAIN 0.5;:CH1:SCA 1;:CH1:OFFS 20")
+    assert float(scope.ask("CH1:OFFS?")) == 20
+    learn = scope.ask("SET?")
+    scope.send("CH1:PRO:GAIN 1;:CH1:SCA 0.1;:CH1:OFFS 0")
+    scope.send(learn)
+    assert float(scope.ask("CH1:PRO:GAIN?")) == 0.5
+    assert float(scope.ask("CH1:SCA?")) == 1
+    assert float(scope.ask("CH1:OFFS?")) == 2
+    assert scope.events() == ("0", NO_EVENTS)
+    paths = resolve(learn)
+    order = [paths.index(f":CH1:{node}") for node in ("OFFS", "POS", "PRO:GAIN", "SCA")]
+    assert order == sorted(order)
+
+
+def test_gain_and_scale_keep_input_settings_within_limits(scope):
     # SIM_ASSUMPTIONS, input limits from pp. 2-102, 2-105.
     ch = scope.sim.channels["CH2"]
     scope.send("CH2:PRO:GAIN 0.1")
@@ -2140,7 +2359,7 @@ def test_gain_and_scale_keep_tip_settings_only_where_possible(scope):
     scope.send("CH2:SCA 0.2001")  # truncated to the lower band's endpoint
     assert (ch.scale, ch.offset) == (0.2, -1)
     scope.sim.turn("CH2:PRO:GAIN", "0.1")
-    assert (ch.scale, ch.offset) == (0.2, -1)
+    assert (ch.scale, ch.offset) == (2, -10)
 
 
 @pytest.mark.parametrize("scale,limit", [(0.2, 1), (0.202, 25)])
@@ -2155,17 +2374,17 @@ def test_sim_refuses_the_first_offset_outside_the_band(scope, scale, limit, sign
     assert scope.sim.channels["CH1"].offset == sign * limit
 
 
-def test_gain_can_narrow_the_offset_band_without_clipping_scale(scope):
+def test_gain_preserves_the_input_offset_band(scope):
     scope.send("CH1:SCA 0.4")
     scope.send("CH1:OFFS 20")
     scope.send("CH1:PRO:GAIN 0.5")
     ch = scope.sim.channels["CH1"]
-    assert (ch.scale, ch.offset) == (0.4, 2)
+    assert (ch.scale, ch.offset) == (0.8, 40)
     with pytest.raises(ValueError, match="Data out of range"):
-        scope.sim.turn("CH1:OFFS", "2.00001")
+        scope.sim.turn("CH1:OFFS", "50.00001")
 
 
-def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
+def test_learn_offsets_clip_before_a_malformed_scale(scope):
     scope.port.set_timeout(30000)
     scope.events()
     scope.send("CH2:PRO:GAIN 0.1")
@@ -2176,23 +2395,23 @@ def test_learn_offsets_use_restored_scale_even_when_it_comes_later(scope):
     scope.send(learn)
     assert scope.events() == ("0", NO_EVENTS)
     ch = scope.sim.channels["CH2"]
-    assert (ch.gain, ch.scale, ch.offset) == (0.1, 3, 20)
+    assert (ch.gain, ch.scale, ch.offset) == (0.1, 3, 10)
     # A failure on CH1 interrupts the restore before CH2's valid scale.
     scope.send(learn.replace(":CH1:SCA 500.0000E-3", ":CH1:SCA bad"))
     assert scope.events()[0] != "0"
     ch = scope.sim.channels["CH2"]
     assert ch.scale == 0.02 and ch.offset == 10
-    # When CH2's own scale is bad its 20 V offset has no such basis.
+    # A malformed scale fails at its own place after OFFS and PRO:GAIN.
     scope.send(learn.replace(":CH2:SCA 3.0000", ":CH2:SCA bad"))
-    assert "222," in scope.events()[1]
+    assert "104," in scope.events()[1]
     ch = scope.sim.channels["CH2"]
-    assert ch.scale == 0.02 and ch.offset == 0
+    assert ch.scale == 0.02 and ch.offset == 10
 
 
 @pytest.mark.parametrize("running", [False, True])
 @pytest.mark.parametrize("channel", ["CH2", "CH1"])
 @pytest.mark.parametrize("panel", [False, True])
-def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
+def test_gain_is_a_vertical_change(scope, channel, running, panel):
     scope.send(f"SEL:{channel} ON")
     if channel == "CH1":
         scope.send("CH1:OFFS 20")
@@ -2207,10 +2426,12 @@ def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
     else:
         scope.send(f"{channel}:PRO:GAIN 0.1")
     ch = scope.sim.channels[channel]
-    assert (ch.scale, ch.offset) == ((0.02, 0) if channel == "CH2" else (0.5, 10))
+    assert (ch.scale, ch.offset) == ((0.1, 0) if channel == "CH2" else (5, 200))
     # Refuse the next offset outside the new band without another restart.
     with pytest.raises(ValueError, match="Data out of range"):
-        scope.sim.turn(f"{channel}:OFFS", "10.00001")
+        scope.sim.turn(
+            f"{channel}:OFFS", "10.00001" if channel == "CH2" else "250.00001"
+        )
     if running:
         assert len(kinds(scope.sim, "run")) == runs + 1
         assert kinds(scope.sim, "run")[-1].detail["restart"]
@@ -2220,14 +2441,14 @@ def test_gain_clip_is_a_vertical_change(scope, channel, running, panel):
         assert scope.ask("ACQ:NUMACQ?") == "0"
 
 
-def test_gain_without_a_clip_leaves_acquisition_alone(scope):
+def test_only_an_actual_gain_change_restarts_acquisition(scope):
     scope.sim.acquire()
     scope.send("CH1:PRO:GAIN 0.5")
     scope.clock.sleep(scope.sim.zero_lag_s + 0.1)
-    assert scope.ask("ACQ:NUMACQ?") == "1"
+    assert scope.ask("ACQ:NUMACQ?") == "0"
     scope.send("ACQ:STATE RUN")
     runs = len(kinds(scope.sim, "run"))
-    scope.send("CH1:PRO:GAIN 1")
+    scope.send("CH1:PRO:GAIN 0.5")
     scope.send("CH1:PRO:GAIN 0")
     assert "222," in scope.events()[1]
     assert len(kinds(scope.sim, "run")) == runs
@@ -2235,39 +2456,27 @@ def test_gain_without_a_clip_leaves_acquisition_alone(scope):
 
 @pytest.mark.parametrize("with_rst", [True, False])
 @pytest.mark.parametrize(
-    "gain,scale,offset,final_scale",
+    "gain,accepted,offset",
     [
-        ("5.882353E-02", "4", "30", "3.4"),  # rounding gain crosses the band
-        ("0.6666667", "0.1", "-1.499999", "0.1"),  # offset rounds outside
-        ("3", "2", "1", "2"),  # clamped upper scale has more than three digits
+        ("5.882353E-02", 0.05, 20),
+        ("0.6666667", 0.5, -1.499999),
+        ("3", 2, 0.25),
     ],
 )
-def test_saved_offset_survives_rounded_gain(
-    scope, with_rst, gain, scale, offset, final_scale
-):
+def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offset):
     scope.port.set_timeout(30000)
     scope.events()
-    scope.send(f"CH1:PRO:GAIN {gain}")
-    scope.send(f"CH1:SCA {scale}")
-    scope.send(f"CH1:OFFS {offset}")
-    scope.send(f"CH1:SCA {final_scale}")
-    queries = ("CH1:PRO:GAIN?", "CH1:SCA?", "CH1:OFFS?")
-    before = [scope.ask(q) for q in queries]
-    assert float(before[-1]) == pytest.approx(float(offset), rel=1e-5)
-    assert scope.events() == ("0", NO_EVENTS)
+    scope.send(f"CH1:PRO:GAIN {gain};:CH1:SCA 0.1;:CH1:OFFS {offset}")
     learn = scope.ask("SET?")
-    scope.send("CH1:PRO:GAIN 1")
-    scope.send("CH1:SCA 0.01")
-    scope.send("CH1:OFFS 0")
+    scope.send("CH1:PRO:GAIN 1;:CH1:SCA 0.01;:CH1:OFFS 0")
     scope.send(learn if with_rst else learn.removeprefix("*RST;"))
     assert scope.events() == ("0", NO_EVENTS)
-    assert [scope.ask(q) for q in queries] == before
-    assert scope.ask("SET?") == learn
-    # The next offset outside the restored band's limit is still refused.
-    bad = {"5.882353E-02": "425", "0.6666667": "-1.5", "3": "8.333334"}[gain]
-    scope.send(f"CH1:OFFS {bad}")
+    ch = scope.sim.channels["CH1"]
+    assert ch.gain == accepted
+    assert ch.offset == pytest.approx(max(-1, min(offset, 1)) / accepted)
+    assert ch.scale == 0.1
+    scope.send(f"CH1:OFFS {1 / accepted + 0.001}")
     assert "222," in scope.events()[1]
-    assert scope.ask("CH1:OFFS?") == before[-1]
 
 
 @pytest.mark.parametrize("case", ["damaged", "extra", "query", "reset"])
@@ -2280,9 +2489,9 @@ def test_restored_offsets_follow_message_order(scope, case):
     assert ":CH1:OFFS 500.0000E-3" in learn
     if case == "damaged":
         scope.send(learn.replace(":CH1:OFFS 500.0000E-3", ":CH1:OFFS 500.0000"))
-        assert "222," in scope.events()[1]
-        assert scope.sim.channels["CH1"].offset == 0
-        assert scope.sim.channels["CH1"].position == 0  # later units dropped
+        assert scope.events() == ("0", NO_EVENTS)
+        assert scope.sim.channels["CH1"].offset == 1
+        assert scope.sim.channels["CH1"].position == 3
     elif case == "extra":
         scope.send(learn + ";:CH1:OFFS 100;:CH1:POS 2")
         assert "222," in scope.events()[1]
@@ -2312,10 +2521,10 @@ def test_saved_offset_uses_its_own_band_before_later_settings(scope, with_rst):
     scope.send("CH1:SCA 0.5")
     assert ":CH1:OFFS -1.0000" in learn
     scope.send(learn.replace(":CH1:OFFS -1.0000", ":CH1:OFFS -1.00001") + ";:CH1:SCA 1")
-    assert "222," in scope.events()[1]
-    assert scope.sim.channels["CH1"].offset == 0
-    assert scope.sim.channels["CH2"].offset == 0
-    assert scope.sim.channels["CH1"].scale == 0.5
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.sim.channels["CH1"].offset == -1
+    assert scope.sim.channels["CH2"].offset == 0.5
+    assert scope.sim.channels["CH1"].scale == 1
     scope.send(learn + ";:CH1:SCA 1;:CH1:OFFS 2")
     assert scope.events() == ("0", NO_EVENTS)
     assert scope.sim.channels["CH1"].offset == 2
@@ -2341,9 +2550,9 @@ def test_bad_saved_scale_cannot_authorize_a_wider_offset(scope):
     learn = scope.ask("SET?")
     assert ":CH2:SCA 1.0000" in learn
     scope.send(learn.replace(":CH2:SCA 1.0000", ":CH2:SCA bad"))
-    assert '222,"Data out of range; :CH2:OFFS"' in scope.events()[1]
-    assert scope.sim.channels["CH2"].offset == 0
-    assert scope.sim.channels["CH3"].offset == 0
+    assert "104," in scope.events()[1]
+    assert scope.sim.channels["CH2"].offset == 1
+    assert scope.sim.channels["CH3"].offset == 0.5
 
 
 def test_refused_learned_offset_cancels_pending_run(scope):
@@ -2352,6 +2561,6 @@ def test_refused_learned_offset_cancels_pending_run(scope):
     scope.send("ACQ:STATE RUN")
     learn = scope.ask("SET?")
     scope.send("ACQ:STATE STOP")
-    scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS 26"))
-    assert "222," in scope.events()[1]
+    scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS bad"))
+    assert "104," in scope.events()[1]
     assert not scope.sim.running

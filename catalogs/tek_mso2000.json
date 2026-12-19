@@ -40,13 +40,13 @@
       "header": "ALLEv?",
       "page": "2-67",
       "group": "Status and Error",
-      "description": "Reads and removes every queued event as code and message pairs; an empty queue reads 0,\"No events to report - queue empty\". Query only.",
+      "description": "Returns and clears queued code/message pairs. The 65536-byte cap allows 512 bytes per event for up to 128 events (p. 3-4).",
       "pattern": "ALLEv",
       "query": {
         "wire": "ALLEv?",
         "effect": "CONFIGURE",
         "reply": "line",
-        "max_bytes": 4096,
+        "max_bytes": 65536,
         "verified_on_bench": "2026-12-13 fw v1.56",
         "internal": "sent or read only by the worker"
       }
@@ -439,6 +439,22 @@
       }
     },
     {
+      "id": "channel.position",
+      "header": "CH<x>:POSition",
+      "page": "2-102",
+      "group": "Vertical",
+      "description": "Reads the vertical shift applied before digitizing, from -4 to 4 divisions relative to the centre graticule (p. 2-102).",
+      "pattern": "CH<x>:POSition",
+      "infixes": {"x": [1, 4]},
+      "query": {
+        "wire": "CH{x}:POSition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-19 fw v1.56"
+      }
+    },
+    {
       "id": "channel.coupling",
       "header": "CH<x>:COUPling",
       "page": "2-99",
@@ -686,13 +702,20 @@
       "header": "DATa:ENCdg",
       "page": "2-127",
       "group": "Waveform Transfer",
-      "description": "Sets the transfer encoding: RIBinary is signed integers, most significant byte first.",
+      "description": "Sets or reads the transfer encoding. RIBinary sends signed integers with the most significant byte first.",
       "pattern": "DATa:ENCdg",
       "set": {
         "wire": "DATa:ENCdg",
         "effect": "CONFIGURE",
         "args": [{"name": "encoding", "type": "enum", "values": ["RIBinary"]}],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
+      },
+      "query": {
+        "wire": "DATa:ENCdg?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-19 fw v1.56"
       }
     },
     {

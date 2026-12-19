@@ -138,11 +138,14 @@ async def test_slow_retry_keeps_worker_ceiling_and_transfer_reserve(bench):
         def drop_fourth(cmd):
             if cmd == FORCE:
                 attempts.append(r.clock.now)
+                if len(attempts) == 5:
+                    # Average no longer waits for the count. Delay the retry
+                    # itself to leave less than the transfer reserve.
+                    r.clock.sleep(0.7)
                 return len(attempts) == 4
 
         r.tap.drop = drop_fourth
-        # 60 s waiting plus five attempts leaves less than the transfer
-        # reserve in the two-minute ceiling, even with a complete record.
+        # 60 s waiting plus five attempts with a delayed retry.
         await r.call(timeout_s=60, if_no_trigger="force", refusal="time left to fetch")
         assert len(attempts) == 5 and attempts[-1] - attempts[-2] >= 10.35 - 1e-6
         assert r.clock.now - start <= 120
@@ -174,3 +177,56 @@ async def test_first_lease_forced_average_keeps_time_for_all_four_channels(
         assert data["trigger"] == "forced"
         assert data["settings"]["acquisition"]["numacq"] == count
         assert r.sent.count(WAVE) == 4 and list(data["summaries"]) == channels
+
+
+@pytest.mark.parametrize("count,delay", [(128, 0.4), (256, 0.001)])
+async def test_delayed_forces_fit_the_worker_budget(bench, count, delay):
+    async with bench() as r:
+        r.average(count)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = delay
+        started = r.clock.now
+        data = await r.call(**FORCING)
+        assert r.clock.now - started < 120
+        assert len(r.events("force")) == count
+        assert data["trigger"] == "forced"
+        assert r.store.get(data["capture_id"]).numacq == count
+
+
+async def test_delayed_forces_over_budget_refuse_before_writes(bench):
+    async with bench() as r:
+        r.average(128)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.5
+        message = await r.call(**FORCING, refusal="120 s limit")
+        # 127 more records, each 0.500002 s plus 0.35 s between forces.
+        assert "107.95 s for forces" in message
+        r.unchanged()
+
+
+@pytest.mark.parametrize(
+    "delay,latency", [(0.123, 0.022), (0.099, 0.020), (0.075, 0.018), (0.039, 0.015)]
+)
+async def test_delayed_forces_allow_for_poll_latency(bench, delay, latency):
+    async with bench() as r:
+        r.average(128)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = delay
+
+        def slow_query(cmd):
+            if cmd.endswith("?") and cmd not in ("SET?", WAVE):
+                r.clock.sleep(latency)
+
+        r.tap.after = slow_query
+        start = r.clock.now
+        data = await r.call(**FORCING)
+        assert r.clock.now - start < 120
+        assert data["trigger"] == "forced"
+        assert r.sent.count(WAVE) == 1
+        forces = r.events("force")
+        assert len(forces) == 128
+        spacing = max(0.4, delay + 2e-6 + 0.35)
+        assert forces[-1].t - forces[0].t == pytest.approx(127 * spacing)

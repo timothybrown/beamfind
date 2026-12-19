@@ -34,10 +34,10 @@ What it models:
   ``STATE RUN``) zeroes ``NUMACQ`` after a lag, shows the previous trigger state for
   a while, fills its pre-trigger part (``ARMED``), waits (``READY``), triggers on
   the source's signal crossing the level (``TRIG``) or on a force, fills the rest,
-  stops, and counts the record a moment later. Average counts each acquisition;
+  stops, and in Sample counts the record a moment later. Average counts at completion.
   Auto at slow timebases rolls; running continuously repeats. Settings changed while
   stopped zero the count and keep the record; changed while running, they restart
-  it. A stop cuts the record short. Tests put signals on the inputs (``signals``)
+  it. A stop can leave the last trace on screen. Tests set inputs (``signals``)
   and press the panel's buttons (``press_*``, ``turn``), which queue no events.
 - **Records:** each acquisition is kept with its times, how it triggered and the
   settings it was made with, so the preamble describes the record as acquired; its
@@ -131,7 +131,7 @@ RESET_LAG_S = 0.46  # NUMACq drops this long after a RUN or a panel press
 ZERO_LAG_S = 1.0  # and this long after a setting change, stopped or running
 STALE_S = 1.4  # TRIGger:STATE? shows the previous state this long after a RUN
 FILL_S = 1.5  # the pre-trigger fill takes PRE_DIVS divisions and this
-COUNT_LAG_S = 0.67  # NUMACq counts an acquisition this long after it ends
+COUNT_LAG_S = 0.67  # Sample only, from completion to NUMACq
 LATE_COUNT_S = 0.17  # or by this long after a RUN, before the RUN zeroes it
 FORCE_LAG_S = 0.27  # a force in READY triggers this long after it
 ROLL_S = 0.66  # a roll run's first screen takes ROLL_DIVS divisions and this
@@ -146,6 +146,9 @@ NO_DATA = 0x80  # each code of a record cut short: -128 (bench 2026-12-13 13:06Z
 NOISE = (-1, 0, 0, 1)  # the codes' noise, drawn from the seed
 NOISE_POINTS = 4093  # how many noise draws a channel's record repeats
 SINE_STEPS = 1024  # a sine's table
+PROBE_RATIOS = tuple(
+    step * 10.0**power for power in range(-1, 4) for step in (1, 2, 5)
+) + (10000.0,)
 LINE_HZ = 60.0  # the line trigger's mains (the bench's)
 
 PNG_SIZE = (480, 234)  # the display's resolution (bench 2026-12-13 13:33Z)
@@ -220,27 +223,35 @@ SIM_ASSUMPTIONS: list[str] = [
         " 2026-12-09); time/div snaps to the nearest 1, 2, 4 step from 2 ns to 100 s;"
         " holdoff is held to 20 ns to 8 s (p. 2-315), and a channel's position to"
         " 4 divisions either way (p. 2-103); a bandwidth number rounds"
-        " geometrically to 20 MHz or full. In-range offsets, levels and the delay"
-        " are kept as sent. Not yet settled on the bench."
+        " geometrically to 20 MHz or full. Keep in-range offsets and delay."
+        " On 2026-12-19 the trigger level rounded to V/div divided by 25 and"
+        " stopped at ±123 steps (2.5 V became 0.492 at 0.1 V/div, 0.5 became"
+        " 0.52 at 1 V/div, and 1.4 became 1.44 going from 5 to 2 V/div)."
+        " Assume ties round away from zero and limits follow the displayed"
+        " centre with offset and position (p. 2-102). Assume steps stay"
+        " anchored at zero volts and each shifted limit rounds inward to"
+        " a whole step. Not yet settled on the bench. Sweep both signs"
+        " through half steps and screen edges with"
+        " shifted traces, and read settings either side of rounding boundaries."
     ),
     (
-        "Channel limits: after a gain or scale change keep tip settings where"
-        " possible, clipping scale first to 2 mV to 5 V/div at the input and"
-        " offset next to +/-1 V through 200 mV/div or +/-25 V above it at the"
-        " input (pp. 2-102, 2-105). Refuse an explicit out-of-range offset with"
-        " 222. Not yet settled on the bench."
+        "Channel limits: on 2026-12-19 changing gain kept input V/div (CH1"
+        " 0.5 to 5 at gain 0.1, CH3 1 to 0.1 at gain 1). Keep input offset too."
+        " Ratio 2.8 became 2 without an event, and 1, 2 and 10 held. Assume the"
+        " nearest 1-2-5 ratio in log space from 0.1x to 10000x. Scale clips at"
+        " 2 mV to 5 V/div input. Offset clips at ±1 V through 200 mV/div and"
+        " ±25 V above (pp. 2-102, 2-105). Assume 222 for explicit out-of-range"
+        " offsets. Not yet settled on the bench. Sweep the ratio boundaries"
+        " and endpoints with nonzero offset, then try writes beyond both bands."
     ),
     (
-        "Saved channels: preserve extra digits in a learned gain, scale or offset"
-        " when the usual reply would lose them. A saved scale has already been"
-        " set and clipped, so restore it within the physical limits without"
-        " truncating it again. In a complete learn string, its labels aside"
-        " wherever they sit, check each offset where it appears against its"
-        " channel's saved scale. If that scale is"
-        " malformed use the current scale at that point. An interrupted restore"
-        " clips earlier offsets to the scales actually reached. A later reset or"
-        " a failed message discards a pending RUN."
-        " Not yet settled on the bench."
+        "Saved channels: on 2026-12-19 restoring CH1 at gain 0.5 and 1 V/div"
+        " brought 20 V back as 2 V. Apply OFFS at the reset 100 mV/div input"
+        " limit of 1 V, then POS, probe gain (doubling tip offset) and scale."
+        " Keep extra saved digits and avoid truncating scales twice. A later"
+        " reset or failed unit cancels a pending RUN. Not yet settled on the"
+        " bench. Restore fine settings with and without *RST, then interrupt"
+        " replay at each channel item and read back settings and run state."
     ),
     (
         "Record length: the scope takes 1.25 times the nominal length (125000 for"
@@ -271,7 +282,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " the next *ESR?, which drops any it summarized before that weren't read"
         " (p. 3-5, in the firmware's spelling of the empty reply). The bench always"
         " read *ESR? first. Other texts are the sim's, '<message>; <header>'. The"
-        " queue has no limit. Not yet settled on the bench."
+        " 2026-12-19 start-up reply exceeded 4096 bytes. Pending and readable"
+        " events share 128 slots (p. 3-4). Further events replace slot 128 with"
+        " 350 Queue Overflow. If slot 128 was already readable, a second *ESR?"
+        " before ALLEv? discards that entire unread group, including 350"
+        " (p. 3-5). If the slot was pending, the second read makes that group"
+        " readable instead. The driver pairs each *ESR? with ALLEv?. Not yet"
+        " settled on the bench. Queue 129 errors with the first *ESR? after"
+        " 64 or 128 errors and compare draining before and after a second *ESR?."
     ),
     (
         "Interrupted replies: a message arriving while part of a reply is unread"
@@ -309,14 +327,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " the shorter one a message without *RST that sets every header of the sim's"
         " learn string but the labels; other messages bring none. Messages during"
         " the silence take effect at once and their replies come when it ends. A"
-        " *RST resets the"
-        " modelled settings to a new sim's, and leaves the run state, the record,"
+        " *RST resets CH1 to 100 mV/div (2026-12-19) and otherwise uses the"
+        " new sim's settings. It leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
         " count nor restart a run; its STATE 1 takes effect once the rest of it has"
         " applied, so a run it starts takes the setup it restores, while STATE 0"
         " stops the scope where it stands in the string; and it cancels a"
         " zeroing still to come: the bench changed V/div 0.08 s before one, and the"
         " count read 1 after it (13:30Z). Not yet settled on the bench."
+        " Read every setting after a bare reset and time queries during replay."
     ),
     (
         "Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a"
@@ -330,9 +349,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " resets the other modelled settings. SET? carries each channel's label"
         " after the channels' scales and before :TRIG:A:MOD, where the bench's"
         ' header order has them (2026-12-12; it read only empty ones, :CH1:LAB "").'
-        " A learn string may hold its labels anywhere or not at all: the check of"
-        " an offset against its saved scale and the shorter silence without *RST"
-        " look past them. To settle: set CH1's label to plain text, then to text"
+        " Moving or omitting labels leaves offset clipping and the shorter"
+        " silence without *RST unchanged. To settle: set CH1's label to plain text, then to text"
         " holding a doubled quote, a ? and a ;, and read CH1:LAB? and SET? each"
         " time; send labels holding a tab, 0x7F and 0x80, each followed by"
         " :CH2:SCA 1, and read *ESR?, ALLEv?, CH1:LAB? and CH2:SCA?; set a label,"
@@ -416,8 +434,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " and leaves at full bandwidth (the bench's 200000000 for CH2 with its"
         " 20 MHz limit, 13:06Z). An unavailable composition's codes are the same as"
         " an available one's. DATa:COMPosition:AVAILable? reads COMPOSITE_YT,"
-        "COMPOSITE_ENV in Sample, as on the bench, with no record or a complete"
-        " one, and SINGULAR_YT in Average (p. B-2). Not yet settled on the bench."
+        "COMPOSITE_ENV in Sample except after a cut or READY stop. Average"
+        " showed SINGULAR_YT at width 2 on 2026-12-19 (p. B-2). Not yet settled"
+        " on the bench. Compare unavailable data and FilterVu at both widths."
     ),
     (
         "Transfer times: WAVFrm? took 0.75 to 0.96 s for 125,000 points (0.79 s"
@@ -458,15 +477,20 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "Counting: NUMACq drops to 0 within 0.1 to 0.5 s of a RUN, always before a"
-        " Single ends; when ACQuire:STATE? first reads 0 the count can still read 0,"
-        " and it reaches 1 in Sample, or the average count in Average, within half"
-        " a second. A forced Single counts the same way; in Average each"
-        " acquisition, forced or triggered, adds one; running, the scope counts"
+        "Counting: on 2026-12-13 NUMACq dropped to 0 within 0.1 to 0.5 s of"
+        " a RUN, before the Single ended. In Sample the count can still be 0"
+        " at STATE 0 before"
+        " rising to 1. On 2026-12-19 in Average at 400 ns/div with a 1 MHz"
+        " trigger, polls about 150 ms apart showed"
+        " 5, 7, 10, 13 and 16, ARMED at 5 and STATE 0 at 16. With a 0.5 s delay the"
+        " final count was 4 at STATE 0. Running, the scope counts"
         " each acquisition, and a stop keeps the count. A count still to come"
         " when the next RUN arrives can land after it, before the RUN's zeroing"
-        " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0]). Settled"
-        " on the bench (2026-12-13 12:52Z, 13:29Z, 13:30Z and 16:18Z)."
+        " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0])."
+        " Assume every Average acquisition counts immediately on completion,"
+        " whether triggered or forced. Not yet settled on the bench. Poll"
+        " NUMACq and STATE closely across each completion in both cases at"
+        " fast and slow timebases to measure any lag."
     ),
     (
         "Trigger states: a Single reads ARMED while it fills the pre-trigger part,"
@@ -477,11 +501,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " ended, its last state (TRIG, or READY after a quick force) showed for"
         " 0.06 to 0.27 s before SAV; after a remote STOP in READY, READY read within"
         " about 70 ms of it; after a stop from the panel's Run/Stop in READY, SAV"
-        " read at once. In an Average Single TRIG shows from the first trigger to"
-        " the end, while the scope re-arms or waits for the next force ([0.665,"
-        " TRIG] to [1.875, 0, TRIG] in Average 16; TRIG at every read between four"
-        " forces). Settled on the bench (2026-12-13 12:52Z, 12:55Z, 13:06Z, 13:29Z,"
-        " 13:30Z, 16:18Z and 16:20Z)."
+        " read at once. In Average, TRIG appeared between four forces on"
+        " 2026-12-13 at a fast timebase. On 2026-12-19 a centred 1 MHz"
+        " trigger gave ARMED at count 5 of 16 at 400 ns/div. With a 0.5 s"
+        " delay READY also appeared. Show ARMED through natural Average"
+        " re-arm and pre-trigger refill. After a force keep TRIG for re-arm"
+        " and assume ARMED during the refill only if it takes longer than"
+        " a 0.1 s poll. Check by polling the trigger state and count between"
+        " forces at slow timebases. Not yet settled on the bench."
     ),
     (
         "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
@@ -505,10 +532,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " (2026-12-13 12:53Z, 13:29Z and 13:30Z)."
     ),
     (
-        "Stop in READY: STATE 0, TRIGger:STATE? READY and NUMACq 0; WAVFrm? then"
-        " returns data that isn't the previous record's, its first codes -128, with"
-        " DATa:COMPosition:AVAILable? reading COMPOSITE_YT alone. Settled on the"
-        " bench (2026-12-13 13:06Z)."
+        "Stop in READY: both Singles left NUMACq 0 and only COMPOSITE_YT."
+        " On 2026-12-13 13:06Z the new data began with -128. On 2026-12-19"
+        " the previous trace survived byte for byte. Default to that harder"
+        " case because the data looks valid. keep_ready_record=False selects"
+        " the incomplete trace. Not yet settled on the bench. Repeat with"
+        " the same prior trace at different times in READY to isolate the cause."
+    ),
+    (
+        "USB replug: continuous acquisition carried on (NUMACq 65 to 3117)."
+        " A waiting Single stayed READY with zero count and unchanged settings."
+        " Settled on the bench (2026-12-19)."
     ),
     (
         "Records as acquired: after V/div or time/div changed while stopped,"
@@ -527,7 +561,7 @@ SIM_ASSUMPTIONS: list[str] = [
         "Acquisition timing: each the slowest the bench saw. NUMACq drops 0.46 s"
         " after a RUN or a panel press (as late as 0.41 to 0.46 s, 13:30Z) and"
         " 1.0 s after a setting change, stopped or restarting a run (anywhere from"
-        " 0.05 to 1.0 s, 13:29Z), and counts an acquisition 0.67 s after it ends"
+        " 0.05 to 1.0 s, 13:29Z), and counts Sample 0.67 s after it ends"
         " (the bench's count came within about 0.53 to 0.62 s of the end: a forced"
         " Sample Single at 13:29Z read 0 at 0.16 s and 1 at 0.67 s after the force,"
         " having ended within 0.15 s of it);"
@@ -538,23 +572,28 @@ SIM_ASSUMPTIONS: list[str] = [
         " 1.416 s, 13:30Z), and the last for 0.3 s after any stop, a Single's end,"
         " a STOP or a panel press alike (the bench's longest, 0.27 s, followed an"
         " end; its stops showed less), so a stale READY at the next RUN"
-        " shows only if the RUN comes within those 0.3 s. With the delay on at"
-        " 0 s, the only setting the bench has shown (its stored position 50),"
-        " the pre-trigger fill takes 5 divisions and 1.5 s (READY at 2.399 and"
-        " 2.508 s at 0.2 s a division and up to 1.899 s at 0.1 s, 13:30Z; the"
-        " line-triggered Singles at 1 ms a division ended sooner, in 0.6 to"
-        " 0.95 s), the post-trigger fill 5 divisions. Other settings follow the"
-        " manual's description, a guess (pp. 2-167 to 2-169): with the delay on,"
-        " the record's centre is the delay after the trigger, so the pre-trigger"
-        " fill takes the part of the record before the trigger and 1.5 s, and the"
-        " post-trigger fill the rest; with the delay off, the trigger_position"
+        " shows only if the RUN comes within those 0.3 s. With delay on,"
+        " the record centre falls at the delay from the trigger. On 2026-12-19"
+        " a remote Single at 1 s/div reached READY after 1.38 s with 5 s delay"
+        " (no pre-trigger fill) and 5.99 s with zero delay (5 s before the"
+        " trigger). This confirms the delay's effect on fill time. Allow the"
+        " part before the trigger plus 1.5 s, the slowest overhead seen"
+        " (2026-12-13 13:30Z, READY at 2.399 and 2.508 s at 0.2 s/div)."
+        " The rest fills after the trigger. With delay off, assume the"
+        " trigger_position"
         " parameter (default 50) is the percentage of the record before the"
-        " trigger. A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
+        " trigger (pp. 2-167 to 2-169). Check at both ends with delay off."
+        " A force in READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z;"
         " at 1 ms a division a forced Single ended within 0.15 s). A roll Single"
         " takes 10 divisions and 0.66 s (1.06 s at 40 ms a division; the bench's"
         " 1.055 s, 12:55Z). A run's further acquisitions re-arm in 0.06 s and the"
         " pre-trigger part of the record (Average 16 at 1 ms a division took about 75 ms each)."
-        " Each is a constructor parameter. Assume the scope ignores further"
+        " For Average the 2026-12-19 fit uses two points. Keep 60 ms plus"
+        " pre-trigger fill for the centred 1 MHz case. With delay on and no"
+        " pre-trigger part allow another 90 ms before a further edge, giving"
+        " about 0.65 s per acquisition with 0.5 s delay. Poll across delays"
+        " around the end of the pre-trigger fill to check the fit."
+        " Assume the scope ignores further"
         " forces while a trigger is pending or during the post-trigger fill."
         " To check the spacing, force Average 4 at 40 ms and 1 s a division,"
         " comparing 0.4 s gaps with ten divisions plus 0.35 s. Track NUMACq"
@@ -574,36 +613,47 @@ SIM_ASSUMPTIONS: list[str] = [
         "Other changes: the level, the offset, the coupling and the position zero"
         " NUMACq while stopped as the settled changes do; any write of these does,"
         " even of the value already set, and turning a channel off doesn't. A"
-        " change during a run starts the run over, the count zeroing 1.0 s later"
+        " change during a run starts the run over. On 2026-12-19 a waiting"
+        " panel Single at 1 s/div restarted on Sample to Average and NUMAVG"
+        " 4 to 8. Both showed stale READY, ARMED, then READY with count 0."
+        " Assume every such write restarts a waiting Single. Check identical"
+        " writes in each phase. Model restarts with the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
-        " panel Single do the same, with the count zeroing 0.46 s later. A gain"
-        " change counts as one vertical change if it clips the scale or offset"
-        " or both. Otherwise it leaves the acquisition alone. On a trigger-mode"
+        " panel Single do the same, with the count zeroing 0.46 s later. Since"
+        " gain preserves input settings (2026-12-19), conservatively count any"
+        " actual gain change as a vertical change. Check NUMACq after changing"
+        " gain both stopped and running. On a trigger-mode"
         " change mid-Single, keep showing the previous state through the new fill"
         " so no new ARMED gives the restart away. To check, switch Normal to Auto"
         " in READY and poll the state and count above and below 40 ms/div. Not yet"
         " settled on the bench."
     ),
     (
-        "Stops and runs: any stop during an acquisition, in any state, leaves a new"
-        " incomplete record whose codes are all -128 (the bench stopped only in"
-        " READY, and the report kept only the first codes); a run starting brings a"
+        "Stops and runs: a continuous run keeps its last complete trace and"
+        " count (2026-12-19, Normal at 1 s/div, stopped halfway through the"
+        " next acquisition with 125000 valid points and count 3). Assume all"
+        " -128 for a Single stopped during a fill or partway through Average,"
+        " the incomplete READY case"
+        " or a stop with no previous trace. A run starting brings a"
         " count still to come forward so it lands before the run's zeroing, a"
         " zeroing drops only a zeroing still to come after it, and a restore drops"
         " only a zeroing still to come; running, each"
         " acquisition is counted, but a roll run's count stays at 1 (the bench read"
-        " 1 while rolling); between any run's acquisitions TRIGger:STATE? shows"
+        " 1 while rolling). Between Sample acquisitions TRIGger:STATE? shows"
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
-        " included. An acquisition continues across a USB unplug and replug."
+        " included. Check by stopping during each fill with and without a"
+        " prior trace, reading the whole record and polling the count."
         " Not yet settled on the bench."
     ),
     (
         "Record data: the codes come from each channel's signal and its scale,"
         " offset, position and coupling at the time, 25 digitizing levels a"
-        " division, with noise of one level drawn from the seed, held to -128 to"
-        " 127; at width 2 the 8-bit code is the high byte, in Average too (the"
-        " sim doesn't average, so a clipped channel reads 0x7F00 or 0x8000 there,"
-        " where the scope's averaged 16-bit data may differ). A sine's period is"
+        " division, with seeded one-level noise. Sample clipped at ±127"
+        " on 2026-12-19. Reserve -128 for interrupted traces. At width 2"
+        " the code is the high byte. The sim doesn't average, so it clips"
+        " at ±32512, inside the clip bands seen on averaged traces. Verify"
+        " the noise and low byte by repeating DC and clipped sine captures"
+        " at both widths and several average counts. A sine's period is"
         " fitted to a whole number of points over at least 4096 points. A channel"
         " gives the data of the last record it was in since the last power cycle,"
         " or zeros. Not yet settled on the bench."
@@ -637,7 +687,7 @@ class SimEvent:
       ``replug``, ``clear`` or ``read_stb``;
     - ``run`` (``origin``: ``remote`` or ``panel``, ``single``, ``restart``: it
       started over a run in progress), ``stop`` (``origin``, ``record``: the
-      incomplete record it left), ``force`` (``origin``, ``outcome``:
+      interrupted acquisition, even if the previous trace stayed on screen), ``force`` (``origin``, ``outcome``:
       ``triggers``, ``latched`` or ``ignored``) or ``panel`` (``action``:
       ``force``, ``single``, ``run_stop`` with ``running`` after it, or ``turn``
       with ``setting`` and ``value``; ``origin`` ``panel``);
@@ -696,11 +746,25 @@ class ChannelState:
             return math.nextafter(tip, 0)
         return tip
 
-    def offset_limit(self, scale: float | None = None) -> float:
-        if scale is None:
-            scale = self.scale
-        low_band = Fraction(str(scale)) * Fraction(str(self.gain)) <= Fraction(1, 5)
+    def offset_limit(self) -> float:
+        low_band = Fraction(str(self.scale)) * Fraction(str(self.gain)) <= Fraction(
+            1, 5
+        )
         return self._tip_limit(1 if low_band else 25)
+
+    def set_level(self, value: float) -> None:
+        """Round to a digitizing step, then hold to the displayed screen."""
+        scale = Fraction(str(self.scale))
+        step = scale / LEVELS_PER_DIV[1]
+        centre = Fraction(str(self.offset)) - Fraction(str(self.position)) * scale
+        # Exact decimal inputs keep half steps such as 1.4 / 0.08 at 17.5.
+        steps = abs(Fraction(str(value))) / step
+        nearest = (steps + Fraction(1, 2)) // 1
+        rounded = -nearest if value < 0 else nearest
+        # Shift the screen limits, keeping the grid anchored at zero.
+        low = math.ceil(centre / step - 123)
+        high = math.floor(centre / step + 123)
+        self.trigger_level = float(min(max(rounded, low), high) * step)
 
     def clip_settings(self) -> None:
         low, high = VOLTS_RANGE
@@ -744,6 +808,7 @@ class Acquisition:
     settings: dict[str, ChannelState] = field(default_factory=dict)
     signals: dict[str, Signal] = field(default_factory=dict)
     codes: dict[str, bytes] = field(default_factory=dict)
+    displayed: bool = True  # an interrupted acquisition may never replace the trace
 
 
 @dataclass
@@ -760,6 +825,7 @@ class _Acquiring:
     phase_end: float
     acq_start: float
     roll: bool
+    single: bool  # a restore can overwrite STOPAfter before it sends STATE 0
     scan_from: float = -math.inf  # READY: triggers count from here
     trigger_t: float | None = None
     force_origin: str | None = None  # what forced the trigger under way
@@ -768,7 +834,8 @@ class _Acquiring:
     latched: str | None = None  # ARMED: a force waiting for the fill, by its origin
     hide_rearm: bool = False  # trigger mode changed mid-Single
     done: int = 0  # acquisitions this run has completed
-    between: str | None = None  # shown while it re-arms: the last trigger's state
+    between: str | None = None  # the last trigger state between acquisitions
+    after_force: bool = False
 
 
 class _Signals(dict[str, Signal]):
@@ -861,8 +928,8 @@ def _quoted(label: str) -> str:
 
 
 def _byte(code: int) -> int:
-    """A code as the 8-bit ADC holds it, -128 to 127, as an unsigned byte."""
-    return min(127, max(-128, code)) & 0xFF
+    """A digitized sample as a byte. Reserve -128 for missing data."""
+    return min(127, max(-127, code)) & 0xFF
 
 
 def _waveform_codes(
@@ -947,9 +1014,11 @@ class SimMSO2000(SimDevice):
       ``zero_lag_s``, ``stale_s``, ``fill_s``, ``count_lag_s``, ``late_count_s``,
       ``force_lag_s``, ``roll_s``, ``rearm_s``, ``linger_s`` and ``auto_wait_s``;
       they stay attributes a test may change.
+    - ``keep_ready_record``: keep the previous trace after stopping a Single in
+      READY (2026-12-19). False selects the incomplete trace (2026-12-13).
     - ``trigger_position``: the percentage of the record before the trigger while
       the delay is off, 0 to 100 (HORizontal:POSition, p. 2-169; the sim takes no
-      command for it). The bench has shown only 50, with the delay on at 0 s.
+      command for it). Check with the delay off and several panel positions.
     - ``seed``: the codes' noise comes from it, so the same seed and the same steps
       give the same codes.
     - ``signals``: what is on the inputs to begin with (nothing but the line).
@@ -996,6 +1065,7 @@ class SimMSO2000(SimDevice):
         rearm_s: float = REARM_S,
         linger_s: float = LINGER_S,
         auto_wait_s: float = AUTO_WAIT_S,
+        keep_ready_record: bool = True,
         trigger_position: float = TRIGGER_POSITION,
         seed: int = 0,
         signals: Mapping[str, Signal] | None = None,
@@ -1031,6 +1101,7 @@ class SimMSO2000(SimDevice):
         self.rearm_s = rearm_s
         self.linger_s = linger_s
         self.auto_wait_s = auto_wait_s
+        self.keep_ready_record = keep_ready_record
         self.trigger_position = trigger_position
         self.seed = seed
 
@@ -1050,6 +1121,7 @@ class SimMSO2000(SimDevice):
         self._stopped_state = "SAV"  # TRIGger:STATE? while stopped, once settled
         self._linger_state = "SAV"  # and just after a stop, until _linger_until
         self._linger_until = -math.inf
+        self._stopped_ready = False
         self._record: Acquisition | None = None
         self._acquisitions: list[Acquisition] = []
         self._live_from = 0  # records from this index on survived the last power cycle
@@ -1120,6 +1192,7 @@ class SimMSO2000(SimDevice):
     @record.setter
     def record(self, value: Acquisition | None) -> None:
         with self._mutex:
+            self._stopped_ready = False
             self._record = value
 
     @property
@@ -1305,7 +1378,7 @@ class SimMSO2000(SimDevice):
             self._acquiring = None
             self._stopped_state = "SAV"
             self._linger_until = -math.inf
-            self._record = None
+            self.record = None
             self._live_from = len(self._acquisitions)
             self._codes_cache.clear()
             self._count = 0
@@ -1451,6 +1524,8 @@ class SimMSO2000(SimDevice):
             run.latched = None
         elif what == "filled":
             run.phase, run.scan_from, run.force_at = "READY", t, None
+            if self._delayed_rearm(run):
+                run.scan_from += 0.09  # fit to the December 19 delayed Average
             auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
             run.phase_end = t + self.auto_wait_s if auto else math.inf
         elif what == "force":
@@ -1495,12 +1570,14 @@ class SimMSO2000(SimDevice):
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)
         run.done += 1
-        self._count_at(t + self.count_lag_s, min(run.done, 1) if run.roll else run.done)
+        lag = 0 if self.acq_mode == "AVE" else self.count_lag_s
+        self._count_at(t + lag, min(run.done, 1) if run.roll else run.done)
         target = 1 if self.acq_mode == "SAM" else self.num_avg
         if self.stop_after == "SEQ" and run.done >= target:
             self._halt(run, t)
             return
         run.between = "AUTO" if run.trigger_t is None else "TRIG"
+        run.after_force = run.force_origin is not None
         run.acq_start, run.trigger_t, run.force_origin = t, None, None
         run.force_at = run.latched = None
         if run.roll:
@@ -1525,7 +1602,14 @@ class SimMSO2000(SimDevice):
         else:
             phase, end = "ARMED", now + self._spans()[0] + self.fill_s
         self._acquiring = _Acquiring(
-            origin, now, self._shown(now), phase, end, acq_start=now, roll=roll
+            origin,
+            now,
+            self._shown(now),
+            phase,
+            end,
+            acq_start=now,
+            roll=roll,
+            single=self.stop_after == "SEQ",
         )
         lag = self.reset_lag_s if lag is None else lag
         # A count still to come lands soon after the RUN, before its zeroing
@@ -1537,13 +1621,19 @@ class SimMSO2000(SimDevice):
         self._log("run", origin=origin, single=single, restart=restart)
 
     def _end_run(self, origin: str) -> None:
-        """A STOP or a panel press: a run cut short leaves a new, incomplete record
-        (bench 13:06Z); the count is left alone."""
+        """Stop without changing the count. READY has two observed outcomes."""
         run = self._acquiring
         if run is None:
             return
         now = self.clock()
-        record = self._record_run(run, now, complete=False)
+        ready = run.single and not run.done and run.phase == "READY"
+        keep = not run.single or (ready and self.keep_ready_record)
+        # Record the interruption in the acquisition history even when the
+        # interrupted acquisition never reaches the display or WAVFrm?.
+        record = self._record_run(
+            run, now, complete=False, displayed=not keep or self._record is None
+        )
+        self._stopped_ready = ready
         self._halt(run, now)
         self._log("stop", origin=origin, record=record.id)
 
@@ -1578,10 +1668,18 @@ class SimMSO2000(SimDevice):
         else:
             self._count_at(self.clock() + self.zero_lag_s, 0, supersede=True)
 
+    def _delayed_rearm(self, run: _Acquiring) -> bool:
+        return (
+            self.acq_mode == "AVE"
+            and run.done > 0
+            and self.delay_mode
+            and self._spans()[0] == 0
+        )
+
     def _shown(self, now: float) -> str:
         """What TRIGger:STATE? reads at ``now``: while running, the stale state,
-        then the phase, except that once a run has triggered its re-arms show TRIG
-        (bench 12:52Z and 13:29Z)."""
+        then the phase. Average can show a refill or delayed READY between
+        acquisitions (SIM_ASSUMPTIONS, Trigger states)."""
         run = self._acquiring
         if run is not None:
             if now < run.started + self.stale_s or (
@@ -1589,6 +1687,18 @@ class SimMSO2000(SimDevice):
             ):
                 return run.stale
             if run.phase in ("ARMED", "READY") and run.between is not None:
+                if (
+                    self.acq_mode == "AVE"
+                    and run.phase == "ARMED"
+                    and run.between == "TRIG"
+                ):
+                    pre = self._spans()[0]
+                    if not run.after_force or (
+                        pre > 0.1 and now >= run.phase_end - pre
+                    ):
+                        return "ARMED"
+                if run.phase == "READY" and self._delayed_rearm(run):
+                    return run.phase
                 return run.between
             return run.phase
         return self._linger_state if now < self._linger_until else self._stopped_state
@@ -1607,7 +1717,9 @@ class SimMSO2000(SimDevice):
             self._count = due[-1][1]
             self._counts = [c for c in self._counts if c[0] > now]
 
-    def _record_run(self, run: _Acquiring, t: float, *, complete: bool) -> Acquisition:
+    def _record_run(
+        self, run: _Acquiring, t: float, *, complete: bool, displayed: bool = True
+    ) -> Acquisition:
         return self._add_record(
             start_t=run.acq_start,
             trigger_t=run.trigger_t,
@@ -1616,6 +1728,7 @@ class SimMSO2000(SimDevice):
             force_origin=run.force_origin,
             untriggered=run.trigger_t is None,
             complete=complete,
+            displayed=displayed,
             origin=run.origin,
         )
 
@@ -1634,7 +1747,8 @@ class SimMSO2000(SimDevice):
             **facts,
         )
         self._acquisitions.append(record)
-        self._record = record
+        if record.displayed:
+            self.record = record
         self._log(
             "acquisition",
             t=record.end_t,
@@ -1701,8 +1815,14 @@ class SimMSO2000(SimDevice):
         return bool(self._replies) and self._replies[0].ready(size, self.clock())
 
     def _queue_event(self, code: int, text: str) -> None:
-        self._events_pending.append((code, text))
         self.esr |= _esr_bit(code)
+        if len(self._events_ready) + len(self._events_pending) == 128:
+            # The last slot may already be readable after *ESR? (Prog p. 3-4).
+            last = self._events_pending or self._events_ready
+            last[-1] = (350, "Queue Overflow")
+            self.esr |= _esr_bit(350)
+            return
+        self._events_pending.append((code, text))
 
     @staticmethod
     def _starts(text: str, long_text: str, prefix: str) -> bool:
@@ -1730,28 +1850,19 @@ class SimMSO2000(SimDevice):
             ready_at = max(now + delay, self._quiet_until)
             self._replies.append(_Reply(b";".join(replies) + b"\n", ready_at, rate))
 
-    def _saved_scales(self, units: list[Unit]) -> dict[int, Call]:
-        """Match only contiguous learn strings, with or without their *RST, the
-        labels aside wherever they sit. Pair each offset with its later scale by
-        position. No queries, resets or unrelated writes can intervene or borrow
-        a saved scale.
+    def _learned_settings(self, units: list[Unit]) -> set[int]:
+        """Only settings inside a complete learn string get restore semantics.
+        Labels can move. A separate write appended to the string stays explicit.
         """
         order = self._learn_order
         at = [i for i, unit in enumerate(units) if not _is_label(unit)]
-        rest = [units[i] for i in at]
-        saved = {}
-        for start, unit in enumerate(rest):
-            if unit.logged != order[0]:
+        saved = set()
+        for start, i in enumerate(at):
+            if units[i].logged != order[0]:
                 continue
-            block = rest[start : start + len(order)]
-            if tuple(u.logged for u in block) != order:
-                continue
-            for ch in self.channel_names:
-                i = order.index(f"{ch}:SCALE")
-                unit = block[i]
-                scale = Call(unit.args, unit.suffix, unit.header)
-                saved[at[start + i]] = scale
-                saved[at[start + order.index(f"{ch}:OFFSET")]] = scale
+            block = at[start : start + len(order)]
+            if tuple(units[j].logged for j in block) == order:
+                saved.update(block)
         return saved
 
     def _run_units(
@@ -1762,16 +1873,12 @@ class SimMSO2000(SimDevice):
         replies: list[bytes] = []
         delay, rate = 0.0, math.inf
         applied: set[str] = set()
-        saved = self._saved_scales(units) if self._in_restore else {}
+        saved = self._learned_settings(units) if self._in_restore else set()
         for index, unit in enumerate(units):
             try:
-                reply = self._run(unit, saved.get(index))
+                reply = self._run(unit, learned=index in saved)
             except Refused as refusal:
                 self._held_run = False
-                if saved:
-                    # Some earlier offsets may have preceded their scales.
-                    for state in self.channels.values():
-                        state.clip_settings()
                 self._queue_event(refusal.code, refusal.text)
                 return [], delay, rate, applied
             except _Hang as hang:
@@ -1787,7 +1894,7 @@ class SimMSO2000(SimDevice):
                     rate = self.transfer_bps
         return replies, delay, rate, applied
 
-    def _run(self, unit: Unit, saved_scale: Call | None = None) -> bytes | None:
+    def _run(self, unit: Unit, *, learned: bool = False) -> bytes | None:
         command = unit.command
         if command is None or (
             unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
@@ -1800,10 +1907,10 @@ class SimMSO2000(SimDevice):
         method, *fixed = handler
         assert method is not None
         call = Call(unit.args, unit.suffix, unit.header)
-        if saved_scale is None:
-            reply = getattr(self, method)(call, *fixed)
+        if learned and method in ("_set_scale", "_set_offset"):
+            reply = getattr(self, method)(call, *fixed, learned=True)
         else:
-            reply = getattr(self, method)(call, *fixed, saved_scale=saved_scale)
+            reply = getattr(self, method)(call, *fixed)
         if isinstance(reply, str):
             if unit.query and self.header and not unit.common:
                 reply = f":{unit.short} {reply}"
@@ -1835,7 +1942,9 @@ class SimMSO2000(SimDevice):
     def _compositions(self) -> tuple[str, ...]:
         if self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
-        if self._record is not None and not self._record.complete:
+        if self._stopped_ready or (
+            self._record is not None and not self._record.complete
+        ):
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
@@ -1905,7 +2014,9 @@ class SimMSO2000(SimDevice):
         if record is not None and ch in record.channels:
             return record
         live = self._acquisitions[self._live_from :]
-        return next((r for r in reversed(live) if ch in r.channels), None)
+        return next(
+            (r for r in reversed(live) if r.displayed and ch in r.channels), None
+        )
 
     def _codes(self, ch: str) -> bytes:
         """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its
@@ -1993,11 +2104,11 @@ class SimMSO2000(SimDevice):
             for i, name in enumerate(names)
         ]
         for node, value in (
-            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
             ("OFFS", lambda s: saved(s.offset)),
             ("POS", lambda s: nr3(s.position)),
+            ("PRO:GAIN", lambda s: saved(s.gain)),
             ("SCA", lambda s: saved(s.scale)),
         ):
             units += [f":{name}:{node} {value(chans[name])}" for name in names]
@@ -2037,6 +2148,9 @@ class SimMSO2000(SimDevice):
         call.none()
         self._held_run = False
         self._default_settings()
+        # CH1's reset scale in the December 19 restore experiment differs
+        # from the 500 mV/div found at startup on December 13.
+        self.channels["CH1"].scale = 0.1
 
     def _allev(self, call: Call) -> str:
         call.none()
@@ -2101,6 +2215,7 @@ class SimMSO2000(SimDevice):
 
     def _set_acq_mode(self, call: Call) -> None:
         self.acq_mode = call.keyword("SAMple", "AVErage")
+        self._restart_waiting_single()
 
     def _acq_mode(self, call: Call) -> str:
         call.none()
@@ -2111,6 +2226,12 @@ class SimMSO2000(SimDevice):
         if count not in AVERAGE_COUNTS:
             raise call.refuse(222, "Data out of range")
         self.num_avg = count
+        self._restart_waiting_single()
+
+    def _restart_waiting_single(self) -> None:
+        run = self._acquiring
+        if run is not None and run.single and run.phase == "READY":
+            self._setting_changed()
 
     def _numavg(self, call: Call) -> str:
         call.none()
@@ -2179,7 +2300,7 @@ class SimMSO2000(SimDevice):
         return nr3(self.holdoff)
 
     def _set_level(self, call: Call) -> None:
-        self.channels[call.channel].trigger_level = call.number()
+        self.channels[call.channel].set_level(call.number())
         self._setting_changed()
 
     def _level(self, call: Call) -> str:
@@ -2197,31 +2318,26 @@ class SimMSO2000(SimDevice):
         call.none()
         return str(int(self.channels[call.channel].on))
 
-    def _set_scale(self, call: Call, saved_scale: Call | None = None) -> None:
+    def _set_scale(self, call: Call, *, learned: bool = False) -> None:
         state = self.channels[call.channel]
         value = call.number()
-        state.scale = value if saved_scale is not None else truncate(value)
+        state.scale = value if learned else truncate(value)
         state.clip_settings()
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _scale(self, call: Call) -> str:
         call.none()
         return nr3(self.channels[call.channel].scale)
 
-    def _set_offset(self, call: Call, saved_scale: Call | None = None) -> None:
+    def _set_offset(self, call: Call, *, learned: bool = False) -> None:
         state = self.channels[call.channel]
         offset = call.number()
-        scale = state.scale
-        if saved_scale is not None:
-            try:
-                scale = saved_scale.number()
-            except Refused:
-                # A malformed scale cannot widen the current band. Its own
-                # error belongs at its place in the message.
-                pass
-        if abs(offset) > state.offset_limit(scale):
+        limit = state.offset_limit()
+        if abs(offset) > limit and not learned:
             raise call.refuse(222, "Data out of range")
-        state.offset = offset
+        state.offset = min(max(offset, -limit), limit)
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _offset(self, call: Call) -> str:
@@ -2230,7 +2346,9 @@ class SimMSO2000(SimDevice):
 
     def _set_position(self, call: Call) -> None:
         low, high = POSITION_RANGE
-        self.channels[call.channel].position = min(max(call.number(), low), high)
+        state = self.channels[call.channel]
+        state.position = min(max(call.number(), low), high)
+        state.set_level(state.trigger_level)
         self._setting_changed()
 
     def _position(self, call: Call) -> str:
@@ -2262,10 +2380,16 @@ class SimMSO2000(SimDevice):
         if gain <= 0:
             raise call.refuse(222, "Data out of range")
         state = self.channels[call.channel]
-        before = state.scale, state.offset
-        state.gain = gain
-        state.clip_settings()
-        if (state.scale, state.offset) != before:
+        # Compare logarithms directly so even a very small gain can snap.
+        ratio = min(PROBE_RATIOS, key=lambda r: abs(math.log(r) + math.log(gain)))
+        snapped = 1 / ratio
+        if snapped != state.gain:
+            # Preserve the input values exactly at the 200 mV/div boundary.
+            factor = Fraction(str(state.gain)) / Fraction(str(snapped))
+            state.scale = float(Fraction(str(state.scale)) * factor)
+            state.offset = float(Fraction(str(state.offset)) * factor)
+            state.gain = snapped
+            state.set_level(state.trigger_level)
             self._setting_changed()
 
     def _gain(self, call: Call) -> str:

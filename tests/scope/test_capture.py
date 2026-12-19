@@ -474,7 +474,7 @@ async def test_published_data_equals_sim_record(bench, average):
             if average:
                 assert not any(actual.tobytes()[1::2])
             settings = record.channels[ch].settings
-            assert settings["rails"] == ([-32768, 32512] if average else [-128, 127])
+            assert settings["rails"] == ([-32257, 32257] if average else [-127, 127])
             assert settings["sentinel_codes"] == []
         assert record.averages == (4 if average else None)
         assert record.settings == data["settings"]
@@ -1009,3 +1009,75 @@ async def test_single_warning_cleared_by_a_success(bench):
         await r.call(**FORCING)
         assert not r.driver.stopped_single(generation)
         assert r.worker.state.generation == generation
+
+
+@pytest.mark.parametrize("count,timeout", [(16, 0.25), (32, 1), (64, 1)])
+async def test_delayed_average_allows_time_between_records(bench, count, timeout):
+    async with bench() as r:
+        r.average(count)
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.5
+        r.sim.trigger_source = "CH1"
+        r.sim.channels["CH1"].on = True
+        r.sim.signals["CH1"] = Signal("sine", 1, 1e6)
+        data = await r.call(channels=["CH1"], timeout_s=timeout)
+        assert data["trigger"] == "triggered"
+        assert r.store.get(data["capture_id"]).numacq == count
+
+
+async def test_delayed_rearm_exceeds_worker_ceiling_before_writes(bench):
+    async with bench() as r:
+        r.average(128)
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = 0.7
+        message = await r.call(timeout_s=1, refusal="120 s limit")
+        assert "19.05 s to rearm" in message
+        r.unchanged()
+
+
+@pytest.mark.parametrize("delay,count", [(0.5, 128), (0, 256), (0.001, 128)])
+async def test_average_allows_for_successive_line_crossings(bench, delay, count):
+    async with bench() as r:
+        r.average(count)
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = delay
+        assert r.sim.trigger_source == "LINE"
+        start = r.clock.now
+        data = await r.call(timeout_s=0.25)
+        assert r.clock.now - start < 120
+        assert data["trigger"] == "triggered" and FORCE not in r.sent
+        assert r.store.get(data["capture_id"]).numacq == count
+
+
+async def test_average_stops_extending_when_progress_stalls(bench):
+    async with bench(rearm_s=0.4) as r:
+        r.average(32)
+        r.sim.time_scale = 4e-7
+        stalled = []
+
+        def lose_signal():
+            stalled.append(r.clock.now)
+            r.sim.signals["LINE"] = Signal()
+
+        r.after(COUNT, lose_signal, when=lambda: r.sim.numacq == 10)
+        await r.call(timeout_s=0.25, refusal="didn't complete in time")
+        [last_progress] = stalled
+        last_poll = max(e.t for e in r.events("command") if e.detail["text"] == TRIGGER)
+        assert last_poll - last_progress == pytest.approx(1 + 0.06 + 4e-6)
+        assert WAVE not in r.sent
+        r.stopped()
+
+
+async def test_average_progress_preserves_transfer_time_at_the_ceiling(bench):
+    async with bench(rearm_s=0.5) as r:
+        r.average(256)
+        r.sim.time_scale = 4e-7
+        start = r.clock.now
+        await r.call(
+            channels=["CH1", "CH2", "CH3", "CH4"],
+            timeout_s=0.25,
+            refusal="didn't complete in time",
+        )
+        assert 90 < r.clock.now - start < 120 - 3 * 4 * 250000 / 505000
+        assert WAVE not in r.sent
+        r.stopped()

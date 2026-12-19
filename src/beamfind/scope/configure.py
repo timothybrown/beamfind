@@ -129,15 +129,16 @@ def _check_offset_limit(
     driver: ScopeDriver,
     ch: str,
     volts: Fraction,
-    scale: Fraction | None,
+    input_scale: Fraction | None,
     *,
     source: str,
     evidence: str,
     gain: Fraction,
+    next_step: str | None,
 ) -> None:
     # Prog 2-102, 2-105. Select the band at the scope input and compare
     # in tip volts. Without a scale only the largest limit can rule it out.
-    limit = driver.capabilities.offset_limit(None if scale is None else scale * gain)
+    limit = driver.capabilities.offset_limit(input_scale)
     offset = f"{ch}'s {source} offset {float(volts)} V"
     if limit is None:
         raise ToolError(
@@ -149,6 +150,7 @@ def _check_offset_limit(
             f"{offset} exceeds the limit of ±{tip:.17g} V at the probe tip"
             f" (±{float(limit)} V at the scope input) with {evidence}",
             unit=driver.unit.name,
+            next_step=next_step,
         )
 
 
@@ -158,15 +160,16 @@ def check_offset(
     change: ChannelIn | ChannelChange,
     current: ChannelSettings | None = None,
 ) -> None:
-    """Check both the decimal request and the exact numbers on the wire.
-    The gain is rounded *after* inversion (Tek Prog 2-105). Don't render
-    readings again, including when rechecking the basis after a write."""
+    """Check the decimal request, then account for wire rounding and any
+    known scale truncation. The gain is rounded *after* inversion (Tek
+    Prog 2-105). Don't render readings again, even after a write."""
     volts = change.offset_v
     if volts is None:
         return
     ratio = change.probe_ratio
     exact_ratio = None if ratio is None else Fraction(str(ratio))
     scale = change.volts_per_div
+    live_input = None
     if current is not None:
         # A new ratio cannot establish whether a scale read before that
         # change was possible at the old gain.
@@ -177,6 +180,10 @@ def check_offset(
                 f"couldn't read {ch}'s {missing} to check its offset",
                 unit=driver.unit.name,
             )
+        # A gain change preserves input V/div (bench 2026-12-19).
+        # Recover it at the old gain before checking either new gain.
+        if change.volts_per_div is None:
+            live_input = Fraction(str(scale)) / current.exact_probe_ratio
         exact_ratio = exact_ratio or current.exact_probe_ratio
     if exact_ratio is None:
         return  # Needs a live probe reading.
@@ -190,6 +197,8 @@ def check_offset(
     )
 
     for source in ("requested", "rendered"):
+        wire_scale = None
+        next_step = None
         if source == "rendered":
             if ratio is not None:
                 if driver.capabilities.probe_convention == "gain":
@@ -199,12 +208,30 @@ def check_offset(
                     exact_ratio = Fraction(render_nr3(ratio))
                     probe = f"rendered probe ratio {render_nr3(ratio)}"
             if change.volts_per_div is not None:
-                exact_scale = Fraction(render_nr3(change.volts_per_div))
+                wire_scale = render_nr3(change.volts_per_div)
+                exact_scale = Fraction(wire_scale)
 
+        input_scale = live_input
         scale_text = "any scale"
         if exact_scale is not None:
             origin = "read" if change.volts_per_div is None else source
             scale_text = f"{origin} scale {float(exact_scale)} V/div"
+            if wire_scale is not None:
+                predicted = driver.scale_for_offset(wire_scale)
+                if predicted != exact_scale:
+                    scale_text += f" truncated to {float(predicted)} V/div"
+                    exact_scale = predicted
+                    if (
+                        ratio is not None
+                        and driver.capabilities.probe_convention == "gain"
+                    ):
+                        next_step = (
+                            "The scope may round the gain to a step Beamfind can't predict."
+                            " Set probe_ratio in its own call first so the next call can"
+                            " check the scale and offset against the gain the scope kept."
+                        )
+            if input_scale is None:
+                input_scale = exact_scale / exact_ratio
 
         # At the wire gain and scale, both the request and what we send
         # must fit, just as they must at read-back. Rounding the offset
@@ -214,10 +241,11 @@ def check_offset(
             driver,
             ch,
             rendered if use_wire else requested,
-            exact_scale,
+            input_scale,
             source="rendered" if use_wire else "requested",
             evidence=f"{probe} and {scale_text}",
             gain=1 / exact_ratio,
+            next_step=next_step,
         )
 
 

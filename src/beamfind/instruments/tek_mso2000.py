@@ -36,14 +36,13 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``WAVFrm?``. The panel stays live, so this narrows the race rather than closing
   it; a hang that still happens is recovered by re-authorizing the device (Task
   6).
-- **Codes.** In Sample (COMPOSITE_YT) the data has 8 bits; asked for 2 bytes a
-  point, the scope sends each with a low byte of zero (Prog 2-59). The top 8-bit
-  code at width 2 is therefore 0x7F00, which ``to_waveform`` treats as clipped
-  along with the 16-bit rails. Average's SINGULAR_YT is 16-bit data (Prog 2-126
-  says only that), averaged from 8-bit samples, so it can't go above 0x7F00 and
-  reaches it only when every sample was at the top. Where averaged data clips is
-  settled by neither the manual nor the bench, so the stricter guess: at width 2,
-  0x7F00 and up are clipped in Average too, as at width 1.
+- **Codes.** On 2026-12-19 a 2.08 Vpp sine at 0.2 V/div clipped at both
+  -127 and 127 in Sample (COMPOSITE_YT). Troughs stayed at -127 for about
+  21 points between -126 readings. None reached -128. At width 2 the 8-bit
+  code occupies the high byte (Prog 2-59). Average 16 (SINGULAR_YT, 16 bits,
+  Prog 2-126) clipped near -32517 and from 32486 to 32512. No average
+  exceeded 0x7F00 or reached -32768. Exclude everything beyond ±126 levels
+  in Average to catch these plateaus, including those short of 0x7F00.
 - **The session.** ``on_connect`` turns response headers off first (framing: it
   isn't the caller's write), then reads the panel lock and, unless it reads
   unlocked, releases it (``UNLock ALL``, Prog 2-348), reads it again and leaves a
@@ -68,7 +67,7 @@ import json
 import math
 import re
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from pathlib import Path
 from typing import ClassVar, Literal, NoReturn
@@ -86,6 +85,7 @@ from beamfind.scope.driver import (
     ScopeCapabilities,
     ScopeDriver,
     ScopeModelRow,
+    ScopeStatus,
     StopAfter,
     TimedScreenImage,
     unchanged,
@@ -244,6 +244,16 @@ _COMPOSITION = {"sample": "COMPOSITE_YT", "average": "SINGULAR_YT"}
 # Average's SINGULAR_YT 16-bit (Prog 2-126).
 _NATIVE_BITS = {"COMPOSITE_YT": 8, "SINGULAR_YT": 16}
 
+# Inclusive clipping thresholds from the 2026-12-19 traces above. Average
+# retains ±126 * 256. At width 1 we conservatively exclude ±126 too, pending
+# a bench check of how the scope reduces averaged points to one byte.
+_CLIP_RAILS = {
+    ("COMPOSITE_YT", 1): (-127, 127),
+    ("COMPOSITE_YT", 2): (-32512, 32512),
+    ("SINGULAR_YT", 2): (-32257, 32257),
+    ("SINGULAR_YT", 1): (-126, 126),
+}
+
 TWENTY_MHZ = 20e6
 # The scope's one output (User p. 38).
 PROBE_COMP = (
@@ -393,7 +403,7 @@ def _positive(value: float | None) -> float | None:
 
 
 def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
-    """Possible magnitudes behind a gain, scale or offset reading. The bench
+    """Possible magnitudes behind an individual setting reading. The bench
     reports four places after the decimal in engineering notation (2026-12-13,
     12:52Z). Allow half a last place, less if the reply gives more digits.
     At a power of 1000 the step from below is 1000 times smaller."""
@@ -406,9 +416,15 @@ def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
     return center - below, center + half
 
 
-def _offset_basis(scale_reply: str, gain_bounds: Bounds) -> OffsetBasis | None:
+def _read_setting(reply: str) -> tuple[float | None, Bounds | None]:
+    # Zero has no engineering decade. Only a saved zero matches it.
+    value = _setting_number(reply)
+    return value, _reading_bounds(reply) if value else None
+
+
+def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | None:
     """Project the possible input scales onto each reading's interval."""
-    sl, sh = _reading_bounds(scale_reply)
+    sl, sh = scale_bounds
     gl, gh = gain_bounds
     if sh * gh < _MIN_INPUT_SCALE or sl * gl > _MAX_INPUT_SCALE:
         return None
@@ -819,25 +835,34 @@ class TekMSO2000Family(ScopeDriver):
 
     # Channels
 
+    def scale_for_offset(self, rendered: str) -> Fraction:
+        # CH<x>:SCAle truncates to three significant digits (Prog 2-108).
+        scale = Decimal(rendered)
+        step = Decimal(1).scaleb(scale.adjusted() - 2)
+        return Fraction(scale.quantize(step, rounding=ROUND_DOWN))
+
     @staticmethod
     def _channel_inputs(
         gain_reply: str, scale_reply: str
-    ) -> tuple[float | None, float | None, Bounds | None, OffsetBasis | None]:
+    ) -> tuple[
+        float | None, float | None, Bounds | None, Bounds | None, OffsetBasis | None
+    ]:
         gain = _positive(_setting_number(gain_reply))
         scale = _positive(_setting_number(scale_reply))
+        scale_bounds = _reading_bounds(scale_reply) if scale else None
         if gain is not None and not math.isfinite(1 / gain):
             gain = None
         gain_bounds = _reading_bounds(gain_reply) if gain is not None else None
         basis = None
-        if scale is not None and gain_bounds is not None:
-            basis = _offset_basis(scale_reply, gain_bounds)
+        if scale_bounds is not None and gain_bounds is not None:
+            basis = _offset_basis(scale_bounds, gain_bounds)
             if basis is None:
                 scale = None
-        return gain, scale, gain_bounds, basis
+        return gain, scale, gain_bounds, scale_bounds, basis
 
     def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
         n = self._channel(ctx, ch)
-        gain, scale, _, _ = self._channel_inputs(
+        gain, scale, *_ = self._channel_inputs(
             self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
         )
         current = ChannelSettings(probe_gain=gain, volts_per_div=scale)
@@ -847,13 +872,12 @@ class TekMSO2000Family(ScopeDriver):
         n = self._channel(ctx, ch)
         gain_reply = self._q(ctx, "channel.gain", n)
         enabled = _switch(self._q(ctx, "select", n))
-        gain, scale, gain_bounds, basis = self._channel_inputs(
+        gain, scale, gain_bounds, scale_bounds, basis = self._channel_inputs(
             gain_reply, self._q(ctx, "channel.scale", n)
         )
-        offset_reply = self._q(ctx, "channel.offset", n)
-        offset = _setting_number(offset_reply)
+        offset, offset_bounds = _read_setting(self._q(ctx, "channel.offset", n))
         if gain_bounds is not None and offset is not None:
-            smallest = _reading_bounds(offset_reply)[0] if offset else Fraction(0)
+            smallest = offset_bounds[0] if offset_bounds else Fraction(0)
             if basis is not None:
                 if not basis.possible(self.capabilities.offset_ranges, smallest):
                     offset = None
@@ -868,6 +892,9 @@ class TekMSO2000Family(ScopeDriver):
             offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
+            gain_bounds=gain_bounds,
+            scale_bounds=scale_bounds,
+            offset_bounds=offset_bounds,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
@@ -966,12 +993,13 @@ class TekMSO2000Family(ScopeDriver):
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
         row = self._row(ctx)
         nominal, actual = _record_lengths(row, ctx.query("horizontal.record"))
-        scale = _setting_number(ctx.query("horizontal.scale"))
+        scale, bounds = _read_setting(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
             seconds_per_div=scale
             if scale is not None and low <= scale <= high
             else None,
+            scale_bounds=bounds,
             delay_s=_setting_number(ctx.query("horizontal.delay")),
             delay_on=_switch(ctx.query("horizontal.delay_mode")),
             record_length_nominal=nominal,
@@ -1038,12 +1066,12 @@ class TekMSO2000Family(ScopeDriver):
         type can't be read. Other types' own settings aren't read: the catalog has
         no verified query for them."""
         kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
-        source = slope = level = None
+        source = slope = level = bounds = None
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source.startswith("CH"):
-                level = _setting_number(
+                level, bounds = _read_setting(
                     ctx.query("trigger.level", {"x": int(source[2:])})
                 )
         holdoff = _setting_number(ctx.query("trigger.holdoff"))
@@ -1053,6 +1081,7 @@ class TekMSO2000Family(ScopeDriver):
             source=source,
             slope=slope,
             level_v=level,
+            level_bounds=bounds,
             # Prog 2-315.
             holdoff_s=holdoff
             if holdoff is not None and 20e-9 <= holdoff <= 8
@@ -1412,8 +1441,8 @@ class TekMSO2000Family(ScopeDriver):
     def _refuse_ascii(
         self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes
     ) -> NoReturn:
-        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take (the
-        catalog has no bench-verified DATa:ENCdg? to read it back before). A
+        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take.
+        Capture checks the transfer itself without querying DATa:ENCdg?. A
         complete one, NR_PT whole numbers, is well formed, so it is refused with
         the scope in service; one that isn't is a reply the driver can't parse."""
         encoding = preamble["ENCDG"].strip(_REPLY_SPACE)
@@ -1471,19 +1500,9 @@ class TekMSO2000Family(ScopeDriver):
         if composition not in _NATIVE_BITS:
             raise refuse("COMPOSITION", "isn't COMPOSITE_YT or SINGULAR_YT")
         codes = np.frombuffer(raw.codes, dtype=">i1" if width == 1 else ">i2")
-        rails = signed_rails(width)
+        rails = _CLIP_RAILS[composition, width]
         valid = validity(codes, rails=rails)
-        # The bits each code carries: at most the data's own, the high ones.
         bits = min(8 * width, _NATIVE_BITS[composition])
-        if width == 2:
-            # Sample's 8-bit data comes in the high byte with a zero low byte
-            # (Prog 2-59), so the top 8-bit code, 0x7F00, is its rail. Average's
-            # 16-bit data averages those 8-bit samples, so it reaches 0x7F00 only
-            # when every one sat at the top: the stricter guess clips it there too
-            # (neither the manual nor the bench settles it).
-            top = (rails[1] + 1) - 256
-            valid &= codes < top
-            rails = (rails[0], top)
         return Waveform(
             channel=raw.channel,
             codes=codes,
@@ -1561,6 +1580,83 @@ class TekMSO2000Family(ScopeDriver):
         ``:USBDEVICE:CONFIGURE`` must read ``USBTMC``. Each pinned setting may
         come once, and the run state must come, or there's nothing to force."""
         return _learn_check(text, learn_headers(self.catalog_path()))
+
+    def _restore_warnings(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        # A restore can silently clip OFFS before applying gain and scale
+        # (20 V became 2 V on 2026-12-19). Compare with SET?, even when
+        # before and after agree. Each channel keeps its own trigger level.
+        targets = dict(check.targets)
+        warnings = []
+
+        def compare(
+            path: str,
+            name: str,
+            read: float | None,
+            bounds: Bounds | None,
+            unit: str = "",
+        ) -> None:
+            saved = targets.get(path)
+            if saved is None or saved == read:
+                return
+            # SET? can retain digits that the individual query rounds away.
+            # The bounds are magnitudes, with unequal steps at powers of 1000.
+            if (
+                read is not None
+                and bounds is not None
+                and (saved < 0) == (read < 0)
+                and bounds[0] <= abs(Fraction(str(saved))) <= bounds[1]
+            ):
+                return
+
+            def display(value: float) -> str:
+                return str(value).removesuffix(".0") + unit
+
+            actual = (
+                "could not be read back"
+                if read is None
+                else f"read back as {display(read)}"
+            )
+            warnings.append(
+                f"Restore warning for {name}, saved as {display(saved)} and {actual}."
+            )
+
+        compare(
+            ":HOR:SCA",
+            "horizontal scale",
+            after.timebase.seconds_per_div,
+            after.timebase.reported_scale,
+            " s/div",
+        )
+        for ch, channel in after.channels.items():
+            ratio = channel.exact_probe_ratio
+            gain = None if ratio is None else float(1 / ratio)
+            compare(
+                f":{ch}:OFFS",
+                f"{ch} offset",
+                channel.offset_v,
+                channel.reported_offset,
+                " V",
+            )
+            compare(
+                f":{ch}:SCA",
+                f"{ch} scale",
+                channel.volts_per_div,
+                channel.reported_scale,
+                " V/div",
+            )
+            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain, channel.reported_gain)
+            path = f":TRIG:A:LEV:{ch}"
+            if path in targets:
+                if after.trigger.source == ch:
+                    level, bounds = after.trigger.level_v, after.trigger.reported_level
+                else:
+                    level, bounds = _read_setting(
+                        self._q(ctx, "trigger.level", self._channel(ctx, ch))
+                    )
+                compare(path, f"{ch} trigger level", level, bounds, " V")
+        return warnings
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
         """Send a learn string ``learn_check`` passed, in one write, and wait out
@@ -1853,6 +1949,7 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     group: str | None = None
     seen: set[str] = set()
     first = True
+    targets = {}
     out = []
     for unit in units:
         if not unit.strip(" "):  # an empty message unit: nothing to send
@@ -1908,6 +2005,10 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             return refuse(f"{name} must read {_REQUIRED[listed]}, not {value}")
         if listed in _FORCED:
             value = _FORCED[listed]
+        if re.fullmatch(
+            r":(?:CH[1-4]:(?:OFFS|SCA|PRO:GAIN)|TRIG:A:LEV:CH[1-4]|HOR:SCA)", listed
+        ):
+            targets[listed] = _setting_number(value)
         out.append(f"{before}{header}{gap}{value}{after}")
     if ":ACQ:STATE" not in seen:
         return refuse(
@@ -1920,7 +2021,13 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             f"the setup is {len(body)} characters, more than the {LEARN_MAX} a"
             " restore sends"
         )
-    return LearnCheck(ok=True, problem=None, body=body, model_hint=None)
+    return LearnCheck(
+        ok=True,
+        problem=None,
+        body=body,
+        model_hint=None,
+        targets=tuple((path, v) for path, v in targets.items() if v is not None),
+    )
 
 
 def _unclean_header(text: str) -> str:

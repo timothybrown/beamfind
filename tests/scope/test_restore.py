@@ -1034,7 +1034,7 @@ async def test_a_labelled_setup_keeps_its_labels_through_a_restore_and_undo(benc
 
 
 @pytest.mark.parametrize("offset", [1, 2, 25])
-async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, offset):
+async def test_a_labelled_setup_clips_the_offset_before_restoring_scale(bench, offset):
     # R1c, through the tool: CH2 at 1 V/div, labelled, with an offset its reset
     # 2 mV/div wouldn't take beyond 1 V (Prog 2-102, 2-105).
     async with bench() as (client, sim, _tap, _app, _clock):
@@ -1046,7 +1046,7 @@ async def test_a_labelled_setup_restores_an_offset_its_own_scale_allows(bench, o
         sim.turn("CH1:LAB", '""')
         await restored(client, target)
         ch = sim.channels["CH2"]
-        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, offset, "Vout")
+        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, 1, "Vout")
 
 
 # The note on the record on screen (bench 2026-12-13: a restore sent stopped kept
@@ -1134,6 +1134,10 @@ async def test_the_description_names_the_reason_the_replaced_setup_is_kept_under
         described = " ".join(tool.description.split())
         assert 'with the reason "asked for"' in described, described
         assert 'as "replaced"' not in described, described
+        assert (
+            "as far as the scope allows" in described
+            and "offsets can be clipped" in described
+        )
         out = await restored(client, await snapshot(client))
         assert out["replaced"]["reason"] == "asked for"
         (record,) = [
@@ -1345,7 +1349,8 @@ async def test_restore_reports_edge_applicability_on_each_side(bench, before, af
     async with bench() as (client, sim, tap, _app, _clock):
         sim.turn("TRIG:A:TYP", "VID" if after == "video" else "EDG")
         sim.trigger_source = "LINE" if after == "line" else "CH2"
-        sim.channels["CH2"].trigger_level = 1.0
+        sim.turn("CH2:SCA", "0.5")  # put 1 V on screen
+        sim.turn("TRIG:A:LEV:CH2", "1")
         setup_id = await snapshot(client)
         if before == "video":
             sim.turn("TRIG:A:TYP", "VID")
@@ -1383,3 +1388,97 @@ async def test_restore_reports_edge_applicability_on_each_side(bench, before, af
             )
             if old != new or new == "not read"
         }
+
+
+async def test_replay_warns_when_the_saved_offset_clips(bench):
+    async with bench() as (client, sim, _tap, _app, _clock):
+        target = await snapshot(client)
+        result = await client.call_tool(
+            "scope_configure",
+            {
+                "channels": {
+                    "CH1": {"probe_ratio": 2, "volts_per_div": 1, "offset_v": 20}
+                }
+            },
+        )
+        assert not result.is_error and sim.channels["CH1"].offset == 20
+        before = (await restored(client, target))["replaced"]["id"]
+        replay = await restored(client, before)
+        assert sim.channels["CH1"].offset == 2
+        [warning] = [n for n in replay["notes"] if "CH1 offset" in n]
+        assert "saved as 20 V" in warning and "read back as 2 V" in warning
+
+
+async def test_matching_restore_checks_every_level_without_warning(bench):
+    async with bench() as (client, sim, tap, _app, _clock):
+        sim.trigger_source = "CH3"
+        sim.channels["CH1"].label = "test;:CH1:OFFS 20"
+        target = await snapshot(client)
+        sim.channels["CH1"].offset = 0.25
+        tap.received.clear()
+        out = await restored(client, target)
+        assert out["notes"] == [KEPT]
+        after = tap.received[tap.received.index(IDN) + 1 :]
+        for ch in sim.channels:
+            assert after.count(f"TRIGger:A:LEVel:{ch}?") == 1
+
+
+async def test_restore_compares_each_setting_with_the_saved_target(bench):
+    async with bench() as (client, sim, tap, _app, _clock):
+        sim.trigger_source = "CH1"
+        target = await snapshot(client)
+
+        def changed(cmd):
+            if cmd.startswith("*RST"):
+                sim.channels["CH1"].gain = 0.5
+                sim.channels["CH1"].scale = 2
+                sim.channels["CH1"].trigger_level = 0.4
+                sim.channels["CH3"].trigger_level = 1.2
+
+        tap.after = changed
+        out = await restored(client, target)
+        for setting, saved, readback in [
+            ("CH1 gain", "1", "0.5"),
+            ("CH1 scale", "0.5 V/div", "2 V/div"),
+            ("CH1 trigger level", "0 V", "0.4 V"),
+            ("CH3 trigger level", "1.44 V", "1.2 V"),
+        ]:
+            [warning] = [n for n in out["notes"] if setting in n]
+            assert (
+                f"saved as {saved}" in warning and f"read back as {readback}" in warning
+            )
+
+
+@pytest.mark.parametrize("offset", [0.001234567, -0.001234567, 0.1234567, 0.123456])
+async def test_exact_restore_allows_the_offset_query_precision(bench, offset):
+    async with bench() as (client, sim, tap, *_):
+        sim.channels["CH1"].offset = offset
+        target = await snapshot(client)
+        sim.channels["CH1"].offset = 0
+        out = await restored(client, target)
+        assert sim.channels["CH1"].offset == offset
+        assert not [n for n in out["notes"] if "CH1 offset" in n]
+
+        # More digits in the individual reply narrow its interval, even
+        # when the extra digits are zeros. A sign change never matches.
+        for reply in (f"{offset + 1e-7:.8f}", str(-offset)):
+            tap.rewrite = lambda cmd, reply=reply: (
+                (lambda _: (reply + "\n").encode()) if cmd == "CH1:OFFSet?" else None
+            )
+            out = await restored(client, target)
+            assert any("CH1 offset" in n for n in out["notes"])
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+async def test_restore_uses_the_actual_digits_either_side_of_a_power(bench, sign):
+    async with bench() as (client, sim, tap, *_):
+        for saved, warns in [(0.99999996, False), (0.9999999, True), (1.00004, False)]:
+            sim.channels["CH1"].offset = sign * saved
+            target = await snapshot(client)
+            for digits, expected in [(4, warns), (8, True)]:
+                reply = f"{sign:.{digits}f}\n".encode()
+                tap.rewrite = lambda cmd, reply=reply: (
+                    (lambda _: reply) if cmd == "CH1:OFFSet?" else None
+                )
+                out = await restored(client, target)
+                assert any("CH1 offset" in n for n in out["notes"]) == expected

@@ -568,14 +568,14 @@ async def test_immediate_status_can_still_read_the_pre_stop_count(bench, average
             r.average()
             r.sim.press_single()
             r.clock.sleep(1.55)
-            assert r.sim.record.complete and r.sim.numacq == 0
+            assert r.sim.record.complete and r.sim.numacq == 1
         else:
             panel_single(r)
             r.sim.press_single()
         await tool(r, "scope_configure", run=False)
         assert not r.sim.record.complete
         status = await tool(r, "scope_status")
-        assert status["acquisition"]["numacq"] == (0 if average else 1)
+        assert status["acquisition"]["numacq"] == 1
         data = await screen(r)
         assert r.sim.numacq == (1 if average else 0)
         assert stop_warning(r) in data["warnings"]
@@ -964,12 +964,15 @@ async def test_late_status_reply_cannot_make_an_unsettled_count_evidence(bench):
         r.average()
         r.sim.press_single()
         r.clock.sleep(1.55)
-        assert r.sim.record.complete and r.sim.numacq == 0
+        assert r.sim.record.complete and r.sim.numacq == 1
         await tool(r, "scope_configure", run=False)
+        # Average now counts immediately. Inject the stale reply explicitly.
+        r.reply(COUNT, b"0")
         r.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 1.1
         status = await tool(r, "scope_status")
         assert status["acquisition"]["numacq"] == 0 and r.sim.numacq == 1
         r.sim.reply_delay_s["ACQUIRE:NUMACQ"] = 0
+        r.tap.rewrite = None
         assert stop_warning(r) in (await screen(r))["warnings"]
 
 
@@ -1140,7 +1143,7 @@ def restore_refusal(ch, *, read=True):
 async def test_restore_that_finds_the_scope_running_refuses_every_channel(
     bench, running
 ):
-    async with bench() as r:
+    async with bench(keep_ready_record=False) as r:
         r.sim.turn("SELect:CH1", "ON")
         panel_single(r)
         snap = await tool(r, "scope_setup_snapshot")
@@ -1160,7 +1163,9 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
         )
         await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
         r.tap.rewrite = None
-        if running != "unread":
+        if running == "continuous":
+            assert r.sim.record.complete and "CH1" in r.sim.record.channels
+        elif running == "single":
             assert "CH1" not in r.sim.record.channels
             assert r.sim._source_record("CH1").id != r.sim.record.id
         for ch in ("CH4", "CH1"):

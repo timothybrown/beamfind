@@ -1169,12 +1169,14 @@ async def test_direct_scope_refusals_give_the_index_page(bench):
         mark = len(tap.received)
         for tool, command, page in (
             ("command_query", "MEASU:IMM:VAL?", "2-194"),
-            ("command_set", "CH1:POS 1", "2-102"),
+            ("command_set", "CH1:INV ON", "2-101"),
         ):
             result = await client.call_tool(tool, query("scope", command))
             assert result.is_error
             assert "not catalogued yet" in text(result)
             assert f"p. {page}" in text(result)
+        result = await client.call_tool("command_set", query("scope", "CH1:POS 1"))
+        assert result.is_error and "has no set form" in text(result)
         assert tap.received[mark:] == []
 
 
