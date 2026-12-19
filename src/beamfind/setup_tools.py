@@ -151,23 +151,28 @@ class ScanResult(ToolResult):
 
 
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
-    for name, cls in app.driver_classes.items():
-        if cls.vid is None or cls.vid.lower() != node.vid.lower():
-            continue
-        if node.pid.lower() not in cls.pids():
-            continue
-        models = [row.idn_model for row in cls.rows_for_pid(node.pid)]
-        unit = next(
-            (
-                u.name
-                for u in app.file_config.units.values()
-                if u.driver == name
-                and serial_matches(node.usb_serial or None, u.usb_serial)
-            ),
-            None,
-        )
-        return ScannedDevice(**asdict(node), driver=name, models=models, unit=unit)
-    return ScannedDevice(**asdict(node), driver=None, models=[], unit=None)
+    drivers = {
+        name: cls
+        for name, cls in app.driver_classes.items()
+        if cls.vid is not None
+        and cls.vid.lower() == node.vid.lower()
+        and node.pid.lower() in cls.pids()
+    }
+    if not drivers:
+        return ScannedDevice(**asdict(node), driver=None, models=[], unit=None)
+
+    # A drop-in can share USB IDs with a built-in driver.
+    driver = next(iter(drivers))
+    unit = None
+    for entry in app.file_config.units.values():
+        if entry.driver in drivers and serial_matches(
+            node.usb_serial or None, entry.usb_serial
+        ):
+            driver = entry.driver
+            unit = entry.name
+            break
+    models = [row.idn_model for row in drivers[driver].rows_for_pid(node.pid)]
+    return ScannedDevice(**asdict(node), driver=driver, models=models, unit=unit)
 
 
 def _scan(app: App) -> ScanResult:

@@ -143,6 +143,7 @@ async def scan(path, sysfs):
     app = App(
         load_bench(path),
         simulate=True,
+        drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
         monotonic=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
@@ -660,8 +661,7 @@ class Old2230(Keithley2230):
 '''
 
 
-@pytest.mark.anyio
-async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
+def old_drop_in_bench(tmp_path):
     path = write_bench(
         tmp_path,
         EXAMPLE.read_text().replace('driver = "keithley2230"', 'driver = "old2230"'),
@@ -669,6 +669,21 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
     folder = path.parent / "instruments"
     folder.mkdir()
     (folder / "old2230.py").write_text(OLD_DROP_IN)
+    return path
+
+
+@pytest.mark.anyio
+async def test_bench_scan_prefers_the_configured_driver_for_shared_usb_ids(tmp_path):
+    sysfs = FakeSysfs(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", serial="1234567")
+    result = await scan(old_drop_in_bench(tmp_path), sysfs)
+    (device,) = result["devices"]
+    assert (device["driver"], device["unit"]) == ("old2230", "supply")
+
+
+@pytest.mark.anyio
+async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
+    path = old_drop_in_bench(tmp_path)
     original = path.read_bytes()
     async with served(path) as (app, client):
         await settle(app)
