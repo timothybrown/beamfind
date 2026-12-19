@@ -250,6 +250,7 @@ def test_status_guess(b, monkeypatch, mode):
         return out
 
     monkeypatch.setattr(d, "_status", guess)
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
     b.status()
     assert ("status CH2", "off") in b.step.reported_off
     t.fails(p._verdict(b), "status CH2 reported off without reading")
@@ -872,6 +873,12 @@ def test_cached_unknown(b, monkeypatch, mode):
     b.panel_combine(mode)
     b._end_step()
     b.status()
+    assert ("status CH2", "off") in b.step.reported_off
+    assert b._status().outputs["CH2"] == "off"
+    b._end_step()
+    # Neither the old state bits nor the previous ALL reading still counts.
+    b.sim.garble_next("MEASURE:VOLTAGE? ALL")
+    b.status()
     assert ("status CH2", "unknown") in b.step.reported_off
     assert b._status().outputs["CH2"] == "unknown"
     outputs = p.bench_tools._outputs
@@ -1091,11 +1098,11 @@ def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
     assert stop.error is None
     # With the master still on, CH2's failed verification selection leaves
     # it unknown. In local mode the supply refuses CH3 selection too.
-    outputs = {"CH1": "off", "CH2": "unknown"}
+    outputs = {"CH1": "off", "CH2": "unknown", "V1+V2": "unknown", "I1+I2": "unknown"}
     if "CH3" in b.LAYOUT.channels:
         outputs["CH3"] = "off" if ignored else "unknown"
-    assert b.worker_stop.outputs == outputs
     assert stop.read_off == {name for name, state in outputs.items() if state == "off"}
+    assert b.worker_stop.outputs == outputs
     if cancelled:
         assert stop.report_index is None and not b.step.turned_off
     else:
@@ -1612,9 +1619,12 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
     original = b._record_stop
 
     def damage(*args):
-        (mode,) = [s for s in b.stop_sends if s.text == "INSTRUMENT:COMBINE?"]
-        removed = b.witness.queries.pop(mode.seq)
-        assert removed.reply.strip().upper() == "SERIES"
+        before, after = [s for s in b.stop_sends if s.text == "INSTRUMENT:COMBINE?"]
+        (off,) = [s for s in b.stop_sends if s.text == "OUTPUT OFF"]
+        assert before.seq < off.seq < after.seq
+        for mode in (before, after):
+            removed = b.witness.queries.pop(mode.seq)
+            assert removed.reply.strip().upper() == "SERIES"
         return original(*args)
 
     monkeypatch.setattr(b, "_record_stop", damage)
@@ -1625,7 +1635,14 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
         b.output_off(args)
     _check_paired_failure(b, cancelled=cancel)
     assert not b.expected_stop_findings
-    assert p._verdict(b) == ["supply_output_off did not turn off CH2"]
+    expected = ["supply_output_off did not turn off CH2"]
+    if not cancel:
+        # Falsify the verified unknown to keep testing the oracle's rejection.
+        b.step.turned_off[0][1]["V1+V2"] = "off"
+        expected.append(
+            "supply_output_off reported V1+V2 off without reading it off in this call"
+        )
+    assert p._verdict(b) == expected
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -2298,7 +2315,7 @@ def test_escalated(b, monkeypatch, damage):
     (stop,) = x.step.stops
     (run,) = x.step.stop_runs.values()
     assert not b._live_now() and x.step.summaries[0][0]
-    assert set(stop.read_off) == set(b.LAYOUT.channels)
+    assert set(stop.read_off) == {*b.LAYOUT.channels, "V1+V2", "I1+I2"}
     if damage == "unverified":
         x.step.stops[0] = replace(stop, read_off=stop.read_off - {"CH2"})
     if damage == "live":
@@ -2717,6 +2734,7 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
         _store=lambda ctx, s: None,
         _read_measured=measure,
         _read_settings=settings,
+        _judge_paired_member=lambda ctx, snap, *, measure: None,
         _off_check=lambda ctx, snap, skipped: ({}, {}),
         _forget_live=lambda names=None, **kw: None,
     )
@@ -2749,10 +2767,9 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
 def test_paired_ch2_takes_no_verdict_from_an_older_record(
     b, monkeypatch, between, mode, record
 ):
-    """P3: in series or parallel a status doesn't read CH2, so it writes CH2 no
-    verdict. An older CH2 record put in its snapshot, a copy of it or the very
-    object, from a stop's measured verdict or a status's state one, before or
-    after a replug or a restart, brings no evidence: CH2 off is a finding."""
+    """P3: the status proves its own CH2 off by master and ALL. An older
+    record substituted in its snapshot, even with the very same voltage,
+    has no such verdict, across calls, copies, replugs and restarts alike."""
     if between == "state":
         b.status()
     else:
@@ -2788,9 +2805,67 @@ def test_paired_ch2_takes_no_verdict_from_an_older_record(
     monkeypatch.setattr(driver, "_store", merge)
     b.status()
     assert b.worker.state.snapshot["master"] is False
-    assert ("status CH2", "unknown") in b.step.reported_off
+    i = b.step.reported_off.index(("status CH2", "off"))
+    assert b.step.status_read_off[i] == "CH2"
     assert b._status().outputs["CH2"] == "off"
     t.fails(p._verdict(b), "bench_status reports CH2 off without snapshot evidence")
+
+
+@pytest.mark.parametrize("surface", ["status", "snapshot"])
+@pytest.mark.parametrize(
+    "master,readings,slot,ok",
+    [
+        ("0", [("ALL", "0,-0.099")], -0.099, True),
+        ("0", [("ALL", "0,-0.1")], -0.1, False),
+        ("0", [("ALL", "0,-1")], -1, False),
+        ("0", [("CH2", "0")], 0, False),
+        ("0", [("ALL", "0,0"), ("ALL", None)], 0, False),
+        ("0", [("ALL", "0,1"), ("CH2", "0")], 0, False),
+        ("1", [("ALL", "0,0")], 0, False),
+        (None, [("ALL", "0,0")], 0, False),
+    ],
+)
+def test_paired_ch2_needs_its_own_all_slot(surface, master, readings, slot, ok):
+    rows = [("OUTPUT?", master), *(("MEASURE:VOLTAGE? " + ch, v) for ch, v in readings)]
+    h, snap = _transcript(p.LAYOUT_2220, rows, slot)
+    for q in h.witness.queries.values():
+        q.mode = "SERIES"
+    snap["combine"] = h.sim.combine = "SERIES"
+    snap["master"] = p._bit(master)
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    h.status_sends = h.sim.sent
+    if surface == "status":
+        proof = p.Bench._read_off(h, status=True)
+    else:
+        proof = p.Bench._read_off(
+            h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
+        )
+    assert ("CH2" in proof) == ok
+
+
+@pytest.mark.parametrize("surface", ["status", "state", "measured"])
+def test_paired_ch2_cannot_use_state_bits(surface):
+    from dataclasses import replace
+
+    rows = _BITS + [("MEASURE:VOLTAGE? CH2", "0")]
+    h, snap = _transcript(p.LAYOUT_2220, rows)
+    h.sim.sent = h.status_sends = [replace(s, channel="CH2") for s in h.sim.sent]
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    for mode in ("NONE", "PARALLEL"):
+        snap["combine"] = h.sim.combine = mode
+        if surface == "status":
+            proof = p.Bench._read_off(h, status=True)
+        else:
+            proof = p.Bench._read_off(
+                h, snapshot=snap, verdicts={"CH2": p.Verdict(surface, 0)}
+            )
+        assert ("CH2" in proof) == (mode == "NONE")
+
+
+def test_status_uses_the_mode_at_its_read_even_if_the_panel_combines_afterwards(b):
+    b.lost_error_read_after_returning_to_local("SERIES")
+    assert b.sim.combine == "SERIES"
+    assert p._verdict(b) == []
 
 
 def _seen(bench, monkeypatch, name):
@@ -2980,3 +3055,428 @@ def test_a_driver_copy_keeps_its_records_evidence(b, monkeypatch):
     assert seen == [("off", True), ("off", True)], seen
     errors = p._verdict(b)
     assert not errors, errors
+
+
+# Rule 7 on a server exit. Only CH1 asks for a member cap.
+def _leave_without_ch1():
+    s = t.Transcript(CH1={"vlimit_on": False})
+    s.oracle.combine = "PARALLEL"
+    s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+    sends = [
+        t.Sent(next(s.order), text, "CH1", True)
+        for text in ("OUTPUT?", "INSTRUMENT:COMBINE:OFF")
+    ]
+    return s, {
+        "sends": sends,
+        "send_indices": {q.seq: 0 for q in sends},
+        "combine_ends": {sends[-1].seq: 0},
+    }
+
+
+@pytest.mark.parametrize("when", ["leave", "later", "commit", "refused", "other"])
+def test_leaving_requires_a_continuing_notice_until_install(when):
+    s, leave = _leave_without_ch1()
+    notices = [t.standing(target="12")]
+    if when == "leave":
+        t.fails(t.check_limits(s, **leave), "standing notice")
+        return
+    assert not t.check_limits(s, end={"notices": notices}, **leave)
+    assert not s.check(notices=notices)
+    if when == "later":
+        t.fails(s.check(), "standing notice")
+        return
+    s.intent(
+        ("CH2" if when == "other" else "CH1",),
+        item=o.OUTPUT_ON,
+        committed=when != "refused",
+    )
+    errors = s.check(notices=notices)
+    if when == "commit":
+        t.fails(errors, "committed", "CH1")
+    else:
+        assert not errors
+
+
+@pytest.mark.parametrize(
+    "gap", ["value off", "enable off", "value", "state", "install", "target"]
+)
+def test_leaving_requires_the_off_checks_install_and_readback(b, gap):
+    b.configure_combine("series")
+    b._end_step()
+    b.configure_combine("off")
+    assert b.sim.combine == "NONE"
+    x = b._observed()
+    install = next(i for i in x.installs if i.name == "CH1")
+    assert install.target == 12
+    sends = {s.text: s.seq for s in x.sends if install.start < s.seq < install.end}
+    if gap == "install":
+        x.installs.remove(install)
+    elif gap == "target":
+        install.target = 13
+    elif gap.endswith(" off"):
+        text = "VOLTAGE:LIMIT 12" if gap == "value off" else "VOLTAGE:LIMIT:STATE ON"
+        x.cap_read_off.pop(sends[text], None)
+    else:
+        text = "VOLTAGE:LIMIT?" if gap == "value" else "VOLTAGE:LIMIT:STATE?"
+        del x.cap_replies[sends[text]]
+    t.fails(b.oracle.check(x), "CH1")
+
+
+def test_a_leave_label_without_an_exit_cannot_authorize_an_install():
+    s = t.Transcript()
+    s.oracle.lower_found["CH1"] = (12, True)
+    start = next(s.order)
+    install = o.Install("CH1", next(s.order), target=12)
+    send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", True)
+    s.set("server", "CH1", "vlimit", 5)
+    install.end = next(s.order)
+    call = o.CapCall("leave", start, o.Boundary(next(s.order), 1))
+    t.fails(
+        t.check_limits(
+            s,
+            sends=[send],
+            send_indices={send.seq: 0},
+            cap_calls=[call],
+            installs=[install],
+            cap_read_off={send.seq: "CH1"},
+        ),
+        "outside an install",
+    )
+
+
+def test_only_the_combine_commands_own_cap_changes_are_excused(b, monkeypatch):
+    combine = b.sim._set_combine
+
+    def extra(call, mode):
+        combine(call, mode)
+        # A separate change, before the next send, even within CH2's limit.
+        b.sim._set("CH2", "vlimit", 4)
+
+    monkeypatch.setattr(b.sim, "_set_combine", extra)
+    b.configure_combine("series")
+    assert b.sim.channels["CH2"].vlimit == 4
+    t.fails(p._verdict(b), "CH2", "cap")
+
+
+def test_leaving_panel_track_also_verifies_the_member_caps(b):
+    b.panel_combine("TRACK")
+    b._end_step()
+    b.configure_combine("off")
+    assert b.sim.combine == "NONE"
+    assert p._verdict(b) == []
+    assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
+
+
+def test_a_later_verified_install_ends_the_leave_obligation(b, monkeypatch):
+    b.configure_combine("parallel")
+    b._end_step()
+    driver = b.app.drivers[p.UNIT]
+    monkeypatch.setattr(driver, "_restore_member_caps", lambda ctx, snap: [])
+    b.configure_combine("off")
+    b._end_step()
+    assert b.oracle.leave_due == {"CH1", "CH2"}
+    b.restart()
+    b._end_step()
+    assert not b.oracle.leave_due
+    assert all(b.oracle.installed(name) for name in ("CH1", "CH2"))
+
+
+def test_combined_commit_still_checks_ch3_and_the_members_lower():
+    s = t.Transcript(CH1={"vlimit_on": False}, CH3={"vlimit_on": False})
+    s.oracle.combine = "SERIES"
+    s.oracle.cap_exempt["CH3"] = "the panel changed it"
+    s.oracle.lower_found["CH1"] = (12, False)
+    s.oracle.cap_exempt["CH1"] = "the lower owed a cap"
+    s.intent(("V1+V2",), item=o.OUTPUT_ON)
+    errors = s.check(combine="SERIES")
+    t.fails(
+        errors, "CH3's cap isn't installed", "CH1's cap wasn't installed by the lower"
+    )
+
+
+def test_rule_5_applies_the_combined_row_after_the_panel_switch():
+    s = t.Transcript(CH1={"volts": 11})
+    s.set("server", "CH1", "volts", 12)
+    switch = o.PanelMode(next(s.order), len(s.transitions), "SERIES")
+    s.set("server", "CH1", "volts", 10)
+    errors = t.check_limits(s, panel_modes=[switch], end={"combine": "SERIES"})
+    assert len(errors) == 1
+    t.fails(errors, "#1 server CH1 volts", "above the bench file's 0.0 (V1+V2)")
+
+
+def test_prompted_carrier_commit_still_owes_ch2_after_reentry():
+    s = t.Wire(CH2={"vlimit_on": False})
+    s.oracle.limits["CH1"] = {"volts": 12, "amps": 1}
+    s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
+    s.oracle.combine = "PARALLEL"
+    s.send("OUTPUT?")
+    leave = s.send("INSTRUMENT:COMBINE:OFF")
+    notices = [t.standing("CH2", target="6")]
+    assert not t.check_limits(s, combine_ends={leave.seq: 0}, end={"notices": notices})
+    assert s.oracle.leave_due == {"CH2"}
+    s.send("OUTPUT?")
+    enter = s.send("INSTRUMENT:COMBINE:SERIES")
+    assert not t.check_limits(
+        s, combine_ends={enter.seq: 0}, end={"notices": notices, "combine": "SERIES"}
+    )
+    assert s.oracle.combine == "SERIES"
+    s.intent(("CH1",), item=o.OUTPUT_ON)
+    t.fails(s.check(notices=notices, combine="SERIES"), "committed on CH2")
+
+
+@pytest.mark.parametrize("named", ["V1+V2", "CH1"])
+def test_a_paired_carrier_read_cannot_confirm_a_member_after_leaving(named):
+    s = t.Wire(CH1={"vlimit_on": False})
+    s.oracle.combine = "PARALLEL"
+    s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+    s.oracle.limits["V1+V2"] = {"volts": 12, "amps": 1}
+    s.send("OUTPUT?")
+    leave = s.send("INSTRUMENT:COMBINE:OFF")
+    assert not t.check_limits(
+        s, combine_ends={leave.seq: 0}, end={"notices": [t.standing(target="12")]}
+    )
+    assert s.oracle.leave_due == {"CH1"}
+
+    switch = o.PanelMode(next(s.order), 0, "SERIES")
+    s.set("panel", "CH1", "vlimit_on", True)
+    replies = {
+        s.send("INSTRUMENT:COMBINE?").seq: "Series",
+        s.send("VOLTAGE:LIMIT?").seq: "12",
+        s.send("VOLTAGE:LIMIT:STATE?").seq: "1",
+    }
+    s.intent((named,), item=o.OUTPUT_ON)
+    errors = t.check_limits(
+        s, panel_modes=[switch], cap_replies=replies, end={"combine": "SERIES"}
+    )
+    t.fails(errors, "committed on CH1", "no standing notice")
+    assert s.oracle.leave_due == {"CH1"}
+
+
+def _member_install(*, mode="NONE", owner="connect", fault=None):
+    s = t.Wire(CH1={"vlimit": 6, "vlimit_on": False})
+    s.oracle.combine = mode
+    start = next(s.order)
+    combine_ends = {}
+    if owner == "configure":
+        s.oracle.combine = "PARALLEL"
+        s.oracle.limits["CH2"] = {"volts": 6, "amps": 0.1}
+        s.send("OUTPUT?")
+        combine_ends[s.send("INSTRUMENT:COMBINE:OFF").seq] = 0
+    elif mode == "NONE":
+        s.oracle.leave_due.add("CH1")
+    install = o.Install("CH1", next(s.order), target=12)
+    off = {}
+    replies = {}
+    for stage, text in (
+        ("value", "VOLTAGE:LIMIT 6" if fault == "wrong value" else "VOLTAGE:LIMIT 12"),
+        ("enable", "VOLTAGE:LIMIT:STATE ON"),
+    ):
+        for query in ("OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"):
+            s.send(query)
+        send = s.send(text)
+        off[send.seq] = "CH1"
+        if fault == stage:
+            s.connection_seqs[len(s.connections)] = send.seq
+            s.reconnect()
+        if stage == "value":
+            if fault not in ("ignored", "wrong value"):
+                s.set("server", "CH1", "vlimit", 12)
+            replies[s.send("VOLTAGE:LIMIT?").seq] = str(s.channels["CH1"]["vlimit"])
+        else:
+            s.set("server", "CH1", "vlimit_on", True)
+            replies[s.send("VOLTAGE:LIMIT:STATE?").seq] = "1"
+    install.end = next(s.order)
+    s.cap_calls.append(
+        o.CapCall(owner, start, o.Boundary(next(s.order), len(s.transitions)))
+    )
+    return t.check_limits(
+        s,
+        combine_ends=combine_ends,
+        installs=[install],
+        cap_read_off=off,
+        cap_replies=replies,
+        end={"combine": mode},
+    )
+
+
+def test_a_put_back_must_write_its_install_target():
+    assert not _member_install(owner="configure")
+    errors = _member_install(owner="configure", fault="wrong value")
+    t.fails(errors, "CH1's managed cap unconfirmed", "no standing notice")
+
+
+@pytest.mark.parametrize("fault", ["value", "enable", "ignored", None])
+def test_leave_install_needs_current_off_and_the_written_value(fault):
+    errors = _member_install(fault=fault)
+    if fault is None:
+        assert not errors
+    elif fault == "ignored":
+        t.fails(errors, "enabled CH1's cap without verifying its value")
+    else:
+        t.fails(errors, "no fresh off reading for CH1")
+
+
+@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@pytest.mark.parametrize("owner", ["connect", "output_on"])
+def test_no_install_allowance_for_paired_members(mode, owner):
+    t.fails(_member_install(mode=mode, owner=owner), "CH1", "while paired")
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_combined_intent_preserves_the_connect_notice(committed):
+    s = t.Transcript(CH1={"vlimit_on": False})
+    s.oracle.combine = "SERIES"
+    s.connects.append(o.Connect(0, next(s.order), frozenset(), "SERIES", done=True))
+    assert not s.check(combine="SERIES", notices=[t.standing(target="12")])
+    s.connects.clear()
+    s.intent(("V1+V2",), item=o.OUTPUT_ON, committed=committed)
+    t.fails(
+        s.check(combine="SERIES"), "CH1's cap wasn't installed at connect", "no notice"
+    )
+
+
+def test_restart_can_confirm_the_install_after_a_lost_state_reply(b):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("VOLTAGE:LIMIT:STATE ON")
+    hold.wait = lambda timeout: b.sim.garble_next("VOLTAGE:LIMIT:STATE?") or True
+    b.configure_combine("off")
+    b._end_step()
+    assert b.oracle.leave_due == {"CH1"} and b.oracle.installed("CH1")
+    b.restart()
+    x = b._observed()
+    assert not any(
+        q.channel == "CH1" and q.text.startswith("VOLTAGE:LIMIT ") for q in x.sends
+    )
+    assert not b.oracle.check(x)
+    assert not b.oracle.leave_due
+
+
+def test_drop_management_releases_the_leave_notice_at_shutdown():
+    s = t.raise_wire(t.CHANNELS, "prompt intent commit rename", drop=True)
+    s.oracle.leave_due.add("CH1")
+    s.set("panel", "CH1", "vlimit_on", False)
+    assert not t.check_limits(s)
+    s.step.restarted = True
+    s.step.startup = o.Boundary(next(s.order), len(s.transitions))
+    s.step.shutdown_notices = ()
+    assert not t.check_limits(s)
+    assert not s.oracle.leave_due
+
+
+def test_replug_before_the_cap_write_loses_its_off_proof(b):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("VOLTAGE:LIMIT 12")
+
+    def replug(timeout):
+        b.sim.gone = True
+        b.sim.gone = False
+        return True
+
+    hold.wait = replug
+    b.configure_combine("off")
+    x = b._observed()
+    write = next(q for q in x.sends if q.text == "VOLTAGE:LIMIT 12")
+    assert write.seq not in x.cap_read_off
+    t.fails(b.oracle.check(x), "no fresh off reading for CH1")
+
+
+@pytest.mark.parametrize(
+    "gap",
+    [
+        "value",
+        "state",
+        "connection",
+        "above",
+        "no mode",
+        "garbled",
+        "framing",
+        "late state",
+        "other channel",
+        "tighter",
+        None,
+    ],
+)
+def test_only_fresh_confirmation_releases_a_later_commit(gap):
+    cap = {"above": 13, "tighter": 6}.get(gap, 12)
+    s = t.Wire(CH1={"vlimit": cap})
+    s.oracle.leave_due.add("CH1")
+    mode = s.send("INSTRUMENT:COMBINE?")
+    channel = "CH2" if gap == "other channel" else "CH1"
+    value = s.send("VOLTAGE:LIMIT?", channel)
+    state = s.send("VOLTAGE:LIMIT:STATE?", channel)
+    if gap == "connection":
+        s.connection_seqs[0] = state.seq
+        s.reconnect()
+    s.intent(item=o.OUTPUT_ON)
+    replies = {
+        value.seq: "?" if gap == "value" else str(s.channels[channel]["vlimit"]),
+        state.seq: "?" if gap == "state" else "1",
+    }
+    if gap != "no mode":
+        replies[mode.seq] = "?" if gap == "garbled" else "NONE"
+    errors = t.check_limits(
+        s,
+        cap_replies=replies,
+        independent_frames={
+            mode.seq: 1,
+            value.seq: 2 if gap == "framing" else 1,
+            state.seq: 2 if gap in ("framing", "late state") else 1,
+        },
+    )
+    if gap not in (None, "tighter"):
+        t.fails(errors, "committed on CH1")
+    else:
+        assert not errors
+
+
+@pytest.mark.parametrize("changes", [("NONE",), ("PARALLEL",), ("NONE", "SERIES"), ()])
+def test_paired_status_needs_one_uninterrupted_mode(b, changes):
+    b.configure_combine("series")
+    b._end_step()
+    hold = b.sim.hold_next("MEASURE:VOLTAGE? ALL")
+
+    def switch(timeout):
+        for mode in changes:
+            b.sim.panel_combine(mode)
+        return True
+
+    hold.wait = switch
+    b.status()
+    queries = b.witness.queries
+    master = next(q for q in b.status_sends if q.text == "OUTPUT?")
+    all_volts = next(q for q in b.status_sends if q.text == "MEASURE:VOLTAGE? ALL")
+    assert (
+        queries[master.seq].mode == "SERIES"
+        and queries[master.seq].reply.strip() == "0"
+    )
+    assert queries[all_volts.seq].mode == (changes[-1] if changes else "SERIES")
+    assert ("CH2" in b._read_off(status=True)) == (not changes)
+
+
+@pytest.mark.parametrize("fresh", [False, True])
+def test_paired_snapshot_needs_all_after_its_latest_master(fresh):
+    rows = [("OUTPUT?", "1"), ("MEASURE:VOLTAGE? ALL", "0,0"), ("OUTPUT?", "0")]
+    if fresh:
+        rows.append(("MEASURE:VOLTAGE? ALL", "0,0"))
+    h, snap = _transcript(p.LAYOUT_2220, rows)
+    for q in h.witness.queries.values():
+        q.mode = "SERIES"
+    snap["combine"] = h.sim.combine = "SERIES"
+    snap["channels"]["CH2"] = snap["channels"].pop("CH1")
+    proof = p.Bench._read_off(
+        h, snapshot=snap, verdicts={"CH2": p.Verdict("paired", 0)}
+    )
+    assert ("CH2" in proof) == fresh
+
+
+def test_grant_machine_records_the_end_of_a_live_change(g):
+    g.armed_on_from_preview(600, None, None)
+    g._end_step()
+    g.armed_set_live_from_status(0.5, 0.1, 500)
+    x = g._observed()
+    op = next(key for key, mark in x.commits.items() if mark.item == o.SET_LIVE)
+    assert op in x.outcomes
+    assert x.commits[op].seq < x.outcomes[op].seq
+    assert not g.oracle.check(x)

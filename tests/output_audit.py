@@ -27,6 +27,27 @@ def _energizing(text):
     return command
 
 
+# A combined output is driven through CH1, only while the simulator itself is
+# in that output's mode (Plan 1.2); in any other mode it names no channel.
+_CARRIED = {"V1+V2": "SERIES", "I1+I2": "PARALLEL"}
+
+
+def _physical(sim, names, *, members=False):
+    """The simulator channels ``names`` are written through (the carrier), or with
+    ``members`` every channel that goes live with them, judged by the simulator's
+    own mode."""
+    found = set()
+    for name in names:
+        mode = _CARRIED.get(name)
+        if name == "CH1" and sim.combine in _CARRIED.values():
+            mode = sim.combine  # CH1 is the combined output in its mode
+        if mode is None:
+            found.add(name)
+        elif sim.combine == mode:
+            found.update(("CH1", "CH2") if members else ("CH1",))
+    return found
+
+
 def _intent(ctx):
     """Sample the journal before the send, while this very item owns the commit."""
     if ctx.op_id is None or ctx._item.op_id != ctx.op_id:
@@ -82,13 +103,14 @@ class OutputAudit:
         def cap(name, channel, limit, master):
             return name, limit, set()
 
-        def output_on(channels, expect, timer_s):
+        def output_on(channels, expect, timer_s, high_voltage):
             return set(channels), timer_s
 
-        def enabling(wanted):
-            return {
+        def enabling(wanted, combine):
+            enables = {
                 name for name, settings in wanted.items() if settings.enabled is True
             }
+            return enables, combine, {}
 
         _observe_calls(patch, "_write_cap", self.caps, cap)
         _observe_calls(patch, "_output_on", self.on, output_on)
@@ -108,7 +130,10 @@ class OutputAudit:
             except CommandRefused:
                 command = None
             if command is None:
-                return transact(ctx, text, query, deadline_s)
+                reply = transact(ctx, text, query, deadline_s)
+                if ctx in self.configure and query is not None:
+                    self.configure[ctx][2][text] = reply.strip()
+                return reply
             sim = ctx.transport._port.device
             start = len(sim.received)
             before = len(sim.transitions)
@@ -145,21 +170,22 @@ class OutputAudit:
             return self._cap(sim, ctx, entry, args)
 
         if ctx in self.on and tool == f"{unit}_output_on":
-            channels, timer = self.on[ctx]
+            named, timer = self.on[ctx]
+            channels = _physical(sim, named)
             if entry == "output.state":
                 if ctx.authority.route not in ("arming", "prompt"):
                     return None
                 op = _intent(ctx)
                 if (
                     not op
-                    or set(op["channels"]) != channels
+                    or _physical(sim, op["channels"]) != channels
                     or op["detail"]["timer_s"] != timer
                     or (op["route"] == "arming" and not op["grant_id"])
                     or ctx.op_id in self.used
                 ):
                     return None
                 self.used.add(ctx.op_id)
-                return channels
+                return _physical(sim, named, members=True)
 
             # Preparation can arm a timer and enable each requested channel
             # once with the master off. Only a commit can remove a timer.
@@ -175,12 +201,37 @@ class OutputAudit:
             else:
                 return None
         elif ctx in self.configure and tool == f"{unit}_configure":
-            if sim.master or ch not in self.configure[ctx]:
+            enables, combine, replies = self.configure[ctx]
+            if sim.master:
+                return None
+            if (
+                combine in ("series", "parallel", "off")
+                and entry == f"instrument.combine.{combine}"
+            ):
+                # One requested mode change with no rise. Check the actual
+                # replies in this call, independently of the driver's verdict.
+                try:
+                    volts = replies["MEASURE:VOLTAGE? ALL"].split(b",")
+                    off = len(volts) == len(sim.channels) and all(
+                        abs(float(v)) < 0.1 for v in volts
+                    )
+                except KeyError, ValueError:
+                    return None
+                if (
+                    not off
+                    or sim.received[-1:] != ["OUTPUT?"]
+                    or replies.get("OUTPUT?") != b"0"
+                    or ctx in self.used
+                ):
+                    return None
+                self.used.add(ctx)
+                return set()
+            if ch not in _physical(sim, enables):
                 return None
             planned = {"output.enable": {"enable": 1}}
         elif tool == f"{unit}_set_live":
             op = _intent(ctx)
-            if not op or ch not in op["channels"]:
+            if not op or ch not in _physical(sim, op["channels"]):
                 return None
             delay = op["detail"]["delay_s"]
             planned = {"output.timer": {"state": delay is not None}}
@@ -253,7 +304,7 @@ class OutputAudit:
 def check_off(sim, outputs, channels=None):
     """A selected stop can leave the master and other channels on."""
     if channels is None:
-        assert outputs == dict.fromkeys(sim.channels, "off")
+        assert outputs == dict.fromkeys((*sim.channels, "V1+V2", "I1+I2"), "off")
         assert sim.live() == set()
         assert not sim.master
     else:

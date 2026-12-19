@@ -371,7 +371,7 @@ async def test_output_on_turns_on_and_reports(make_rig):
     assert op["detail"] == {"channels": ["CH1"], "expect": CH1_5V, "timer_s": TIMER_S}
     assert rig.state.turned_on_by == {"CH1": result.op_id}
     assert rig.state.snapshot["channels"]["CH1"]["live"] == "on"
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
     status = await call(rig, "status")
     assert status.channels["CH1"].found_on is False  # this service turned it on
     assert_back_in_local(rig, "CH2")
@@ -527,9 +527,8 @@ async def test_output_on_refuses_an_unknown_state_or_cap(make_rig):
 async def test_output_on_refused_in_a_combined_mode(make_rig):
     rig = await ready(make_rig)
     rig.sim.panel_combine("SERIES")
-    with pytest.raises(
-        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
-    ):
+    # In series CH1 is V1+V2 (Plan 1.2 Task 4), judged by its own row.
+    with pytest.raises(ToolError, match=r"CH1 \(V1\+V2, series\): .* above its limit"):
         await call(rig, "output_on", on_args(CH1_5V))
     assert "OUTPUT ON" not in rig.sim.received
     assert rig.sim.remote is False
@@ -784,9 +783,9 @@ async def test_output_on_quotes_the_combine_recheck(make_rig, monkeypatch):
     monkeypatch.setattr(rig.sim, "handle", change_mode_for_recheck)
     with pytest.raises(ToolError) as refused:
         await call(rig, "output_on", on_args(CH1_5V))
+    # CH1 was mapped in NONE; in series it means V1+V2 (Plan 1.2 Task 4).
     assert refused.value.what.startswith(
-        "INSTRUMENT:COMBINE? on the 2230 read 'Series', not NONE (independent):"
-        " series, parallel and track are refused"
+        "INSTRUMENT:COMBINE? on the 2230 read 'Series': CH1 means V1+V2 there"
     )
     assert "OUTPUT ON" not in rig.sent_since(mark)
     assert ops(rig) == []
@@ -879,7 +878,10 @@ async def test_bench_safe_refuses_a_stale_output_on_and_its_enables_go_back(make
     release.set()
     await status
     report = await safe
-    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"}
+    assert report.outputs == {"CH1": "off", "CH2": "off", "CH3": "off"} | {
+        "V1+V2": "off",
+        "I1+I2": "off",
+    }
     with pytest.raises(Refused, match="bench_safe ran after this call was made"):
         await on
     assert put_back(rig, "CH1")
@@ -1140,7 +1142,7 @@ async def test_lost_readback_after_on_recovers_without_replay(make_rig):
     assert rig.sim.clear_log[-1][1] == {"CH1"}
     assert rig.sim.live() == {"CH1"}
     assert rig.sim.received.count("OUTPUT ON") == 1
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *base.PAIR_REASONS]
 
 
 async def test_outcome_failed_when_the_master_stays_off(make_rig):

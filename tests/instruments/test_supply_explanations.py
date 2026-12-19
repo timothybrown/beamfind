@@ -505,7 +505,8 @@ async def test_paired_channel_has_no_fresh_off_verdict(bench):
         sim.panel_combine("SERIES")
         result = await client.call_tool(STATUS, {})
         assert not result.is_error
-        assert result.structured_content["channels"]["CH2"]["live"] == "unknown"
+        # Off by the master and ALL (design §8), but its setpoint isn't fresh.
+        assert result.structured_content["channels"]["CH2"]["live"] == "off"
         for lines in (
             result.structured_content["notices"],
             await supply_notices(client),
@@ -1007,7 +1008,9 @@ async def test_damaged_evidence_cannot_interrupt_off_verification(bench, emergen
             assert sim.clears == 1 and wire[0] == "*IDN?"
         data = result.structured_content
         assert data["all_off"]
-        assert data["units"]["supply"]["outputs"] == dict.fromkeys(sim.channels, "off")
+        assert data["units"]["supply"]["outputs"] == dict.fromkeys(
+            (*sim.channels, "V1+V2", "I1+I2"), "off"
+        )
 
 
 @pytest.mark.parametrize("stop", [OFF, "bench_safe"])

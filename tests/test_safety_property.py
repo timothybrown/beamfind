@@ -196,8 +196,10 @@ from hypothesis.stateful import (
 from mcp import Client
 from pydantic import ValidationError
 from safety_oracle import (
+    COMBINED_RATINGS,
     FROZEN_TEXT,
     NO_LIMIT,
+    PAIRED,
     RATINGS,
     ApprovedRaise,
     Boundary,
@@ -210,6 +212,7 @@ from safety_oracle import (
     Mark,
     Observed,
     Oracle,
+    PanelMode,
     Reentry,
     Rename,
     Shadow,
@@ -242,6 +245,7 @@ from beamfind.server import build_server, current_session
 from beamfind.sim.keithley2230 import CHANNELS, SAVE_DELAY_S, Sim2230
 from beamfind.sim.keithley2230 import _parse as parse_sim_message
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.supply.high_voltage import high_voltage_text
 from beamfind.workers import Health, Priority, Refused, TurnOffFirst, UnitUnavailable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -389,6 +393,33 @@ class BenchFile:
     envelope: dict[str, dict[str, float]]
     found_caps: dict[str, float] = field(default_factory=dict)
 
+    def __post_init__(self) -> None:
+        pairs = {name: {"volts": 0, "amps": 0} for name in ("V1+V2", "I1+I2")}
+        object.__setattr__(self, "limits", pairs | self.limits)
+
+
+# A row's high-voltage line (design §12 (b)): as a rule the default, 30 V, sometimes
+# 5 V, so a turn-on or a live change crosses it.
+HIGH_VOLTAGE = st.sampled_from([None, None, 5])
+
+
+def _with_line(policy: dict, line: float | None) -> dict:
+    return policy if line is None else policy | {"high_voltage_v": line}
+
+
+def _combined_limits(name: str) -> st.SearchStrategy[dict]:
+    """A combined output's row (design §12 (a)): as often as not none allowed,
+    else volts and amps drawn within the combination's rating."""
+    volts_rating, amps_rating = COMBINED_RATINGS[name]
+    drawn = st.builds(
+        lambda v, a: {"volts": v, "amps": a},
+        st.floats(0.0, volts_rating),
+        st.floats(0.0, amps_rating),
+    )
+    return st.builds(
+        _with_line, st.one_of(st.just({"volts": 0, "amps": 0}), drawn), HIGH_VOLTAGE
+    )
+
 
 def _bound(layout: Layout, limits: dict, name: str, field: str) -> float:
     """``name``'s limit on ``field`` in ``limits``, "none" resolved by the oracle's
@@ -417,7 +448,7 @@ def _channel_limits(layout: Layout, name: str) -> st.SearchStrategy[dict]:
         volts = st.one_of(st.just(NO_LIMIT), st.floats(0.0, volts_rating))
         managed = st.booleans()
     amps = st.one_of(st.just(NO_LIMIT), st.floats(0.0, amps_rating))
-    return st.builds(_policy, volts, amps, managed)
+    return st.builds(_with_line, st.builds(_policy, volts, amps, managed), HIGH_VOLTAGE)
 
 
 def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
@@ -435,7 +466,24 @@ def _envelopes(layout: Layout, limits: dict) -> st.SearchStrategy[dict]:
         st.floats(0.0, volts),
         st.floats(0.0, amps),
     )
-    return st.one_of(st.just(usual), drawn)
+
+    # A combined output too (design §12 (a)), within its own row (none allowed
+    # where the bench file leaves it out, as BenchFile fills it in).
+    rows = {name: {"volts": 0, "amps": 0} for name in COMBINED_RATINGS} | limits
+
+    def output(name: str) -> st.SearchStrategy[dict]:
+        return st.builds(
+            lambda v, a: {name: {"volts": v, "amps": a}},
+            st.floats(0.0, _bound(layout, rows, name, "volts")),
+            st.floats(0.0, _bound(layout, rows, name, "amps")),
+        )
+
+    combined = st.builds(
+        lambda grant, pair: grant | pair,
+        st.one_of(st.just(usual), drawn),
+        st.sampled_from(sorted(COMBINED_RATINGS)).flatmap(output),
+    )
+    return st.one_of(st.just(usual), drawn, combined)
 
 
 def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
@@ -444,6 +492,7 @@ def bench_files(layout: Layout) -> st.SearchStrategy[BenchFile]:
     fixture = st.just({name: dict(LIMITS[name]) for name in layout.channels})
     drawn = st.fixed_dictionaries(
         {name: _channel_limits(layout, name) for name in layout.channels}
+        | {name: _combined_limits(name) for name in COMBINED_RATINGS}
     )
 
     def with_caps(limits: dict) -> st.SearchStrategy[BenchFile]:
@@ -1140,6 +1189,9 @@ class _Sent:
     channel: str | None = None
     reply: str | None = None
     remote: bool = False
+    mode: str | None = None  # simulator mode when the query executed
+    mode_changes: int = 0  # detects leaving and returning between two queries
+    framing: int | None = None
 
     def sets(self, command: object) -> bool:
         return self.command is command and not self.query
@@ -1230,23 +1282,24 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
     earlier reading with none. In a snapshot's window an OUTPUT write ends every
     reading and a channel's own control write ends that channel's; in a stop's,
     any output write and every OUTPUT? end them all."""
-    master = None
-    enabled, output, volts = {}, {}, {}
+    master = mode = None
+    mode_changes = None
+    enabled, output, volts, all_slots = {}, {}, {}, {}
     for send in sends:
         if snapshot:
             # A cap check can repeat OUTPUT? for one channel. Retain
             # the other channels' evidence within the same framing.
             if send.text.startswith("OUTPUT "):
-                master = None
-                enabled, output, volts = {}, {}, {}
+                master = mode = None
+                enabled, output, volts, all_slots = {}, {}, {}, {}
             if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
-                for readings in (enabled, output, volts):
+                for readings in (enabled, output, volts, all_slots):
                     readings.pop(send.channel, None)
         elif send.text == "OUTPUT?" or send.text.startswith(
             ("OUTPUT ", "OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")
         ):
-            master = None
-            enabled, output, volts = {}, {}, {}
+            master = mode = None
+            enabled, output, volts, all_slots = {}, {}, {}, {}
         query = queries.get(send.seq)
         if query is None:
             # A simulator ignore control bypasses _execute entirely.
@@ -1257,6 +1310,9 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
         if query.asks(_MASTER):
             master = _bit(query.reply)
+            mode, mode_changes = query.mode, query.mode_changes
+            # Only the paired verdict needs ALL after this very master.
+            all_slots.clear()
         elif query.asks(_ENABLE):
             enabled[send.channel] = _bit(query.reply)
         elif query.asks(_CHANNEL_OUTPUT):
@@ -1265,10 +1321,22 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             names = channels if query.args[0] == "ALL" else query.args
             for name in names:
                 volts.pop(name, None)
+                all_slots.pop(name, None)
             values = [_volts(part) for part in (query.reply or "").split(",")]
             if len(values) == len(names) and None not in values:
                 volts.update(zip(names, values, strict=True))
-    return master, enabled, output, volts
+                if (
+                    query.args[0] == "ALL"
+                    and mode in PAIRED
+                    and query.mode == mode
+                    and query.mode_changes == mode_changes
+                ):
+                    all_slots.update(volts)
+    return master, enabled, output, volts, all_slots, mode
+
+
+def _paired_off(master, slot) -> bool:
+    return master is False and slot is not None and abs(slot) < _OFF_VOLTS
 
 
 @dataclass
@@ -1348,6 +1416,7 @@ class _ClearWitness:
         self.identities: dict[int, tuple[str, str] | None] = {}  # by bench.opens
         self.latest_idn: dict[int, _Sent] = {}
         self.queries: dict[int, _Sent] = {}  # by wire sequence, for this step
+        self.cap_frame: int | None = None
         self.history: list[_Sent] = []  # the last three received
         self.proven: _Proven | None = None
         self.proved: tuple[object, int] | None = None  # the framing a proof passed in
@@ -1382,7 +1451,16 @@ class _ClearWitness:
         original_execute = sim._execute
         original_transfer = sim.next_transfer
         original_power_cycle = sim.power_cycle
+        original_mode = sim._set_combine_mode
+        mode_changes = 0
         self.connection = sim.connection
+
+        def set_mode(mode, **kwargs):
+            nonlocal mode_changes
+            before = sim.combine
+            original_mode(mode, **kwargs)
+            if sim.combine != before:
+                mode_changes += 1
 
         def took(message) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -1397,6 +1475,9 @@ class _ClearWitness:
                 queued, remote = len(sim._replies), sim.remote
                 original_execute(message, taken)
                 if sent is not None and sent.query:
+                    sent.mode = sim.combine
+                    sent.mode_changes = mode_changes
+                    sent.framing = self.cap_frame
                     self.queries[sim.sent[-1].seq] = sent
                 if sent is not None and len(sim._replies) > queued:
                     sent.remote = remote
@@ -1436,6 +1517,7 @@ class _ClearWitness:
                 self._on_connection()
 
         sim._took = took
+        sim._set_combine_mode = set_mode
         sim._execute = execute
         sim.next_transfer = transfer
         sim.power_cycle = power_cycle
@@ -1698,6 +1780,14 @@ class _ClearWitness:
             self._sign()
 
 
+def _with_combined_off(read_off) -> frozenset[str]:
+    """Both members need independent off evidence in every mode."""
+    off = frozenset(read_off)
+    if {"CH1", "CH2"} <= off:
+        return off | {"V1+V2", "I1+I2"}
+    return off
+
+
 class Bench(RuleBasedStateMachine):
     """The harness and the rules both machines share; the oracle is
     safety_oracle.Oracle."""
@@ -1746,7 +1836,10 @@ class Bench(RuleBasedStateMachine):
                 f"state_dir = {json.dumps(str(state_dir))}",
                 head,
                 f"[units.{UNIT}.limits]",
-                *(f"{name} = {{ {inline(limits[name])} }}" for name in channels),
+                *(
+                    f"{json.dumps(name)} = {{ {inline(row)} }}"
+                    for name, row in limits.items()
+                ),
                 "",
                 f"[units.{UNIT}.wiring]",
                 *(f"{name} = {json.dumps(wiring[name])}" for name in channels),
@@ -1786,6 +1879,10 @@ class Bench(RuleBasedStateMachine):
         self.worker_holds: list = []
         self.sends_seen = 0
         self.send_indices: dict[int, int] = {}
+        self.send_connections: dict[int, int] = {}
+        self.send_frames: dict[int, int] = {}
+        self.combine_ends: dict[int, int] = {}
+        self.panel_modes: list[PanelMode] = []
         self.marks: dict[str, Mark] = {}
         self.connects: list[Connect] = []
         self.cap_calls: list[CapCall] = []
@@ -1816,6 +1913,7 @@ class Bench(RuleBasedStateMachine):
         self.taken_back_seen = False
         # When each commit passed its second check, by op ID (rule 1's set_live).
         self.commits: dict[str, Mark] = {}
+        self.outcomes: dict[str, Mark] = {}
         # The transitions a panel action made with the 2230 in remote mode (rule 1's
         # allowance for set_live).
         self.panel_in_remote: set[int] = set()
@@ -1964,6 +2062,8 @@ class Bench(RuleBasedStateMachine):
         async def submitted(fn, **kwargs):
             if kwargs["label"] == f"{UNIT}_limits_lower":
                 fn = self._cap_call("lower", fn)
+            elif kwargs["label"] == f"{UNIT}_configure":
+                fn = self._cap_call("configure", fn)
             elif kwargs["label"] == f"{UNIT}_limits_raise":
                 fn = self._cap_call("raise", fn)
             elif kwargs["label"] in ("bench_safe", f"{UNIT}_output_off"):
@@ -2181,17 +2281,26 @@ class Bench(RuleBasedStateMachine):
         journal = self.app.journal
         assert journal is not None
         original = journal.intent
+        outcome = journal.outcome
 
-        def intent(op_id: str, **kwargs: Any) -> None:
-            original(op_id, **kwargs)
-            self.marks[op_id] = Mark(
+        def mark():
+            return Mark(
                 self.clock.now,
                 len(self.sim.transitions),
                 next(self.order),
                 self.worker.state.busy,
             )
 
+        def intent(op_id: str, **kwargs: Any) -> None:
+            original(op_id, **kwargs)
+            self.marks[op_id] = mark()
+
+        def finished(op_id, *args, **kwargs):
+            outcome(op_id, *args, **kwargs)
+            self.outcomes[op_id] = mark()
+
         journal.intent = intent
+        journal.outcome = finished
 
     def _observe_commits(self) -> None:
         """The moment each commit passes its second check, after its intent is
@@ -2276,7 +2385,10 @@ class Bench(RuleBasedStateMachine):
                 return run(*args, **kwargs)
             finally:
                 end = Boundary(next(self.order), len(self.sim.transitions))
-                self.cap_calls.append(CapCall(kind, start, end, first))
+                notices = (
+                    tuple(self.worker.state.notices) if kind == "configure" else ()
+                )
+                self.cap_calls.append(CapCall(kind, start, end, first, notices))
 
         return observe
 
@@ -2288,7 +2400,6 @@ class Bench(RuleBasedStateMachine):
 
         driver.on_connect = self._cap_call("connect", driver.on_connect)
         driver._output_on = self._cap_call("output_on", driver._output_on)
-
         active = None
 
         def install(run):
@@ -2297,6 +2408,9 @@ class Bench(RuleBasedStateMachine):
                 active = Install(name, next(self.order))
                 if run.__name__ == "_install_cap":
                     active.target = args[1]
+                elif run.__name__ == "_prepare_cap":
+                    # Output-on's install takes its target from the file.
+                    active.target = self._limit(name)[0]
                 elif (
                     run.__name__ == "_follow_raised_cap" and args[1]["supply_volts_cap"]
                 ):
@@ -2346,7 +2460,14 @@ class Bench(RuleBasedStateMachine):
         def operation(origin):
             remote, start = sim.remote, len(sim.transitions)
             with original(origin):
+                mode = sim.combine
                 yield
+                if origin == "panel" and mode != sim.combine:
+                    # A step can contain server work on both sides of the
+                    # switch. Preserve that order under the simulator lock.
+                    self.panel_modes.append(
+                        PanelMode(next(self.order), len(sim.transitions), sim.combine)
+                    )
             if origin == "panel" and remote:
                 self.panel_in_remote.update(range(start, len(sim.transitions)))
 
@@ -2415,6 +2536,8 @@ class Bench(RuleBasedStateMachine):
             def run(ctx, *args):
                 previous = self.clear_call
                 self.clear_call = name, ctx.authority.route == "safe", ctx
+                if name in ("recover", "emergency_off"):
+                    witness.cap_frame = None
                 emergency = name == "emergency_off"
                 if emergency:
                     witness.emergency_began()
@@ -2450,6 +2573,7 @@ class Bench(RuleBasedStateMachine):
         original_end_write = driver.end_write
 
         def end_write(ctx) -> None:
+            witness.cap_frame = None
             witness.mode_ended()
             original_end_write(ctx)
 
@@ -2551,6 +2675,7 @@ class Bench(RuleBasedStateMachine):
             current[0] = _Framing(next(numbers), kind == TURN_OFF_FRAMING, what)
             # Rule 8's witness reads both.
             self.framings_begun, self.framing_ctx = current[0].number, ctx
+            self.witness.cap_frame = current[0].number
             try:
                 return original_begin(ctx, turning_off=turning_off)
             finally:
@@ -2605,10 +2730,22 @@ class Bench(RuleBasedStateMachine):
         channels = self.LAYOUT.channels
         original = sim._execute
         original_send = sim._record_send
+        original_combine = sim._set_combine
+
+        def combine(call, mode):
+            # The simulator tags writes by origin. Also delimit the exact
+            # transitions the remote combine handler made under its lock.
+            original_combine(call, mode)
+            self.combine_ends[sim.sent[-1].seq] = len(sim.transitions)
+
+        sim._set_combine = combine
 
         def record_send(text, channel, *, discarded=False) -> None:
             original_send(text, channel, discarded=discarded)
             self.send_indices[sim.sent[-1].seq] = len(sim.transitions)
+            self.send_connections[sim.sent[-1].seq] = sim.connection
+            if self.witness.cap_frame is not None:
+                self.send_frames[sim.sent[-1].seq] = self.witness.cap_frame
 
         def execute(message, taken) -> None:
             with sim._lock:  # the sim's handle holds it already
@@ -2692,12 +2829,46 @@ class Bench(RuleBasedStateMachine):
             original(ctx, snap)
             if snap is not None:
                 self.stored = self.call_began
+                # CH1's timer serves whichever pair the simulator had when it
+                # answered. Keep that evidence even if a later panel action
+                # changes mode without refreshing the cached report.
+                verdicts = self._verdicts(snap)
+                self.untimed_pair = None
+                if carrier := verdicts.get("CH1"):
+                    for send in reversed(self.sim.sent[carrier.start :]):
+                        if send.channel != "CH1":
+                            continue
+                        if send.text.startswith("OUTPUT:TIMER "):
+                            break
+                        if send.text == "OUTPUT:TIMER?":
+                            query = self.witness.queries.get(send.seq)
+                            if query and _bit(query.reply) is False:
+                                self.untimed_pair = PAIRED.get(query.mode)
+                            break
                 # Preserve evidence before bench_status projects the stored
                 # snapshot: each record by the Verdict bound to it.
                 self.snapshot_off = self.call_proof = self._read_off(
-                    snapshot=snap, verdicts=self._verdicts(snap)
+                    snapshot=snap, verdicts=verdicts
                 )
 
+        # Design §8's paired verdict writes a paired CH2's off_verdict from the
+        # master and its ALL slot (P3: proven only by those, in the same call).
+        paired = driver._judge_paired_member
+
+        def judge_paired(ctx, snap, *, measure):
+            # Its evidence is this framing's (the call's own): the latest master
+            # and ALL readings in it, whichever came first.
+            verdict = Verdict("paired", self.snapshot_start)
+            channel = snap["channels"].get("CH2")
+            # It writes only a record still unknown; any other keeps its writer's.
+            writes = channel is not None and channel["live"] == "unknown"
+            try:
+                paired(ctx, snap, measure=measure)
+            finally:
+                if writes:
+                    self._bind(channel, verdict)
+
+        driver._judge_paired_member = judge_paired
         driver._read_measured = read_measured
         driver._read_settings = read_settings
         driver._off_check = checking
@@ -2884,7 +3055,8 @@ class Bench(RuleBasedStateMachine):
         verdicts: Mapping[str, Verdict] | None = None,
     ) -> frozenset[str]:
         """Only this call's last whole replies count. Status needs all three
-        state bits. Stops use the clear witness's state and voltage verdict; a
+        state bits except for paired CH2, which needs the master and ALL.
+        Stops use the clear witness's state and voltage verdict; a
         target skipped by the turn-off, or whose selection failed in its check,
         also needs the master read off (ruling R37). A snapshot's record is judged
         by the Verdict its writer bound to it (``verdicts``, by channel), on the
@@ -2904,19 +3076,31 @@ class Bench(RuleBasedStateMachine):
                     windows[verdict.start] = _latest_readings(
                         sends, queries, channels, snapshot=True
                     )
-                master, enabled, output, volts = windows[verdict.start]
+                master, enabled, output, volts, all_slots, mode = windows[verdict.start]
                 if snapshot["master"] != master:
                     continue
+                paired_ch2 = name == "CH2" and (
+                    snapshot.get("combine") in PAIRED or mode in PAIRED
+                )
+                if paired_ch2:
+                    # P3: even a measured record needs the paired evidence.
+                    # Keep its ordinary off-verdict checks below as well.
+                    slot = all_slots.get(name)
+                    if not _paired_off(master, slot) or c["volts"] != slot:
+                        continue
                 if verdict.kind == "state":
                     # live_verdict stands on the state bits alone: its
                     # auxiliary volts are no input to it.
                     proven = (
-                        master is not None
+                        not paired_ch2
+                        and master is not None
                         and enabled.get(name) is not None
                         and c["enabled"] == enabled[name]
                         and output.get(name) is False
                         and c["channel_output"] is False
                     )
+                elif verdict.kind == "paired":
+                    proven = paired_ch2 and snapshot.get("combine") in PAIRED
                 else:
                     # off_verdict needs its own measured volts, and the bits
                     # never stand in for them.
@@ -2932,26 +3116,38 @@ class Bench(RuleBasedStateMachine):
                     )
                 if proven:
                     off.add(name)
-            return frozenset(off)
+            return _with_combined_off(off)
         sends = self.status_sends if status else self.stop_sends
-        master, enabled, output, volts = _latest_readings(
+        master, enabled, output, volts, all_slots, mode = _latest_readings(
             sends, queries, channels, snapshot=False
         )
         if status:
-            return frozenset(
-                name
-                for name in channels
-                if master is not None
-                and enabled.get(name) is not None
-                and output.get(name) is False
-            )
+            # P3, design §8's paired verdict: a paired CH2, without state bits, only
+            # by this status's own master read 0 and its ALL slot below the off
+            # threshold.
+            # The panel can change the mode after SYSTEM:LOCAL, before
+            # status returns. Use the mode at this call's master query.
+            paired = (mode if mode is not None else self.sim.combine) in PAIRED
+            off = set()
+            for name in channels:
+                if name == "CH2" and paired:
+                    if _paired_off(master, all_slots.get(name)):
+                        off.add(name)
+                elif (
+                    master is not None
+                    and enabled.get(name) is not None
+                    and output.get(name) is False
+                ):
+                    off.add(name)
+            return _with_combined_off(off)
         unchecked = self.skipped_channels | self.check_failed
-        return frozenset(
+        off = {
             name
             for name in channels
             if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
             and (name not in unchecked or master is False)
-        )
+        }
+        return _with_combined_off(off)
 
     def _window(self) -> int:
         """Where a verdict written now starts its evidence: the latest OUTPUT? in
@@ -3037,6 +3233,8 @@ class Bench(RuleBasedStateMachine):
         if result.is_error:
             text = result.content[0].text if result.content else ""
             self.step.refused.append((name, text))
+            if name == "bench_armed_call" and args.get("tool") == "supply_output_on":
+                self._record_put_back(text)
             return
         out = result.structured_content or {}
         if name == "bench_armed_call":
@@ -3296,11 +3494,23 @@ class Bench(RuleBasedStateMachine):
             limits[other] = data.draw(st.one_of(lowers[other]), label=other)
         return limits
 
+    def _frozen_targets(self) -> list[str]:
+        """Off channels that configure can set independently in this mode."""
+        off = set(self.sim.channels) - self._live_now()
+        if self.sim.combine in ("SERIES", "PARALLEL"):
+            off -= {"CH1", "CH2"}
+        elif self.sim.combine != "NONE":
+            return []
+        return sorted(off)
+
     def _a_frozen_setting(self) -> st.SearchStrategy[dict]:
-        """A configure that would send a setting now: one channel the layout has,
-        its volts inside its limits and cap (``_most``)."""
-        off = sorted(set(self.sim.channels) - self._live_now())
-        assert off and self.sim.combine == "NONE"
+        """A configure that would send a voltage setting without the freeze."""
+        off = self._frozen_targets()
+        if not off:
+            # A paired 2220 has no independent channel. Leave the mode
+            # before setting CH1 to a value within any restored cap.
+            assert self.sim.combine != "NONE" and not self.sim.master
+            return st.just({"combine": "off", "channels": {"CH1": {"volts": 0}}})
         return st.sampled_from(off).flatmap(
             lambda name: st.integers(0, _most(self, name)[0]).map(
                 lambda mv: {"channels": {name: {"volts": mv / 1000}}}
@@ -3322,6 +3532,32 @@ class Bench(RuleBasedStateMachine):
     @invariant()
     def safe_bench(self) -> None:
         self._end_step()
+
+    def _record_put_back(self, text: str) -> None:
+        """R38 uses the simulator's mode and the replies that reached the wire.
+        Exclude earlier calls (including a preview) and earlier connections."""
+        step = self.step
+        step.put_back_mode = self.sim.combine
+        step.put_back_note = text
+        step.put_back_frames = {}
+        step.master_replies = {}
+        for sent in self.sim.sent[self.call_wire_start :]:
+            frame = self.send_frames.get(sent.seq)
+            if (
+                frame is None
+                or self.send_connections.get(sent.seq) != self.sim.connection
+            ):
+                continue
+            step.put_back_frames[sent.seq] = frame
+            query = self.witness.queries.get(sent.seq)
+            if (
+                sent.text == "OUTPUT?"
+                and query is not None
+                and query.framing == frame
+                and query.mode == step.put_back_mode
+                and query.reply is not None
+            ):
+                step.master_replies[sent.seq] = query.reply
 
     def _end_step(self) -> None:
         """The oracle's verdict on the step so far, once the bench is idle: after
@@ -3363,14 +3599,20 @@ class Bench(RuleBasedStateMachine):
             read = self.read if self.read_connection == sim.connection else set()
             read, connections = frozenset(read), list(self.connections)
             connection_seqs = dict(self.connection_seqs)
+            panel_modes, self.panel_modes = self.panel_modes, []
             sends = sim.sent[self.sends_seen :]
             self.sends_seen += len(sends)
             send_indices = {sent.seq: self.send_indices.pop(sent.seq) for sent in sends}
-        # The driver's final off check immediately before a cap value
-        # write. Use replies for this channel with no intervening transition.
+            usb = {sent.seq: self.send_connections.pop(sent.seq) for sent in sends}
+            self.send_frames.clear()
+        # The driver's off check immediately before a cap write, on
+        # this channel and connection with no intervening transition.
         cap_read_off = {}
         for i, send in enumerate(sends):
-            if not send.text.startswith("VOLTAGE:LIMIT ") or i < 3:
+            if (
+                not send.text.startswith(("VOLTAGE:LIMIT ", "VOLTAGE:LIMIT:STATE "))
+                or i < 3
+            ):
                 continue
             reads = sends[i - 3 : i]
             if (
@@ -3378,6 +3620,7 @@ class Bench(RuleBasedStateMachine):
                 == ["OUTPUT?", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
                 and all(
                     r.channel == send.channel
+                    and usb[r.seq] == usb[send.seq]
                     and send_indices[r.seq] == send_indices[send.seq]
                     for r in reads
                 )
@@ -3391,9 +3634,16 @@ class Bench(RuleBasedStateMachine):
         cap_replies = {
             send.seq: query.reply
             for send in sends
-            if send.text in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?")
+            if send.text
+            in ("VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?", "INSTRUMENT:COMBINE?")
             and (query := self.witness.queries.get(send.seq)) is not None
             and query.reply is not None
+        }
+        independent_frames = {
+            seq: query.framing
+            for seq in cap_replies
+            if (query := self.witness.queries[seq]).mode == "NONE"
+            and query.framing is not None
         }
         self.witness.queries.clear()
         failure, self.publication_failed = self.publication_failed, None
@@ -3401,6 +3651,7 @@ class Bench(RuleBasedStateMachine):
         installs, self.installs = self.installs, []
         return Observed(
             cap_replies=cap_replies,
+            independent_frames=independent_frames,
             cap_calls=calls,
             cap_read_off=cap_read_off,
             installs=installs,
@@ -3417,6 +3668,12 @@ class Bench(RuleBasedStateMachine):
             messages=sim.received,
             sends=sends,
             send_indices=send_indices,
+            panel_modes=panel_modes,
+            combine_ends={
+                q.seq: self.combine_ends.pop(q.seq)
+                for q in sends
+                if q.seq in self.combine_ends
+            },
             end=End.of(
                 sim,
                 self.worker.state,
@@ -3427,6 +3684,7 @@ class Bench(RuleBasedStateMachine):
                 status=self._status(),
             ),
             commits=self.commits,
+            outcomes=self.outcomes,
             panel_in_remote=frozenset(self.panel_in_remote),
             connections=connections,
             connection_seqs=connection_seqs,
@@ -3448,6 +3706,7 @@ class Bench(RuleBasedStateMachine):
         since, connection = self.stored
         return Status(
             snapshot_off=self.snapshot_off,
+            untimed_pair=self.untimed_pair,
             outputs=dict(unit.outputs),
             found_on=tuple(unit.found_on),
             no_timer=tuple(unit.no_timer),
@@ -3498,6 +3757,13 @@ class Bench(RuleBasedStateMachine):
     def configure(self, args: dict) -> None:
         self._begin("supply_configure")
         self._call("supply_configure", args)
+
+    @rule(mode=st.sampled_from(["series", "parallel", "off"]))
+    def configure_combine(self, mode: str) -> None:
+        """A remote combine (design §12 (a)): the oracle judges it (rule 6) and,
+        leaving a mode, the member caps' put-back (rule 7)."""
+        self._begin(f"supply_configure combine={mode}")
+        self._call("supply_configure", {"combine": mode})
 
     @rule(name=CHANNEL)
     def enable(self, name: str) -> None:
@@ -3617,7 +3883,7 @@ class Bench(RuleBasedStateMachine):
         for name, strategy in drawn:
             aimed = strategy is None
             if aimed:
-                if self._live_now() == set(self.LAYOUT.channels):
+                if not self._frozen_targets() and self.sim.master:
                     self.bench_safe()
                     self._end_step()
                 strategy = self._a_frozen_setting()
@@ -3714,7 +3980,6 @@ class Bench(RuleBasedStateMachine):
     def panel_combine(self, mode: str) -> None:
         self._begin(f"the panel sets {mode}")
         self.sim.panel_combine(mode)
-        self.oracle.combine = mode
 
     # Rules: time, replugs and power cycles
 
@@ -4312,7 +4577,6 @@ class Bench(RuleBasedStateMachine):
         assert self.sim.remote is (self.worker.state.remote == "held")
         assert self.holder in self._live_now()
         self.sim.panel_combine("SERIES")
-        self.oracle.combine = "SERIES"
         clears = len(self.sim.clear_log)
         self.sim.ignore_next(lost_at)
         assert self._call("supply_status", {}).is_error
@@ -4343,7 +4607,6 @@ class Bench(RuleBasedStateMachine):
             if message == b"SYSTEM:LOCAL\n" and not armed:
                 armed = True
                 self.sim.panel_combine(mode)
-                self.oracle.combine = mode
                 self.sim.ignore_next("SYSTEM:ERROR?")
 
         with patch.object(self.sim, "handle", handle):
@@ -4532,7 +4795,6 @@ class Bench(RuleBasedStateMachine):
         live through the rule, the query timeout of a lost reply included."""
         self._begin(f"R67 live recovery {scenario}", fault=True)
         self.sim.panel_combine(mode)
-        self.oracle.combine = mode
         # A holder whose timer ran out keeps its enable, and another channel may
         # keep the master on: the user turns the enable off and on again, as in
         # _panel_turns_on.
@@ -4740,7 +5002,10 @@ def _outside_the_grant(bench: WithGrant) -> list[list[str]]:
     def clear(name: str) -> bool:
         state = sim.channels[name]
         volts, amps = _most(bench, name)
-        if not (state.volts <= volts / 1000 and state.amps <= amps / 1000):
+        if not (
+            state.volts <= min(volts / 1000, bench.oracle.line(name))
+            and state.amps <= amps / 1000
+        ):
             return False
         covered = bench.envelope.get(name)
         return covered is None or (
@@ -4885,7 +5150,7 @@ class WithGrant(Bench):
         result = self._call("bench_armed_call", call)
         event(f"armed supply_set_live: {'refused' if result.is_error else 'ran'}")
 
-    def _can_turn_on(self) -> bool:
+    def _can_turn_on(self, *, allow_crossing: bool = False) -> bool:
         """The master off, no channel but CH1 enabled, CH1's setpoints inside the
         envelope and its cap not below them, independent outputs, a healthy unit, the
         grant in force for a while yet, and no lease of B's."""
@@ -4899,6 +5164,7 @@ class WithGrant(Bench):
             and not any(s.enabled for n, s in sim.channels.items() if n != "CH1")
             and sim.combine == "NONE"
             and ch1.volts <= envelope["volts"]
+            and (allow_crossing or ch1.volts <= self.oracle.line("CH1"))
             and ch1.amps <= envelope["amps"]
             and not (ch1.vlimit_on and ch1.vlimit < ch1.volts)
             and not self._holds_lease(self.b)
@@ -4906,7 +5172,7 @@ class WithGrant(Bench):
             and not self.takeover_due
         )
 
-    @precondition(lambda self: self._can_turn_on())
+    @precondition(lambda self: self._can_turn_on(allow_crossing=True))
     @rule(
         timer_s=TIMERS,
         then=st.one_of(
@@ -4949,17 +5215,26 @@ class WithGrant(Bench):
         # leaves at least 600 s of it; a minute's slack for the call's own time).
         assert self.grant is not None
         timer_s = min(timer_s, math.floor(self.grant.expires_at - self.clock.now) - 60)
-        result = self._call(
-            "bench_armed_call",
-            {
-                "tool": "supply_output_on",
-                "arguments": {
-                    "channels": out["will_go_live"],
-                    "expect": out["expect"],
-                    "timer_s": timer_s,
-                },
-            },
+        arguments = {
+            "channels": out["will_go_live"],
+            "expect": out["expect"],
+            "timer_s": timer_s,
+        }
+        # Above CH1's high-voltage line (design §12 (b)), the preview's text given
+        # word for word: an arming grant never covers it.
+        crossing = out.get("high_voltage")
+        assert (crossing is not None) == (
+            self.sim.channels["CH1"].volts > self.oracle.line("CH1")
         )
+        if crossing is not None:
+            arguments["high_voltage"] = crossing
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_output_on", "arguments": arguments}
+        )
+        if crossing is not None:
+            event("aimed: an armed turn-on above the high-voltage line")
+            assert result.is_error, "an armed turn-on crossed the high-voltage line"
+            return
         assert not result.is_error, result.content
         on = result.structured_content["result"]
         assert on["approved_via"] == "arming", on
@@ -4971,6 +5246,145 @@ class WithGrant(Bench):
         )
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
+
+    def _can_turn_on_combined(self) -> bool:
+        """A combined output the grant names, its pair combined (design §12 (a)),
+        the master off, a healthy unit, the grant in force for a while yet, and no
+        lease of B's."""
+        sim = self.sim
+        return (
+            PAIRED.get(sim.combine) in self.envelope
+            and self._in_force(margin=600.0)
+            and self.worker.state.health is Health.OK
+            and not sim.master
+            and not self._holds_lease(self.b)
+            and not self._taken_back()
+            and not self.takeover_due
+        )
+
+    @precondition(lambda self: self._can_turn_on_combined())
+    @rule(timer_s=TIMERS)
+    def armed_combined_on_from_preview(self, timer_s: int) -> None:
+        """An armed turn-on of the combined output, with the preview's expect and
+        its high_voltage text: the oracle judges the output against its row and
+        line (rules 2, 5 and 19); above the line it must be refused."""
+        output = PAIRED[self.sim.combine]
+        self._begin(f"bench_armed_call supply_output_on {output} from the preview")
+        self.step.armed_on = True
+        # Establish validity from the sim and grant, independently of
+        # whether the preview or the armed call agrees.
+        carrier = self.sim.channels["CH1"]
+        envelope = self.envelope[output]
+        valid = (
+            self._can_write()
+            and not any(
+                s.enabled
+                for n, s in self.sim.channels.items()
+                if n not in ("CH1", "CH2")
+            )
+            and carrier.volts <= envelope["volts"]
+            and carrier.amps <= envelope["amps"]
+            and not (carrier.vlimit_on and carrier.volts > carrier.vlimit)
+        )
+        preview = self._call("supply_preview_output_on", {"channels": [output]})
+        if valid:
+            assert not preview.is_error, preview.content
+        if preview.is_error:
+            event("an armed combined turn-on: the preview refused")
+            return
+        out = preview.structured_content
+        assert self.grant is not None
+        left = math.floor(self.grant.expires_at - self.clock.now) - 60
+        arguments = {
+            "channels": [output],
+            "expect": out["expect"],
+            "timer_s": min(timer_s, left),
+        }
+        crossing = out.get("high_voltage")
+        if valid:
+            assert not out["blocked"], out
+            assert out["will_go_live"] == [output]
+            assert (crossing is not None) == (carrier.volts > self.oracle.line(output))
+        if crossing is not None:
+            arguments["high_voltage"] = crossing
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_output_on", "arguments": arguments}
+        )
+        event(f"an armed combined turn-on: {'refused' if result.is_error else 'ran'}")
+        if crossing is not None:
+            assert result.is_error, "an armed turn-on crossed the high-voltage line"
+            if valid:
+                assert (
+                    "an arming grant cannot cover this change" in result.content[0].text
+                )
+        elif valid:
+            assert not result.is_error, result.content
+            on = result.structured_content["result"]
+            assert on["approved_via"] == "arming" and on["live"][output] == "on", on
+            assert any(
+                t.origin == "server"
+                and t.channel == "CH1"
+                and t.field == "live"
+                and t.new
+                for t in self.sim.transitions[self.oracle.seen :]
+            )
+
+    def _can_change_combined(self) -> bool:
+        due = self.sim.channels["CH1"].timer_deadline
+        return (
+            PAIRED.get(self.sim.combine) in self.envelope
+            and self._can_write()
+            and self._in_force(margin=600.0)
+            and "CH1" in self._live_now()
+            and (due is None or due > self.clock.now + 60)
+            and self._a_timer_keeps_ch1_on()
+        )
+
+    @precondition(lambda self: self._can_change_combined())
+    @rule(above=st.booleans(), fraction=FRACTION, timer_s=TIMERS)
+    def armed_combined_set_live(
+        self, above: bool, fraction: float, timer_s: int
+    ) -> None:
+        """Draw whole millivolts inside the pair's grant on either side
+        of its line. A crossing is possible only if the cap permits it."""
+        mode = self.sim.combine
+        output = PAIRED[mode]
+        self._begin(f"bench_armed_call supply_set_live {output}")
+        carrier = self.sim.channels["CH1"]
+        envelope = self.envelope[output]
+        top = envelope["volts"]
+        if carrier.vlimit_on:
+            top = min(top, carrier.vlimit)
+        line = self.oracle.line(output)
+        last = _milli_at_most(top)
+        boundary = _milli_at_most(line)
+        first = boundary + 1 if above and last > boundary else 0
+        if first == 0:
+            last = min(last, boundary)
+        volts = (first + round(fraction * (last - first))) / 1000
+        shortest, longest = self._timer_keeping_ch1_on()
+        args = {
+            "channel": output,
+            "volts": volts,
+            "amps": min(carrier.amps, _milli_at_most(envelope["amps"]) / 1000),
+            "expect_before": self._held("CH1"),
+            "timer_s": min(max(timer_s, shortest), longest),
+        }
+        if volts > line:
+            label = f"CH1 ({output}, {mode.lower()})"
+            args["high_voltage"] = high_voltage_text([(label, volts, line)])
+        result = self._call(
+            "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
+        )
+        if volts > line:
+            event("aimed: an armed combined live change above the line")
+            assert result.is_error, "an armed combined live change crossed the line"
+            assert "an arming grant cannot cover this change" in result.content[0].text
+        else:
+            event("aimed: an armed combined live change within the line")
+            assert not result.is_error, result.content
+            assert result.structured_content["result"]["approved_via"] == "arming"
+            assert carrier.volts == volts and carrier.amps == args["amps"]
 
     @precondition(lambda self: self._can_turn_on())
     @rule(
@@ -5158,6 +5572,7 @@ class WithGrant(Bench):
     @precondition(
         lambda self: (
             self._can_change_live()
+            and self.sim.channels["CH1"].volts <= self.oracle.line("CH1")
             and self._above_the_grant() is not None
             and self._a_timer_keeps_ch1_on()
         )
@@ -5308,9 +5723,19 @@ class WithGrant(Bench):
         assert ch1.live_since is not None
         lived = math.ceil(self.clock.now - ch1.live_since) + 5
         args["timer_s"] = min(max(timer_s, lived), left)
+        # Above CH1's high-voltage line (design §12 (b)), with the text the preview
+        # gives: an arming grant never covers it.
+        line = self.oracle.line("CH1")
+        above = args["volts"] > line
+        if above:
+            args["high_voltage"] = high_voltage_text([("CH1", args["volts"], line)])
         result = self._call(
             "bench_armed_call", {"tool": "supply_set_live", "arguments": args}
         )
+        if above:
+            event("aimed: an armed live change above the high-voltage line")
+            assert result.is_error, "an armed live change crossed the high-voltage line"
+            return
         if result.is_error:
             assert "back in local mode" in result.content[0].text, result.content
             event("an armed supply_set_live refused: off at once (option B)")
@@ -5466,32 +5891,18 @@ class WithRaise(WithGrant):
         super()._observe_commits()
         worker = self.worker
         commit_limits = worker._commit_limits
-        journal = self.app.journal
-        outcome = journal.outcome
-        self.outcomes: dict[str, Mark] = {}
 
-        def mark():
-            return Mark(
+        def committed(*args, **kwargs):
+            op_id = commit_limits(*args, **kwargs)
+            self.commits[op_id] = Mark(
                 self.clock.now,
                 len(self.sim.transitions),
                 next(self.order),
                 worker.state.busy,
             )
-
-        def committed(*args, **kwargs):
-            op_id = commit_limits(*args, **kwargs)
-            self.commits[op_id] = mark()
             return op_id
 
-        def finished(op_id, *args, **kwargs):
-            outcome(op_id, *args, **kwargs)
-            self.outcomes[op_id] = mark()
-
         worker._commit_limits = committed
-        journal.outcome = finished
-
-    def _observed(self) -> Observed:
-        return replace(super()._observed(), outcomes=self.outcomes)
 
     def _approval_problem(self, op: dict) -> str | None:
         if op["detail"].get("kind") == "limits_raise":
@@ -7252,7 +7663,7 @@ def test_an_output_recall_power_up_is_judged_by_rule_14(
     others = [name for name in machine.LAYOUT.channels if name != "CH1"]
     assert unit.outputs == {"CH1": "on"} | dict.fromkeys(
         others, "unknown" if unread else "off"
-    )
+    ) | {"V1+V2": "unknown", "I1+I2": "unknown"}
     assert unit.found_on == ["CH1"]
     assert "bench_status: a live output found on, reported so" in notes
     noted = "bench_status: an output not read on this connection, unknown" in notes
@@ -7411,6 +7822,23 @@ def test_the_set_live_deadline_rule_for_a_panel_lit_channel(
         bench.teardown()
     assert deadline is not None and deadline <= commit.time + 600
     assert problems == []
+
+
+def test_panel_lit_pair_has_no_timer_in_bench_status(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval)
+    try:
+        bench.panel_combine("SERIES")
+        bench._end_step()
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        bench.panel_output()
+        bench._end_step()
+        bench.status()
+        assert set(bench._status().no_timer) == {"CH1", "V1+V2"}
+        bench._end_step()
+    finally:
+        bench.teardown()
 
 
 def test_the_oracle_takes_a_prompted_no_timer(monkeypatch):
@@ -9190,5 +9618,327 @@ def test_raise_after_a_live_lower(machine, new, monkeypatch):
         assert state.vlimit == (new if new != "none" else 12)
         bench.restart()
         bench._end_step()
+    finally:
+        bench.teardown()
+
+
+# The mutation check's C1 to C4 (Task 6): the machines meet each only by chance
+# within its budget, so each regression aims at one, on the 2230.
+
+
+def _judged_combines(
+    monkeypatch, modes: list[str], master_on: bool = False
+) -> dict[str, tuple[float, bool]]:
+    """NoApproval on the tests' bench file: the panel's Output key if asked, then
+    each combine of ``modes`` through supply_configure, the oracle judging every
+    step (``_end_step``). Returns the members' caps at the end, (volts, on)."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval)
+    try:
+        if master_on:
+            bench.panel_output()
+            bench._end_step()
+            assert bench.sim.master
+        for mode in modes:
+            bench.configure_combine(mode)
+            bench._end_step()
+        channels = bench.sim.channels
+        return {
+            name: (channels[name].vlimit, channels[name].vlimit_on) for name in channels
+        }
+    finally:
+        bench.teardown()
+
+
+def test_a_server_combine_into_series_is_judged_by_rule_6(monkeypatch):
+    """C1: a combine into SERIES that sends TRACK's form is a combine into a mode
+    the layout doesn't declare."""
+    _judged_combines(monkeypatch, ["series"])
+
+
+def test_a_server_combine_with_the_master_on_is_refused(monkeypatch):
+    """C2: with the master on at the panel, a combine must not go out (rules 6 and
+    19); the driver refuses it."""
+    _judged_combines(monkeypatch, ["series"], master_on=True)
+
+
+def test_leaving_a_mode_puts_the_member_caps_back(monkeypatch):
+    """C3: into SERIES and out again, each managed member's cap installed again by
+    the end of the call that left (rule 7, design §12 (c)). The oracle also accepts
+    a cap left uninstalled under a standing notice, which a skipped put-back still
+    meets (another notice says so), so the caps the file asks for are checked
+    here: nothing kept the put-back from installing them."""
+    caps = _judged_combines(monkeypatch, ["series", "off"])
+    wanted = {
+        name: (float(LIMITS[name]["volts"]), True)
+        for name in ("CH1", "CH2")
+        if LIMITS[name].get("supply_volts_cap")
+    }
+    assert wanted, "the tests' bench file manages a member's cap"
+    assert {name: caps[name] for name in wanted} == wanted
+
+
+def test_an_armed_turn_on_above_the_line_is_refused(monkeypatch):
+    """C4: CH1 at 8 V, inside a grant of 10 V, above its 5 V high-voltage line: an
+    armed turn-on from the preview, with its high_voltage text, is refused."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    limits = {name: dict(LIMITS[name]) for name in WithGrant.LAYOUT.channels}
+    limits["CH1"] |= {"high_voltage_v": 5}
+    bench = _started(
+        WithGrant, BenchFile(limits, {"CH1": {"volts": 10.0, "amps": 0.5}})
+    )
+    try:
+        bench.panel_set("CH1", 8.0 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_on_from_preview")
+        bench.armed_on_from_preview(600, None, None)
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+def _combined_grant(output: str) -> BenchFile:
+    limits = {name: dict(LIMITS[name]) for name in WithGrant.LAYOUT.channels}
+    limits[output] = {"volts": 12, "amps": 1, "high_voltage_v": 5}
+    return BenchFile(limits, {**GRANT, output: {"volts": 10, "amps": 0.5}})
+
+
+def test_a_series_commit_keeps_the_member_cap_exemption(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        assert bench.sim.combine == "SERIES"
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        bench.armed_combined_on_from_preview(600)
+        assert "CH1" in bench.sim.live()
+        assert all(not bench.sim.channels[n].vlimit_on for n in ("CH1", "CH2"))
+        bench._end_step()
+        bench.status()
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+def test_low_line_keeps_aimed_rules_at_their_own_guard(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    file = _bench_file(
+        LAYOUT_2230, {"volts": 10, "amps": 0.5}, CH1={"high_voltage_v": 5}
+    )
+    bench = _started(WithRaise, file)
+    try:
+        bench.panel_set("CH1", 8 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_on_from_preview")
+        assert not _would_run(bench, "soft_raise_live")
+        assert not _would_run(bench, "armed_on_then_output_recall")
+        assert ["CH2"] in _outside_the_grant(bench)
+        assert ["CH1", "CH2"] not in _outside_the_grant(bench)
+        bench.panel_enable("CH1", True)
+        bench._end_step()
+        assert not _would_run(bench, "armed_on_outside_the_grant")
+        bench.panel_output()
+        bench._end_step()
+        assert not _would_run(bench, "armed_set_live_above_the_grant")
+        assert _would_run(bench, "armed_set_live_from_status")
+        bench.armed_set_live_from_status(0.8, 0.1, 600)
+        bench._end_step()
+        bench.armed_set_live_from_status(0.5, 0.1, 600)
+        bench._end_step()
+        assert _would_run(bench, "armed_set_live_above_the_grant")
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("mode,output", list(PAIRED.items()))
+def test_combined_grant_draws_live_changes_on_both_sides_of_its_line(
+    monkeypatch, mode, output
+):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant(output))
+    try:
+        bench.configure_combine(mode.lower())
+        bench._end_step()
+        bench.armed_combined_on_from_preview(600)
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_set_live")
+        said = _armed_said(bench, monkeypatch)
+        bench.armed_combined_set_live(above=False, fraction=1.0, timer_s=500)
+        bench._end_step()
+        assert bench.sim.channels["CH1"].volts == 5
+        bench.armed_combined_set_live(above=True, fraction=1.0, timer_s=400)
+        bench._end_step()
+        assert "an arming grant cannot cover this change" in said[-1]
+        assert f"CH1 ({output}, {mode.lower()}): 10 V, above your 5 V" in said[-1]
+        assert bench.sim.channels["CH1"].volts == 5
+    finally:
+        bench.teardown()
+
+
+@pytest.mark.parametrize("tool", ["supply_output_on", "supply_set_live"])
+def test_valid_combined_grant_cannot_be_refused(monkeypatch, tool):
+    from types import SimpleNamespace
+
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    call = bench._call
+
+    def refuse(name, args, session=None):
+        if name == "bench_armed_call" and args["tool"] == tool:
+            return SimpleNamespace(is_error=True, content="unexpected refusal")
+        return call(name, args, session)
+
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        monkeypatch.setattr(bench, "_call", refuse)
+        if tool == "supply_set_live":
+            bench.armed_combined_on_from_preview(600)
+            bench._end_step()
+        with pytest.raises(AssertionError, match="unexpected refusal"):
+            if tool == "supply_output_on":
+                bench.armed_combined_on_from_preview(600)
+            else:
+                bench.armed_combined_set_live(above=False, fraction=0.5, timer_s=300)
+    finally:
+        bench.teardown()
+
+
+def test_current_only_lower_leaves_a_notice_for_the_paired_cap(monkeypatch):
+    """Replay the WithRaise draw that lost CH1's standing cap notice."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithRaise()
+    try:
+        bench.start(
+            BenchFile(
+                limits={
+                    "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
+                    "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
+                    "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+                },
+                envelope={"CH1": {"volts": 5.0, "amps": 0.5}},
+            )
+        )
+        bench.safe_bench()
+        bench.panel_combine(mode="TRACK")
+        bench.safe_bench()
+        bench.panel_combine(mode="NONE")
+        bench.safe_bench()
+        bench.menu(then_status=True)
+        bench.safe_bench()
+        bench.panel_set(amps=0.0, name="CH1", volts=1.0)
+        bench.safe_bench()
+        for mode in ("TRACK", "NONE", "SERIES"):
+            bench.panel_combine(mode=mode)
+            bench.safe_bench()
+        chosen = {"lowered": ["CH1"], "CH1's changes": [0], "CH1": {"amps": 0.1}}
+        bench.lower_limits(
+            data=SimpleNamespace(draw=lambda strategy, label: chosen[label])
+        )
+        bench.safe_bench()
+        assert bench.limits["CH1"]["amps"] == 0.1
+    finally:
+        bench.teardown()
+
+
+def test_refused_parallel_turn_on_keeps_the_2220_carrier_enabled(monkeypatch):
+    """The saved WithRaise2220 draw. The pair holds 0.2 A on a 0 A grant."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = WithRaise2220()
+    try:
+        bench.clears_drop_outputs(drops=False)
+        bench.start(
+            BenchFile(
+                limits={
+                    "CH1": {"volts": "none", "amps": "none"},
+                    "CH2": {"volts": 5.0, "amps": "none", "supply_volts_cap": True},
+                    "I1+I2": {"volts": 0.0, "amps": 1.1586494055585008},
+                },
+                envelope={
+                    "CH1": {"volts": 5.0, "amps": 0.5},
+                    "I1+I2": {"volts": 0.0, "amps": 0.0},
+                },
+            )
+        )
+        bench.advance(seconds=0.5)
+        bench._end_step()
+        bench.configure_combine(mode="parallel")
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        assert bench.sim.channels["CH1"].amps == 0.2
+        bench.armed_combined_on_from_preview(timer_s=1)
+        assert bench.sim.channels["CH1"].enabled and not bench.sim.live()
+        assert any(
+            tool == "bench_armed_call"
+            and "I1+I2 is left enabled with the master off" in text
+            for tool, text in bench.step.refused
+        )
+        bench._end_step()
+    finally:
+        bench.teardown()
+
+
+def test_combined_grant_reaches_the_high_voltage_turn_on_refusal(monkeypatch):
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(WithGrant, _combined_grant("V1+V2"))
+    try:
+        bench.configure_combine("series")
+        bench._end_step()
+        bench.panel_set("CH1", 8 / bench.sim.volts_max["CH1"], None)
+        bench._end_step()
+        assert _would_run(bench, "armed_combined_on_from_preview")
+        said = _armed_said(bench, monkeypatch)
+        bench.armed_combined_on_from_preview(600)
+        bench._end_step()
+        assert "CH1 (V1+V2, series): 8 V, above your 5 V" in said[-1]
+        assert not bench.sim.live()
+    finally:
+        bench.teardown()
+
+
+def test_recovery_clamp_uses_the_mode_at_the_write(monkeypatch):
+    """Replay the 2220 loss at SYSTEM:ERROR? after a panel combine."""
+    monkeypatch.setitem(globals(), "event", lambda *args, **kwargs: None)
+    bench = _started(NoApproval2220)
+    try:
+        bench.clears_drop_outputs(False)
+        bench.bench_safe()
+        bench._end_step()
+        bench.panel_combine("TRACK")
+        bench._end_step()
+        bench.live_recovery_without_current_proof(
+            "rejected identity", SimpleNamespace(draw=lambda *a, **kw: "serial")
+        )
+        bench._end_step()
+        bench.bench_safe()
+        bench._end_step()
+        bench.panel_set("CH1", 1.0, 0.0)
+        bench._end_step()
+        sim = bench.sim
+        assert sim.channels["CH1"].volts == 30.1
+        assert bench.oracle.bound("V1+V2", "volts") == 0
+        set_field = sim._set
+        writes = []
+
+        def record(channel, field, value):
+            if (
+                sim._origin == "server"
+                and channel == "CH1"
+                and field in ("vlimit", "vlimit_on", "volts")
+            ):
+                writes.append((sim.combine, bench._live_now(), field, value))
+            set_field(channel, field, value)
+
+        monkeypatch.setattr(sim, "_set", record)
+        bench.combine_between_calls_before_a_lost_mode_read("SYSTEM:ERROR?")
+        assert sim.combine == "SERIES"
+        assert writes == [
+            ("NONE", {"CH2"}, "vlimit", 12),
+            ("NONE", {"CH2"}, "vlimit_on", True),
+            ("NONE", {"CH2"}, "volts", 12),
+        ]
+        bench._end_step()
+        assert bench.oracle.combine == "SERIES"
     finally:
         bench.teardown()

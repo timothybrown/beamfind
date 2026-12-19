@@ -711,6 +711,16 @@ class _Run:
             parsed = parse(self.catalog, wire)
         except CommandRefused as refused:
             return f"not one form the catalog allows: {refused.reason}"
+        # This probe only writes independent settings back. The family
+        # catalog also includes mode changes and the series voltage range.
+        if parsed.entry.id.startswith("instrument.combine."):
+            return "the probe never combines channels"
+        if (
+            parsed.entry.id == "source.voltage"
+            and parsed.kind == "set"
+            and parsed.args["volts"] > max(v for v, _ in self.layout.ratings)
+        ):
+            return "above the independent channels' voltage range"
         return _layout_refusal(parsed.entry, parsed.form, parsed.args, self.layout)
 
     def _receive(self, wire: str, contract: ReplyContract) -> str:

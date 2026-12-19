@@ -7,19 +7,20 @@ serving every connection in both protocol eras.
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
-  3. is refused while the service drains, unless it is bench_safe, and a unit's own
-     tool is refused if its driver couldn't attach its services, or if, a scope,
-     its opener gave a transport the guard refused (``App.unattached``); one let
-     through counts in ``app.calls`` from that same
-     step on the event loop until it is answered, so the daemon's idle check sees
-     it before it reaches a worker (Task 22);
+  3. is refused while the service drains, except for bench_safe and a turn-off
+     naming a combined output, and a unit's own tool is refused if its driver
+     couldn't attach its services, or if, a scope, its opener gave a transport
+     the guard refused (``App.unattached``). Each admitted call counts in
+     ``app.calls`` from that same step on the event loop until it is answered, so
+     the daemon's idle check sees it before it reaches a worker (Task 22);
   4. records every unit's bench_safe epoch, before any wait, so a bench_safe that
      begins after the call arrived refuses it at its commit;
-  5. checks the lease on every unit it writes, to fail fast (the worker claims the
-     lease when the call's sequence leaves the queue, Task 11);
+  5. checks the lease on every unit it writes, except for those same stops, to
+     fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
-     every call the user approved in Claude Code's prompt, and no route for any
-     other, which never energizes; it carries the epochs to the worker;
+     every call the user approved in Claude Code's prompt, the safe route for
+     a combined stop, and no route otherwise, which never energizes. It carries
+     the epochs to the worker;
   7. returns the result as structured content with a one-line summary, then any
      images the result carries.
 - **Failures are tool results, never protocol errors** (Design 13). A failure meant
@@ -32,9 +33,6 @@ serving every connection in both protocol eras.
   the user must not take "internal error" to mean nothing happened. The units named
   are only those the bench file has, each once, from the tool's targets (never the
   arguments' text); each unit's status tool is named only if the registry has it.
-- **While the service drains** every call is refused, but bench_safe's: turning
-  outputs off is never blocked by a condition that isn't a safety problem (ruling
-  R36), and the workers still take bench_safe's items until they stop.
 - **The session** comes from ``current_session``, which the connection layer sets
   for each connection (Task 21). Its token is never shown.
 - **The instructions** (``instructions_for``) are the instrument-neutral
@@ -74,6 +72,7 @@ from beamfind.app import App, SessionInfo
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
+from beamfind.instruments.keithley2230 import COMBINED_OUTPUTS, OutputOffArgs
 from beamfind.leases import LeaseHeld
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
@@ -90,7 +89,7 @@ log = logging.getLogger(__name__)
 SERVER_NAME = "beamfind"
 RESTARTING = "Beamfind is restarting; call again in a few seconds"
 INTERNAL_ERROR = "internal error (see the service log)"
-# The tools that still run while the service drains (ruling R36).
+# Tools that run while draining for every valid set of arguments (ruling R36).
 RUNS_WHILE_DRAINING = frozenset({"bench_safe"})
 # What a lease's refusal of a unit's own output-off tool adds (final review F28).
 PAST_ANY_LEASE = "bench_safe still turns every output off, past any lease"
@@ -264,7 +263,16 @@ def build_server(app: App) -> Server:
             if spec.on_invalid is not None and isinstance(session, SessionInfo):
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
-        if app.draining and name not in RUNS_WHILE_DRAINING:
+        # A combined name always reaches both members, even if the mode
+        # changed. Only this validated turn-off may use the unit's safe route.
+        combined_stop = (
+            spec.unit is not None
+            and name == f"{spec.unit}_output_off"
+            and spec.effect is Effect.CONFIGURE
+            and isinstance(args, OutputOffArgs)
+            and not COMBINED_OUTPUTS.isdisjoint(args.channels or ())
+        )
+        if app.draining and name not in RUNS_WHILE_DRAINING and not combined_stop:
             if spec.unit is not None and name == f"{spec.unit}_output_off":
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
@@ -275,7 +283,7 @@ def build_server(app: App) -> Server:
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
         try:
-            return await _admitted(ctx, name, spec, args, attempt)
+            return await _admitted(ctx, name, spec, args, attempt, combined_stop)
         finally:
             app.calls[name] -= 1
             if app.calls[name] <= 0:
@@ -287,6 +295,7 @@ def build_server(app: App) -> Server:
         spec: ToolSpec,
         args: BaseModel,
         attempt: _Attempt,
+        combined_stop: bool,
     ) -> CallToolResult:
         """A call let past the draining check: steps 4 to 7."""
         session = current_session.get(None)
@@ -302,17 +311,21 @@ def build_server(app: App) -> Server:
         received = {
             unit: worker.state.safe_epoch for unit, worker in app.workers.items()
         }
-        try:
-            for unit in units:
-                await app.lease_call(app.leases.check_write, unit, session.token)
-        except LeaseHeld as e:
-            if spec.unit is not None and spec.name == f"{spec.unit}_output_off":
-                e.add_note(PAST_ANY_LEASE)  # a turn-off refused: name what works
-            raise
+        if combined_stop:
+            route = "safe"
+        else:
+            route = "prompt" if spec.marked else "none"
+            try:
+                for unit in units:
+                    await app.lease_call(app.leases.check_write, unit, session.token)
+            except LeaseHeld as e:
+                if spec.unit is not None and spec.name == f"{spec.unit}_output_off":
+                    e.add_note(PAST_ANY_LEASE)  # a turn-off refused: name what works
+                raise
         authority = Authority(
             session.token,
             session.label,
-            "prompt" if spec.marked else "none",
+            route,
             safe_epochs=received,
         )
         call = CallContext(

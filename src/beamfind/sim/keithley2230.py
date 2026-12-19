@@ -82,6 +82,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from beamfind.sim.kernel import SimDevice
+from beamfind.supply.combine import PARALLEL_I1I2, SERIES_V1V2
 from beamfind.transports.usbtmc import MAV
 
 CHANNELS = ("CH1", "CH2", "CH3")
@@ -130,6 +131,8 @@ COND_ON, COND_CC, COND_CV = 0x08, 0x02, 0x01
 
 COMBINE_MODES = ("NONE", "SERIES", "PARALLEL", "TRACK")
 PAIRED_MODE_REPLIES = {"SERIES": "Series", "PARALLEL": "Parallel"}
+PAIRED_RATINGS = {"SERIES": SERIES_V1V2.rating, "PARALLEL": PARALLEL_I1I2.rating}
+MEMBER_RATING = (30.0, 1.5)  # 2230-30-1 nameplate, independent of the 30.1 V cap
 
 NO_ERROR = '0, "No error"'
 INVALID = (170, "Invalid command")  # fw 1.15-1.03's text (bench, 2026-12-10)
@@ -144,7 +147,7 @@ UNMATCHED_QUOTE = (160, "Unmatched quotation mark in parameters (single/double)"
 TOO_LONG = (191, "Too many char")
 CONFLICT = (-221, "Settings conflict")
 OUT_OF_RANGE = (-222, "Data out of range")
-OVERFLOWED = (120, "Parameter overflowed")  # above an active cap (bench, 2026-12-15)
+OVERFLOWED = (120, "Parameter overflowed")  # bench, 2026-12-15 and 2026-12-17
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -261,11 +264,16 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "Ranges: 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a never-set"
-        " cap reads, taken as each channel's maximum); 0 to 1.5 A, 1.5 A and 5 A (the"
-        " nameplate); a timer delay of 0.01 to 60000 s (p. 2-31), kept as sent."
-        " Setpoints are quantized first; outside a range, -222. Each channel has its"
-        " own STEP values. Not yet settled on the bench."
+        "Ranges: independently, 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3"
+        " (what a never-set cap reads, taken as each channel's maximum),"
+        " 0 to 1.5 A, 1.5 A and 5 A (the nameplate), and a timer delay of"
+        " 0.01 to 60000 s (p. 2-31), kept as sent."
+        " Setpoints are quantized first. Outside these ranges the sim queues -222."
+        " The sim assumes CH1 accepts setpoints up to the ratings in the"
+        " programming reference (p. 2-17), 60 V / 1.5 A in SERIES and 30 V / 3 A"
+        " in PARALLEL, and queues 120 above them. It takes cap writes up to"
+        " the observed 60.2 V in SERIES or 30.1 V in PARALLEL."
+        " Each channel has its own STEP values. Not yet settled on the bench."
     ),
     (
         "Only plain NRf numbers are taken: MIN, MAX, DEF, UP, DOWN and unit suffixes,"
@@ -361,18 +369,66 @@ SIM_ASSUMPTIONS: list[str] = [
         " kept SERIES. Settled on the bench (2026-12-17 14:01Z)."
     ),
     (
+        "Remote combine commands: INSTRUMENT:COMBINE:SERIES, :PARALLEL and :OFF"
+        " gave no errors. INSTRUMENT:COMBINE? read Series, Parallel and NONE,"
+        " with matching OUTPUT:SERIES? and OUTPUT:PARALLEL? replies. CH3 stayed"
+        " selectable. Its settings and CH1's timer settings read back unchanged."
+        " CH2 was skipped while paired. Its timer read off with a 0.1 s delay"
+        " before and after each round trip."
+        " Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Combined setpoints: CH1 took VOLTAGE 40 in SERIES and CURRENT 2.5 in"
+        " PARALLEL. CURRENT 1.6 in SERIES, VOLTAGE 50 above an active 45 V"
+        " SERIES cap and VOLTAGE 31 in PARALLEL left CH1's setpoints unchanged"
+        ' and each queued 120, "Parameter overflowed".'
+        " Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Cap values across a remote combine: starting with both caps off at"
+        " 30.1 V each, CH1 read 60.2 V in SERIES and both read 30.1 V after"
+        " :OFF. Leaving SERIES with CH1 at 45 V gave 22.5 V on each member."
+        " CH1 read 22.5 V in PARALLEL and both read 22.5 V after :OFF."
+        " Entering SERIES again gave 45 V on CH1."
+        " Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Live SERIES timer: with CH3 disabled, CH1 set the total voltage."
+        " MEASURE:VOLTAGE? ALL repeated it in CH2's slot (1.996 V at 2 V,"
+        " then 2.495 V at 2.5 V). CH1's 10 s timer ended the pair at about"
+        " 10.1 s. The master read 0, CH1 stayed enabled and SERIES held."
+        " Settled on the bench (2026-12-17 14:01Z)."
+    ),
+    (
+        "Remote combine assumptions: every combine switches both member caps"
+        " off and enables CH2, so a driver cannot count on protection or on"
+        " CH2 staying off with the master on. The sim keeps CH2's timer"
+        " settings and cap value unchanged while paired. On entry CH1 takes the sum of"
+        " the voltages in SERIES or currents in PARALLEL and the larger of the"
+        " other settings. On :OFF each member takes both CH1 settings, up to"
+        " 30 V / 1.5 A. These guesses expose missed readbacks by leaving higher"
+        " setpoints than the 1 V seen on entering SERIES from 2 V each and on"
+        " leaving it from 2.5 V. Not yet settled on the bench."
+    ),
+    (
         "Paired-mode extrapolations: neither per-channel write alone stops a"
         " live pair in the sim. Only consecutive CHANNEL:OUTPUT OFF and"
         " OUTPUT:ENABLE 0 on CH1 in SERIES get credit for stopping it. In"
         " PARALLEL even those two leave it live. The sim assumes the same mode"
         " changes with live outputs, in PARALLEL (not drop-tested) and for a"
-        " panel-selected CH2. On exit it enables both channels, splits CH1's"
-        " voltage in SERIES or current in PARALLEL, copies the other setting"
-        " and respects active caps. CH3 stops alone. Master OUTPUT OFF stops"
-        " all outputs and keeps the mode and enables. The sim assumes paired"
-        " readbacks hold with outputs on, MEASure:CURRent? CH2 is silent like"
-        " voltage, entering a paired mode moves a CH2 selection to CH1 and CH3"
-        " remains selectable. Not yet settled on the bench."
+        " panel-selected CH2. On an OUTPUT:ENABLE 0 exit it enables both"
+        " channels, splits CH1's voltage in SERIES or current in PARALLEL,"
+        " copies the other setting and respects active caps. It splits a"
+        " combined SERIES cap as on :OFF so re-entry cannot add CH2 twice."
+        " Every exit to separate channels bounds both members' setpoints"
+        " at their individual ratings of 30 V and 1.5 A."
+        " CH3 stops alone. Master OUTPUT OFF stops all outputs and keeps the"
+        " mode and enables. CH1's timer also ends the pair in PARALLEL. A live"
+        " CH3 keeps running, so the pair's timeout cannot count as stopping it."
+        " The sim extends the other paired readbacks to live outputs and"
+        " assumes MEASure:CURRent? CH2 is silent like voltage and entering a"
+        " paired mode moves a CH2 selection to CH1."
+        " Not yet settled on the bench."
     ),
     (
         "Leaving combined mode at the panel: only on a panel move to NONE, the sim"
@@ -555,6 +611,9 @@ class ChannelState:
     enabled: bool = False
     vlimit: float = 30.1
     vlimit_on: bool = False
+    # A panel entry leaves the two member caps separate. Only split a cap
+    # that was summed or written on the carrier in SERIES.
+    series_cap: bool = False
     timer_on: bool = False
     timer_delay: float = DEFAULT_TIMER_S
     timer_deadline: float | None = None
@@ -1676,6 +1735,9 @@ class Sim2230(SimDevice):
                 with self._acting("timer", t=deadline):
                     # Bench 2026-12-11 16:29Z and 17:50Z: expiry preserves enables.
                     self._set(ch, "timed_out", True)
+                    if ch == "CH1" and self.combine in PAIRED_MODE_REPLIES:
+                        # CH1's timer ends the pair, even with CH2 enabled.
+                        self._set("CH2", "timed_out", True)
                     if not self._live():
                         self._set(None, "master", False)
         if fired:
@@ -1834,13 +1896,18 @@ class Sim2230(SimDevice):
         return self.channels[self.selected]
 
     def _checked(self, ch: str, quantity: str, value: float) -> float:
-        """A setpoint for ``ch``, quantized; -222 outside its range, and 120 for a
-        voltage above an active cap (SIM_ASSUMPTIONS)."""
+        """Quantize first. A combined overflow or an active cap violation gives 120."""
         value = self._quantize(value)
         state = self.channels[ch]
-        top = self.volts_max[ch] if quantity == "volts" else self.amps_max[ch]
+        paired = ch == "CH1" and self.combine in PAIRED_RATINGS
+        volts, amps = (
+            PAIRED_RATINGS[self.combine]
+            if paired
+            else (self.volts_max[ch], self.amps_max[ch])
+        )
+        top = volts if quantity == "volts" else amps
         if not 0 <= value <= top:
-            raise _Refused(OUT_OF_RANGE)
+            raise _Refused(OVERFLOWED if paired and value > top else OUT_OF_RANGE)
         if quantity == "volts" and state.vlimit_on and value > state.vlimit:
             raise _Refused(OVERFLOWED)
         return value
@@ -2015,9 +2082,59 @@ class Sim2230(SimDevice):
 
     def _set_combine(self, call: _Call, mode: str) -> None:
         call.none()
+        if mode != "TRACK":
+            # Only the remote combine forms. Panel changes and OUTPUT:ENABLE 0
+            # have their own observations and exit rules.
+            for name in ("CH1", "CH2"):
+                self._set(name, "vlimit_on", False)
+            self._set("CH2", "enabled", True)
+            if mode != self.combine:
+                if self.combine in PAIRED_RATINGS:
+                    self._uncombine_members()
+                if mode in PAIRED_RATINGS:
+                    self._combine_members(mode)
         self._set_combine_mode(mode)
 
-    def _set_combine_mode(self, mode: str) -> None:
+    def _combine_members(self, mode: str) -> None:
+        ch1, ch2 = self.channels["CH1"], self.channels["CH2"]
+        if mode == "SERIES":
+            self._set("CH1", "vlimit", self._quantize(ch1.vlimit + ch2.vlimit))
+            ch1.series_cap = True
+            volts, amps = self._quantize(ch1.volts + ch2.volts), max(ch1.amps, ch2.amps)
+        else:
+            volts, amps = max(ch1.volts, ch2.volts), self._quantize(ch1.amps + ch2.amps)
+        max_volts, max_amps = PAIRED_RATINGS[mode]
+        self._set("CH1", "volts", min(volts, max_volts))
+        self._set("CH1", "amps", min(amps, max_amps))
+
+    def _uncombine_members(self) -> None:
+        ch1 = self.channels["CH1"]
+        max_volts, max_amps = MEMBER_RATING
+        volts, amps = min(ch1.volts, max_volts), min(ch1.amps, max_amps)
+        for name in ("CH1", "CH2"):
+            self._set(name, "volts", volts)
+            self._set(name, "amps", amps)
+
+    def _set_combine_mode(
+        self, mode: str, *, split: tuple[float, float] | None = None
+    ) -> None:
+        ch1 = self.channels["CH1"]
+        if self.combine == "SERIES" and mode != "SERIES" and ch1.series_cap:
+            half = ch1.vlimit / 2
+            for name in ("CH1", "CH2"):
+                self._set(name, "vlimit", half)
+            ch1.series_cap = False
+        if self.combine in PAIRED_RATINGS and mode not in PAIRED_RATINGS:
+            # Bound the panel's source values before it copies them. An enable
+            # drop instead supplies the split setpoints, subject to active caps.
+            max_volts, max_amps = MEMBER_RATING
+            for name in ("CH1", "CH2"):
+                channel = self.channels[name]
+                volts, amps = split or (channel.volts, channel.amps)
+                if split is not None and channel.vlimit_on:
+                    volts = min(volts, channel.vlimit)
+                self._set(name, "volts", min(volts, max_volts))
+                self._set(name, "amps", min(amps, max_amps))
         self.combine = mode
         if mode in PAIRED_MODE_REPLIES and self.selected == "CH2":
             self.selected = "CH1"
@@ -2133,15 +2250,8 @@ class Sim2230(SimDevice):
         ch1 = self.channels["CH1"]
         volts = self._quantize(ch1.volts / 2) if self.combine == "SERIES" else ch1.volts
         amps = self._quantize(ch1.amps / 2) if self.combine == "PARALLEL" else ch1.amps
-        self._set_combine_mode("NONE")
+        self._set_combine_mode("NONE", split=(volts, amps))
         for name in ("CH1", "CH2"):
-            channel = self.channels[name]
-            self._set(
-                name,
-                "volts",
-                min(volts, channel.vlimit) if channel.vlimit_on else volts,
-            )
-            self._set(name, "amps", amps)
             self._set(name, "enabled", True)
 
     def _timer(self, call: _Call) -> str:
@@ -2173,9 +2283,13 @@ class Sim2230(SimDevice):
 
     def _set_vlimit(self, call: _Call) -> None:
         volts = self._quantize(_number(call.one()))
-        if not 0 <= volts <= self.volts_max[self.selected]:
+        top = self.volts_max[self.selected]
+        if self.selected == "CH1" and self.combine == "SERIES":
+            top += self.volts_max["CH2"]
+        if not 0 <= volts <= top:
             raise _Refused(OUT_OF_RANGE)
         self._set(self.selected, "vlimit", volts)
+        self._sel().series_cap = self.selected == "CH1" and self.combine == "SERIES"
         self._hold_to_cap(self.selected)
 
     def _vlimit_state(self, call: _Call) -> str:

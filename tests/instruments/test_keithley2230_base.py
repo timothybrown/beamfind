@@ -88,7 +88,9 @@ TOKEN = "token-a"
 READER = Authority(TOKEN, "session A", "none")
 SAFE = Authority(TOKEN, "session A", "safe")
 WAIT_S = 5.0  # real seconds a test waits for the worker thread
-ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"}
+PAIR_UNKNOWN = {"V1+V2": "unknown", "I1+I2": "unknown"}
+PAIR_REASONS = ["V1+V2 unknown", "I1+I2 unknown"]
+ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
 # The queries the bench saw answered in local mode (ruling R33): every other query
 # may wedge the 2230 there.
 LOCAL_QUERIES = {
@@ -199,13 +201,13 @@ class Rig:
         """Return once everything queued before now has run."""
         await self.run(lambda ctx: None, writes=False, priority=Priority.JOB)
 
-    async def call(self, tool: str, arguments: dict | None = None):
+    async def call(self, tool: str, arguments: dict | None = None, *, authority=READER):
         spec = self.specs[f"supply_{tool}"]
         args = spec.input_model.model_validate(arguments or {})
         call = CallContext(
             session=None,
             app=self.app,
-            authority=READER,
+            authority=authority,
             report_progress=_no_progress,
         )
         return await spec.handler(call, args)
@@ -349,7 +351,7 @@ def test_driver_declaration():
     }
     assert d.QUANTUM == 0.001
     assert (d.SETTLE_S, d.OFF_VOLTS) == (0.5, 0.1)
-    assert d.ChannelName.__args__ == ("CH1", "CH2", "CH3")
+    assert d.ChannelName.__args__ == ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     # The catalog names exactly the predicates the driver can establish.
     assert set(load_catalog(d.catalog_path()).predicates) == d.predicates
 
@@ -618,7 +620,11 @@ def opt_in_cap_options(unit_config, layout, *, ch1_volts=12.0):
         for name in layout.channels
     }
     limits["CH1"] = {"volts": ch1_volts, "amps": 1.0}
-    return options | {"unit": unit_config(limits=limits, wiring=options["unit"].wiring)}
+    return options | {
+        "unit": unit_config(
+            limits=options["unit"].limits | limits, wiring=options["unit"].wiring
+        )
+    }
 
 
 def output_on_args(name, volts, amps):
@@ -1170,6 +1176,7 @@ def test_three_spellings_load(tmp_path):
         "CH1 = { volts = 5.5, amps = 0.5 }\n"
         'CH2 = { volts = "none", amps = "none" }\n'
         "CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }\n"
+        '"V1+V2" = { volts = 0, amps = 0 }\n"I1+I2" = { volts = 0, amps = 0 }\n'
         '[units.supply.wiring]\nCH1 = "a"\nCH2 = "b"\nCH3 = "c"\n'
     )
     bench = load_bench(path)
@@ -1183,6 +1190,7 @@ def test_three_spellings_load(tmp_path):
     assert driver.policy("CH1")["supply_volts_cap"] is False
     assert dict(driver.policy("CH2")) == {
         "volts": "none",
+        "high_voltage_v": 30,
         "amps": "none",
         "supply_volts_cap": False,
     }
@@ -1195,11 +1203,11 @@ def test_layout_still_comes_from_the_keys(unit_config):
     own rating, 6 V and 5 A, not the 30 V and 1.5 A of the others."""
     none = {"volts": "none", "amps": "none"}
     two = Keithley2230(
-        unit_config(limits=dict.fromkeys(("CH1", "CH2"), none), wiring=WIRING_2220)
+        unit_config(limits=dict.fromkeys(LIMITS_2220, none), wiring=WIRING_2220)
     )
     assert two.layout is k2230.LAYOUT_2220
     assert two.ceilings("CH2") == ChannelLimit(volts=30.0, amps=1.5)
-    three = Keithley2230(unit_config(limits=dict.fromkeys(("CH1", "CH2", "CH3"), none)))
+    three = Keithley2230(unit_config(limits=dict.fromkeys(unit_config().limits, none)))
     assert three.layout is k2230.LAYOUT_2230
     assert three.ceilings("CH3") == ChannelLimit(volts=6.0, amps=5.0)
     assert three._limit("CH3") == (6.0, 5.0)
@@ -1222,7 +1230,7 @@ def test_wiring_for_a_channel_the_layout_lacks_is_refused(unit_config):
 def test_the_example_bench_file_loads_unchanged(tmp_path):
     bench = load_bench(EXAMPLE).model_copy(update={"state_dir": tmp_path})
     unit = bench.units["supply"]
-    assert unit.limits.keys() == {"CH1", "CH2", "CH3"}
+    assert unit.limits.keys() == {"CH1", "CH2", "CH3", "V1+V2", "I1+I2"}
     assert Keithley2230(unit).layout is k2230.LAYOUT_2230
 
 
@@ -1278,7 +1286,11 @@ async def test_each_row_identifies(make_rig, unit_config, name):
     assert rig.state.health is Health.OK
     assert rig.state.identity.row is row
     assert rig.driver.layout is row.layout
-    assert tuple(rig.state.snapshot["channels"]) == row.layout.channels
+    assert tuple(rig.state.snapshot["channels"]) == (
+        *row.layout.channels,
+        "V1+V2",
+        "I1+I2",
+    )
 
 
 @pytest.mark.parametrize(
@@ -1322,10 +1334,10 @@ async def test_the_series_2230g_is_refused(make_rig, unit_config):
 async def test_a_2220s_snapshot_has_no_ch3(make_rig, unit_config):
     rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
     await rig.initialize()
-    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2", "V1+V2", "I1+I2"}
     status = await rig.call("status")
     assert set(status.channels) == {"CH1", "CH2"}
-    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2", "V1+V2", "I1+I2"}
     assert rig.busy() == []
     # bench_status names a unit's outputs from its limits and its snapshot.
     app = SimpleNamespace(
@@ -1335,7 +1347,7 @@ async def test_a_2220s_snapshot_has_no_ch3(make_rig, unit_config):
         frozen_notice=lambda: None,
     )
     shown = bench_tools._unit_status(app, "supply", {}, {})
-    assert shown.outputs == {"CH1": "off", "CH2": "off"}
+    assert shown.outputs == dict.fromkeys(LIMITS_2220, "off")
 
 
 async def test_a_2220s_start_up_names_no_ch3(make_rig, unit_config):
@@ -1401,8 +1413,14 @@ async def test_two_units_of_the_family_each_get_their_own_layout(
     assert a.state.identity.row.idn_model == "2230-30-1"
     assert b.state.identity.row.idn_model == "2220-30-1"
     assert (a.state.identity.serial, b.state.identity.serial) == ("1234567", "7654321")
-    assert tuple(a.state.snapshot["channels"]) == ("CH1", "CH2", "CH3")
-    assert tuple(b.state.snapshot["channels"]) == ("CH1", "CH2")
+    assert tuple(a.state.snapshot["channels"]) == (
+        "CH1",
+        "CH2",
+        "CH3",
+        "V1+V2",
+        "I1+I2",
+    )
+    assert tuple(b.state.snapshot["channels"]) == ("CH1", "CH2", "V1+V2", "I1+I2")
     for sim in sims.values():
         assert sim.received[0] == "*IDN?"
     two = sims[sysfs.dev / "usbtmc1"].received
@@ -1825,7 +1843,7 @@ async def test_status_reports_unknown_fields(make_rig):
     assert status.channels["CH1"].enabled is None
     assert status.channels["CH1"].live == "unknown"
     assert status.channels["CH2"].live == "off"
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
 
 
 async def test_status_enable_and_live_are_different_readings(make_rig):
@@ -1911,10 +1929,7 @@ async def test_begin_and_end_write_frame_a_sequence(make_rig):
         return fn
 
     rig.sim.combine = "SERIES"
-    with pytest.raises(
-        ToolError, match=r"INSTRUMENT:COMBINE\? on the 2230 read 'Series'"
-    ):
-        await rig.run(framed(False))
+    assert await rig.run(framed(False)) == []
     assert rig.sim.remote is False
     assert await rig.run(framed(True)) == []
     assert rig.sim.remote is False
@@ -1982,20 +1997,19 @@ async def test_texts_name_the_identified_model(make_rig, unit_config, short):
     await rig.initialize()
     rig.sim.panel_combine("SERIES")
     with pytest.raises(ToolError) as refused:
-        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
+        await rig.call("setup_save", {"slot": 1})
     status = await rig.call("status")
     texts = [refused.value.what, refused.value.next_step, *status.notes]
     assert [
         next(line for line in texts if marker in line)
-        for marker in ("series, parallel and track", "independent outputs", "move was")
+        for marker in ("supply_setup_save", "independent outputs", "move was")
     ] == [
         (
             f"INSTRUMENT:COMBINE? on the {short} read 'Series', not NONE (independent):"
-            " series, parallel and track are refused, so only turning outputs off is"
-            " allowed"
+            " supply_setup_save cannot save a combined setup"
         ),
         (
-            f"set the {short}'s panel back to independent outputs;"
+            f'use supply_configure(combine="off") to return the {short} to independent outputs;'
             " supply_output_off and bench_safe still turn the outputs off"
         ),
         (
@@ -2025,37 +2039,36 @@ def framing(rig, *, turning_off: bool):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
-async def test_a_combined_2220_refuses_a_write_naming_the_mode(
-    make_rig, unit_config, mode
-):
-    # Design §8: in series or parallel a 2220 has only CH1 to select (a selection of
-    # CH2 is ignored with no error, as on the bench's 2230), so its move through CH2
-    # could prove nothing. The combined mode, read inside the remote proof, refuses
-    # a write once the panel's selection has been read, before any selection: no
-    # failed selection, and so no sign of local mode.
-    rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
+async def test_a_combined_2220_turns_on_through_ch1(make_rig, unit_config, mode):
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
+    unit = unit_2220(unit_config)
+    unit.limits[pair] = {"volts": 12, "amps": 1}
+    rig = make_rig(unit=unit, model="2220-30-1")
     await rig.initialize()
-    rig.sim.panel_combine(mode)
+    settings = {pair: {"volts": 2.0, "amps": 0.1}}
+    await rig.call("configure", {"combine": mode.lower(), "channels": settings})
     mark = len(rig.sim.received)
-    with pytest.raises(ToolError) as refused:
-        await rig.call("configure", {"channels": {"CH1": {"volts": 2.0}}})
-    assert refused.value.what == (
-        f"INSTRUMENT:COMBINE? on the 2220 read {mode.title()!r}, not NONE (independent):"
-        " series, parallel and track are refused, so only turning outputs off is allowed"
+    result = await rig.call(
+        "output_on",
+        {"channels": [pair], "expect": settings, "timer_s": 600},
+        authority=Authority(TOKEN, "session A", "prompt"),
     )
-    assert "didn't take the channel selection" not in str(refused.value)
-    assert "bench_safe" in str(refused.value)
+    assert skipped_move(mode) in result.notes
+    assert result.live[pair] == "on" and rig.sim.master
+    assert rig.journal.operations()[-1]["values"] == settings
     sent = rig.sent_since(mark)
     proof = sent.index("*CLS")
-    assert sent[proof + 1 : sent.index("SYSTEM:LOCAL") + 1] == [
-        "SYSTEM:ERROR?",
-        "INSTRUMENT:SELECT?",  # the panel's selection, read first
-        "SYSTEM:LOCAL",
-    ]
-    assert not [m for m in sent if m.startswith("INSTRUMENT:SELECT ")]
-    assert rig.driver._local_sign is None  # begin_write cleared it; nothing set it
+    assert sent[proof + 1 : proof + 3] == ["SYSTEM:ERROR?", "INSTRUMENT:SELECT?"]
+    assert "INSTRUMENT:SELECT CH2" not in sent
+    select = sent.index("INSTRUMENT:SELECT CH1")
+    assert sent[select + 1] == "INSTRUMENT:SELECT?"
+    on = sent.index("OUTPUT ON")
+    assert "OUTPUT:TIMER?" in sent[sent.index("OUTPUT:TIMER ON") : on]
+    assert "OUTPUT:ENABLE?" in sent[sent.index("OUTPUT:ENABLE 1") : on]
+    assert "OUTPUT?" in sent[on + 1 :]
+    assert rig.driver._local_sign is None
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH1")
-    assert rig.sim.channels["CH1"].volts == 1.0
+    assert rig.sim.channels["CH1"].volts == 2.0
     assert rig.takeovers == []
 
 
@@ -2086,7 +2099,9 @@ async def test_a_combined_2220_turns_off_and_reads_through_all(
     assert [w for w in sent if w.startswith("MEASURE:CURRENT?")] == [
         "MEASURE:CURRENT? CH1",
     ]
-    assert set(status.channels) == {"CH1", "CH2"}
+    # Plan 1.2 Task 4: the combined output has its own row, read through CH1.
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
+    assert set(status.channels) == {"CH1", "CH2", pair}
     ch1, ch2 = status.channels["CH1"], status.channels["CH2"]
     assert ch1.live == "on" and ch1.volts == 1.0 and ch1.amps == pytest.approx(0.1)
     assert ch2.volts == ch1.volts  # ALL's CH2 slot repeats CH1's
@@ -2107,7 +2122,7 @@ async def test_a_combined_2220_turns_off_and_reads_through_all(
         "MEASURE:VOLTAGE? ALL",
     ]
     assert rig.sim.master is False
-    assert report.outputs == {"CH1": "off", "CH2": "off"}
+    assert report.outputs == dict.fromkeys(LIMITS_2220, "off")
     assert skipped_move(mode) in report.notes
     assert not [n for n in report.notes if "wasn't proven" in n]
     assert "master" in report.details["CH2"]
@@ -2121,7 +2136,7 @@ async def test_a_combined_2220_turns_off_and_reads_through_all(
 
 async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_config):
     # Design §8 (Sol's review): begin_write reads the panel's selection before it
-    # refuses a combined mode, so end_write finds it where it was and a held unit
+    # refuses CH2 in series, so end_write finds it where it was and a held unit
     # stays held in remote on it. Twice: the second call's framing starts with the
     # takeover check on the held selection.
     rig = make_rig(unit=unit_2220(unit_config), model="2220-30-1")
@@ -2133,10 +2148,8 @@ async def test_a_held_combined_2220_keeps_its_hold_on_refusal(make_rig, unit_con
     rig.sim.panel_combine("SERIES")
     for _ in range(2):
         mark = len(rig.sim.received)
-        with pytest.raises(
-            ToolError, match=r"INSTRUMENT:COMBINE\? on the 2220 read 'Series'"
-        ) as refused:
-            await rig.call("configure", {"channels": {"CH1": {"volts": 3.0}}})
+        with pytest.raises(ToolError, match=r"CH2 is part of V1\+V2") as refused:
+            await rig.call("configure", {"channels": {"CH2": {"volts": 3.0}}})
         assert "didn't take the channel selection" not in str(refused.value)
         sent = rig.sent_since(mark)
         assert "SYSTEM:LOCAL" not in sent
@@ -2186,7 +2199,7 @@ async def test_a_failed_selection_in_independent_mode_is_still_a_local_sign(
 async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
     # The 2230 is unchanged: CH3 stays selectable in series and parallel (ruling
     # R36(b)), so its framing moves the selection through CH3 and back, proven, with
-    # no note, and only then refuses a write for the combined mode.
+    # no note, for both a write and a turn-off.
     rig = make_rig()
     await rig.initialize()
     rig.sim.panel_combine(mode)
@@ -2203,14 +2216,7 @@ async def test_a_combined_2230_still_moves_through_ch3(make_rig, mode):
         proof = sent.index("*CLS")
         assert sent[proof + 1 :] == [*move, "SYSTEM:LOCAL"]
         assert local_sign is False
-        if turning_off:
-            assert refused is None
-        else:
-            assert refused.what == (
-                f"INSTRUMENT:COMBINE? on the 2230 read {mode.title()!r}, not NONE"
-                " (independent): series, parallel and track are refused, so only turning"
-                " outputs off is allowed"
-            )
+        assert refused is None
     status = await rig.call("status")
     assert not [n for n in status.notes if "skipped" in n]
     assert status.combine == mode
@@ -2232,8 +2238,8 @@ async def test_output_off_skips_a_channel_the_model_lacks(make_rig, unit_config)
     mark = len(rig.sim.received)
     report = await rig.call("output_off", {"channels": ["CH1", "CH3"]})
     sent = rig.sent_since(mark)
-    assert report.outputs == {"CH1": "off", "CH2": "on"}
-    assert set(report.details) <= {"CH1", "CH2"}
+    assert report.outputs == {"CH1": "off", "CH2": "on"} | PAIR_UNKNOWN
+    assert set(report.details) == {"CH1", "CH2", "V1+V2", "I1+I2"}
     skipped = (
         f"CH3 isn't a channel of this model ({LACKS_CH3}), so there was nothing to"
         " turn off there"
@@ -2245,7 +2251,7 @@ async def test_output_off_skips_a_channel_the_model_lacks(make_rig, unit_config)
     assert rig.sim.master is True
     assert rig.sim.channels["CH1"].enabled is False
     assert rig.sim.channels["CH2"].enabled is True
-    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2"}
+    assert set(rig.state.snapshot["channels"]) == {"CH1", "CH2", "V1+V2", "I1+I2"}
 
 
 async def test_output_off_naming_only_missing_channels_sends_nothing(
@@ -2910,8 +2916,8 @@ async def test_configure_refuses_a_channel_whose_state_is_unknown(make_rig):
 
 @pytest.mark.parametrize("wire_mode", ["Series", "Parallel"])
 async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_mode):
-    # Global Constraints: every write sequence checks that INSTrument:COMbine?
-    # reads NONE; turning off still works, and status reports the mode.
+    # A member is unavailable on its own. Turning off still works and
+    # status reports the mode.
     rig = make_rig()
     await rig.initialize()
     panel_on(rig.sim, "CH1")
@@ -2920,8 +2926,11 @@ async def test_configure_refused_in_a_combined_mode(make_rig, monkeypatch, wire_
     # Exercise the firmware's reply even before the simulator starts emitting it.
     monkeypatch.setattr(rig.sim, "_combine", lambda call: wire_mode)
     snapshot = rig.state.snapshot
+    # Plan 1.2 Task 4: CH1 carries the combined output; CH2 is refused by name.
+    pair = "V1+V2" if mode == "SERIES" else "I1+I2"
     with pytest.raises(
-        ToolError, match=rf"INSTRUMENT:COMBINE\? on the 2230 read {wire_mode!r}"
+        ToolError,
+        match=re.escape(f"CH2 is part of {pair} while the supply is in {mode.lower()}"),
     ):
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     # Refused before reading or writing any channel: the last snapshot stands.
@@ -2946,7 +2955,7 @@ async def test_a_written_channel_reads_unknown_until_read_back(make_rig):
     )
     await wait_until(lambda: rig.sim.received[-1:] == ["OUTPUT:ENABLE 1"])
     assert rig.state.snapshot["channels"]["CH2"]["live"] == "unknown"
-    assert rig.busy() == ["CH2 unknown"]
+    assert rig.busy() == ["CH2 unknown", *PAIR_REASONS]
     release.set()
     await task
     assert rig.state.snapshot["channels"]["CH2"]["live"] == "off"
@@ -2981,14 +2990,14 @@ async def test_output_off_one_channel_while_another_is_live(make_rig):
     panel_on(rig.sim, "CH1", "CH2")
     mark = len(rig.sim.received)
     report = await rig.call("output_off", {"channels": ["CH1"]})
-    assert report.outputs == {"CH1": "off", "CH2": "on", "CH3": "off"}
+    assert report.outputs == {"CH1": "off", "CH2": "on", "CH3": "off"} | PAIR_UNKNOWN
     assert rig.sim.master is True
     assert rig.sim.live() == {"CH2"}
     sent = selection_at_each(rig.sent_since(mark), "CH1")
     assert ("CHANNEL:OUTPUT OFF", "CH1") in sent
     assert ("OUTPUT:ENABLE 0", "CH1") in sent
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH2 on"]
+    assert rig.busy() == ["CH2 on", *PAIR_REASONS]
 
 
 pair_targets = pytest.mark.parametrize(
@@ -3040,7 +3049,7 @@ async def test_named_paired_stop_uses_the_master(
     assert sent[off + 1 : off + 3] == ["OUTPUT?", "MEASURE:VOLTAGE? ALL"]
     assert "MEASURE:VOLTAGE? CH2" not in sent
     assert "MEASURE:CURRENT? CH2" not in sent
-    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
     assert rig.state.off_verified
     assert rig.state.snapshot["master"] is False
     for name in layout.channels:
@@ -3069,7 +3078,7 @@ async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout,
     rig.sim.garble_next(query)
     report = await rig.call("output_off", {"channels": ["CH2"]})
     assert not rig.sim.live()
-    assert report.outputs == dict.fromkeys(layout.channels, "unknown")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
     assert any("could not verify" in note for note in report.notes)
     assert not any("turned off the whole unit" in note for note in report.notes)
     assert not rig.state.off_verified
@@ -3100,7 +3109,11 @@ async def test_named_paired_stop_ignored_by_the_supply(make_rig):
     rig.sim.ignore_next("OUTPUT OFF")
     report = await rig.call("output_off", {"channels": ["CH1"]})
     assert rig.sim.live() == {"CH1", "CH2", "CH3"}
-    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "on"}
+    assert report.outputs == {
+        "CH1": "on",
+        "CH2": "unknown",
+        "CH3": "on",
+    } | PAIR_UNKNOWN | {"I1+I2": "on"}
     assert any("could not verify" in note for note in report.notes)
     assert not rig.state.off_verified
     assert any("bench_safe" in note for note in report.notes)
@@ -3132,7 +3145,8 @@ async def test_named_paired_stop_checks_each_voltage(
     report = await rig.call("output_off", {"channels": ["CH3", "CH2"]})
     assert not rig.sim.live()
     assert all(ch.enabled for ch in rig.sim.channels.values())
-    assert report.outputs == expected
+    pair = "off" if expected["CH1"] == expected["CH2"] == "off" else "unknown"
+    assert report.outputs == expected | dict.fromkeys(PAIR_UNKNOWN, pair)
     assert not rig.state.off_verified
 
 
@@ -3173,12 +3187,14 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
             f"MEASURE:VOLTAGE? {name}",
             f"MEASURE:CURRENT? {name}",
         ]
-    expected += [*select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
+    expected += ["INSTRUMENT:COMBINE?", *select("CH1"), "SYSTEM:LOCAL", "SYSTEM:ERROR?"]
     assert rig.sent_since(mark) == expected
     assert rig.sim.master and rig.sim.live() == set(layout.channels) - set(targets)
     assert report.outputs == {
         name: "off" if name in targets else "on" for name in layout.channels
-    }
+    } | dict.fromkeys(
+        PAIR_UNKNOWN, "off" if {"CH1", "CH2"} <= set(targets) else "unknown"
+    )
     assert not any("whole unit" in note for note in report.notes)
 
 
@@ -3192,7 +3208,17 @@ async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
     report = await rig.call("output_off", {"channels": ["CH3"]})
     assert "OUTPUT OFF" not in rig.sent_since(mark)
     assert rig.sim.live() == {"CH1", "CH2"}
-    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "off"}
+    assert report.outputs == {
+        "CH1": "on",
+        "CH2": "unknown",
+        "CH3": "off",
+    } | PAIR_UNKNOWN | {"V1+V2" if mode == "SERIES" else "I1+I2": "on"}
+    assert rig.busy() == [
+        "CH1 on",
+        "CH2 unknown",
+        "V1+V2 on" if mode == "SERIES" else "V1+V2 unknown",
+        "I1+I2 on" if mode == "PARALLEL" else "I1+I2 unknown",
+    ]
     assert not any("whole unit" in note for note in report.notes)
 
 
@@ -3221,7 +3247,7 @@ async def test_bad_mode(make_rig, unit_config, layout, mode, names):
     assert "CHANNEL:OUTPUT OFF" not in sent and "OUTPUT:ENABLE 0" not in sent
     assert not rig.sim.live() and all(c.enabled for c in rig.sim.channels.values())
     assert_mode_safe_readback(sent)
-    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
     assert rig.state.off_verified and not rig.sim.clear_log
     assert any(
         "couldn't read" in note
@@ -3247,7 +3273,7 @@ async def test_empty_mode_whole_unit(make_rig, unit_config, layout, monkeypatch,
     assert_mode_safe_readback(sent)
     assert sent.count("OUTPUT OFF") == 1 and not rig.sim.clear_log
     assert not rig.sim.live() and rig.state.off_verified
-    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
 
 
 @pytest.mark.parametrize("mode", ["NONE", "TRACK"])
@@ -3287,7 +3313,7 @@ async def test_bad_mode_needs_master_and_own_voltage(make_rig, monkeypatch, faul
             return reading(call, quantity, paired_measure)
 
         monkeypatch.setattr(rig.sim, "_reading", read)
-        expected = {**ALL_OFF, "CH2": "unknown"}
+        expected = {**ALL_OFF, "CH2": "unknown"} | PAIR_UNKNOWN
     report = await rig.call("output_off", {"channels": ["CH2"]})
     assert not rig.sim.live()
     assert report.outputs == expected
@@ -3321,7 +3347,8 @@ async def test_widened_stop_advice(make_rig, monkeypatch, fault, bad_mode):
         )
         expected = {**ALL_OFF, "CH3": "unknown"}
     report = await rig.call("output_off", {"channels": ["CH1"]})
-    assert report.outputs == expected and not rig.state.off_verified
+    pairs = PAIR_UNKNOWN if fault == "ignored" else dict.fromkeys(PAIR_UNKNOWN, "off")
+    assert report.outputs == expected | pairs and not rig.state.off_verified
     advice = [note for note in report.notes if "bench_safe" in note]
     assert len(advice) == 1, report.notes
     for name, state in expected.items():
@@ -3339,7 +3366,9 @@ async def test_bad_mode_ch3_only_with_live_pair(make_rig):
     sent = rig.sent_since(mark)
     assert_mode_safe_readback(sent)
     assert "OUTPUT OFF" not in sent and rig.sim.live() == {"CH1", "CH2"}
-    assert report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "off"}
+    assert (
+        report.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "off"} | PAIR_UNKNOWN
+    )
     assert not any("bench_safe" in note for note in report.notes)
 
 
@@ -3357,8 +3386,12 @@ async def test_stop_keeps_independent_scope(make_rig, target):
     sent = rig.sent_since(mark)
     assert "OUTPUT OFF" not in sent
     assert sent.count("CHANNEL:OUTPUT OFF") == sent.count("OUTPUT:ENABLE 0") == 1
-    assert rig.sim.live() == set(ALL_OFF) - {target}
-    assert report.outputs == {ch: "off" if ch == target else "on" for ch in ALL_OFF}
+    assert rig.sim.live() == set(rig.sim.channels) - {target}
+    assert (
+        report.outputs
+        == {ch: "off" if ch == target else "on" for ch in rig.sim.channels}
+        | PAIR_UNKNOWN
+    )
     assert not any(
         "bench_safe" in note or "whole unit" in note for note in report.notes
     )
@@ -3378,7 +3411,7 @@ async def test_lost_mode_ends_stop_io(make_rig, unit_config, layout):
     assert rig.state.health is Health.QUARANTINED and not rig.sim.clear_log
     report = await bench_safe_item(rig)
     assert not rig.sim.live() and report.outputs == dict.fromkeys(
-        layout.channels, "off"
+        (*layout.channels, *PAIR_UNKNOWN), "off"
     )
 
 
@@ -3413,7 +3446,7 @@ async def test_second_stop_after_menu_refused_master_off(
     )
     assert "OUTPUT OFF" in rig.sent_since(mark)
     assert not rig.sim.live()
-    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
     assert rig.state.off_verified
 
 
@@ -3426,7 +3459,7 @@ async def test_output_off_ignored_reports_on(make_rig):
     assert report.outputs["CH1"] == "on"
     assert rig.sim.master is True
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *PAIR_REASONS]
 
 
 async def test_output_off_open_load_channel(make_rig):
@@ -3451,9 +3484,11 @@ async def test_output_off_unreadable_voltage_is_unknown(make_rig):
     panel_on(rig.sim, "CH1")
     rig.sim.garble_next("MEASURE:VOLTAGE?")  # CH1's, after OUTPUT OFF
     report = await rig.call("output_off", {})
-    assert report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"}
+    assert (
+        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
+    )
     assert rig.state.off_verified is False
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
 
 
 async def test_output_off_runs_at_safe_priority(make_rig):
@@ -3475,6 +3510,59 @@ async def test_output_off_runs_at_safe_priority(make_rig):
     assert sent.index("OUTPUT OFF") < sent.index("VOLTAGE 2")
 
 
+@pytest.mark.parametrize("path", ["reconnect", "recovery"])
+async def test_defer_a_pending_voltage_check_for_output_off(
+    make_rig, monkeypatch, path
+):
+    rig = make_rig()
+    await rig.initialize()
+    sim = rig.sim
+    sim.panel_combine("SERIES")
+    reading = sim._reading
+
+    def read(call, quantity, paired_measure=False):
+        if quantity == "volts" and call.args == ("ALL",):
+            return "0,?,0"
+        return reading(call, quantity, paired_measure)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sim, "_reading", read)
+        assert (await rig.call("output_off")).outputs["CH2"] == "unknown"
+
+    if path == "reconnect":
+        sim.gone = True
+        sim.gone = False
+    else:
+        # Lose the direct query in independent mode so recovery may clear.
+        sim.panel_combine("NONE")
+        sim.ignore_next("OUTPUT?")
+    stored = stored_snapshots(rig, monkeypatch)
+    mark = len(sim.received)
+    release = rig.hold_next("OUTPUT:TIMER:DELAY?")
+    sequence = _query_sequence(
+        rig.driver, rig.unit.name, parse(rig.catalog, "OUTPUT?"), "OUTPUT?"
+    )
+    query = asyncio.create_task(rig.run(sequence, writes=False, label="command_query"))
+    await wait_until(lambda: "OUTPUT:TIMER:DELAY?" in rig.sent_since(mark))
+    stop = asyncio.create_task(rig.call("output_off"))
+    await wait_until(lambda: rig.state.queued == 1)
+    release.set()
+    if path == "recovery":
+        with pytest.raises(AmbiguousIO):
+            await query
+    else:
+        await query
+    report = await stop
+    sent = rig.sent_since(mark)
+    assert "MEASURE:VOLTAGE? ALL" not in sent[: sent.index("OUTPUT OFF")]
+    assert stored[0]["combine"] == ("SERIES" if path == "reconnect" else "NONE")
+    assert stored[0]["channels"]["CH2"]["live"] == "unknown"
+    assert any(
+        s.startswith("MEASURE:VOLTAGE?") for s in sent[sent.index("OUTPUT OFF") :]
+    )
+    assert report.outputs == ALL_OFF
+
+
 async def test_make_safe_turns_the_master_off(make_rig):
     rig = make_rig()
     await rig.initialize()
@@ -3493,7 +3581,7 @@ async def test_writes_refresh_the_snapshot(make_rig):
     await rig.initialize()
     panel_on(rig.sim, "CH1")
     await rig.call("status")
-    assert rig.busy() == ["CH1 on"]
+    assert rig.busy() == ["CH1 on", *PAIR_REASONS]
     await rig.call("output_off", {})
     assert rig.busy() == []
     rig.sim.panel_enable("CH2", True)
@@ -3505,7 +3593,12 @@ async def test_writes_refresh_the_snapshot(make_rig):
 def test_busy_reasons_without_a_snapshot(unit_config):
     driver = Keithley2230(unit_config())
     state = UnitState("supply", health=Health.OK)
-    assert driver.busy_reasons(state) == ["CH1 unknown", "CH2 unknown", "CH3 unknown"]
+    assert driver.busy_reasons(state) == [
+        "CH1 unknown",
+        "CH2 unknown",
+        "CH3 unknown",
+        *PAIR_REASONS,
+    ]
     state.health = Health.QUARANTINED
     assert driver.busy_reasons(state)[-1] == "health quarantined"
 
@@ -3539,7 +3632,11 @@ async def test_output_off_works_when_connected_without_a_none_reply(
     report = await rig.call("output_off", {})
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
-    with pytest.raises(ToolError, match=re.escape(read)) as refused:
+    # Plan 1.2 Task 4: in series CH2 is a member of V1+V2, refused by name.
+    member = "CH2 is part of V1+V2 while the supply is in series; use CH1"
+    with pytest.raises(
+        ToolError, match=re.escape(member if mode == "SERIES" else read)
+    ) as refused:
         await rig.call("configure", {"channels": {"CH2": {"volts": 2.0}}})
     assert "bench_safe" in str(refused.value)
 
@@ -3557,7 +3654,9 @@ async def test_output_off_works_when_a_state_is_unknown_at_connect(make_rig):
     assert "CH2 is on: its cap isn't installed until it's off" in rig.state.notices
     assert rig.sim.channels["CH3"].vlimit_on is True
     report = await rig.call("output_off", {"channels": ["CH2"]})
-    assert report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"}
+    assert (
+        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
+    )
     report = await rig.call("output_off", {})
     assert report.outputs == ALL_OFF
     assert rig.sim.master is False
@@ -3641,6 +3740,35 @@ async def test_turning_off_where_ch2_cannot_be_selected(make_rig, mode):
         assert rig.busy() == []
 
 
+async def test_local_series_read_cannot_confirm_a_member_cap(make_rig, unit_config):
+    unit = unit_config()
+    unit.limits["V1+V2"] = {"volts": 45, "amps": 1.5}
+    rig = make_rig(unit=unit)
+    rig.worker.mark_taken_back(rig.clock.wall())
+    rig.sim.panel_combine("SERIES")
+    rig.sim.panel_select("CH1")
+    rig.sim.panel_set("CH1", amps=1.2)
+    rig.sim.panel_set_vlimit("CH1", 4, True)
+    # Inspect local setup before startup's remote snapshot supersedes it.
+    release = rig.hold_next("SYSTEM:REMOTE")
+    rig.worker.initialize()
+    await wait_until(lambda: rig.sim.received[-1:] == ["SYSTEM:REMOTE"])
+    assert rig.state.snapshot["combine"] == "SERIES"
+    assert any("The target for CH1 is 12 V" in n for n in rig.state.notices)
+    assert not any("CH1's setpoint" in n or "CH1 cap 4" in n for n in rig.state.notices)
+    release.set()
+    await rig.settle()
+
+    status = await rig.call("status")
+    for name in ("CH1", "V1+V2"):
+        assert status.channels[name].cap == "found, not managed by Beamfind"
+    rig.sim.panel_combine("NONE")
+    rig.sim.panel_set_vlimit("CH1", 4, True)
+    status = await rig.call("status")
+    assert status.channels["CH1"].cap == "managed"
+    assert not any("The target for CH1" in n for n in status.notices)
+
+
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
 async def test_paired_status_uses_all_voltage_and_omits_ch2_current(make_rig, mode):
     rig = make_rig()
@@ -3704,6 +3832,8 @@ async def test_bench_safe_where_ch2_cannot_be_selected(
     assert report.outputs == {
         "CH1": paired_outputs,
         "CH2": paired_outputs,
+        "V1+V2": paired_outputs,
+        "I1+I2": paired_outputs,
         "CH3": "off",
     }
     assert "selection" in report.details["CH2"]
@@ -3722,11 +3852,13 @@ async def test_a_channel_list_turn_off_goes_on_past_a_failed_selection(make_rig)
     rig.sim.panel_select("CH2")
     rig.sim.ignore_next("INSTRUMENT:SELECT CH1")  # the turn-off's, after the toggle
     report = await rig.call("output_off", {"channels": ["CH1", "CH2", "CH3"]})
-    assert report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"}
+    assert (
+        report.outputs == {"CH1": "unknown", "CH2": "off", "CH3": "off"} | PAIR_UNKNOWN
+    )
     assert rig.sim.live() == {"CH1"}
     assert "supply_output_off() with no channels" in report.details["CH1"]
     assert any("CH1" in note and "bench_safe" in note for note in report.notes)
-    assert rig.busy() == ["CH1 unknown"]
+    assert rig.busy() == ["CH1 unknown", *PAIR_REASONS]
     assert (rig.sim.remote, rig.sim.selected) == (False, "CH2")
 
 
@@ -3759,7 +3891,9 @@ async def test_a_channel_not_turned_off_is_unknown_while_the_master_is_on(make_r
     mark = len(rig.sim.received)
     rig.sim.ignore_next("INSTRUMENT:SELECT CH1")  # the turn-off's, after the toggle
     report = await rig.call("output_off", {"channels": ["CH1"]})
-    assert report.outputs == {"CH1": "unknown", "CH2": "on", "CH3": "off"}
+    assert (
+        report.outputs == {"CH1": "unknown", "CH2": "on", "CH3": "off"} | PAIR_UNKNOWN
+    )
     assert "OUTPUT:ENABLE? 0" in report.details["CH1"]
     assert "supply_output_off() with no channels" in report.details["CH1"]
     assert "CHANNEL:OUTPUT OFF" not in rig.sent_since(mark)
@@ -3803,7 +3937,7 @@ async def test_configure_rereads_the_master_before_enabling(make_rig):
     assert "OUTPUT:ENABLE 1" not in rig.sim.received
     assert rig.sim.channels["CH2"].enabled is False
     assert rig.sim.live() == set()
-    assert rig.busy() == ["CH2 unknown"]  # written, not read back
+    assert rig.busy() == ["CH2 unknown", *PAIR_REASONS]  # written, not read back
     assert rig.sim.remote is False
 
 
@@ -3883,6 +4017,33 @@ async def test_condition_notices_are_withdrawn_when_they_clear(make_rig):
     assert power_on_notices(rig.state.notices) == []  # ruling R45
 
 
+@pytest.mark.parametrize("deadline", ["measure.voltage", "measure.current"])
+async def test_configure_deadline_keeps_only_verified_off_readings(
+    make_rig, monkeypatch, deadline
+):
+    rig = make_rig()
+    await rig.initialize()
+    query = SequenceContext.query
+
+    def expire(ctx, entry, *args, **kwargs):
+        if entry == deadline:
+            ctx.deadline = ctx.clock() - 1
+        reply = query(ctx, entry, *args, **kwargs)
+        return "?,0,0" if entry == "measure.voltage" else reply
+
+    monkeypatch.setattr(SequenceContext, "query", expire)
+    with pytest.raises(DeadlineExceeded):
+        await rig.call("configure", {"combine": "series"})
+    channels = rig.state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "unknown"
+    assert channels["V1+V2"]["live"] == channels["I1+I2"]["live"] == "unknown"
+    for name in ("CH2", "CH3"):
+        assert channels[name]["live"] == (
+            "off" if deadline == "measure.current" else "unknown"
+        )
+    assert rig.sim.combine == "NONE"
+
+
 async def test_a_deadline_overrun_still_returns_to_local(make_rig):
     # Minor 7. Ruling R27: end_write runs inside ctx.cleanup(), so a sequence held
     # past its deadline still restores the selection and returns to local.
@@ -3960,7 +4121,7 @@ async def test_recovery(make_rig, unit_config, layout, mode, path, queued):
     assert rig.state.generation == generation and rig.state.health is Health.OK
     assert wire.count("OUTPUT OFF") == 1 and "OUTPUT ON" not in wire
     assert not sim.live() and rig.state.off_verified
-    assert report.outputs == dict.fromkeys(layout.channels, "off")
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
 
 
 @pytest.mark.parametrize("fault", ["mode", "selection", "lost selection reply"])
@@ -4133,7 +4294,7 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
     mark = len(rig.sim.received)
     # The worker reports the lost error read separately from the completed call.
     if tool == "bench_safe":
-        all_off = dict.fromkeys(layout.channels, "off")
+        all_off = dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
         assert (await bench_safe_item(rig)).outputs == all_off
     else:
         result = await rig.call(tool, args)
@@ -4517,6 +4678,7 @@ async def test_recover_quarantines_in_combined_mode_without_off_proof(make_rig):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health quarantined",
     ]
 
@@ -4536,8 +4698,8 @@ async def test_stale_off_from_an_earlier_sequence_not_trusted(make_rig):
 
 
 def lose_the_restore_reply(rig: Rig, monkeypatch, then=None) -> None:
-    """Once: lose the reply to end_write's selection restore, the first query after
-    the off check's last reading, then run ``then``. The reply is lost in remote,
+    """Once: lose the reply to end_write's selection restore after the off
+    check and its mode query, then run ``then``. The reply is lost in remote,
     before SYSTEM:LOCAL, while the framing's off reading still stands (F5). The
     panel's selection must be one other than CH3, the off check's last."""
     handle = rig.sim.handle
@@ -4584,9 +4746,9 @@ async def test_recover_clears_when_off_was_verified(make_rig, monkeypatch):
 def lose_a_reply_after_the_off_check(
     rig: Rig, monkeypatch, *, menu_before: str | None = None, then=None
 ) -> list[str]:
-    """Once the turn-off's off check has returned, run ``then`` and lose the reply to
-    the next query the sim receives: one in remote, after the check and before
-    SYSTEM:LOCAL (the selection restore's, or the drain's). With ``menu_before``,
+    """Once the turn-off's off check has returned, run ``then`` and lose the first
+    selection restore or error drain reply before SYSTEM:LOCAL. The intervening
+    mode query is only for a note and catches its own failures. With ``menu_before``,
     the user presses Menu just before the check sends INSTRUMENT:SELECT
     ``menu_before``. Returns the lost query's text, once it is lost."""
     off_check = rig.driver._off_check
@@ -4606,7 +4768,7 @@ def lose_a_reply_after_the_off_check(
         text = message.decode("latin-1").removesuffix("\n")
         if checking[0] and menu_before and text == f"INSTRUMENT:SELECT {menu_before}":
             rig.sim.press_menu()
-        if checked[0] and not lost and "?" in text:
+        if checked[0] and not lost and text in ("INSTRUMENT:SELECT?", "SYSTEM:ERROR?"):
             lost.append(text)
             rig.sim.ignore_next(text)
         handle(message)
@@ -4639,8 +4801,8 @@ async def test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear(
     await rig.initialize()
     if after_a_hold:
         # A session's write left it in remote, and the hold has ended: the turn-off
-        # hands back with the takeover check, whose drain is the first query after
-        # the off check. (On a 2220 in series or parallel, CH1 is the one channel to
+        # hands back with the takeover check after the mode reread.
+        # (On a 2220 in series or parallel, CH1 is the one channel to
         # select, so there is no selection to restore, and with no hold the
         # hand-back's first query comes after SYSTEM:LOCAL.)
         rig.hold = "held"
@@ -4709,6 +4871,7 @@ async def test_recover_finding_the_master_on_is_wedged(make_rig, monkeypatch):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health wedged",
     ]
 
@@ -4849,6 +5012,7 @@ async def test_a_failing_emergency_route_ends_bounded_and_reported(make_rig):
         "CH1 unknown",
         "CH2 unknown",
         "CH3 unknown",
+        *PAIR_REASONS,
         "health quarantined",
     ]
     # A second bench_safe, on the quarantined unit, is the emergency route itself.

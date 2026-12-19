@@ -61,7 +61,9 @@ def body(layout: str) -> str:
         'instrument_serial = "1234567"\n'
         "wiring_date = 2026-12-09\n\n"
         "[units.supply.limits]\n"
-        f"{LIMITS[layout]}\n"
+        f"{LIMITS[layout]}"
+        '"V1+V2" = { volts = 0, amps = 0 }\n'
+        '"I1+I2" = { volts = 0, amps = 0 }\n\n'
         "[units.supply.wiring]  # what each channel drives\n"
         f"{WIRING[layout]}"
     )
@@ -193,9 +195,9 @@ async def test_raise_moves_a_managed_cap(bench, capped):
         # Every cap command landed on the capped channel, none on another.
         writes = cap_writes(sim, mark)
         assert writes and {s.channel for s in writes} == {capped}, writes
-        assert all(cap(sim, ch) == (30.1, False) for ch in before if ch != capped)
+        assert all(cap(sim, ch) == (30.1, False) for ch in sim.channels if ch != capped)
         assert data["caps"][capped] == {"vlimit": 5.0, "on": True, "managed": True}
-        assert set(data["caps"]) == set(before)
+        assert set(data["caps"]) == set(sim.channels)
         assert data["before"] == before and data["after"] == after
         [op] = app.journal.operations()
         assert (op["effect"], op["route"], op["status"]) == (
@@ -372,11 +374,13 @@ async def test_raise_needs_every_field(bench, capped, layout):
         original = path.read_bytes()
         before, after = proposal(app, {capped: {"volts": 5.0}})
         # A missing flag is never taken as false: it would switch the cap off.
-        flagless = {**after, capped: {"volts": 5.0, "amps": 0.3}}
+        flagless = {**after, capped: after[capped].copy()}
+        del flagless[capped]["supply_volts_cap"]
         refused = await call_raise(client, before, flagless)
         assert refused.is_error and "supply_volts_cap: field required" in text(refused)
         no_change(app, path, original)
-        amp_less = {**before, "CH1": {"volts": 5.5, "supply_volts_cap": False}}
+        amp_less = {**before, "CH1": before["CH1"].copy()}
+        del amp_less["CH1"]["amps"]
         refused = await call_raise(client, amp_less, after)
         assert refused.is_error and "CH1.amps: field required" in text(refused)
         no_change(app, path, original)
@@ -424,7 +428,7 @@ async def test_raise_refused_on_bad_before_or_rating(bench, case):
 
 @pytest.mark.parametrize("taken", [False, True])
 async def test_raise_refused_when_held_or_taken_back(bench, taken):
-    async with bench() as (app, _sim, path, client):
+    async with bench() as (app, sim, path, client):
         original = path.read_bytes()
         if taken:
             app.on_taken_back("supply", "test")
@@ -442,6 +446,14 @@ async def test_raise_refused_when_held_or_taken_back(bench, taken):
         if taken:
             assert "bench_reclaim" in message
         no_change(app, path, original)
+        if taken:
+            mark = len(sim.sent)
+            soft = await raise_to(app, client, {"V1+V2": {"volts": 45}})
+            # Only the first call appends the connection notices.
+            assert soft.is_error and message.startswith(text(soft)), text(soft)
+            assert "bench_reclaim" in text(soft)
+            assert not sim.sent[mark:]
+            no_change(app, path, original)
 
 
 async def test_raise_writes_wiring(bench):

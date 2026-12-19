@@ -76,7 +76,7 @@ If your supply is running an untested combination, run the [bench probe](DEVELOP
 
 The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
 
-- **Independent mode only.** In series, parallel or track, Beamfind refuses every write except a turn-off. `supply_output_off` and `bench_safe` still turn outputs off.
+- **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](#series-and-parallel). In track mode it can turn outputs off and leave the mode.
 - **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
 
 ### Tektronix MSO/DPO2000 and 2000B scopes
@@ -163,7 +163,7 @@ So **the human approval prompt is the trust boundary.** Everything else Beamfind
 
 For work that needs many energizing calls, `bench_arm` asks you once for a grant: named units and channels, the most volts and amps each may be left at (within the bench file's limits), for 1 to 60 minutes. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. An armed call's output timer must end within the grant, and a grant never covers turning a timer off (`timer_s` `"none"`).
 
-A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `supply_limits_raise`.
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when a covered unit reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering limits ends any grant that exceeds the new bounds. A grant can never authorize `supply_limits_raise` or a turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
 
 ### Protections the instrument enforces itself
 
@@ -177,7 +177,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 ### Turning off is never blocked
 
 - **`bench_safe` turns every output on the bench off at once, without asking.** It jumps every queue, goes past any lease, reaches a unit that's stuck (clearing it first), and ends every arming grant. Calls made before it are refused at their point of no return. On the lab machine, `beamfind safe` does the same.
-- **`supply_output_off` never asks** and jumps the queue. If another session holds the unit, it is refused like any write, and the refusal says that `bench_safe` still turns every output off.
+- **`supply_output_off` never asks** and jumps the queue. Naming `V1+V2` or `I1+I2` reaches both members even during a drain or while another session holds the supply. The stop leaves that session's lease in place. On a quarantined supply, Beamfind clears the connection and turns off the whole supply only after verifying its identity. Without a combined name, another session's lease still blocks the call. Both lease and identity refusals explain that `bench_safe` still turns the outputs off. It also checks identity before writing, so check its result.
 - **In series or parallel, naming CH1 or CH2 turns off the whole supply**, including CH3 on a 2230. On the bench-tested 2230, sending `CHANNEL:OUTPUT OFF` then `OUTPUT:ENABLE 0` on CH1 stopped a live series pair and took the supply out of series mode. With the outputs already off, only the second command dropped series mode. The supply ignored CH2 selection. Beamfind uses the master switch, whose remote `OUTPUT OFF` kept series mode in the outputs-off test. It does the same when the supply's combine mode can't be read, since the pair may be joined. Naming only CH3 still stops just CH3.
 - **Off is verified** by state and settled voltage (below 0.1 V). If a channel can't be selected, Beamfind needs the master to read off and the voltage to be below that threshold. In series or parallel, or when the combine mode can't be read, it reads voltages together because CH2 doesn't answer separately on the bench-tested 2230, and then CH1 and CH2 read off only when the master does. Current isn't used to decide: a channel with nothing connected draws none even while it's on.
 - **Unknown is never reported as off.** Every output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown.
@@ -185,7 +185,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 ### Sharing the bench: leases and the front panel
 
 - **One sequence at a time per instrument.** Each unit has its own worker thread and queue, so commands from different calls never interleave.
-- **Leases.** A session that writes to a unit holds it for 3 minutes after its last write. `bench_reserve` holds units for 1 to 240 minutes, all or none. While another session holds a unit, writes are refused with who holds it and why; reads stay open to everyone. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
+- **Leases.** A session that writes to a unit holds it for 3 minutes after its last write. `bench_reserve` holds units for 1 to 240 minutes, all or none. While another session holds a unit, reads, `bench_safe` and stops naming a combined output stay open to everyone. Other writes are refused with who holds the unit and why. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
 - **Remote while held.** While a session holds the 2230, it stays in remote mode, so its display shows REM and its panel ignores every key but Menu. REM on the display means software has control. When the last hold ends, the service hands the panel back.
 - **Taking the panel back.** Pressing Menu while a session holds the 2230 takes it back. Beamfind notices at the next call: the lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
 
@@ -433,7 +433,6 @@ driver = "keithley2230"
 usb_serial = "1234567"          # the USB device's serial number
 instrument_serial = "1234567"   # the third field of *IDN?
 fixture_revision = 1            # your own record of which setup this describes
-combine_allowed = "none"        # series, parallel and track are refused
 timer_default_s = 3600          # the output timer the preview proposes, 1 to 60000 s
 wiring_date = 2026-12-09        # when you declared the wiring below (required)
 
@@ -441,6 +440,8 @@ wiring_date = 2026-12-09        # when you declared the wiring below (required)
 CH1 = { volts = 5.5, amps = 0.5 }
 CH2 = { volts = "none", amps = "none" }
 CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
 
 [units.supply.wiring]
 CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
@@ -452,6 +453,8 @@ CH3 = "nothing"
 - **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
 - **Scope.** The [example bench](deploy/bench.example.toml) adds `[units.scope]` with `driver = "tek_mso2000"`, both serials set to `C000000` and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
 - **Channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
+- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
+- **High-voltage line.** Each row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
 - **Supply limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
 - **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. The service checks their form and acts on none of them. Update all of them, and the limits, whenever you rewire.
 - **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
@@ -474,11 +477,13 @@ Start with the channel's `limits` in `bench_status` or `supply_status`. The tool
 supply_limits_lower(limits={"CH1": {"volts": 5.0, "amps": 0.2, "supply_volts_cap": true}})
 ```
 
-Beamfind checks the output state and both setpoints on each changed channel. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
+Beamfind checks the output state and both setpoints when you change volts, amps or the cap on a physical channel. Changes to combined rows or `high_voltage_v` alone write nothing to the supply. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
 
-**Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for the same channels, including `volts`, `amps` and `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
+**Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for all rows, including `volts`, `amps`, `high_voltage_v` and, for physical channels, `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
 
 A raise writes nothing to a live channel's cap. On an off channel it may raise or remove a managed cap only if the active cap is at or above the old voltage limit, whoever set it. Beamfind keeps and reports a tighter one. For example, if the old limit is 5 V, a 5 V cap can move up with an approved raise, but a 4 V cap stays.
+
+**While CH1 and CH2 are paired**, a lower or raise that changes a physical channel's volts, amps or cap leaves the member caps alone. Check `bench_status` for each managed member's pending target and the reason it has to wait. Beamfind can verify the member caps only once the mode reads `NONE` (independent).
 
 **Clearing a cap left by 0.1.0.** Check the load, turn the channel off and verify it. If the file no longer requests the cap, you can clear it at the panel under **Max Volt Set**. Or use `supply_limits_lower` to set the voltage limit to the existing cap's value and `supply_volts_cap` to `true`, then approve `supply_limits_raise` with `supply_volts_cap` set to `false`. Use this route only when the first step doesn't raise the voltage limit and the setpoints fit.
 
@@ -512,9 +517,9 @@ The example bench has 33 tools, including [nine for the scope](#using-the-scope)
 | `supply_status` | PASSIVE | Master output, combine mode, and each channel's setpoints, enable, live state, measured volts and amps, cap and timer |
 | `supply_limits_lower` | CONFIGURE | Tighten bench limits or request a voltage cap |
 | `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
-| `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off |
+| `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
 | `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
-| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints and a proposed timer |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, a proposed timer and any required high-voltage text |
 | `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
 | `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
 | `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
@@ -560,6 +565,30 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. So Beamfind sets the delay to the time the channel has been live plus `timer_s`, rounded down to a whole second, and reads it back armed before it writes the new values. For a channel Beamfind turned on and has held in remote since, the channel turns off at most `timer_s` after the change. Otherwise Beamfind can only count from when it first saw the channel live, so the timer may fire sooner, even at once if the channel had been on that long before Beamfind first saw it; the result's notes say so. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If what Beamfind has already seen shows the delay would switch the channel off at once, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep an exact count from one call to the next, reserve the supply before turning the channel on: it then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
 - **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(units=["supply"])`.
+
+### Series and parallel
+
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. If entering or leaving a mode could put a setpoint above its new limit, Beamfind lowers and verifies the affected setpoints first. Check the resulting setpoints, enables and caps in `supply_status`.
+
+Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
+
+Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
+
+CH1's timer controls the pair. If the carrier reads off but the pair remains unknown, `supply_set_live` keeps the verified timer's `due_by`. With the timer disabled, `bench_status` lists both CH1 and the live combined output under `no_timer`. After a turn-off, even one naming only CH3, `supply_output_off` reports any change in combine mode.
+
+The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap. When you leave the mode, Beamfind tries to restore each managed member cap. If a cap remains unconfirmed, turning the pair on is blocked until Beamfind verifies the cap in independent mode.
+
+### The high-voltage line
+
+A turn-on needs extra confirmation when any voltage setpoint is **strictly above** its row's line. A live change needs it whenever the resulting voltage exceeds the line, even if only the current changes. Both `supply_status` and `bench_status` warn about high setpoints even while the output is off.
+
+Copy `high_voltage` from `supply_preview_output_on` word for word into `supply_output_on` or `supply_set_live`. Omit it when the preview returns `null`. To preview new setpoints, pass them as `proposed`. For example, to check a live change from 5 V to 35 V in series, use this read-only call.
+
+```text
+supply_preview_output_on(channels=["V1+V2"], proposed={"V1+V2": {"volts": 35, "amps": 0.1}})
+```
+
+At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high-voltage line`. The preview leaves the supply settings alone. Its `expect` still shows held setpoints and `blocked` still describes a turn-on. Check the text in Claude Code's permission prompt. **Only that prompt can approve a crossing.** The text grants no authority, chat cannot approve it, and an armed call cannot cross even if its grant covers the voltage.
 
 ### Under an arming grant
 
@@ -611,8 +640,8 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **Automated tests.** The suite collects 10,682 cases covering the drivers, the catalogs and their parser, the simulators, the workers, leases, arming, the journal, the MCP server, the bridge, the command line and the deploy scripts (run in a fake home directory).
 - **A safety property test.** Hypothesis drives a simulated service through the MCP SDK's client. On each layout, the 2220 and the 2230, one state machine gives no approval to energize, one checks that anything the service energizes stays within an arming grant, and one also approves limits raises and checks that they never expand a grant. Each of those six runs draws up to 300 sequences of up to 40 steps. The 2230 grant machine also runs up to 100 sequences with the same step limit, testing the alternate timer behavior where a channel that went live with its timer off starts counting when the timer is turned on. Steps include tool calls, direct commands, front-panel presses, replugs, power cycles with Output Recall drawn on or off, lost replies, canceled calls and clock jumps. After each step an oracle checks the simulator's record for a matching approval journaled in the same step whenever the service turns an output on, changes a live setpoint or loosens a protection. It checks that every setpoint the service writes stays within the bench file's limits. It also checks current `bench_status` readings against the simulator to make sure outputs reported off are off, live outputs the service didn't turn on during this connection are reported as found on or unknown, timer claims match, and channels still unread after a held supply reconnects are reported as unknown. Synthetic records test the oracle itself (`tests/safety_oracle.py`, `tests/test_safety_oracle.py`).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 43 behaviors. The bench has settled 13 and 30 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
-- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 132 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
+- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the bench unit did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 48 behaviors. The bench has settled 17 and 31 are still assumptions. The scope simulator lists 52 behaviors, 22 settled and 30 still assumptions. All three behaviors listed for the USB simulator are assumptions.
+- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 136 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, and taking a scope family's own transport, which the guard can't bar. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.

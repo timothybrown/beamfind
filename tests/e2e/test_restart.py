@@ -51,7 +51,8 @@ ARM = {
     "minutes": 10,
     "label": "the end-to-end tests",
 }
-ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"}
+PHYSICAL = ("CH1", "CH2", "CH3")
+ALL_OFF = dict.fromkeys((*PHYSICAL, "V1+V2", "I1+I2"), "off")
 LOST = "lost the connection to the service; reconnecting"
 AGAIN = "connected to the service again"
 NO_GRANT = "this session has no arming grant in force"
@@ -108,18 +109,24 @@ def idle(report: dict) -> bool:
 
 
 def read(report: dict) -> bool:
-    """Wait until every output has a reading in the start-up snapshot."""
+    """Wait until every physical channel has a reading in the start-up
+    snapshot, with both inactive combined rows accounted for."""
     unit = supply(report)
     snapshot = unit["snapshot"] or {}
     channels = snapshot.get("channels", {})
+    outputs = unit["outputs"]
+    pair = "off" if outputs["CH1"] == outputs["CH2"] == "off" else "unknown"
     return (
         idle(report)
         and snapshot.get("master") is not None
-        and channels.keys() == ALL_OFF.keys()
-        and "unknown" not in unit["outputs"].values()
+        and channels.keys() == outputs.keys() == ALL_OFF.keys()
+        and all(channels[name]["live"] == live for name, live in outputs.items())
+        and all(outputs[name] in ("on", "off") for name in PHYSICAL)
+        and outputs["V1+V2"] == outputs["I1+I2"] == pair
         and all(
-            c["enabled"] is not None and c["channel_output"] is not None
-            for c in channels.values()
+            channels[name]["enabled"] is not None
+            and channels[name]["channel_output"] is not None
+            for name in PHYSICAL
         )
     )
 
@@ -224,7 +231,13 @@ async def test_kill_after_output_on_before_readback(
             # The bridge reconnects by itself: these calls reach the new daemon.
             after = await settled(client, read, "the supply read after start-up")
             unit = supply(after)
-            assert unit["outputs"] == ALL_OFF | {"CH1": "on"}
+            assert unit["outputs"] == {
+                "CH1": "on",
+                "CH2": "off",
+                "CH3": "off",
+                "V1+V2": "unknown",
+                "I1+I2": "unknown",
+            }
             assert unit["found_on"] == ["CH1"]  # not turned on by this instance
             [incomplete] = after["incomplete"]
             assert incomplete["op_id"] == intent["op_id"]
@@ -317,8 +330,8 @@ async def test_power_cycle_while_the_daemon_is_down(
             assert unit["outputs"] == ALL_OFF
             assert unit["snapshot"]["master"] is False
             assert all(
-                c["channel_output"] is False
-                for c in unit["snapshot"]["channels"].values()
+                unit["snapshot"]["channels"][name]["channel_output"] is False
+                for name in PHYSICAL
             )
             assert unit["found_on"] == []
             [incomplete] = after["incomplete"]

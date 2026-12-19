@@ -162,6 +162,8 @@ def make_unit_config(**overrides) -> UnitConfig:
             "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
             "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
             "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+            "V1+V2": {"volts": 0, "amps": 0},
+            "I1+I2": {"volts": 0, "amps": 0},
         },
         "wiring": {
             "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
@@ -183,6 +185,8 @@ def unit_config() -> Callable[..., UnitConfig]:
 # CH2, without CH3. ``unit_config(limits=LIMITS_2220, wiring=WIRING_2220)`` is a
 # valid 2220 unit.
 LIMITS_2220 = {
+    "V1+V2": {"volts": 0, "amps": 0},
+    "I1+I2": {"volts": 0, "amps": 0},
     "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
     "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
 }

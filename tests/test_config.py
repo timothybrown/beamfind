@@ -53,6 +53,8 @@ def test_load_the_tests_bench_file():
         "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
         "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
         "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
+        "V1+V2": {"volts": 0, "amps": 0},
+        "I1+I2": {"volts": 0, "amps": 0},
     }
     assert supply.wiring == {
         "CH1": "10 Ω load through the DMM's A input; DMM V across the load",
@@ -60,7 +62,6 @@ def test_load_the_tests_bench_file():
         "CH3": "nothing",
     }
     assert supply.wiring_date == date(2026, 12, 9)
-    assert supply.combine_allowed == "none"
     assert cfg.state_dir == Path.home() / ".local" / "state" / "beamfind"
     assert cfg.socket_path is None
 
@@ -91,6 +92,14 @@ def test_missing_field_named(tmp_path):
     path = write_bench(tmp_path, '[units.supply]\ndriver="keithley2230"\n')
     with pytest.raises(
         ConfigError, match=r"bench\.toml: .*units\.supply\.usb_serial: Field required"
+    ):
+        load_bench(path)
+
+
+def test_combine_allowed_is_no_longer_a_key(tmp_path):
+    path = write_bench(tmp_path, f'{SUPPLY}combine_allowed = "none"\n')
+    with pytest.raises(
+        ConfigError, match=r"units\.supply\.combine_allowed: Extra inputs"
     ):
         load_bench(path)
 
@@ -150,6 +159,7 @@ def limits_text(tmp_path: Path, ch1: str) -> str:
         f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n{SUPPLY}"
         f"[units.supply.limits]\nCH1 = {ch1}\n"
         "CH2 = { volts = 1.0, amps = 0.1 }\nCH3 = { volts = 1.0, amps = 0.1 }\n"
+        '"V1+V2" = { volts = 0, amps = 0 }\n"I1+I2" = { volts = 0, amps = 0 }\n'
     )
 
 
@@ -242,7 +252,12 @@ def test_integer_limits_accepted_as_floats(tmp_path):
     path = write_bench(tmp_path, limits_text(tmp_path, "{ volts = 12, amps = 1 }"))
     unit = check_bench(path, drivers_dir=tmp_path / "instruments").units["supply"]
     policy = Keithley2230(unit).policy("CH1")
-    assert policy == {"volts": 12.0, "amps": 1.0, "supply_volts_cap": False}
+    assert policy == {
+        "volts": 12.0,
+        "amps": 1.0,
+        "high_voltage_v": 30,
+        "supply_volts_cap": False,
+    }
     assert type(policy["volts"]) is float and type(policy["amps"]) is float
     limit = Keithley2230(unit).ceilings("CH1")
     assert limit == ChannelLimit(volts=12.0, amps=1.0)

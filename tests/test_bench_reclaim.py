@@ -728,7 +728,10 @@ async def test_bench_status_remote_without_the_takeover_records(bench, session):
         with patch.object(app.leases, "taken_back_snapshot", side_effect=broken):
             status = await ok(a, "bench_status")
     assert unit(status)["remote"] == app.workers["supply"].state.remote == "local"
-    assert unit(status)["outputs"] == dict.fromkeys(sim.channels, "unknown")
+    expected = dict.fromkeys((*sim.channels, "V1+V2", "I1+I2"), "unknown")
+    assert unit(status)["outputs"] == expected
+    channels = unit(status)["snapshot"]["channels"]
+    assert {name: row["live"] for name, row in channels.items()} == expected
     assert any(
         "couldn't read the takeover records" in n and "Input/output error" in n
         for n in status["notices"]

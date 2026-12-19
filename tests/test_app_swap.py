@@ -69,7 +69,7 @@ def record(limits_path, data):
 
 
 def policy(volts, *, cap=True):
-    return {"volts": volts, "amps": 1.0, "supply_volts_cap": cap}
+    return {"volts": volts, "amps": 1.0, "supply_volts_cap": cap, "high_voltage_v": 30}
 
 
 def edit_for(app, policies, *, kind="limits_lower", unit="supply"):
@@ -586,7 +586,12 @@ async def test_frozen_status_reads_old_layout_after_rename_failure(
         checked = app.bench_file.prepare(
             "limits_lower", change_layout, in_force=app.config, allowed=anything
         )
-        assert checked.config.units["supply"].limits.keys() == {"CH1", "CH2"}
+        assert checked.config.units["supply"].limits.keys() == {
+            "CH1",
+            "CH2",
+            "V1+V2",
+            "I1+I2",
+        }
 
         with pytest.raises(RenamedButUnfinished, match="failure before the swap"):
             await submit_write(
@@ -638,7 +643,8 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
     )
     app = from_file(path)
     recorded = {
-        name: dict(app.drivers["supply"].policy(name)) for name in ("CH1", "CH2", "CH3")
+        name: dict(app.drivers["supply"].policy(name))
+        for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     recorded["CH1"] = old
     record(limits_record(tmp_path), {"supply": recorded})
@@ -671,7 +677,8 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
 def journal_raise(app, path, outcome):
     state_dir = app.config.state_dir
     recorded = {
-        name: dict(app.drivers["supply"].policy(name)) for name in ("CH1", "CH2", "CH3")
+        name: dict(app.drivers["supply"].policy(name))
+        for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     recorded["CH1"] = policy(5.0)
     record(state_dir / "limits-written.json", {"supply": recorded})
@@ -738,7 +745,7 @@ async def test_first_start_records_the_file(tmp_path):
         assert json.loads(limits_path.read_text()) == {
             "supply": {
                 name: dict(app.drivers["supply"].policy(name))
-                for name in ("CH1", "CH2", "CH3")
+                for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
             },
         }
 
@@ -1227,7 +1234,10 @@ def two_units(tmp_path, *, supply_ch1=12.0):
 def record_both(app, tmp_path, *, supply_ch1, second_ch1):
     """limits-written.json as Beamfind last wrote it, CH1 of each unit given."""
     recorded = {
-        name: {ch: dict(app.drivers[name].policy(ch)) for ch in ("CH1", "CH2", "CH3")}
+        name: {
+            ch: dict(app.drivers[name].policy(ch))
+            for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
+        }
         for name in ("supply", "second")
     }
     recorded["supply"]["CH1"] = policy(supply_ch1)
@@ -1309,7 +1319,8 @@ async def test_hand_raise_lines_survive_a_reconnect(tmp_path, session):
     path = write_bench(tmp_path)
     app = from_file(path)
     recorded = {
-        name: dict(app.drivers["supply"].policy(name)) for name in ("CH1", "CH2", "CH3")
+        name: dict(app.drivers["supply"].policy(name))
+        for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     recorded["CH1"] = policy(5.0)
     record(limits_record(tmp_path), {"supply": recorded})
@@ -1474,7 +1485,8 @@ async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
     "couldn't compare" line per channel; and it is recorded now."""
     _, app = two_units(tmp_path)
     recorded = {
-        ch: dict(app.drivers["supply"].policy(ch)) for ch in ("CH1", "CH2", "CH3")
+        ch: dict(app.drivers["supply"].policy(ch))
+        for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     record(limits_record(tmp_path), {"supply": recorded})
     async with running(app):
@@ -1483,5 +1495,6 @@ async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
         assert "no limits are recorded" in line and "couldn't compare" not in line
         saved = json.loads(limits_record(tmp_path).read_text())
         assert saved["second"] == {
-            ch: dict(app.drivers["second"].policy(ch)) for ch in ("CH1", "CH2", "CH3")
+            ch: dict(app.drivers["second"].policy(ch))
+            for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
         }

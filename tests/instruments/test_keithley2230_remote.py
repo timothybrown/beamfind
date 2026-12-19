@@ -1427,6 +1427,8 @@ async def test_a_held_reconnect_sees_a_restored_output_and_unread_channels_unkno
         "CH1": "on",
         "CH2": "unknown",
         "CH3": "unknown",
+        "V1+V2": "unknown",
+        "I1+I2": "unknown",
     }
     app = SimpleNamespace(
         config=SimpleNamespace(units={"supply": rig.unit}),
@@ -1435,7 +1437,13 @@ async def test_a_held_reconnect_sees_a_restored_output_and_unread_channels_unkno
         frozen_notice=lambda: None,
     )
     shown = bench_tools._unit_status(app, "supply", {}, {})
-    assert shown.outputs == {"CH1": "on", "CH2": "unknown", "CH3": "unknown"}
+    assert shown.outputs == {
+        "CH1": "on",
+        "CH2": "unknown",
+        "CH3": "unknown",
+        "V1+V2": "unknown",
+        "I1+I2": "unknown",
+    }
     assert shown.found_on == ["CH1"]
     assert rig.sim.live() == {"CH1"}  # it only read
 

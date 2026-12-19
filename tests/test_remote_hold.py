@@ -26,7 +26,7 @@ from beamfind.config import ChannelLimit
 from beamfind.instruments.keithley2230 import LAYOUT_2220, LAYOUT_2230
 from beamfind.leases import LEASES_FILE, UNUSABLE_FILE, UNUSABLE_FILE_CAUSE
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK
+from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -34,6 +34,7 @@ session = srv.session  # the fixture: session A
 example_config = srv.example_config
 
 SUPPLY = {"units": ["supply"]}
+PAIR_UNKNOWN = {"V1+V2": "unknown", "I1+I2": "unknown"}
 RESERVE = SUPPLY | {"minutes": 10, "purpose": "bring-up", "label": "session A"}
 CONFIGURE = {"channels": {"CH1": {"volts": 1.0, "amps": 0.2}}}
 ARM = {
@@ -245,10 +246,33 @@ async def test_a_new_hold_does_not_confirm_an_earlier_off(panel, monkeypatch):
         patch.setattr(state, "remote", "held")
         patch.setattr(state, "remote_since", state.snapshot_at + 1)
         [unit] = (await ok(client, "bench_status"))["units"]
-        assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+        expected = dict.fromkeys(sim.channels, "unknown") | PAIR_UNKNOWN
+        assert unit["outputs"] == expected
+        channels = unit["snapshot"]["channels"]
+        assert {name: row["live"] for name, row in channels.items()} == expected
         assert daemon.busy_reasons(app, []) == [
-            f"supply: {name} unknown" for name in sim.channels
+            f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
         ]
+
+
+@pytest.mark.parametrize("output", PAIR_UNKNOWN)
+async def test_an_unknown_combined_output_alone_blocks_a_drain(
+    panel, monkeypatch, output
+):
+    app, _, sim = panel
+    state = app.workers["supply"].state
+    # Synthetic observation under a continuous hold. Every other row is off.
+    snapshot = state.snapshot
+    channels = snapshot["channels"] | {output: {"live": "unknown"}}
+    mark = len(sim.received)
+    with monkeypatch.context() as patch:
+        patch.setattr(state, "remote", "held")
+        patch.setattr(state, "remote_since", state.snapshot_at)
+        patch.setattr(state, "snapshot", snapshot | {"channels": channels})
+        answer = await daemon.idle_answer(app, drain=True)
+        assert answer == {"idle": False, "reasons": [f"supply: {output} unknown"]}
+        assert not app.draining
+        assert sim.received[mark:] == []
 
 
 async def test_idle_after_takeover_names_every_unknown_output(panel):
@@ -261,7 +285,9 @@ async def test_idle_after_takeover_names_every_unknown_output(panel):
     mark = len(sim.received)
     answer = await daemon.idle_answer(app, drain=True)
     assert not answer["idle"] and not app.draining
-    assert answer["reasons"] == [f"supply: {name} unknown" for name in sim.channels]
+    assert answer["reasons"] == [
+        f"supply: {name} unknown" for name in (*sim.channels, *PAIR_UNKNOWN)
+    ]
     assert sim.received[mark:] == []
 
 
@@ -283,7 +309,10 @@ async def test_idle_sees_a_panel_turn_on_after_status(panel):
     sim.panel_press_output()
     assert sim.live() == {"CH2"}
     answer = await daemon.idle_answer(app, drain=True)
-    assert answer == {"idle": False, "reasons": ["supply: CH2 on"]}
+    assert answer == {
+        "idle": False,
+        "reasons": ["supply: CH2 on", "supply: V1+V2 unknown", "supply: I1+I2 unknown"],
+    }
     assert not app.draining and not sim.remote
 
 
@@ -293,6 +322,92 @@ async def test_idle_reads_each_output_before_draining(panel):
     assert await daemon.idle_answer(app, drain=True) == {"idle": True}
     assert app.draining and not sim.remote
     assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+
+
+async def test_idle_refreshes_unknown_combinations_after_a_panel_turn_off(panel):
+    app, client, sim = panel
+    sim.panel_enable("CH1", True)
+    sim.panel_press_output()
+    await ok(client, "supply_status")
+    state = app.workers["supply"].state
+    channels = state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "on"
+    assert channels["V1+V2"]["live"] == channels["I1+I2"]["live"] == "unknown"
+    sim.panel_press_output()
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert app.draining and not sim.remote
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    channels = state.snapshot["channels"]
+    assert {name: row["live"] for name, row in channels.items()} == dict.fromkeys(
+        (*sim.channels, *PAIR_UNKNOWN), "off"
+    )
+
+
+async def test_idle_preserves_a_failed_voltage_check_on_a_member(panel):
+    app, client, sim = panel
+    sim.garble_next("MEASURE:VOLTAGE?")
+    result = await ok(client, "bench_safe")
+    outputs = result["units"]["supply"]["outputs"]
+    assert outputs["CH1"] == outputs["V1+V2"] == outputs["I1+I2"] == "unknown"
+    state = app.workers["supply"].state
+    previous = state.snapshot
+    mark = len(sim.received)
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH1 unknown" in answer["reasons"]
+    assert state.snapshot is previous
+    assert sim.received[mark:] == ["SYSTEM:ERROR?"]  # worker error collection only
+
+
+async def test_idle_keeps_ch2_unverified_after_a_panel_uncombine(panel, monkeypatch):
+    app, client, sim = panel
+    sim.panel_combine("SERIES")
+    reading = sim._reading
+
+    def read(call, quantity, paired_measure=False):
+        if sim.combine == "SERIES" and quantity == "volts" and call.args == ("ALL",):
+            return ",".join("?" if name == "CH2" else "0" for name in sim.channels)
+        return reading(call, quantity, paired_measure)
+
+    monkeypatch.setattr(sim, "_reading", read)
+    result = await ok(client, "bench_safe")
+    outputs = result["units"]["supply"]["outputs"]
+    assert outputs["CH2"] == outputs["V1+V2"] == "unknown"
+    sim.panel_combine("NONE")
+    answer = await daemon.idle_answer(app, drain=True)
+    assert not answer["idle"] and not app.draining
+    assert "supply: CH2 unknown" in answer["reasons"]
+    await ok(client, "supply_status")
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+
+
+async def test_idle_refreshes_unread_states_after_a_settled_all_voltage_reply(panel):
+    app, client, sim = panel
+    sim.panel_combine("SERIES")
+    query = SequenceContext.query
+
+    def expire_after_ch1(ctx, entry, *args, **kwargs):
+        reply = query(ctx, entry, *args, **kwargs)
+        if entry == "measure.current":
+            ctx.deadline = ctx.clock() - 1
+        return reply
+
+    with patch.object(SequenceContext, "query", expire_after_ch1):
+        result = await ok(client, "bench_safe")
+    error = result["units"]["supply"]["details"]["error"]
+    assert "deadline passed before 'INSTRUMENT:SELECT CH2'" in error
+    channels = app.workers["supply"].state.snapshot["channels"]
+    assert channels["CH1"]["live"] == "off"
+    for name in sim.channels:
+        if name != "CH1":
+            assert channels[name]["live"] == "unknown"
+
+    sim.panel_combine("NONE")
+    mark = len(sim.received)
+    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
+    assert sim.received[mark:].count("CHANNEL:OUTPUT?") == len(sim.channels)
+    assert all(channels[name]["volts"] == 0 for name in sim.channels)
 
 
 @pytest.mark.parametrize("fault", ["unreadable", "failed"])
@@ -312,13 +427,23 @@ async def test_bench_status_shows_every_output_unknown_during_takeover(panel):
     await take_back(app, client, sim)
     sim.panel_enable("CH1", True)
     sim.panel_press_output()
+    expected = dict.fromkeys(sim.channels, "unknown") | PAIR_UNKNOWN
+    # Before a fresh read, both combined rows were last read off.
+    cached = app.workers["supply"].state.snapshot["channels"]
+    assert cached["V1+V2"]["live"] == cached["I1+I2"]["live"] == "off"
+    mark = len(sim.received)
+    [unit] = (await ok(client, "bench_status"))["units"]
+    assert sim.received[mark:] == []
+    assert unit["outputs"] == expected
+    channels = unit["snapshot"]["channels"]
+    assert {name: row["live"] for name, row in channels.items()} == expected
     status = await ok(client, "supply_status")
     assert status["channels"]["CH1"]["live"] == "on"
     mark = len(sim.received)
     [unit] = (await ok(client, "bench_status"))["units"]
     assert sim.received[mark:] == []
     assert unit["remote"] == "taken_back"
-    assert unit["outputs"] == dict.fromkeys(sim.channels, "unknown")
+    assert unit["outputs"] == expected
     assert all(c["live"] == "unknown" for c in unit["snapshot"]["channels"].values())
 
 
@@ -338,7 +463,9 @@ async def test_bench_status_dates_the_last_reading_after_hand_back(panel):
         assert unit["remote"] == "local"
         assert unit["observed_at"] == status["observed_at"]
         assert unit["panel_handed_back_since_read"] is True
-        assert unit["outputs"] == dict.fromkeys(sim.channels, "off") | {"CH1": "on"}
+        assert unit["outputs"] == (
+            dict.fromkeys(sim.channels, "off") | {"CH1": "on"} | PAIR_UNKNOWN
+        )
         assert unit["found_on"] == unit["no_timer"] == ["CH1"]
 
 
@@ -739,7 +866,9 @@ async def test_menu_during_a_turn_offs_framing_doesnt_stop_it(
             notes = result["units"]["supply"]["notes"]
         else:
             outputs, notes = result["outputs"], result["notes"]
-        assert outputs == {"CH1": "off", "CH2": "off", "CH3": "off"}, result
+        assert outputs == dict.fromkeys(
+            ("CH1", "CH2", "CH3", "V1+V2", "I1+I2"), "off"
+        ), result
         assert any("entered remote mode once more" in n for n in notes), notes
         assert sim.live() == set() and not sim.master
         assert sim.measured("CH1")[0] < 0.1  # OFF_VOLTS

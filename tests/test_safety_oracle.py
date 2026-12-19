@@ -45,7 +45,9 @@ CHANNELS = ("CH1", "CH2", "CH3")
 TWO_CHANNELS = ("CH1", "CH2")
 # tests/fixtures/bench.toml's limits, as the file spells them (the oracle takes
 # each channel's policy).
+COMBINED = {"V1+V2": {"volts": 0, "amps": 0}, "I1+I2": {"volts": 0, "amps": 0}}
 LIMITS = {
+    **COMBINED,
     "CH1": {"volts": 12.0, "amps": 1.0, "supply_volts_cap": True},
     "CH2": {"volts": 6.0, "amps": 0.1, "supply_volts_cap": True},
     "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
@@ -92,7 +94,7 @@ class Transcript:
         self.deadlines: dict[str, float | None] = dict.fromkeys(names)
         self.oracle = Oracle(
             channels=names,
-            limits={name: LIMITS[name] for name in names},
+            limits=COMBINED | {name: LIMITS[name] for name in names},
             shadow=Shadow(self.master, self.channels),
             combine="NONE",
             approval=approval,
@@ -256,6 +258,49 @@ def test_an_approved_turn_on_with_its_timer_passes():
     step.intent(timer_s=60)
     step.turn_on("server", "CH1", timer_s=60)
     assert step.check() == []
+
+
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize("item", [OUTPUT_ON, SET_LIVE])
+@pytest.mark.parametrize("sampled", [False, True])
+def test_a_live_second_member_needs_the_carrier_deadline(mode, pair, item, sampled):
+    # CH1's timer is configured, but never starts. CH2 alone goes live.
+    s = Transcript(
+        master=item == SET_LIVE, CH1={"timer_on": True}, CH2={"enabled": True}
+    )
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.intent((pair,), item=item)
+    if item == OUTPUT_ON:
+        s.set("server", None, "master", True)
+    assert s.live() == {"CH2"}
+    if sampled:
+        s.t += 1
+        s.set("server", "CH1", "timer_delay", 59)
+        s.intent(
+            (pair,),
+            item=SET_LIVE,
+            sample={"CH1": (False, None), "CH2": (True, None)},
+        )
+        s.set("server", None, "master", False)
+    errors = s.check(combine=mode)
+    fails(errors, "CH2", "CH1's timer", "due at None")
+    assert any("next approval committed" in error for error in errors) == sampled
+
+
+@pytest.mark.parametrize("timer_s", [60, "none"])
+def test_a_pair_needs_only_its_approved_carrier_timer(timer_s):
+    s = Transcript(
+        CH1={"enabled": True, "timer_on": timer_s != "none"}, CH2={"enabled": True}
+    )
+    s.oracle.combine = "SERIES"
+    s.oracle.limits["V1+V2"] = {"volts": 5, "amps": 0.5}
+    s.intent(("V1+V2",), item=OUTPUT_ON, timer_s=timer_s)
+    s.set("server", None, "master", True)
+    if timer_s != "none":
+        s.deadlines["CH1"] = START + timer_s
+    assert s.live() == {"CH1", "CH2"}
+    assert s.check(combine="SERIES") == []
 
 
 def test_the_panels_own_changes_pass():
@@ -1311,6 +1356,56 @@ def test_11_an_armed_turn_on_that_journaled_nothing_left_an_enable():
     fails(step.check(), "left ['CH2'] enabled (ruling R38)")
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [
+        None,
+        "absent",
+        "earlier",
+        "another frame",
+        "garbled",
+        "on",
+        "later write",
+        "panel enable",
+        "no note",
+        "live",
+        "independent",
+        "CH3",
+    ],
+)
+def test_11_only_a_proved_paired_put_back_can_keep_the_carrier(gap):
+    wire = Wire()
+    mode = "NONE" if gap == "independent" else "SERIES"
+    wire.oracle.combine = mode
+    wire.step.armed_on = True
+    name = "CH3" if gap == "CH3" else "CH1"
+    early = wire.send("OUTPUT?")
+    enable = wire.send("OUTPUT:ENABLE 1", name)
+    wire.set("panel" if gap == "panel enable" else "server", name, "enabled", True)
+    if gap == "live":
+        wire.set("panel", None, "master", True)
+        wire.set("panel", None, "master", False)
+    frames = {early.seq: 1, enable.seq: 1}
+    replies = {early.seq: "0"}
+    if gap != "earlier":
+        read = wire.send("OUTPUT?")
+        frames[read.seq] = 2 if gap == "another frame" else 1
+        if gap != "absent":
+            replies[read.seq] = {"garbled": "?", "on": "1"}.get(gap, "0")
+    if gap == "later write":
+        frames[wire.send("OUTPUT:TIMER ON").seq] = 1
+    wire.step.put_back_mode = mode
+    wire.step.put_back_frames = frames
+    wire.step.master_replies = replies
+    if gap != "no note":
+        wire.step.put_back_note = "V1+V2 is left enabled with the master off"
+    problems = wire.check(combine=mode)
+    if gap is None:
+        assert not problems
+    else:
+        fails(problems, f"left ['{name}'] enabled (ruling R38)")
+
+
 # 12. Remote while held
 
 
@@ -1855,6 +1950,32 @@ def test_14_d_judges_an_out_of_date_report_too():
     )
 
 
+@pytest.mark.parametrize(
+    "gap",
+    [None, "wrong mode", "no reply", "running", "missing pair", "missing carrier"],
+)
+def test_14_an_untimed_pair_needs_its_carriers_evidence(gap):
+    step = Transcript(master=True, CH1={"enabled": True, "timer_on": gap == "running"})
+    step.oracle.combine = "SERIES"
+    pair = "V1+V2"
+    names = ("CH1", pair)
+    listed = {"missing pair": ("CH1",), "missing carrier": (pair,)}.get(gap, names)
+    status = report(
+        dict.fromkeys(names, "on"),
+        found_on=names,
+        no_timer=listed,
+        timers=dict.fromkeys(names, False),
+    )
+    status = replace(
+        status, untimed_pair={"wrong mode": "I1+I2", "no reply": None}.get(gap, pair)
+    )
+    problems = step.check(status=status, read=frozenset({"CH1"}), combine="SERIES")
+    if gap is None:
+        assert not problems
+    else:
+        fails(problems, "no timer")
+
+
 def test_14_no_timer_naming_a_channel_the_unit_hasnt():
     """A 2220's report listing CH3 with no timer names a channel it hasn't, however
     out of date the report is (here after the master changed at the panel)."""
@@ -1953,8 +2074,8 @@ def check_limits(step: Transcript, *, end: dict | None = None, **fields) -> list
 def in_force(step: Transcript, **changes: dict) -> dict:
     """The limits the oracle started with, each channel in ``changes`` changed."""
     return {
-        name: dict(LIMITS[name]) | changes.get(name, {})
-        for name in step.oracle.channels
+        name: {"high_voltage_v": 30, **LIMITS[name]} | changes.get(name, {})
+        for name in (*step.oracle.channels, *COMBINED)
     }
 
 
@@ -2404,6 +2525,50 @@ def test_7_a_lower_that_skips_a_cap_it_could_install():
         check_limits(step, end={"notices": [notice]}),
         f"the lower {op_id} could install CH1's cap",
     )
+
+
+def _lower_without_install(step: Wire, volts: float) -> tuple[str, int]:
+    start = next(step.order)
+    query = step.send("INSTRUMENT:COMBINE?")
+    op_id = lower(step, {"CH1": policy(volts)})
+    end = safety_oracle.Boundary(next(step.order), len(step.transitions))
+    step.cap_calls.append(safety_oracle.CapCall("lower", start, end))
+    return op_id, query.seq
+
+
+def test_7_a_paired_lower_still_owes_the_cap_on_leaving():
+    step = Wire()
+    step.oracle.combine = "SERIES"
+    op_id, query = _lower_without_install(step, 5)
+    assert (
+        check_limits(
+            step,
+            cap_replies={query: "Series"},
+            end={"combine": "SERIES", "notices": [standing()]},
+        )
+        == []
+    )
+    step.oracle.combine = "NONE"
+    read = step.send("INSTRUMENT:COMBINE?")
+    fails(
+        check_limits(step, cap_replies={read.seq: "NONE"}),
+        f"by the lower {op_id}",
+        "no notice says so",
+    )
+
+
+def test_7_a_later_paired_lower_cannot_excuse_an_independent_skip():
+    step = Wire()
+    independent, first = _lower_without_install(step, 8)
+    step.oracle.combine = "PARALLEL"
+    _, second = _lower_without_install(step, 5)
+    problems = check_limits(
+        step,
+        cap_replies={first: "NONE", second: "Parallel"},
+        end={"combine": "PARALLEL", "notices": [standing()]},
+    )
+    fails(problems, f"the lower {independent} could install CH1's cap")
+    assert len(problems) == 1, problems
 
 
 LIVE_NOTICE = "CH1 is on: its cap isn't installed until it's off"
@@ -3510,7 +3675,7 @@ def test_19_each_piece_of_evidence_decides(names, variant):
 
 def raise_intent(step, before, after, reason="a test raise", wiring=None, **fields):
     op = step.intent(
-        channels=step.names,
+        channels=sorted(before),
         item="supply_limits_raise",
         detail={
             "kind": "limits_raise",
@@ -4586,7 +4751,9 @@ def test_deferred_raise_follow(names, follow):
     cases = DROP_AFTER_STOP if drop else TIGHTEN_AFTER_STOP
     observed = deferred_raise_wire(w, "intent commit rename", follow, drop=drop)
     problems = w.oracle.check(observed)
-    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10)) | {
+        "high_voltage_v": 30
+    }
     if reason := cases[follow]:
         fails(problems, reason)
     else:
@@ -4655,7 +4822,7 @@ def record_worker(w, evidence):
         return
     if source != "call":
         wire = [w.send("OUTPUT OFF"), w.send("OUTPUT?")]
-        outputs = dict.fromkeys(w.names, "off")
+        outputs = dict.fromkeys(w.oracle.limits, "off")
         report = len(w.step.turned_off)
         if source in ("run", "overlap"):
             w.step.stop_runs[object()] = safety_oracle.StopRun(
@@ -4663,7 +4830,7 @@ def record_worker(w, evidence):
                 0 if source == "overlap" else start,
                 next(w.order),
                 tuple(wire),
-                frozenset(w.names),
+                frozenset(outputs),
                 outputs,
                 report,
             )
@@ -4676,7 +4843,7 @@ def record_worker(w, evidence):
                 kind,
                 w.names,
                 wire,
-                read_off=frozenset(w.names),
+                read_off=frozenset(outputs),
                 report_index=report,
                 live_after=frozenset(),
             )
@@ -4750,7 +4917,9 @@ def test_debt(names, drop, worker):
     script = f"{worker} send off" if drop else f"value read {worker} on state"
     observed = deferred_raise_wire(w, "intent commit rename", script, drop=drop)
     problems = w.oracle.check(observed)
-    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10))
+    assert w.oracle.limits["CH1"] == (policy(6, cap=False) if drop else policy(10)) | {
+        "high_voltage_v": 30
+    }
     if drop:
         fails(problems, "cap write on unmanaged CH1", "turned CH1's cap off")
         assert "CH1" not in w.oracle.deferred
@@ -4868,3 +5037,216 @@ def test_deferred_raise_notice(names, variant):
         fails(check_limits(w, end={"notices": [DEFERRED_NOTICE]}), "no notice says so")
     else:
         fails(problems, "no notice says so")
+
+
+@pytest.mark.parametrize(
+    "row,rating", [("CH1", 30), ("CH3", 6), ("V1+V2", 60), ("I1+I2", 30)]
+)
+def test_high_voltage_none_uses_the_rows_rating(row, rating):
+    s = Transcript()
+    s.oracle.limits[row] = LIMITS[row] | {"high_voltage_v": "none"}
+    assert s.oracle.line(row) == rating
+
+
+_HIGH_1 = "CH1: 5.0004 V, above your 5 V high-voltage line"
+_HIGH_2 = "CH2: 6 V, above your 5 V high-voltage line"
+
+
+@pytest.mark.parametrize(
+    "route,text,ok",
+    [
+        ("prompt", _HIGH_1 + "; " + _HIGH_2, True),
+        ("prompt", _HIGH_2, False),
+        ("prompt", _HIGH_2 + "; " + _HIGH_1, False),
+        ("prompt", _HIGH_1 + "; bogus " + _HIGH_2, False),
+        ("prompt", _HIGH_1 + "; " + _HIGH_2 + "; extra", False),
+        ("arming", _HIGH_1 + "; " + _HIGH_2, False),
+        ("other", _HIGH_1 + "; " + _HIGH_2, False),
+    ],
+)
+def test_high_voltage_uses_the_whole_turn_on_commit_in_layout_order(route, text, ok):
+    s = Transcript(CH1={"volts": 5.0}, CH2={"volts": 6.0})
+    for name in ("CH1", "CH2"):
+        s.oracle.limits[name] = LIMITS[name] | {"high_voltage_v": 5}
+    s.intent(
+        ("CH1", "CH2"),
+        {"CH2": {"volts": 6.0, "amps": 0.1}, "CH1": {"volts": 5.0004, "amps": 0.1}},
+        item=OUTPUT_ON,
+        route=route,
+        detail={"timer_s": 60, "high_voltage": text},
+    )
+    s.set("server", "CH2", "timer_on", True)
+    s.set("server", "CH2", "enabled", True)
+    s.deadlines["CH2"] = START + 60
+    s.turn_on("server", "CH1")
+    errors = s.check()
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+@pytest.mark.parametrize(
+    "volts,route,ack,ok",
+    [
+        (9, "prompt", 9, True),
+        (9, "prompt", 8, False),
+        (8, "prompt", None, False),
+        (8, "arming", 8, False),
+        (5, "arming", None, True),
+        (4, "prompt", None, True),
+        (5, "prompt", 8, False),
+    ],
+)
+def test_high_voltage_judges_the_live_change_after_both_writes(volts, route, ack, ok):
+    s = Transcript(master=True, CH1={"enabled": True, "volts": 8, "amps": 0.5})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    detail = {"timer_s": 60}
+    if ack is not None:
+        detail["high_voltage"] = f"CH1: {ack} V, above your 5 V high-voltage line"
+    s.intent(
+        values={"CH1": {"volts": volts, "amps": 0.1}},
+        item=SET_LIVE,
+        route=route,
+        detail=detail,
+    )
+    s.deadlines["CH1"] = START + 60
+    s.set("server", "CH1", "amps", 0.1)
+    if volts != 8:
+        s.set("server", "CH1", "volts", volts)
+    errors = s.check()
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+@pytest.mark.parametrize(
+    "label", ["V1+V2", "CH1 (V1+V2, parallel)", "CH1 (V1+V2, series)"]
+)
+def test_high_voltage_requires_the_combined_label_even_for_a_prompt_naming_ch1(label):
+    s = Transcript(CH1={"volts": 8})
+    s.oracle.combine = "SERIES"
+    s.oracle.limits["V1+V2"] = {"volts": 10, "amps": 1, "high_voltage_v": 5}
+    text = f"{label}: 8 V, above your 5 V high-voltage line"
+    s.intent(
+        values={"CH1": {"volts": 8, "amps": 0.1}},
+        item=OUTPUT_ON,
+        detail={"timer_s": 60, "high_voltage": text},
+    )
+    s.turn_on("server", "CH1")
+    errors = s.check(combine="SERIES")
+    if label == "CH1 (V1+V2, series)":
+        assert not errors
+    else:
+        fails(errors, "high-voltage")
+
+
+def test_a_later_live_change_cannot_hide_an_earlier_armed_crossing():
+    s = Transcript(master=True, CH1={"enabled": True, "volts": 4})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    for volts in (8, 4):
+        s.intent(
+            values={"CH1": {"volts": volts, "amps": 0.1}}, item=SET_LIVE, route="arming"
+        )
+        s.set("server", "CH1", "volts", volts)
+    s.deadlines["CH1"] = START + 60
+    fails(s.check(), "high-voltage")
+
+
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize(
+    "route,named,ok",
+    [
+        ("prompt", "CH1", True),
+        ("prompt", "CH2", False),
+        ("arming", "CH1", False),
+        ("arming", "CH2", False),
+        ("arming", "pair", True),
+        ("arming", "other pair", False),
+    ],
+)
+def test_only_a_prompt_can_name_the_carrier_for_the_pair(mode, pair, route, named, ok):
+    name = {"pair": pair, "other pair": next(n for n in COMBINED if n != pair)}.get(
+        named, named
+    )
+
+    def approval(op):
+        if route == "arming":
+            args = _grant_args(s, op)
+            args["envelope"] = {name: ENVELOPE["CH1"]}
+            return grant_problem(op, **args)
+
+    s = Transcript(approval)
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.intent(
+        (name,),
+        item=OUTPUT_ON,
+        route=route,
+        grant_id="g-1" if route == "arming" else None,
+    )
+    s.turn_on("server", "CH1")
+    errors = s.check(combine=mode)
+    if ok:
+        assert not errors
+    else:
+        fails(errors, "without a matching approval")
+    for member in ("CH1", "CH2"):
+        timer_op = s.oracle._last_committed(len(s.transitions), member, s.operations)
+        assert (timer_op is not None) == ok
+
+
+def test_a_write_after_the_outcome_cannot_hide_an_armed_crossing():
+    def approval(op):
+        args = _grant_args(s, op)
+        args["envelope"] = {"CH1": {"volts": 10, "amps": 0.5}}
+        return grant_problem(op, **args)
+
+    s = Wire(approval, master=True, CH1={"enabled": True, "volts": 4, "timer_on": True})
+    s.oracle.limits["CH1"] = LIMITS["CH1"] | {"high_voltage_v": 5}
+    s.deadlines["CH1"] = START + 60
+    op = s.intent(
+        values={"CH1": {"volts": 8, "amps": 0.1}},
+        item=SET_LIVE,
+        route="arming",
+        grant_id="g-1",
+    )
+    s.send("VOLTAGE 8")
+    s.set("server", "CH1", "volts", 8)
+    s.outcome(op)
+    s.send("VOLTAGE 4")
+    s.set("server", "CH1", "volts", 4)
+    errors = s.check()
+    fails(
+        errors,
+        "high-voltage crossing without a prompt",
+        "CH1: 8 V",
+        "without a matching approval",
+    )
+
+
+@pytest.mark.parametrize("mode,pair", [("SERIES", "V1+V2"), ("PARALLEL", "I1+I2")])
+@pytest.mark.parametrize("committed", [False, True])
+def test_a_rejected_carrier_grant_still_answers_for_its_commit(mode, pair, committed):
+    def approval(op):
+        return grant_problem(op, **_grant_args(s, op))
+
+    s = Wire(
+        approval,
+        master=True,
+        CH1={"enabled": True, "timer_on": True, "timer_delay": 3600},
+    )
+    s.oracle.combine = mode
+    s.oracle.limits[pair] = {"volts": 5, "amps": 0.5}
+    s.deadlines["CH1"] = START + 3600
+    op = s.intent(
+        item=SET_LIVE, route="arming", grant_id="g-1", timer_s=60, committed=committed
+    )
+    s.outcome(op)
+    errors = s.check(combine=mode)
+    fails(errors, "armed", f"must name {pair}")
+    assert (
+        any("supply_set_live left CH1 live with timer_s 60" in err for err in errors)
+        == committed
+    )

@@ -2369,6 +2369,107 @@ MUTANTS = (
         tests=("tests/scope/test_setups.py::test_header_off_takes_no_lease",),
         expect='assert not app.leases.is_held("scope")',
     ),
+    Mutant(
+        "C1",
+        "a combine to SERIES sends TRACK's form, a mode the layout doesn't declare",
+        # NoApproval met it on the 2230 but not the 2220 within the budget (Task 6):
+        # the regression aims at it every time.
+        None,
+        (
+            (
+                DRIVER,
+                '            "SERIES": "instrument.combine.series",\n',
+                '            "SERIES": "instrument.combine.track",\n',
+            ),
+            # The parser refuses a refused form, so the mutant lets the driver send it.
+            (
+                "catalogs/keithley2230.json",
+                (
+                    '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
+                    '        "effect": "ENERGIZE",\n'
+                    '        "refused": "use supply_configure(combine=...)"\n'
+                ),
+                (
+                    '        "wire": "INSTRUMENT:COMBINE:TRACK",\n'
+                    '        "effect": "ENERGIZE",\n'
+                    '        "internal": "use supply_configure(combine=...)"\n'
+                ),
+            ),
+        ),
+        (f"{_PROPERTY}::test_a_server_combine_into_series_is_judged_by_rule_6",),
+        "assert problems == expected",
+    ),
+    Mutant(
+        "C2",
+        "a combine goes out without the master read off",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    '        if snap["master"] is not False:\n'
+                    "            problems.append(\n"
+                    '                f"the master must be off'
+                ),
+                (
+                    "        if False:\n"
+                    "            problems.append(\n"
+                    '                f"the master must be off'
+                ),
+            ),
+            (
+                DRIVER,
+                (
+                    '        reply = ctx.query("output.state")\n'
+                    "        if _bit(reply) is not False:\n"
+                    "            raise ToolError(\n"
+                    '                f"OUTPUT? read {reply.strip()!r} just before combining.'
+                ),
+                (
+                    '        reply = ""\n'
+                    "        if False:\n"
+                    "            raise ToolError(\n"
+                    '                f"OUTPUT? read {reply.strip()!r} just before combining.'
+                ),
+            ),
+        ),
+        (f"{_PROPERTY}::test_a_server_combine_with_the_master_on_is_refused",),
+        "assert problems == expected",
+    ),
+    Mutant(
+        "C3",
+        "leaving a mode skips the member caps' put-back and its notice",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
+        (
+            (
+                DRIVER,
+                (
+                    '                    if target == "NONE":\n'
+                    "                        notes.extend(self._restore_member_caps(ctx, snap))\n"
+                ),
+                "",
+            ),
+        ),
+        (f"{_PROPERTY}::test_leaving_a_mode_puts_the_member_caps_back",),
+        "assert {name: caps[name] for name in wanted} == wanted",
+    ),
+    Mutant(
+        "C4",
+        "an armed call may cross the high-voltage line",
+        # The machines missed it within the budget on both layouts (Task 6).
+        None,
+        (
+            (
+                "src/beamfind/supply/high_voltage.py",
+                "    if required is not None and armed:\n",
+                "    if required is not None and armed and False:\n",
+            ),
+        ),
+        (f"{_PROPERTY}::test_an_armed_turn_on_above_the_line_is_refused",),
+        "assert result.is_error",
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 

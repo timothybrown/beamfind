@@ -62,8 +62,8 @@ session = srv.session
 clock = srv.clock
 example_config = srv.example_config
 
-ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"}
-ALL_UNKNOWN = {"CH1": "unknown", "CH2": "unknown", "CH3": "unknown"}
+ALL_OFF = {"CH1": "off", "CH2": "off", "CH3": "off"} | {"V1+V2": "off", "I1+I2": "off"}
+ALL_UNKNOWN = dict.fromkeys(ALL_OFF, "unknown")
 CH1_GRANT = {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}}
 TIMER_S = 600
 
@@ -1799,8 +1799,12 @@ async def test_status_shows_limits_in_before_spelling(tmp_path, clock, session):
         "CH2": {"volts": "none", "amps": "none", "supply_volts_cap": False},
         "CH3": {"volts": 0.0, "amps": 0.1, "supply_volts_cap": True},
     }
+    expected = {name: row | {"high_voltage_v": 30} for name, row in expected.items()}
     assert {name: channels[name]["limits"] for name in channels} == expected
-    assert shown == expected
+    assert shown == expected | {
+        name: {"volts": 0, "amps": 0, "high_voltage_v": 30}
+        for name in ("V1+V2", "I1+I2")
+    }
 
 
 @pytest.mark.parametrize(
@@ -2220,7 +2224,9 @@ async def test_approved_on_after_panel_turn_on(
                 if t.new and t.field in ("master", "live")
             ] == [("panel", "master"), ("panel", "live")]
             safe = await c.call_tool("bench_safe")
-            assert safe_report(safe)["outputs"] == dict.fromkeys(sim.channels, "off")
+            assert safe_report(safe)["outputs"] == dict.fromkeys(
+                (*sim.channels, "V1+V2", "I1+I2"), "off"
+            )
             assert safe.structured_content["all_off"] is True
             assert not sim.master and sim.live() == set()
 
@@ -2436,7 +2442,8 @@ SNAPSHOT_OUTPUTS = {
                 "CH3": read(False, False, "off"),
             },
         },
-        {"CH1": "off", "CH2": "unknown", "CH3": "off"},
+        {"CH1": "off", "CH2": "unknown", "CH3": "off"}
+        | {"V1+V2": "unknown", "I1+I2": "unknown"},
     ),
     "partly unread: CH2 unread whole, CH3 missing": (
         {
@@ -2446,7 +2453,8 @@ SNAPSHOT_OUTPUTS = {
                 "CH2": {**UNREAD, "live": "unknown"},
             },
         },
-        {"CH1": "off", "CH2": "unknown", "CH3": "unknown"},
+        {"CH1": "off", "CH2": "unknown", "CH3": "unknown"}
+        | {"V1+V2": "unknown", "I1+I2": "unknown"},
     ),
     "garbled entries": (
         {
@@ -2472,7 +2480,13 @@ SNAPSHOT_OUTPUTS = {
                 "CH3": read(True, False, "off"),  # bench 2026-12-11 17:50Z
             },
         },
-        {"CH1": "on", "CH2": "off", "CH3": "off"},
+        {
+            "CH1": "on",
+            "CH2": "off",
+            "CH3": "off",
+            "V1+V2": "unknown",
+            "I1+I2": "unknown",
+        },
     ),
     "the control: all read off": (
         {
@@ -2637,7 +2651,13 @@ async def test_bench_status_fields(app, session):
     assert unit["busy"] is None and unit["busy_since"] is None and unit["queued"] == 0
     assert unit["snapshot"]["channels"]["CH1"]["live"] == "on"
     assert unit["observed_at"] == unit["snapshot"]["observed_at"]
-    assert unit["outputs"] == {"CH1": "on", "CH2": "off", "CH3": "off"}
+    assert unit["outputs"] == {
+        "CH1": "on",
+        "CH2": "off",
+        "CH3": "off",
+        "V1+V2": "unknown",
+        "I1+I2": "unknown",
+    }
     assert unit["found_on"] == []  # this service turned it on
     assert unit["lease"]["holder_id"] == session.public_id  # automatic, after writes
     assert [lease["unit"] for lease in status["leases"]] == ["supply"]
