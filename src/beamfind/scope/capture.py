@@ -876,10 +876,19 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
             seq.forced = True
             if remaining > 1:
                 until = ctx.clock() + plan.force_gap_s
-                while seq.pause(until):
+                # Fit the last poll inside the gap. Starting it when the
+                # next force is due adds four query times to every record.
+                poll_s = 0.0
+                while seq.pause(until - poll_s):
+                    start = ctx.clock()
                     seq.poll()
                     if not seq.running or seq.restarted:
                         return
+                    poll_s = ctx.clock() - start
+                # A shorter poll can leave time to wait, but too little
+                # for another poll at the observed cost.
+                while seq.pause(until):
+                    pass
         if missing > 0 and ctx.remaining_s() < 5:
             raise ToolError(
                 "can't finish the forces with 5 s left", unit=seq.driver.unit.name

@@ -204,3 +204,29 @@ async def test_delayed_forces_over_budget_refuse_before_writes(bench):
         # 127 more records, each 0.500002 s plus 0.35 s between forces.
         assert "107.95 s for forces" in message
         r.unchanged()
+
+
+@pytest.mark.parametrize(
+    "delay,latency", [(0.123, 0.022), (0.099, 0.020), (0.075, 0.018), (0.039, 0.015)]
+)
+async def test_delayed_forces_allow_for_poll_latency(bench, delay, latency):
+    async with bench() as r:
+        r.average(128)
+        r.quiet()
+        r.sim.time_scale = 4e-7
+        r.sim.delay_time = delay
+
+        def slow_query(cmd):
+            if cmd.endswith("?") and cmd not in ("SET?", WAVE):
+                r.clock.sleep(latency)
+
+        r.tap.after = slow_query
+        start = r.clock.now
+        data = await r.call(**FORCING)
+        assert r.clock.now - start < 120
+        assert data["trigger"] == "forced"
+        assert r.sent.count(WAVE) == 1
+        forces = r.events("force")
+        assert len(forces) == 128
+        spacing = max(0.4, delay + 2e-6 + 0.35)
+        assert forces[-1].t - forces[0].t == pytest.approx(127 * spacing)
