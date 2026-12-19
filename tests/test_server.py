@@ -833,6 +833,7 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     app = App(config.model_copy(update={"state_dir": tmp_path}))
     specs = {spec.name: spec for spec in app.registry.specs()}
     unmarked = {name for name, spec in specs.items() if not spec.marked}
+    assert "bench_file_read" in unmarked
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
@@ -1060,6 +1061,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_reclaim"] = await c.call_tool(
             "bench_reclaim", {"units": ["supply"]}
         )
+        results["bench_file_read"] = await c.call_tool("bench_file_read")
         results["bench_log"] = await c.call_tool("bench_log", {"limit": 5})
         results["bench_safe"] = await c.call_tool("bench_safe")
         results["bench_status"] = await c.call_tool("bench_status")

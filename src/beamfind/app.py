@@ -140,6 +140,7 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
+from beamfind.setup_tools import setup_tool_specs
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
@@ -175,7 +176,6 @@ _RAISE_ROUTES = {
 }
 _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
-_NO_BENCH_FILE = "this service has no bench file to write"
 # The freeze's reason until the failure is described (which can't fail either).
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
@@ -239,6 +239,7 @@ class App:
             )
 
         self.config = config
+        self.file_config: BenchConfig = self.config
         self.bench_file = bench_file
         self.limits_revision = dict.fromkeys(config.units, 0)
         self.frozen_reason: str | None = None
@@ -275,6 +276,7 @@ class App:
         # log, the command index): a disk that stalls them never holds a default
         # thread, which a turn-off needs (a lease check, a new connection).
         self.disk_read_limiter = anyio.CapacityLimiter(4)
+        self.setup_limiter = anyio.CapacityLimiter(1)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
         # Problems found starting, for bench_status.
@@ -324,6 +326,7 @@ class App:
                 self.sims[name] = sim
         for spec in [
             *bench_tool_specs(self),
+            *setup_tool_specs(self),
             *command_tool_specs(self),
             *capture_tool_specs(),
         ]:
@@ -565,7 +568,7 @@ class App:
     def check_writable_bench(self) -> None:
         """Refuse limits changes unless the service can write its bench file."""
         if self.bench_file is None:
-            raise ToolError(_NO_BENCH_FILE)
+            raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
         if not self.bench_file.unchanged():
@@ -574,7 +577,7 @@ class App:
     def commit_bench(self, unit: str, candidate: Candidate, op_id: str) -> Written:
         """Rename and publish one unit's change, freezing on an unfinished rename."""
         if self.bench_file is None:
-            raise ToolError(_NO_BENCH_FILE)
+            raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
         old = self.drivers[unit].unit
@@ -681,6 +684,7 @@ class App:
         if worker is not None:
             worker.unit = unit_config
         self.limits_revision[unit] += 1
+        self.file_config = config
         limits = self._limits_written or {
             name: self._unit_policies(other) for name, other in self.drivers.items()
         }

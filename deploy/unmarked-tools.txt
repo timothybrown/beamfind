@@ -1,4 +1,5 @@
 bench_armed_call
+bench_file_read
 bench_log
 bench_release
 bench_reserve

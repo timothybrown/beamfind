@@ -880,6 +880,7 @@ WINDOW_TIME = st.sampled_from([-1000.0, -0.25, 0.0, 0.25, 1000.0])
 # Every unmarked tool's arguments, valid or not: the registry must name exactly these.
 TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_armed_call": ARMED_CALL,
+    "bench_file_read": st.just({}),
     "bench_log": st.builds(lambda n: {"limit": n}, st.integers(0, 501)),
     "bench_release": st.builds(
         lambda units: {"units": units},

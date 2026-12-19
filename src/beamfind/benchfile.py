@@ -71,7 +71,7 @@ import threading
 import tomllib
 from collections.abc import Callable, Mapping, MutableMapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 
 import tomlkit
@@ -95,6 +95,7 @@ KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 # journal's are UUIDs), so it can't name another folder or add a colon.
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 RESTART = "check it with beamfindd --check, then load it with beamfind restart"
+NO_BENCH_FILE = "this service has no bench file to write"
 READ_CHUNK = 1 << 16
 
 
@@ -449,6 +450,108 @@ class BenchFile:
 
 
 # Editing
+
+
+def unit_tables(config: BenchConfig) -> dict[str, dict]:
+    """The file's units in order, with each name only as its table key."""
+    return {
+        name: unit.model_dump(mode="json", exclude={"name"})
+        for name, unit in config.units.items()
+    }
+
+
+def _scalar(key: str, value: object) -> object:
+    """Write the JSON spelling of a wiring date as a TOML date."""
+    if key == "wiring_date" and isinstance(value, str):
+        try:
+            return date.fromisoformat(value)
+        except ValueError as e:
+            raise BenchFileRefused(
+                "wiring_date must be a date in YYYY-MM-DD form"
+            ) from e
+    return value
+
+
+def _units_header(units: MutableMapping) -> Table:
+    """Keep an inline units table's trailing comment on its new header."""
+    header = tomlkit.table(is_super_table=False)
+    if isinstance(units, InlineTable):
+        header.trivia.comment_ws = units.trivia.comment_ws
+        header.trivia.comment = units.trivia.comment
+    return header
+
+
+def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) -> None:
+    """Append the unit, its limits and its wiring in the example file's layout."""
+    units = _table(doc, ("units",), "units table")
+    if unit in units:
+        raise BenchFileRefused(f"the bench file already has unit {unit}")
+
+    added = tomlkit.table()
+    for key in (
+        "driver",
+        "usb_serial",
+        "instrument_serial",
+        "fixture_revision",
+        "timer_default_s",
+        "wiring_date",
+    ):
+        if key in table:
+            added[key] = _scalar(key, table[key])
+    rows = table.get("limits", {})
+    connections = table.get("wiring", {})
+    if not isinstance(rows, Mapping) or not isinstance(connections, Mapping):
+        raise BenchFileRefused("limits and wiring must be tables")
+    limits = tomlkit.table()
+    for channel, values in rows.items():
+        row = tomlkit.inline_table()
+        row.append(None, tomlkit.ws(" "))
+        row.update(values)
+        row.append(None, tomlkit.ws(" "))
+        limits[channel] = row
+    added["limits"] = limits
+    wiring = tomlkit.table()
+    wiring.update(connections)
+    added["wiring"] = wiring
+
+    # An inline units table is closed to further headers. Keep its entries
+    # under an explicit header before appending the new unit.
+    if isinstance(units, InlineTable):
+        expanded = _units_header(units)
+        expanded.update(units)
+        doc["units"] = expanded
+    # Append at the root so even a split or dotted units table grows at EOF.
+    parent = tomlkit.table(is_super_table=True)
+    parent[unit] = added
+    doc.append("units", parent)
+
+
+def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
+    """Remove every part of a unit, keeping the required units table."""
+    units = _table(doc, ("units",), "units table")
+    if unit not in units:
+        raise BenchFileRefused(f"the bench file has no unit {unit}")
+    if len(units) == 1 and _headed(units) is not units:
+        doc["units"] = _units_header(units)
+    else:
+        del units[unit]
+
+
+def set_unit_field(
+    doc: tomlkit.TOMLDocument, unit: str, key: str, value: object
+) -> None:
+    """Change one scalar in place, adding a missing key in the unit's own style."""
+    table = _table(doc, ("units", unit), f"unit {unit}")
+    value = _scalar(key, value)
+    if (
+        key in table
+        or isinstance(table, InlineTable)
+        or isinstance(doc["units"], InlineTable)
+    ):
+        _set(table, key, value)
+    else:
+        scope, rest = _scope(doc, ("units", unit))
+        scope.append(tomlkit.key([*rest, key]), value)
 
 
 def set_limits(
