@@ -1118,7 +1118,10 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     assert "ENERGIZE" in effects
     scan = results["bench_scan"].structured_content
     assert scan["devices"] == []
-    assert any("no USB bus to scan" in note for note in scan["notes"])
+    assert scan["notes"] == [
+        "Beamfind is running a simulation, so there are no real USB instruments to list."
+    ]
+    assert text(results["bench_scan"]) == scan["notes"][0]
     assert results["supply_set_live"].structured_content["after"]["volts_set"] == 2.5
     armed = results["bench_armed_call"].structured_content["result"]
     assert armed["after"]["volts_set"] == 3.0

@@ -213,10 +213,13 @@ async def test_bench_scan_with_no_units(tmp_path):
 async def test_bench_scan_on_an_empty_bus(tmp_path):
     result = await scan(write_bench(tmp_path), FakeSysfs(tmp_path / "sys"))
     assert result["devices"] == []
-    assert any(
-        "usbtmc module is loaded" in note and "instrument is on and connected" in note
-        for note in result["notes"]
-    )
+    assert result["notes"] == [
+        (
+            "No USB instruments were found. Check that each instrument is on and"
+            " plugged in by USB. If one is still missing, the lab machine's USB"
+            " instrument driver (usbtmc) may not be loaded."
+        )
+    ]
 
 
 @pytest.mark.anyio

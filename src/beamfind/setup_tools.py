@@ -149,6 +149,16 @@ class ScannedDevice(ScannedNode):
 class ScanResult(ToolResult):
     devices: list[ScannedDevice]
 
+    def summary(self) -> str:
+        count = len(self.devices)
+        if not count:
+            return " ".join(self.notes)
+        found = f"Found {count} USB instrument{'s' if count != 1 else ''}."
+        matches = [device.unit for device in self.devices if device.unit is not None]
+        if matches:
+            return f"{found} Matched {', '.join(matches)} in the bench file."
+        return f"{found} No bench file entries matched."
+
 
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     drivers = {
@@ -178,7 +188,10 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
 def _scan(app: App) -> ScanResult:
     if app.scan_root is None:
         return ScanResult(
-            devices=[], notes=["There is no USB bus to scan in simulate mode."]
+            devices=[],
+            notes=[
+                "Beamfind is running a simulation, so there are no real USB instruments to list."
+            ],
         )
     notes = []
     nodes = list_usbtmc(app.scan_root, notes=notes)
@@ -186,7 +199,9 @@ def _scan(app: App) -> ScanResult:
     result = ScanResult(devices=devices, notes=notes)
     if not devices:
         result.notes.append(
-            "Check that the usbtmc module is loaded and the instrument is on and connected."
+            "No USB instruments were found. Check that each instrument is on and"
+            " plugged in by USB. If one is still missing, the lab machine's USB"
+            " instrument driver (usbtmc) may not be loaded."
         )
     return result
 
@@ -892,10 +907,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             name="bench_scan",
             title="List connected USB instruments",
             description=(
-                "List connected USB instruments from system files alone without"
-                " sending them anything. Only USBTMC instruments appear. Treat"
-                " models as candidates. Use usb_serial for setup and don't assume"
-                " it matches instrument_serial."
+                "List the USB instruments connected to the lab machine without"
+                " sending them anything. Only USBTMC instruments appear. The models"
+                " listed are possibilities. Use the USB serial number for setup."
+                " Don't assume it matches the instrument's own serial number."
             ),
             input_model=NoArgs,
             output_model=ScanResult,
