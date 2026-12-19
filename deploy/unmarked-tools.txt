@@ -3,6 +3,7 @@ bench_file_read
 bench_log
 bench_release
 bench_reserve
+bench_restart
 bench_safe
 bench_status
 capture_info

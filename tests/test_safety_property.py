@@ -895,6 +895,8 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
             "label": st.just("fuzz"),
         }
     ),
+    # Refused: the machines' App isn't served by systemd's socket (app.restart None).
+    "bench_restart": st.just({}),
     "bench_safe": st.just({}),
     "bench_status": st.just({}),
     "capture_info": st.fixed_dictionaries({"capture_id": CAPTURE_ID}),

@@ -58,7 +58,8 @@ App is built once, before the first is accepted (Design 5.1).
   in ``waiting_for_restart``: the running units keep what they loaded. While a line
   waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed
   is ``retiring``: ``authorize`` refuses its every energizing commit, so until the
-  restart it only reads and turns off.
+  restart it only reads and turns off. ``restart`` is bench_restart's way to that
+  restart, which the daemon sets only when systemd starts the service again.
 - **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
   holds the writer's lock across reads, a check and writes. Every caller of the
   writer on a worker goes through ``bench_access``, which refuses at once while an
@@ -123,7 +124,7 @@ import os
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -283,6 +284,9 @@ class App:
         # Set first by stop(), or by the daemon's drain_if_idle, so the server
         # refuses new calls (Task 22).
         self.draining = False
+        # bench_restart's restart (``daemon.restart_if_idle``, bound), set by the
+        # daemon only when systemd starts the service again; None otherwise.
+        self.restart: Callable[..., Awaitable[dict]] | None = None
         # The calls past the server's draining check, by tool name (module
         # docstring); and after stop(), each unit that didn't finish, with why.
         self.calls: Counter[str] = Counter()

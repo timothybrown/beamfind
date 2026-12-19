@@ -4,10 +4,12 @@ import asyncio
 import copy
 import threading
 from contextlib import asynccontextmanager
+from functools import partial
 
+import anyio
 import pytest
 
-from beamfind import benchfile
+from beamfind import benchfile, daemon
 from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
@@ -18,6 +20,7 @@ from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_benchfile_units import example_path
 from tests.test_server import (
     WAIT_S,
+    call_as,
     connected,
     new_session,
     running,
@@ -52,6 +55,21 @@ ON_ARGS = {
     "channels": ["CH1"],
     "expect": {"CH1": {"volts": 5.0, "amps": 0.2}},
     "timer_s": 600,
+}
+NOT_ACTIVATED = (
+    "this service wasn't started by systemd's socket, so nothing would start it"
+    " again: run beamfind restart on the lab machine"
+)
+ARM = {
+    "envelope": {"supply": {"CH1": {"volts": 5.0, "amps": 0.5}}},
+    "minutes": 10,
+    "label": "a grant for the tests",
+}
+RESERVE = {
+    "units": ["supply"],
+    "minutes": 60,
+    "purpose": "a sweep",
+    "label": "the tests' sweep",
 }
 
 
@@ -89,6 +107,25 @@ async def table(client, unit: str) -> dict:
     result = await client.call_tool("bench_file_read")
     assert not result.is_error, text(result)
     return result.structured_content["units"][unit]
+
+
+@asynccontextmanager
+async def restartable(app, *sessions):
+    """``app`` started with each session's connection open and settled, and
+    ``app.restart`` bound as ``serve_until_stopped(restartable=True)`` binds it, to
+    a stop event of its own, which it yields."""
+    stop = anyio.Event()
+    async with running(app, *sessions):
+        app.restart = partial(
+            daemon.restart_if_idle, app, stop, app.bench_file.path, app.drivers_dir
+        )
+        await settle(app)
+        yield stop
+
+
+def stays_up(app, stop) -> None:
+    assert not app.draining
+    assert not stop.is_set()
 
 
 async def turn_on_ch1(client) -> None:
@@ -688,3 +725,100 @@ def test_a_removal_never_takes_the_writer_from_a_change_inside(tmp_path):
         pytest.fail("the removal took the writer from a change inside")
     with app.bench_edit(on_worker=True):
         pass
+
+
+# bench_restart
+
+
+@pytest.mark.anyio
+async def test_restart_refused_when_not_activated(tmp_path):
+    async with served(write_bench(tmp_path)) as (app, client):
+        assert app.restart is None
+        refused = await client.call_tool("bench_restart")
+        assert refused.is_error
+        assert text(refused) == NOT_ACTIVATED
+        assert not app.draining
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("busy", ["lease", "grant", "output"])
+async def test_restart_refused_while_busy(tmp_path, busy):
+    app = from_file(write_bench(tmp_path))
+    if busy == "output":
+        sim = app.sims["supply"]
+        sim.panel_enable("CH1", True)
+        sim.panel_press_output()
+    me, other = new_session(), new_session("session B")
+    results: dict = {}
+    async with (
+        restartable(app, me, other) as stop,
+        connected(app, "legacy", me) as client,
+        connected(app, "legacy", other) as theirs,
+    ):
+        if busy == "lease":
+            await call_as(other, theirs, "bench_reserve", RESERVE, results, "busy")
+            reason = f"supply: held by {RESERVE['label']} ({other.public_id})"
+        elif busy == "grant":
+            await call_as(other, theirs, "bench_arm", ARM, results, "busy")
+            reason = f"for {ARM['label']} ({other.public_id})"
+        else:
+            reason = "supply: CH1 on"
+        if "busy" in results:
+            assert not results["busy"].is_error, text(results["busy"])
+        await call_as(me, client, "bench_restart", {}, results, "restart")
+        refused = results["restart"]
+        assert refused.is_error
+        assert text(refused).startswith("Beamfind can't restart now: ")
+        assert reason in text(refused)
+        assert "bench_release" not in text(refused)  # not this session's lease
+        stays_up(app, stop)
+
+
+@pytest.mark.anyio
+async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
+    app = from_file(write_bench(tmp_path))
+    me = new_session()
+    async with restartable(app, me) as stop, connected(app, "legacy", me) as client:
+        reserved = await client.call_tool("bench_reserve", RESERVE)
+        assert not reserved.is_error, text(reserved)
+        refused = await client.call_tool("bench_restart")
+        assert refused.is_error
+        assert f"supply: held by {RESERVE['label']} ({me.public_id})" in text(refused)
+        assert (
+            "next step: this session holds supply: bench_release ends that hold"
+            in text(refused)
+        )
+        stays_up(app, stop)
+        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        assert not released.is_error, text(released)
+        await settle(app)
+        restarted = await client.call_tool("bench_restart")
+        assert not restarted.is_error, text(restarted)
+        assert app.draining and stop.is_set()
+
+
+@pytest.mark.anyio
+async def test_restart_refused_after_a_hand_edit(tmp_path):
+    path = write_bench(tmp_path)
+    body = path.read_text()
+    app = from_file(path)
+    me = new_session()
+    async with restartable(app, me) as stop, connected(app, "legacy", me) as client:
+        path.write_text(body.replace("timer_default_s = 3600", "timer_default_s = 600"))
+        refused = await client.call_tool("bench_restart")
+        assert refused.is_error
+        assert "changed on disk" in text(refused)
+        assert "beamfind restart on the lab machine" in text(refused)
+        assert "fails the check" not in text(refused)
+        status = await client.call_tool("bench_status")
+        assert not status.is_error, text(status)
+        assert body.count("CH1 = { volts = 12.0,") == 1
+        path.write_text(body.replace("CH1 = { volts = 12.0,", "CH1 = { volts = 31.0,"))
+        refused = await client.call_tool("bench_restart")
+        assert refused.is_error
+        assert "beamfind restart on the lab machine" in text(refused)
+        assert "fails the check" in text(refused)
+        assert "units.supply.limits.CH1.volts" in text(refused)
+        status = await client.call_tool("bench_status")
+        assert not status.is_error, text(status)
+        stays_up(app, stop)

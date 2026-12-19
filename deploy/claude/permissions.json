@@ -6,6 +6,7 @@
       "mcp__beamfind__bench_log",
       "mcp__beamfind__bench_release",
       "mcp__beamfind__bench_reserve",
+      "mcp__beamfind__bench_restart",
       "mcp__beamfind__bench_safe",
       "mcp__beamfind__bench_status",
       "mcp__beamfind__capture_info",

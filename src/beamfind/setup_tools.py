@@ -15,6 +15,13 @@
   implement the hook (the user removes it by hand). Every other edit, and every
   read, runs in the setup tools' own thread (``App.setup_limiter``), never on the
   event loop.
+- **bench_restart** (CONFIGURE) runs ``App.restart`` (``daemon.restart_if_idle``):
+  the service stops for systemd to start it again, which loads the bench file, but
+  only if the file on disk is the one Beamfind loaded or wrote and the bench is
+  idle, its own call aside. It's refused without systemd's socket activation, since
+  nothing would start the service again, and while anything keeps the bench busy:
+  each reason is listed, and a lease the caller holds is named as bench_release's
+  to end.
 """
 
 import json
@@ -86,6 +93,15 @@ PROMPT_ONLY = (
 )
 SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove the unit and add it again"
+)
+NOT_ACTIVATED = (
+    "this service wasn't started by systemd's socket, so nothing would start it"
+    " again: run beamfind restart on the lab machine"
+)
+RESTART_NEXT = (
+    "Beamfind restarts now and reads the bench file again. The bridge reconnects by"
+    " itself within seconds: check bench_status. A newly added instrument's tools"
+    " appear after /mcp in Claude Code"
 )
 # The real seconds a removal's item may take: a read of the unit, then the check,
 # which builds the whole service over the edited file.
@@ -761,6 +777,50 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
     )
 
 
+# bench_restart
+
+
+class RestartResult(ToolResult):
+    applies: list[str] = Field(description="The bench file edits the restart loads")
+    next: str
+
+
+async def _bench_restart(call: CallContext, args: NoArgs) -> RestartResult:
+    app = call.app
+    restart = app.restart
+    if restart is None:
+        raise ToolError(NOT_ACTIVATED)
+    answer = await restart(session=call.session)
+    if not answer["restarting"]:
+        raise await _restart_refused(app, call.session.public_id, answer["reasons"])
+    return RestartResult(applies=list(app.waiting_for_restart), next=RESTART_NEXT)
+
+
+async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
+    """The refusal listing every reason, and, if one is a lease the caller holds
+    (one bench_release can end, as it counts them), that bench_release ends it."""
+    assert app.leases is not None
+    entries = await app.lease_call(app.leases.snapshot)
+    held = sorted(
+        {
+            e["unit"]
+            for e in entries
+            if e["holder_id"] == me
+            and e["until_epoch"] is not None
+            and any(r.startswith(f"{e['unit']}: held by ") for r in reasons)
+        }
+    )
+    return ToolError(
+        f"Beamfind can't restart now: {'; '.join(reasons)}",
+        next_step=(
+            f"this session holds {', '.join(held)}: bench_release ends that hold,"
+            " then call bench_restart again"
+            if held
+            else None
+        ),
+    )
+
+
 def setup_tool_specs(app: App) -> list[ToolSpec]:
     """The setup tools for the bench's registry."""
     return [
@@ -801,6 +861,27 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             read_only=False,
             always_load=False,
             handler=_bench_file_edit,
+            unit=None,
+            targets=lambda args: [],
+        ),
+        ToolSpec(
+            name="bench_restart",
+            title="Restart Beamfind",
+            description=(
+                "Restart Beamfind so bench file edits take effect; only when nothing"
+                " is running. Refused while a call, a lease (this session's too:"
+                " bench_release ends it), an arming grant or an output not read off"
+                " keeps the bench busy, and after a hand edit of the bench file, which"
+                " the user loads with beamfind restart on the lab machine. It changes"
+                " nothing on any instrument. The bridge reconnects by itself: then"
+                " check bench_status; a new instrument's tools appear after /mcp."
+            ),
+            input_model=NoArgs,
+            output_model=RestartResult,
+            effect=Effect.CONFIGURE,
+            read_only=False,
+            always_load=False,
+            handler=_bench_restart,
             unit=None,
             targets=lambda args: [],
         ),

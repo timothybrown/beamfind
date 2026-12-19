@@ -835,6 +835,7 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     specs = {spec.name: spec for spec in app.registry.specs()}
     unmarked = {name for name, spec in specs.items() if not spec.marked}
     assert "bench_file_read" in unmarked
+    assert "bench_restart" in unmarked
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
@@ -1082,6 +1083,12 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_log"] = await c.call_tool("bench_log", {"limit": 5})
         results["bench_safe"] = await c.call_tool("bench_safe")
         results["bench_status"] = await c.call_tool("bench_status")
+
+        async def restarting(**_) -> dict:  # its result's shape, with no stop
+            return {"restarting": True}
+
+        app.restart = restarting
+        results["bench_restart"] = await c.call_tool("bench_restart")
     assert results.keys() == tools.keys()  # every listed tool was exercised
     refused = results.pop("command_live")
     assert refused.is_error and "use supply_output_on" in text(refused)

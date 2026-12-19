@@ -76,6 +76,18 @@ snapshot through its worker. The final check reads memory only. The lock is trie
 without blocking (a thread may hold it saving the leases), again every ``POLL_S``,
 and after ``LEASES_WAIT_S`` the answer is not idle.
 
+**Restarting by tool** (``bench_restart``). Only when systemd's socket activation
+passed the socket, so that systemd starts the service again, does ``main`` serve with
+``restartable``: ``app.restart`` is then ``restart_if_idle`` bound to this service's
+stop event; otherwise it stays None and the tool refuses. ``restart_if_idle`` first
+checks, in the setup tools' thread, that the bench file on disk is still the one the
+service loaded or last wrote: a hand edit goes through ``beamfind restart``, and a
+file that fails ``check_bench`` says why. Then it runs the idle check with ``drain``,
+leaving out one call of ``bench_restart`` itself (``own_call``); if the bench is idle
+it sets ``stop`` in the same step as the drain, with no hold, and the stop below
+follows. Last, the audit log records a ``restart`` event, best effort: a failure is
+logged and the stop stands.
+
 **Stopping** (rulings R36 and R50). On SIGTERM or SIGINT, ``app.stop(drain_s)`` sets
 ``draining``, so every new call but ``bench_safe`` is refused as the service
 restarting, and drains the workers, while ``serve`` keeps accepting and serving
@@ -101,6 +113,7 @@ import stat
 import sys
 import time
 import traceback
+from collections import Counter
 from collections.abc import Callable, MutableMapping
 from functools import partial
 from pathlib import Path
@@ -111,9 +124,15 @@ import anyio.abc
 import anyio.to_thread
 
 from beamfind import __version__
-from beamfind.app import App
+from beamfind.app import App, SessionInfo
 from beamfind.bench_tools import held_since_read
-from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV, BenchFile
+from beamfind.benchfile import (
+    KILL_AFTER_RENAME_ENV,
+    KILL_BEFORE_RENAME_ENV,
+    RESTART,
+    BenchFile,
+    describe_error,
+)
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
@@ -236,7 +255,15 @@ def main(argv: list[str] | None = None) -> int:
                 ", simulated" if args.simulate else "",
                 where,
             )
-            return anyio.run(_service, app, listener, args.drain_s, caught, release)
+            return anyio.run(
+                _service,
+                app,
+                listener,
+                args.drain_s,
+                caught,
+                release,
+                adopted is not None,  # systemd starts it again: restartable
+            )
         finally:
             # Nothing stops the clean-up now.
             for signum in previous:
@@ -370,7 +397,7 @@ def _build(args: argparse.Namespace) -> tuple[Path, BenchConfig, App]:
     return config_path, app.config, app
 
 
-def check_bench(path: Path, *, drivers_dir: Path) -> BenchConfig:
+def check_bench(path: Path, *, drivers_dir: Path | None) -> BenchConfig:
     """What ``--check`` runs on the bench file at ``path``: its schema, then the App
     built over it, which creates no file and opens no device: the drivers, each
     checking its unit (``validate_unit``), the catalogs and the tool names. Drop-in
@@ -533,7 +560,12 @@ async def _watch_signals(signals, stop: anyio.Event) -> None:
 
 
 async def _service(
-    app: App, listener: socket.socket, drain_s: float, caught: list[int], release: str
+    app: App,
+    listener: socket.socket,
+    drain_s: float,
+    caught: list[int],
+    release: str,
+    restartable: bool = False,
 ) -> int:
     """The event loop's part: signals, then ``serve_until_stopped``."""
     with anyio.open_signal_receiver(signal.SIGTERM, signal.SIGINT) as signals:
@@ -544,7 +576,12 @@ async def _service(
         async with anyio.create_task_group() as tg:
             tg.start_soon(_watch_signals, signals, stop)
             code = await serve_until_stopped(
-                app, listener, drain_s, stop, release=release
+                app,
+                listener,
+                drain_s,
+                stop,
+                release=release,
+                restartable=restartable,
             )
             tg.cancel_scope.cancel()
     return code
@@ -560,12 +597,24 @@ async def serve_until_stopped(
     stop: anyio.Event,
     *,
     release: str | None = None,
+    restartable: bool = False,
 ) -> int:
     """Start ``app``, serve connections on ``listener`` until ``stop`` is set (the
     daemon sets it on SIGTERM), then stop as the module docstring says. The exit
-    code. ``release`` is the version operation's (default: ``read_release()``)."""
+    code. ``release`` is the version operation's (default: ``read_release()``).
+    With ``restartable`` (systemd starts the service again), ``app.restart`` is
+    ``restart_if_idle`` bound to ``stop``, for bench_restart."""
     if release is None:
         release = await anyio.to_thread.run_sync(read_release)
+    if restartable:
+        file = app.bench_file
+        app.restart = partial(
+            restart_if_idle,
+            app,
+            stop,
+            None if file is None else file.path,
+            app.drivers_dir,
+        )
     try:
         await app.start()
     except Exception as e:
@@ -757,10 +806,12 @@ async def _idle_reads(app: App) -> dict[str, dict]:
     return fresh
 
 
-async def idle_answer(app: App, *, drain: bool) -> dict:
-    """The idle check (module docstring), shared by ``idle`` and ``drain_if_idle``:
-    ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``. With ``drain``, an
-    idle bench starts draining in the same step as the check."""
+async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> dict:
+    """The idle check (module docstring), shared by ``idle``, ``drain_if_idle`` and
+    ``restart_if_idle``: ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``.
+    With ``drain``, an idle bench starts draining in the same step as the check.
+    ``own_call`` is the asking tool's name: one call of it isn't counted
+    (``busy_reasons``)."""
     if app.leases is None:
         return {"idle": False, "reasons": ["the service hasn't started"]}
     fresh = await _idle_reads(app)
@@ -770,7 +821,7 @@ async def idle_answer(app: App, *, drain: bool) -> dict:
         if leases is not None:
             # From the lease read to setting draining nothing awaits: one step on
             # the event loop, so no call can begin in between.
-            reasons = busy_reasons(app, leases, fresh)
+            reasons = busy_reasons(app, leases, fresh, own_call=own_call)
             if not reasons:
                 if drain:
                     app.draining = True
@@ -790,13 +841,24 @@ async def idle_answer(app: App, *, drain: bool) -> dict:
 
 
 def busy_reasons(
-    app: App, leases: list[dict], fresh: dict[str, dict] | None = None
+    app: App,
+    leases: list[dict],
+    fresh: dict[str, dict] | None = None,
+    *,
+    own_call: str | None = None,
 ) -> list[str]:
     """Why the bench isn't idle, from memory alone (module docstring); empty when it
     is. ``leases`` is the lease manager's snapshot. Each reason names the unit, call,
-    holder or grant it is about; holders by label and public ID, never a token."""
+    holder or grant it is about; holders by label and public ID, never a token.
+    ``own_call`` takes one call of that tool out of ``app.calls``: the asking call
+    itself, so a second call of it still counts."""
+    calls = Counter(app.calls)
+    if own_call is not None:
+        calls[own_call] -= 1
     reasons: list[str] = []
-    for name, count in sorted(app.calls.items()):
+    for name, count in sorted(calls.items()):
+        if count <= 0:
+            continue
         reasons.append(
             f"a {name} call is in progress"
             if count == 1
@@ -867,6 +929,95 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
     else:
         reasons.extend(found)
     return reasons
+
+
+# Restarting by tool
+
+
+RESTART_TOOL = "bench_restart"
+
+
+async def restart_if_idle(
+    app: App,
+    stop: anyio.Event,
+    bench_path: Path | None,
+    drivers_dir: Path | None,
+    *,
+    session: SessionInfo | None = None,
+) -> dict:
+    """Stop the service for systemd to start again, if the bench file is as the
+    service loaded or last wrote it and the bench is idle (module docstring):
+    ``{"restarting": True}``, or ``{"restarting": False, "reasons": [...]}``.
+    ``session`` is the caller, named in the audit event."""
+    if app.bench_file is None or bench_path is None:
+        return {
+            "restarting": False,
+            "reasons": ["this service has no bench file to check before a restart"],
+        }
+    reasons = await anyio.to_thread.run_sync(
+        _file_reasons, app, bench_path, drivers_dir, limiter=app.setup_limiter
+    )
+    if reasons:
+        return {"restarting": False, "reasons": reasons}
+    answer = await idle_answer(app, drain=True, own_call=RESTART_TOOL)
+    if not answer["idle"]:
+        return {"restarting": False, "reasons": answer["reasons"]}
+    # Draining began in idle_answer's last step, and nothing has awaited since: the
+    # stop follows in the same step, so no call begins in between and no hold is
+    # needed.
+    stop.set()
+    waiting = list(app.waiting_for_restart)
+    log.info(
+        "bench_restart: the bench is idle; stopping for systemd to start the service"
+        " again (%s)",
+        "; ".join(waiting) or "no bench file edit waits",
+    )
+    try:
+        await anyio.to_thread.run_sync(
+            partial(_record_restart, app, session, waiting),
+            limiter=app.setup_limiter,
+            abandon_on_cancel=True,  # never holds up the stop
+        )
+    except Exception:
+        log.exception("the audit log couldn't record the restart; it goes ahead")
+    return {"restarting": True}
+
+
+def _file_reasons(app: App, bench_path: Path, drivers_dir: Path | None) -> list[str]:
+    """The reason the bench file on disk stops a restart, or none: it has changed
+    since the service loaded or last wrote it (a hand edit, which ``beamfind
+    restart`` loads), with the check's message if it fails ``check_bench``. Reads
+    the disk with no lock held (``BenchFile.read_status``)."""
+    assert app.bench_file is not None
+    _, changed = app.bench_file.read_status(lambda: app.file_config)
+    if not changed:
+        return []
+    reason = (
+        "the bench file has changed on disk since Beamfind loaded or wrote it:"
+        f" {RESTART} on the lab machine"
+    )
+    try:
+        check_bench(bench_path, drivers_dir=drivers_dir)
+    except ConfigError as e:
+        reason += f". It fails the check: {e}"
+    except Exception as e:  # noqa: BLE001 - a driver's bug: said, and refused
+        reason += f". Its check failed: {describe_error(e)}"
+    return [reason]
+
+
+def _record_restart(app: App, session: SessionInfo | None, waiting: list[str]) -> None:
+    """The audit event ``restart``, naming the caller and the edits it loads."""
+    if app.journal is None:
+        return
+    app.journal.event(
+        "restart",
+        None,
+        {
+            "label": None if session is None else session.label,
+            "waiting_for_restart": waiting,
+        },
+        session=None if session is None else session.token,
+    )
 
 
 # The socket

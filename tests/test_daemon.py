@@ -33,6 +33,7 @@ from pathlib import Path
 import anyio
 import pytest
 import test_server as srv
+from conftest import LIMITS_2220, WIRING_2220
 from mcp import Client
 from test_bench_tools import quarantine
 from test_server import RESTARTING, settle, sim_on, text, wait_for
@@ -43,7 +44,7 @@ from beamfind.client import UnixSocketTransport
 from beamfind.config import load_bench
 from beamfind.connection import CONTROL_KEY
 from beamfind.effects import Effect
-from beamfind.journal import AUDIT, INTENTS, Journal
+from beamfind.journal import AUDIT, INTENTS, Journal, JournalError
 from beamfind.workers import STOPPED_DURING_CALL, Health
 
 pytestmark = pytest.mark.anyio
@@ -329,9 +330,30 @@ class Served:
         self.code: int | None = None
 
 
+def file_app(tmp_path: Path, clock) -> App:
+    """The tests' supply-only bench as the daemon builds it, over its bench file
+    (``write_bench``), simulated on a fake clock; not started."""
+    path = write_bench(tmp_path)
+    return daemon.build_app(
+        path,
+        drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+
+
 @asynccontextmanager
 async def serving(
-    app: App, path: Path, *, drain_s: float = srv.DRAIN_S, release: str = "dev"
+    app: App,
+    path: Path,
+    *,
+    drain_s: float = srv.DRAIN_S,
+    release: str = "dev",
+    restartable: bool = False,
 ):
     """``serve_until_stopped`` over ``app`` on a socket at ``path`` until the block
     ends: then, unless the test stopped it, its items are let finish (fake time) and
@@ -342,7 +364,12 @@ async def serving(
     async def run() -> None:
         try:
             served.code = await daemon.serve_until_stopped(
-                app, listener, drain_s, served.stop, release=release
+                app,
+                listener,
+                drain_s,
+                served.stop,
+                release=release,
+                restartable=restartable,
             )
         finally:
             served.done.set()
@@ -1540,3 +1567,71 @@ async def test_unknown_control_requests_are_refused(
         assert list(answer) == ["error"]
         assert "idle" in answer["error"]  # it names the ops there are
         assert not app.draining
+
+
+# Restarting by tool
+
+SUPPLY2 = {
+    "driver": "keithley2230",
+    "usb_serial": "7654321",
+    "instrument_serial": "7654321",
+    "wiring_date": "2026-12-19",
+    "limits": LIMITS_2220,
+    "wiring": WIRING_2220,
+}
+ADD_SUPPLY2 = {"unit": "supply2", "after": SUPPLY2, "reason": "a second supply"}
+
+
+def audit_events(state_dir: Path, kind: str) -> list[dict]:
+    path = state_dir / AUDIT
+    if not path.exists():
+        return []
+    records = [json.loads(line) for line in path.read_text().splitlines() if line]
+    return [r for r in records if r["type"] == kind]
+
+
+async def test_restart_stops_cleanly(tmp_path, clock, short_socket_path):
+    """Idle, with an edit waiting: bench_restart answers with the edits it loads,
+    drains and stops in one step, the stop finishes with exit 0, and the audit log
+    has one restart event naming the caller and the edits."""
+    app = file_app(tmp_path, clock)
+    async with serving(app, short_socket_path, restartable=True) as served:
+        await settle(app)
+        async with client(short_socket_path, "restarting") as c:
+            added = await c.call_tool("bench_file_edit", ADD_SUPPLY2)
+            assert not added.is_error, text(added)
+            waiting = [f"supply2 added (op {added.structured_content['op_id']})"]
+            assert app.waiting_for_restart == waiting
+            restarted = await c.call_tool("bench_restart", {})
+        assert not restarted.is_error, text(restarted)
+        assert restarted.structured_content["applies"] == waiting
+        assert "/mcp" in restarted.structured_content["next"]
+        assert app.draining and served.stop.is_set()
+        await served.done.wait()
+    assert served.code == daemon.EXIT_OK
+    [event] = audit_events(tmp_path / "state", "restart")
+    assert event["detail"] == {"label": "restarting", "waiting_for_restart": waiting}
+    assert event["session_id"] is not None
+
+
+async def test_restart_audit_failure_still_stops(
+    tmp_path, clock, short_socket_path, monkeypatch
+):
+    app = file_app(tmp_path, clock)
+    async with serving(app, short_socket_path, restartable=True) as served:
+        await settle(app)
+        event = app.journal.event
+
+        def failing(kind, *args, **kwargs):
+            if kind == "restart":
+                raise JournalError("the audit log's disk is full (the test)")
+            return event(kind, *args, **kwargs)
+
+        monkeypatch.setattr(app.journal, "event", failing)
+        async with client(short_socket_path, "restarting") as c:
+            restarted = await c.call_tool("bench_restart", {})
+        assert not restarted.is_error, text(restarted)
+        assert served.stop.is_set() and app.draining
+        await served.done.wait()
+    assert served.code == daemon.EXIT_OK
+    assert audit_events(tmp_path / "state", "restart") == []
