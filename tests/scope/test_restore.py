@@ -1447,3 +1447,38 @@ async def test_restore_compares_each_setting_with_the_saved_target(bench):
             assert (
                 f"saved as {saved}" in warning and f"read back as {readback}" in warning
             )
+
+
+@pytest.mark.parametrize("offset", [0.001234567, -0.001234567, 0.1234567, 0.123456])
+async def test_exact_restore_allows_the_offset_query_precision(bench, offset):
+    async with bench() as (client, sim, tap, *_):
+        sim.channels["CH1"].offset = offset
+        target = await snapshot(client)
+        sim.channels["CH1"].offset = 0
+        out = await restored(client, target)
+        assert sim.channels["CH1"].offset == offset
+        assert not [n for n in out["notes"] if "CH1 offset" in n]
+
+        # More digits in the individual reply narrow its interval, even
+        # when the extra digits are zeros. A sign change never matches.
+        for reply in (f"{offset + 1e-7:.8f}", str(-offset)):
+            tap.rewrite = lambda cmd, reply=reply: (
+                (lambda _: (reply + "\n").encode()) if cmd == "CH1:OFFSet?" else None
+            )
+            out = await restored(client, target)
+            assert any("CH1 offset" in n for n in out["notes"])
+
+
+@pytest.mark.parametrize("sign", [1, -1])
+async def test_restore_uses_the_actual_digits_either_side_of_a_power(bench, sign):
+    async with bench() as (client, sim, tap, *_):
+        for saved, warns in [(0.99999996, False), (0.9999999, True), (1.00004, False)]:
+            sim.channels["CH1"].offset = sign * saved
+            target = await snapshot(client)
+            for digits, expected in [(4, warns), (8, True)]:
+                reply = f"{sign:.{digits}f}\n".encode()
+                tap.rewrite = lambda cmd, reply=reply: (
+                    (lambda _: reply) if cmd == "CH1:OFFSet?" else None
+                )
+                out = await restored(client, target)
+                assert any("CH1 offset" in n for n in out["notes"]) == expected

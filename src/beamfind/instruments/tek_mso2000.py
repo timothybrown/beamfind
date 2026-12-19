@@ -403,7 +403,7 @@ def _positive(value: float | None) -> float | None:
 
 
 def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
-    """Possible magnitudes behind a gain, scale or offset reading. The bench
+    """Possible magnitudes behind an individual setting reading. The bench
     reports four places after the decimal in engineering notation (2026-12-13,
     12:52Z). Allow half a last place, less if the reply gives more digits.
     At a power of 1000 the step from below is 1000 times smaller."""
@@ -416,9 +416,15 @@ def _reading_bounds(reply: str) -> tuple[Fraction, Fraction]:
     return center - below, center + half
 
 
-def _offset_basis(scale_reply: str, gain_bounds: Bounds) -> OffsetBasis | None:
+def _read_setting(reply: str) -> tuple[float | None, Bounds | None]:
+    # Zero has no engineering decade. Only a saved zero matches it.
+    value = _setting_number(reply)
+    return value, _reading_bounds(reply) if value else None
+
+
+def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | None:
     """Project the possible input scales onto each reading's interval."""
-    sl, sh = _reading_bounds(scale_reply)
+    sl, sh = scale_bounds
     gl, gh = gain_bounds
     if sh * gh < _MIN_INPUT_SCALE or sl * gl > _MAX_INPUT_SCALE:
         return None
@@ -832,22 +838,25 @@ class TekMSO2000Family(ScopeDriver):
     @staticmethod
     def _channel_inputs(
         gain_reply: str, scale_reply: str
-    ) -> tuple[float | None, float | None, Bounds | None, OffsetBasis | None]:
+    ) -> tuple[
+        float | None, float | None, Bounds | None, Bounds | None, OffsetBasis | None
+    ]:
         gain = _positive(_setting_number(gain_reply))
         scale = _positive(_setting_number(scale_reply))
+        scale_bounds = _reading_bounds(scale_reply) if scale else None
         if gain is not None and not math.isfinite(1 / gain):
             gain = None
         gain_bounds = _reading_bounds(gain_reply) if gain is not None else None
         basis = None
-        if scale is not None and gain_bounds is not None:
-            basis = _offset_basis(scale_reply, gain_bounds)
+        if scale_bounds is not None and gain_bounds is not None:
+            basis = _offset_basis(scale_bounds, gain_bounds)
             if basis is None:
                 scale = None
-        return gain, scale, gain_bounds, basis
+        return gain, scale, gain_bounds, scale_bounds, basis
 
     def _check_live_offset(self, ctx: SequenceContext, ch: str, volts: float) -> None:
         n = self._channel(ctx, ch)
-        gain, scale, _, _ = self._channel_inputs(
+        gain, scale, *_ = self._channel_inputs(
             self._q(ctx, "channel.gain", n), self._q(ctx, "channel.scale", n)
         )
         current = ChannelSettings(probe_gain=gain, volts_per_div=scale)
@@ -857,13 +866,12 @@ class TekMSO2000Family(ScopeDriver):
         n = self._channel(ctx, ch)
         gain_reply = self._q(ctx, "channel.gain", n)
         enabled = _switch(self._q(ctx, "select", n))
-        gain, scale, gain_bounds, basis = self._channel_inputs(
+        gain, scale, gain_bounds, scale_bounds, basis = self._channel_inputs(
             gain_reply, self._q(ctx, "channel.scale", n)
         )
-        offset_reply = self._q(ctx, "channel.offset", n)
-        offset = _setting_number(offset_reply)
+        offset, offset_bounds = _read_setting(self._q(ctx, "channel.offset", n))
         if gain_bounds is not None and offset is not None:
-            smallest = _reading_bounds(offset_reply)[0] if offset else Fraction(0)
+            smallest = offset_bounds[0] if offset_bounds else Fraction(0)
             if basis is not None:
                 if not basis.possible(self.capabilities.offset_ranges, smallest):
                     offset = None
@@ -878,6 +886,9 @@ class TekMSO2000Family(ScopeDriver):
             offset_v=offset,
             coupling=_word(self._q(ctx, "channel.coupling", n), _COUPLINGS),
             probe_gain=gain,
+            gain_bounds=gain_bounds,
+            scale_bounds=scale_bounds,
+            offset_bounds=offset_bounds,
             probe_type=_unquoted(self._q(ctx, "channel.probe_type", n)),
             bandwidth_limit=self._bandwidth(ctx, self._q(ctx, "channel.bandwidth", n)),
         )
@@ -976,12 +987,13 @@ class TekMSO2000Family(ScopeDriver):
     def timebase_get(self, ctx: SequenceContext) -> Timebase:
         row = self._row(ctx)
         nominal, actual = _record_lengths(row, ctx.query("horizontal.record"))
-        scale = _setting_number(ctx.query("horizontal.scale"))
+        scale, bounds = _read_setting(ctx.query("horizontal.scale"))
         low, high = row.seconds_per_div
         return Timebase(
             seconds_per_div=scale
             if scale is not None and low <= scale <= high
             else None,
+            scale_bounds=bounds,
             delay_s=_setting_number(ctx.query("horizontal.delay")),
             delay_on=_switch(ctx.query("horizontal.delay_mode")),
             record_length_nominal=nominal,
@@ -1048,12 +1060,12 @@ class TekMSO2000Family(ScopeDriver):
         type can't be read. Other types' own settings aren't read: the catalog has
         no verified query for them."""
         kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
-        source = slope = level = None
+        source = slope = level = bounds = None
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source.startswith("CH"):
-                level = _setting_number(
+                level, bounds = _read_setting(
                     ctx.query("trigger.level", {"x": int(source[2:])})
                 )
         holdoff = _setting_number(ctx.query("trigger.holdoff"))
@@ -1063,6 +1075,7 @@ class TekMSO2000Family(ScopeDriver):
             source=source,
             slope=slope,
             level_v=level,
+            level_bounds=bounds,
             # Prog 2-315.
             holdoff_s=holdoff
             if holdoff is not None and 20e-9 <= holdoff <= 8
@@ -1571,9 +1584,24 @@ class TekMSO2000Family(ScopeDriver):
         targets = dict(check.targets)
         warnings = []
 
-        def compare(path: str, name: str, read: float | None, unit: str = "") -> None:
+        def compare(
+            path: str,
+            name: str,
+            read: float | None,
+            bounds: Bounds | None,
+            unit: str = "",
+        ) -> None:
             saved = targets.get(path)
             if saved is None or saved == read:
+                return
+            # SET? can retain digits that the individual query rounds away.
+            # The bounds are magnitudes, with unequal steps at powers of 1000.
+            if (
+                read is not None
+                and bounds is not None
+                and (saved < 0) == (read < 0)
+                and bounds[0] <= abs(Fraction(str(saved))) <= bounds[1]
+            ):
                 return
 
             def display(value: float) -> str:
@@ -1589,24 +1617,39 @@ class TekMSO2000Family(ScopeDriver):
             )
 
         compare(
-            ":HOR:SCA", "horizontal scale", after.timebase.seconds_per_div, " s/div"
+            ":HOR:SCA",
+            "horizontal scale",
+            after.timebase.seconds_per_div,
+            after.timebase.reported_scale,
+            " s/div",
         )
         for ch, channel in after.channels.items():
             ratio = channel.exact_probe_ratio
             gain = None if ratio is None else float(1 / ratio)
-            compare(f":{ch}:OFFS", f"{ch} offset", channel.offset_v, " V")
-            compare(f":{ch}:SCA", f"{ch} scale", channel.volts_per_div, " V/div")
-            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain)
+            compare(
+                f":{ch}:OFFS",
+                f"{ch} offset",
+                channel.offset_v,
+                channel.reported_offset,
+                " V",
+            )
+            compare(
+                f":{ch}:SCA",
+                f"{ch} scale",
+                channel.volts_per_div,
+                channel.reported_scale,
+                " V/div",
+            )
+            compare(f":{ch}:PRO:GAIN", f"{ch} gain", gain, channel.reported_gain)
             path = f":TRIG:A:LEV:{ch}"
             if path in targets:
-                level = (
-                    after.trigger.level_v
-                    if after.trigger.source == ch
-                    else _setting_number(
+                if after.trigger.source == ch:
+                    level, bounds = after.trigger.level_v, after.trigger.reported_level
+                else:
+                    level, bounds = _read_setting(
                         self._q(ctx, "trigger.level", self._channel(ctx, ch))
                     )
-                )
-                compare(path, f"{ch} trigger level", level, " V")
+                compare(path, f"{ch} trigger level", level, bounds, " V")
         return warnings
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:

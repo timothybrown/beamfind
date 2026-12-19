@@ -172,12 +172,17 @@ class ChannelSettings:
     probe_gain: InitVar[SkipJsonSchema[float | None]] = None
     gain_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
     basis: InitVar[SkipJsonSchema[OffsetBasis | None]] = None
+    # Preserve the precision of individual queries for restore comparisons.
+    scale_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
+    offset_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
 
     def __post_init__(
         self,
         probe_gain: float | None,
         gain_bounds: Bounds | None,
         basis: OffsetBasis | None,
+        scale_bounds: Bounds | None,
+        offset_bounds: Bounds | None,
     ) -> None:
         _check(self, _CHANNEL)
         ratio = None if self.probe_ratio is None else Fraction(str(self.probe_ratio))
@@ -192,6 +197,16 @@ class ChannelSettings:
         object.__setattr__(self, "_exact_ratio", ratio)
         object.__setattr__(self, "_gain_bounds", gain_bounds)
         object.__setattr__(self, "_basis", basis)
+        object.__setattr__(self, "_scale_bounds", scale_bounds)
+        object.__setattr__(self, "_offset_bounds", offset_bounds)
+
+    @property
+    def reported_scale(self) -> Bounds | None:
+        return self._scale_bounds
+
+    @property
+    def reported_offset(self) -> Bounds | None:
+        return self._offset_bounds
 
     @property
     def reported_gain(self) -> Bounds | None:
@@ -246,8 +261,15 @@ class Timebase:
     record_length_nominal: int | Literal["auto"] | None = None
     record_length_actual: int | None = None
 
-    def __post_init__(self) -> None:
+    scale_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
+
+    def __post_init__(self, scale_bounds: Bounds | None) -> None:
         _check(self, _TIMEBASE)
+        object.__setattr__(self, "_scale_bounds", scale_bounds)
+
+    @property
+    def reported_scale(self) -> Bounds | None:
+        return self._scale_bounds
 
 
 @dataclass(frozen=True)
@@ -288,8 +310,15 @@ class TriggerSettings:
     level_v: float | None = None
     holdoff_s: float | None = None
 
-    def __post_init__(self) -> None:
+    level_bounds: InitVar[SkipJsonSchema[Bounds | None]] = None
+
+    def __post_init__(self, level_bounds: Bounds | None) -> None:
         _check(self, _TRIGGER)
+        object.__setattr__(self, "_level_bounds", level_bounds)
+
+    @property
+    def reported_level(self) -> Bounds | None:
+        return self._level_bounds
 
 
 @dataclass(frozen=True)
