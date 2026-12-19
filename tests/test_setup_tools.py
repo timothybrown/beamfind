@@ -11,8 +11,8 @@ from beamfind import benchfile
 from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
-from beamfind.setup_tools import BenchFileView
-from beamfind.workers import Authority
+from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
+from beamfind.workers import Authority, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_benchfile_units import example_path
@@ -483,6 +483,50 @@ async def test_remove_needs_a_mode_it_recognizes(tmp_path):
         safe = await client.call_tool("bench_safe")
         assert not safe.is_error, text(safe)
     assert path.read_bytes() == original
+
+
+@pytest.mark.anyio
+async def test_an_interrupted_removal_leaves_no_output_off(tmp_path, monkeypatch):
+    """The master goes on while the removal measures CH1 at 0.05 V; the
+    confirmation reads it, then the sequence's deadline passes. The stored
+    snapshot keeps none of the measurement's off verdicts."""
+    path = write_bench(tmp_path)
+    async with served(path) as (app, client):
+        await settle(app)
+        whole = await table(client, "supply")
+        sim = app.sims["supply"]
+        sim.panel_set("CH1", volts=0.05)
+        mark = len(sim.received)
+        query = SequenceContext.query
+        late_once = []
+
+        def late(ctx, entry, args=None, **options):
+            reply = query(ctx, entry, args, **options)
+            measured = "MEASURE:CURRENT? ALL" in sim.received[mark:]
+            if entry == "output.state" and measured and not late_once:
+                late_once.append(entry)
+                app.sleep(EDIT_DEADLINE_S + 1)  # past the removal's deadline
+            return reply
+
+        monkeypatch.setattr(SequenceContext, "query", late)
+        held = sim.hold_next("MEASURE:VOLTAGE? ALL")
+        removing = asyncio.create_task(edit(client, "supply", before=whole))
+        try:
+            await wait_for(lambda: "MEASURE:VOLTAGE? ALL" in sim.received[mark:])
+            sim.panel_enable("CH1", True)
+            sim.panel_press_output()
+            assert "CH1" in sim.live()
+        finally:
+            held.set()
+        refused = await removing
+        assert refused.is_error
+        assert "deadline" in text(refused)
+        assert bench_edits(app) == []
+        monkeypatch.undo()
+        stored = app.workers["supply"].state.snapshot["channels"]
+        assert "off" not in {channel["live"] for channel in stored.values()}, stored
+        safe = await client.call_tool("bench_safe")
+        assert not safe.is_error, text(safe)
 
 
 OLD_DROP_IN = '''\

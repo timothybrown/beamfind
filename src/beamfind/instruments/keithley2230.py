@@ -3761,15 +3761,22 @@ class Keithley2230(SupplyLimitsTools, Driver):
         a state or voltage that can't be read counts as not off. Then the mode and
         master are read again (``_confirm_measured``), so a panel change during the
         measurement never passes as off. A combined output is off only when every
-        member is. Stored as the unit's snapshot."""
+        member is. Stored as the unit's snapshot; if the read doesn't finish, every
+        channel it had as off is stored unknown, since nothing confirmed it."""
         snap = None
+        finished = False
         try:
             with self._reading(ctx):
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
                 reasons = self._read_measured(ctx, snap, snap["master"])
                 self._confirm_measured(ctx, snap, reasons)
+            finished = True
         finally:
+            if snap is not None and not finished:
+                for channel in snap["channels"].values():
+                    if channel["live"] == "off":
+                        channel["live"] = "unknown"
             self._store(ctx, snap)
         return [
             f"{name} reads {snap['channels'][name]['live']} ({why})"
