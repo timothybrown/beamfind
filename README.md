@@ -32,7 +32,7 @@ Beamfind includes the following note in the first result on each supply connecti
 
 ## Contents
 
-- [Status and supported instruments](#status-and-supported-instruments)
+- [Status](#status)
 - [The safety model](#the-safety-model)
 - [Bench safety rules](#bench-safety-rules)
 - [How it works](#how-it-works)
@@ -47,68 +47,11 @@ Beamfind includes the following note in the first result on each supply connecti
 - [License, trademarks and acknowledgments](#license-trademarks-and-acknowledgments)
 - [Reporting safety issues](#reporting-safety-issues)
 
-To work on Beamfind itself (the checks, deploying a change, writing a driver), see [DEVELOPMENT.md](DEVELOPMENT.md).
+For checks and deployment, see [DEVELOPMENT.md](DEVELOPMENT.md). For a new instrument family, see [Writing a driver](DRIVERS.md).
 
-## Status and supported instruments
+## Status
 
-### Keithley 2220/2230 supplies
-
-The Keithley 2220/2230 driver uses USBTMC (USB Test and Measurement Class). Linux's `usbtmc` driver gives each supply a `/dev/usbtmcN` node.
-
-| Model | Channels | CH1 and CH2 (each) | CH3 | Bench-checked firmware |
-|---|---:|---|---|---|
-| `2220-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220G-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220J-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2220GJ-30-1` | 2 | 30 V, 1.5 A | — | — |
-| `2230-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | `1.15-1.03` |
-| `2230G-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-| `2230J-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-| `2230GJ-30-1` | 3 | 30 V, 1.5 A | 6 V, 5 A | — |
-
-Beamfind accepts any firmware version on a listed model. It sends only queries whose exact text was verified on the bench-checked 2230-30-1. A supply that doesn't answer a query may lock up its USB interface until cleared.
-
-Every model and firmware combination outside the one checked on the bench gets the untested notice. For example:
-
-> Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model 2230G-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs you turn on. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
-
-If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#checks) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
-
-The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
-
-- **Independent, series and parallel outputs.** Beamfind can [combine CH1 and CH2](#series-and-parallel). In track mode it can turn outputs off and leave the mode.
-- **Also refused for now:** triggered levels (`*TRG`, `TRIGger` and the triggered setpoints), recalling a saved setup (`*RCL`), `*RST`, changing the power-on setup, the self-test, remote key presses and front-panel lockout, and `OUTPut:PON`.
-
-### Tektronix MSO/DPO2000 and 2000B scopes
-
-The `tek_mso2000` driver uses USBTMC. The [scope tools](#using-the-scope) support the analog channels on these 18 models (Tektronix *MSO2000B and DPO2000B Series Programmer Manual*, 077-0738-00, Table 1-2, p. 1-4). MSO digital channels aren't supported yet.
-
-| Model | Analog channels | Bandwidth | Bench-checked firmware |
-|---|---:|---:|---|
-| `DPO2002B` | 2 | 70 MHz | — |
-| `MSO2002B` | 2 | 70 MHz | — |
-| `DPO2004B` | 4 | 70 MHz | — |
-| `MSO2004B` | 4 | 70 MHz | — |
-| `DPO2012B` | 2 | 100 MHz | — |
-| `MSO2012B` | 2 | 100 MHz | — |
-| `DPO2014B` | 4 | 100 MHz | — |
-| `MSO2014B` | 4 | 100 MHz | — |
-| `DPO2022B` | 2 | 200 MHz | — |
-| `MSO2022B` | 2 | 200 MHz | — |
-| `DPO2024B` | 4 | 200 MHz | — |
-| `MSO2024B` | 4 | 200 MHz | `v1.56` |
-| `DPO2012` | 2 | 100 MHz | — |
-| `DPO2014` | 4 | 100 MHz | — |
-| `DPO2024` | 4 | 200 MHz | — |
-| `MSO2012` | 2 | 100 MHz | — |
-| `MSO2014` | 4 | 100 MHz | — |
-| `MSO2024` | 4 | 200 MHz | — |
-
-Beamfind accepts other firmware on these models. For any combination outside the one checked on the bench, `scope_status`, `bench_status` and the first tool result on each scope connection carry a notice like this one.
-
-> Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been checked only with an MSO2024B on firmware v1.56; this unit is model DPO2002B on firmware v1.56. The family shares one command set, so it should work; if the scope doesn't answer a query, Beamfind quarantines it and tries to recover it. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
-
-On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried. The 2230 probe is for supplies only.
+Beamfind drives two classes of instrument today: power supplies (the Keithley 2220/2230 family) and oscilloscopes (the Tektronix MSO/DPO2000 and 2000B family). [INSTRUMENTS.md](INSTRUMENTS.md) lists every supported model by class, what has been checked on a bench, and how to report a model that hasn't.
 
 ### Tested setup and roadmap
 
@@ -122,7 +65,7 @@ The test suite runs on macOS and Linux. The service itself is Linux-only. It's m
 
 **Roadmap** (no dates):
 - **Next:** the Tektronix DMM4020 meter and the Fluke 8808A it's based on (over serial, with logging jobs that only read), and the Tektronix AFG2021 generator.
-- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes; a guide for driver authors with a shared set of conformance tests; strict type checking.
+- **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
 - **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
 
 ## The safety model
@@ -657,7 +600,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Limitations
 
 - **Linux only** for the service. Development and tests run on macOS and Linux.
-- **Bench checks cover one model and firmware combination per family.** The other combinations have the untested notice above.
+- **Bench checks cover one model and firmware combination per family.** The other combinations show the untested notice described in [INSTRUMENTS.md](INSTRUMENTS.md).
 - **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
 - **Claude Code only,** for the approval prompts.
 - **Strict identity checks.** The unit's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
@@ -670,6 +613,10 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 ## Contributing
 
 Issues are welcome: bugs, questions, and reports of how it behaves on your instruments. Please open an issue before a pull request. Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. Pull requests should pass the five checks in [DEVELOPMENT.md](DEVELOPMENT.md#checks), with tests written first.
+
+### Writing a driver
+
+Open an issue before starting a new family. [DRIVERS.md](DRIVERS.md) walks through the bench checks, code and tests using the Keithley 2220/2230 supplies and Tek MSO2000 scopes.
 
 ## License, trademarks and acknowledgments
 
