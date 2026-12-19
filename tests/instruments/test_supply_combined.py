@@ -1,5 +1,7 @@
 import asyncio
 import threading
+import time
+from unittest.mock import Mock
 
 import pytest
 
@@ -607,11 +609,25 @@ async def test_command_set_on_a_member_is_refused_while_combined(bench):
 @pytest.mark.parametrize(
     "mode,pair,volts", [("series", "V1+V2", 35), ("parallel", "I1+I2", 8)]
 )
-@pytest.mark.parametrize("delayed", [False, True])
+@pytest.mark.parametrize(
+    "delayed,change_at,timer_s",
+    [
+        (False, 22.25, 240),
+        (True, 22.25, 240),
+        (True, 22.25, 1),
+        (True, 22.25, 2),
+        (True, 22.5, 1),
+    ],
+)
 async def test_held_pair_counts_from_output_on(
-    bench, rows, monkeypatch, mode, pair, volts, delayed
+    bench, rows, monkeypatch, mode, pair, volts, delayed, change_at, timer_s
 ):
     async with bench(path=rows) as (app, sim, _, client):
+        # Only the settle sleep advances the clock during each call.
+        sim.reply_delay_s["MEASURE"] = 0
+        monkeypatch.setattr(
+            "beamfind.instruments.keithley2230.time", Mock(wraps=time, time=app.wall)
+        )
         reserved = await client.call_tool(
             "bench_reserve",
             {"units": ["supply"], "minutes": 10, "purpose": "timer", "label": "sweep"},
@@ -635,30 +651,57 @@ async def test_held_pair_counts_from_output_on(
         assert not on.is_error and sim.remote, text(on)
         carrier = sim.channels["CH1"]
         start = carrier.timer_start
-        app.sleep(22)
+        assert app.monotonic() - start == 0.5
+        app.sleep(change_at - 0.5)
         preview = await client.call_tool(
             "supply_preview_output_on",
             {"channels": [pair], "proposed": {pair: {"volts": volts, "amps": 0.05}}},
         )
         assert not preview.is_error and sim.remote, text(preview)
         change = app.monotonic()
+        mark = len(sim.sent)
         result = await client.call_tool(
             "supply_set_live",
             {
                 "channel": pair,
                 "volts": volts,
                 "expect_before": before,
-                "timer_s": 240,
+                "timer_s": timer_s,
                 "high_voltage": preview.structured_content["high_voltage"],
             },
         )
+        if timer_s == 1 and change_at == 22.25:
+            assert result.is_error, text(result)
+            assert "shortest that keeps it on now is 2" in text(result)
+            assert carrier.timer_delay == 300 and carrier.volts == 5
+            assert not setpoint_writes(sim, mark)
+            assert not any(
+                s.text.startswith("OUTPUT:TIMER ")
+                or s.text.startswith("OUTPUT:TIMER:DELAY ")
+                for s in sim.sent[mark:]
+            )
+            return
         assert not result.is_error, text(result)
         notes = " ".join(result.structured_content["notes"])
-        assert "when this service turned it on" in notes, notes
-        assert "may fire sooner" not in notes
+        if timer_s == 1:
+            # The delay still had half a second left at the write.
+            assert carrier.timer_delay == 23 and carrier.volts == volts
+            return
+        if delayed:
+            assert "from when this service confirmed the output on" in notes, notes
+            assert "may fire up to 0.5 s sooner" in notes
+            assert "when this service turned it on" not in notes
+        else:
+            assert "when this service turned it on" in notes, notes
+            assert "may fire sooner" not in notes
+        delay = (21 if delayed else 22) + timer_s
         assert carrier.timer_start == start
-        assert carrier.timer_delay == int(change - start + 240)
-        assert carrier.timer_deadline <= change + 240
+        assert carrier.timer_delay == delay
+        assert carrier.timer_deadline == start + delay <= change + timer_s
+        wall_start = app.wall() - (app.monotonic() - start)
+        assert result.structured_content["due_by"] == wall_start + delay + (
+            0.5 if delayed else 0
+        )
 
 
 async def test_paired_readback_keeps_ch3s_continuous_timer(bench):

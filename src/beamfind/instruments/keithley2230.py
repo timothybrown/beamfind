@@ -491,6 +491,9 @@ class LiveSince:
     confirmed: bool
     timer_on: bool | None
     source: str = "when this service first saw it live"
+    # Only for a delayed confirmation. The command bounds how early the
+    # count could have started, but never adds credit to the delay.
+    command_at: float | None = None
 
 
 TURNED_ON = "when this service turned it on"
@@ -5990,13 +5993,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # reply after it is when each channel went live, at the latest
                 # (set_live counts its timer from there; bench 2026-12-12).
                 snap = self._mark_unknown(ctx, snap, self.layout.channels)
+                command_at = ctx.clock()
                 ctx.send("output.state", {"state": True})
                 on = _bit(ctx.query("output.state")) is True
                 lit_at = ctx.clock() if on else None
                 # 11 and 12.
                 self.sleep(SETTLE_S)
                 snap = self._framed()
-                result = self._read_on(ctx, snap, channels, timer_s, op_id, lit_at)
+                result = self._read_on(
+                    ctx, snap, channels, timer_s, op_id, lit_at, command_at
+                )
                 result.notes[:0] = self._found_notes(ctx, found)
                 if (carried := self._carried_note(channels)) is not None:
                     result.notes.insert(0, carried)
@@ -6012,6 +6018,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         timer_s: int | str,
         op_id: str,
         lit_at: float | None,
+        command_at: float,
     ) -> OutputOnResult:
         """After the master went on (brief steps 11 and 12): every channel read and
         judged, ``turned_on_by`` for each asked for that reads on, and the outcome:
@@ -6021,7 +6028,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         confirmed the master on (``LiveSince``, confirmed)."""
         unit = self.unit.name
         snap["master"] = master = _bit(ctx.query("output.state"))
-        if lit_at is None and master is True:
+        delayed = lit_at is None and master is True
+        if delayed:
             # The first OUTPUT? may not have confirmed ON yet. Count only
             # from this confirmation, never from the unconfirmed command.
             lit_at = ctx.clock()
@@ -6056,9 +6064,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
             timer_on = states[name]["timer_on"]
             # Timers are the carrier's: set_live reads them there.
             physical = carrier[name]
-            self._live_first[physical] = LiveSince(lit_at, True, timer_on, TURNED_ON)
+            start = LiveSince(
+                lit_at,
+                True,
+                timer_on,
+                "when this service confirmed the output on" if delayed else TURNED_ON,
+                command_at if delayed else None,
+            )
+            self._live_first[physical] = start
             if timer_on is True:
-                self._live_since[physical] = LiveSince(lit_at, True, True, TURNED_ON)
+                self._live_since[physical] = start
         ctx.set_outcome(status, {"master": master, "live": live})
         notes = []
         for name in outputs:
@@ -6319,6 +6334,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             basis = "confirmed" if seen.confirmed else "sighting"
             if delay > TIMER_MAX_S:
                 self._too_long(ctx, channel, seen, elapsed, delay, timer_s)
+            if seen.command_at is not None:
+                # The delay is rounded down. Even a sub-second confirmation
+                # gap can put a one-second request in the past.
+                longest = clock - seen.command_at
+                shortest = math.floor(longest) + 1
+                if now["timer_on"] is True and delay_now is not None:
+                    # Still live, so the current delay hasn't elapsed either.
+                    shortest = min(shortest, math.ceil(delay_now))
+                if delay < shortest:
+                    need = shortest - math.floor(elapsed)
+                    raise ToolError(
+                        f"{channel}'s timer may have counted {longest:g} s since the"
+                        f" master command. With timer_s {timer_s} the {delay:g} s"
+                        " delay could switch it off at once. Nothing was written.",
+                        unit=unit,
+                        next_step=(
+                            f"Increase timer_s. The shortest that keeps it on now is {need}."
+                            f" Check again before retrying. {STILL_OFF}"
+                        ),
+                    )
         first, hint = self._live_first.get(channel), self._live_hints.get(channel)
         local = hint is not None and (first is None or hint.at < first.at)
         earliest = hint if local else first
@@ -6424,8 +6459,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         base: float,
     ) -> str:
         """What set_live's result says of the deadline it set, honestly: by when
-        (``due_text``, rounded up, dated unless today), and, unless this service
-        turned the channel on, that it may fire sooner, and why; with an earlier
+        (``due_text``, rounded up, dated unless today), and, for a delayed
+        confirmation or a sighting, how early it may fire. With an earlier
         sighting, when the bench's model has it turn off. ``base`` turns the
         worker's clock into wall time."""
         unit = self.unit.name
@@ -6449,6 +6484,15 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f" turns off by about {due_text(base + earliest.at + timer.delay)}"
             )
         if timer.basis == "confirmed" and seen is not None:
+            if seen.command_at is not None:
+                gap = math.ceil((seen.at - seen.command_at) * 1000) / 1000
+                return (
+                    f"{channel} turns itself off by {due_text(due_wall)} unless"
+                    f" {unit}_output_off comes first. This service counts from {seen.source}"
+                    f" and rounds the delay down to {timer.delay:g} s."
+                    f" The timer may fire up to {gap:g} s sooner than due_by"
+                    " because it could have started at the master command."
+                )
             return (
                 f"{off}: {self._name(ctx)} counts the timer from when {channel} went live,"
                 f" {timer.elapsed:.0f} s before this change ({seen.source}), so its"
@@ -7106,17 +7150,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         the supply counts its output timer from when the channel went live, so the
         timer's delay becomes the time it has been live plus timer_s (refused past
         the supply's 60000 s), read back armed before the setpoints are written, a
-        lowered one first. For a channel this service turned on, and has held in
-        remote since, that is exactly timer_s; otherwise it counts from when it first
-        saw the channel live, so the timer may fire sooner, at once if the channel
-        was on longer than timer_s before then. due_by and the notes say when.
-        If it would switch off at once a channel this service saw on before the
-        supply was last in local mode, the call is refused, naming the shortest
-        timer_s that keeps it on. To keep the exact count between calls, reserve the
-        supply first (bench_reserve): it then stays in remote, where nothing
-        restarts a count unseen. timer_s "none" turns the channel's timer off
-        instead, so it stays on until turned off: only with the user's approval,
-        never under an arming grant.
+        lowered one first. The delay rounds down to whole seconds. For a channel
+        this service turned on and held in remote, it counts from confirmation.
+        If confirmation was delayed, the timer may fire sooner by up to the time
+        from the master command to confirmation. A channel first seen live may
+        have been counting even longer. due_by and the notes say when.
+        If the delay could already have elapsed given the command time or an
+        earlier sighting, the refusal names the shortest timer_s that keeps it on.
+        To keep the count between calls, reserve the supply first (bench_reserve).
+        It then stays in remote, where nothing restarts a count unseen.
+        timer_s "none" turns the channel's timer off instead, so it stays on until
+        turned off. Only the user can approve this, never an arming grant.
         Reports the channel before and after, its measured volts and amps, and its
         timer. Like every supply tool that writes, it clears the supply's status event
         registers and error queue (*CLS)."""
