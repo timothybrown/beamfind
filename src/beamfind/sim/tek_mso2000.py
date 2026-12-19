@@ -475,16 +475,20 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
-        "Counting: NUMACq drops to 0 within 0.1 to 0.5 s of a RUN, always before a"
-        " Single ends. In Sample the count can still be 0 at STATE 0 before"
-        " rising to 1. In Average count each finished acquisition immediately,"
-        " forced or triggered. At 400 ns/div with a 1 MHz trigger polls showed"
+        "Counting: on 2026-12-13 NUMACq dropped to 0 within 0.1 to 0.5 s of"
+        " a RUN, before the Single ended. In Sample the count can still be 0"
+        " at STATE 0 before"
+        " rising to 1. On 2026-12-19 in Average at 400 ns/div with a 1 MHz"
+        " trigger, polls about 150 ms apart showed"
         " 5, 7, 10, 13 and 16, ARMED at 5 and STATE 0 at 16. With a 0.5 s delay the"
         " final count was 4 at STATE 0. Running, the scope counts"
         " each acquisition, and a stop keeps the count. A count still to come"
         " when the next RUN arrives can land after it, before the RUN's zeroing"
-        " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0]). Settled"
-        " on the bench (2026-12-13 12:52Z, 13:29Z, 13:30Z, 16:18Z and 2026-12-19)."
+        " takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0])."
+        " Assume every Average acquisition counts immediately on completion,"
+        " whether triggered or forced. Not yet settled on the bench. Poll"
+        " NUMACq and STATE closely across each completion in both cases at"
+        " fast and slow timebases to measure any lag."
     ),
     (
         "Trigger states: a Single reads ARMED while it fills the pre-trigger part,"

@@ -2219,7 +2219,7 @@ SETTLED_BY = {
     "Power-cycle details:": None,
     "A new sim:": None,
     "The panel lock:": None,
-    "Counting:": "2026-12-13 12:52Z, 13:29Z, 13:30Z, 16:18Z and 2026-12-19",
+    "Counting:": None,
     "Trigger states:": None,
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
