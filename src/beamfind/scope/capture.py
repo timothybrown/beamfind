@@ -353,6 +353,22 @@ class CaptureSequence:
         if self.running and state == "ready":
             self._ready_unconfirmed = state_wall
         now = self.ctx.clock()
+        established = self.triggered_at is not None
+        armed_once = (
+            self.ready_wall is not None or self.settled_at is not None or established
+        )
+        # The first Average record can finish between NUMACq? and ARMED.
+        # Confirm a zero immediately, before the mode query. A fall from
+        # an established count already proves a restart and stays final.
+        if (
+            self.average
+            and self.running
+            and state == "armed"
+            and armed_once
+            and self.count == 0
+            and not self.restarted
+        ):
+            self.observe_count(self.driver.poll_acquisition_counter(self.ctx), now)
         self.timeline.append((now, str(int(self.running)), str(self.count), state))
         if state != "ready":
             self._ready_since = None
@@ -360,7 +376,6 @@ class CaptureSequence:
             self._ready_since = now
         if self._previous is not None and self._previous != state:
             self.fresh = True
-        established = self.triggered_at is not None
         if self.running and (self.normal_set or self.possible_trigger or established):
             # The setting has no stale display. Anything but the Normal set
             # before the RUN is a panel change (Design 5.3), whatever the
@@ -393,9 +408,6 @@ class CaptureSequence:
         # A poll isn't atomic. A rearm can show between the acquisition
         # state read and the trigger read, even on the completion poll. Once
         # stopped, READY and AUTO can be left over (bench 2026-12-12).
-        armed_once = (
-            self.ready_wall is not None or self.settled_at is not None or established
-        )
         # On 2026-12-19 a natural Average showed ARMED at count 5 of
         # 16. An entire acquisition can pass between polls. A credible,
         # nondecreasing partial count identifies an inter-record refill

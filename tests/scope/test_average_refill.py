@@ -118,3 +118,44 @@ async def test_falling_positive_count_is_a_restart(bench):
         r.reply(COUNT, b"2", when=lambda: r.sim.numacq == 5)
         await r.call(refusal="panel restart")
         assert WAVE not in r.sent
+
+
+@pytest.mark.parametrize("forced", [False, True])
+async def test_first_refill_between_count_and_trigger_reads(bench, forced):
+    async with bench(fill_s=1.405, force_lag_s=0.205) as r:
+        average(r, 0.04, 4, forced)
+        delayed = []
+
+        def straddle(cmd):
+            run = r.sim._acquiring
+            if (
+                cmd == COUNT
+                and run
+                and run.phase == "TRIG"
+                and not run.done
+                and 0 < run.phase_end - r.clock.now < 0.01
+            ):
+                delayed.append(len(r.sent) - 1)
+                r.clock.sleep(0.075 if forced else 0.01)
+                assert (r.sim.trigger_state, r.sim.numacq) == ("ARMED", 1)
+
+        r.tap.after = straddle
+        data = await r.call(**(FORCING if forced else {}))
+        [i] = delayed
+        assert r.sent[i : i + 3] == [COUNT, TRIGGER, COUNT]
+        assert data["trigger"] == ("forced" if forced else "triggered")
+        assert r.store.get(data["capture_id"]).numacq == 4
+
+
+async def test_armed_with_confirmed_zero_after_trigger_refuses(bench):
+    async with bench() as r:
+        average(r, 0.1, 4)
+        r.after(
+            TRIGGER,
+            lambda: r.reply(TRIGGER, b"ARMED"),
+            when=lambda: r.sim.trigger_state == "TRIG",
+        )
+        await r.call(refusal="panel restart")
+        i = len(r.sent) - 1 - r.sent[::-1].index(TRIGGER)
+        assert r.sent[i + 1] == COUNT
+        assert WAVE not in r.sent
