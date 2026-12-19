@@ -405,7 +405,10 @@ class SupplyLimitsTools:
             return None
 
         assert app.bench_file is not None
-        return app.bench_file.prepare(kind, edit, in_force=app.config, allowed=allowed)
+        with app.bench_access():
+            return app.bench_file.prepare(
+                kind, edit, in_force=app.config, allowed=allowed
+            )
 
     def _physical_changes(self, before: dict, after: dict) -> list[str]:
         """Physical rows that need setpoint or cap work."""

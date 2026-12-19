@@ -830,6 +830,12 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
     frozen = app.frozen_notice()
     if frozen is not None:
         notices.append(frozen)
+    waiting = list(app.waiting_for_restart)
+    if waiting:
+        notices.append(
+            f"the bench file has edits waiting for a restart: {'; '.join(waiting)}."
+            " Call bench_restart when the bench is idle to load them"
+        )
     leases = _lease_infos(
         await _read(app.leases.snapshot, "the leases", notices) or [], notices
     )

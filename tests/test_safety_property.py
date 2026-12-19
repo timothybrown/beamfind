@@ -269,6 +269,7 @@ GRANT_MINUTES = 60
 # supply_limits_raise. It has WithGrant's bench_arm and no reclaim prompt.
 MARKED = {
     "bench_arm",
+    "bench_file_edit",
     "bench_reclaim",
     "command_live",
     "supply_limits_raise",

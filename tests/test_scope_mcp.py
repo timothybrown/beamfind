@@ -32,9 +32,11 @@ TIMELINE = re.compile(
     r" (\d+\.\d) s before supply_output_on at (\d\d:\d\d:\d\d\.\d\d); this record"
     r" doesn't show it; the scope is stopped; arm again"
 )
-# The tools Plan 1 marks; Plan 2 adds none (nothing on a scope energizes).
+# The tools Plan 1 marks, and the setup assistant's bench_file_edit; Plan 2 adds
+# none (nothing on a scope energizes).
 PLAN_1_MARKED = {
     "bench_arm",
+    "bench_file_edit",
     "bench_reclaim",
     "command_live",
     "supply_limits_raise",

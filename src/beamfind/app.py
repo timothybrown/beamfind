@@ -53,6 +53,17 @@ App is built once, before the first is accepted (Design 5.1).
   logged as an error, and a notice in bench_status and each unit's status): until
   a restart, the workers run only reads, turn-offs and hand-backs, and a connect
   installs only caps that tighten (``Keithley2230.on_connect``).
+- **Edits that wait for a restart.** ``commit_edit`` renames bench_file_edit's
+  change and publishes only the file's configuration (``file_config``) and a line
+  in ``waiting_for_restart``: the running units keep what they loaded. While a line
+  waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed
+  is ``retiring``: ``authorize`` refuses its every energizing commit, so until the
+  restart it only reads and turns off.
+- **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
+  holds the writer's lock across reads, a check and writes. Every caller of the
+  writer on a worker goes through ``bench_access``, which refuses at once while an
+  edit runs, and such an edit (``bench_edit``) starts only once none is inside, so
+  a worker, and a bench_safe queued behind it, never waits on that lock for it.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
   didn't finish, with why, in words that say whether anything was journaled.
@@ -140,7 +151,12 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
-from beamfind.setup_tools import setup_tool_specs
+from beamfind.setup_tools import (
+    EDIT_RUNNING,
+    EDIT_WAITING,
+    removed_refusal,
+    setup_tool_specs,
+)
 from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
@@ -178,6 +194,8 @@ _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
 # The freeze's reason until the failure is described (which can't fail either).
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
+# How waiting_for_restart names each edit's action.
+_EDITED = {"add": "added", "change": "changed", "remove": "removed"}
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
@@ -246,6 +264,17 @@ class App:
         self.hand_raised: dict[str, list[str]] = {}
         self._frozen_limit_units: dict[str, tuple[UnitConfig, UnitConfig]] = {}
         self._limits_written: _LimitsRecord = {}
+        # The drivers folder the check loads from, for the setup tools.
+        self.drivers_dir = None if drivers_dir is None else Path(drivers_dir)
+        # One line for each edit bench_file_edit wrote since start-up, and the units
+        # it removed (module docstring).
+        self.waiting_for_restart: list[str] = []
+        self.retiring: set[str] = set()
+        # The thread running an edit (bench_edit), and how many worker-side callers
+        # of the writer are inside bench_access, under the gate's lock.
+        self._edit_gate = threading.Condition()
+        self._editor: int | None = None
+        self._bench_users = 0
         self.simulate = simulate
         self.sleep = sleep
         self.monotonic = monotonic
@@ -565,14 +594,118 @@ class App:
         finally:
             temporary.unlink(missing_ok=True)
 
-    def check_writable_bench(self) -> None:
-        """Refuse limits changes unless the service can write its bench file."""
+    def check_writable_bench(self, *, edits_waiting_ok: bool = False) -> None:
+        """Refuse a change unless the service can write its bench file: the limits
+        tools also while an edit waits for a restart, which ``edits_waiting_ok``
+        (bench_file_edit's) allows."""
         if self.bench_file is None:
             raise ToolError(benchfile.NO_BENCH_FILE)
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
-        if not self.bench_file.unchanged():
+        if self.waiting_for_restart and not edits_waiting_ok:
+            raise ToolError(EDIT_WAITING)
+        with self.bench_access(edits_waiting_ok=edits_waiting_ok):
+            unchanged = self.bench_file.unchanged()
+        if not unchanged:
             raise ToolError(f"the bench file has changed on disk: {benchfile.RESTART}")
+
+    @contextmanager
+    def bench_access(self, *, edits_waiting_ok: bool = False) -> Iterator[None]:
+        """Around a use of the bench-file writer: refuse at once (ToolError) while
+        an edit runs on another thread (``bench_edit``), and, unless
+        ``edits_waiting_ok``, while one waits for a restart. It never waits, so a
+        worker never waits on the writer's lock for an edit's disk work. The thread
+        running the edit itself passes."""
+        with self._edit_gate:
+            if self._editor == threading.get_ident():
+                counted = False
+            elif self._editor is not None:
+                raise ToolError(EDIT_RUNNING)
+            elif self.waiting_for_restart and not edits_waiting_ok:
+                raise ToolError(EDIT_WAITING)
+            else:
+                self._bench_users += 1
+                counted = True
+        try:
+            yield
+        finally:
+            if counted:
+                with self._edit_gate:
+                    self._bench_users -= 1
+                    self._edit_gate.notify_all()
+
+    @contextmanager
+    def bench_edit(self, *, on_worker: bool) -> Iterator[None]:
+        """Around one bench_file_edit, from its first look at the file to its
+        outcome. In the setup tools' thread it waits for an edit running on a
+        worker, then claims the writer and waits for every caller already inside
+        ``bench_access`` to leave, before it touches the writer's lock. On a
+        worker (a removal) it never waits: another edit running is a refusal."""
+        me = threading.get_ident()
+        with self._edit_gate:
+            if on_worker and self._editor is not None:
+                raise ToolError(EDIT_RUNNING)
+            while self._editor is not None:
+                self._edit_gate.wait()
+            self._editor = me
+        try:
+            if not on_worker:
+                with self._edit_gate:
+                    while self._bench_users:
+                        self._edit_gate.wait()
+            yield
+        finally:
+            with self._edit_gate:
+                self._editor = None
+                self._edit_gate.notify_all()
+
+    def commit_edit(
+        self, candidate: Candidate, op_id: str, unit: str, action: str
+    ) -> Written:
+        """Rename bench_file_edit's change into the bench file and publish it
+        (``_publish_edit``), freezing on any failure once the rename has landed.
+        Run within ``bench_edit``."""
+        if self.bench_file is None:
+            raise ToolError(benchfile.NO_BENCH_FILE)
+        if self.frozen_reason is not None:
+            raise ToolError(BENCH_FILE_FROZEN)
+        renamed: list[bool] = []
+        try:
+            return self.bench_file.commit(
+                candidate,
+                op_id,
+                publish=partial(self._publish_edit, unit, action, op_id),
+                replaced=lambda: renamed.append(True),
+            )
+        except BaseException as e:
+            if not renamed and not isinstance(e, RenamedButUnfinished):
+                raise
+            if action == "remove":
+                self.retiring.add(unit)  # first: the file no longer has it
+            self._freeze(e)
+            raise
+
+    def _publish_edit(
+        self, unit: str, action: str, op_id: str, config: BenchConfig
+    ) -> None:
+        """Under the writer's lock, in rename order: a removed unit retires before
+        anything else; then the file's configuration and the line saying the edit
+        waits for a restart; last, a removed unit's limits leave the limits record
+        (a failure there freezes the service, with the rest already published). The
+        running units and their drivers are untouched."""
+        if action == "remove":
+            self.retiring.add(unit)
+        self.file_config = config
+        self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
+        if action == "remove":
+            limits = self._limits_written or {
+                name: self._unit_policies(driver)
+                for name, driver in self.drivers.items()
+            }
+            if unit in limits:
+                limits = {name: kept for name, kept in limits.items() if name != unit}
+                self._write_limits_record(limits)
+                self._limits_written = limits
 
     def commit_bench(self, unit: str, candidate: Candidate, op_id: str) -> Written:
         """Rename and publish one unit's change, freezing on an unfinished rename."""
@@ -586,12 +719,13 @@ class App:
         # too) and whether or not it arrives as RenamedButUnfinished.
         renamed: list[bool] = []
         try:
-            return self.bench_file.commit(
-                candidate,
-                op_id,
-                publish=partial(self.swap_unit, unit),
-                replaced=lambda: renamed.append(True),
-            )
+            with self.bench_access():
+                return self.bench_file.commit(
+                    candidate,
+                    op_id,
+                    publish=partial(self.swap_unit, unit),
+                    replaced=lambda: renamed.append(True),
+                )
         except BaseException as e:
             if not renamed and not isinstance(e, RenamedButUnfinished):
                 raise
@@ -972,7 +1106,11 @@ class App:
         value is within the unit's bench limits, as its driver resolves them
         (``ceilings``: a "none" is the channel's rating), and an armed call's grant
         covers them on this connection generation, with its output timer
-        (``timer_s``) ending within the grant (ruling R76, D2(a)). In memory only."""
+        (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
+        route: never for a unit an edit removed from the bench file (``retiring``).
+        In memory only."""
+        if unit in self.retiring:
+            raise Refused(removed_refusal(unit))
         route = authority.route
         if route == "none":
             raise Refused(

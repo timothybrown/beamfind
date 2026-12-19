@@ -321,6 +321,7 @@ def test_a_scope_family_cannot_take_outputs_on():
         "collect_errors": lambda self, ctx: [],
         "begin_write": lambda self, ctx, *, turning_off=False: [],
         "end_write": lambda self, ctx: None,
+        "outputs_not_off": lambda self, ctx: [],
         # The base's hook, so the framework's own refusal of an output-bearing
         # before_write (check_driver) leaves this to the scope's rule.
         "before_write": Driver.before_write,

@@ -1057,6 +1057,14 @@ class Driver:
         "CH1 on". The base gives its health when it isn't OK."""
         return [] if state.health is Health.OK else [f"health {state.health}"]
 
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        """Each output not read off on a fresh read, one line naming it and why:
+        what removing the unit from the bench file needs to be empty. An output
+        whose state can't be read counts as not off; a read that fails raises. It
+        only reads, as ``snapshot`` does. The base has no outputs, so it gives none;
+        an output-bearing driver implements it (``check_driver``)."""
+        return []
+
     # Write sequences
 
     @contextmanager
@@ -1574,6 +1582,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "direct_snapshot": (("ctx", "parsed"), ()),
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
+    "outputs_not_off": (("ctx",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no
 # instance (the setup assistant builds the untested notice for a device that isn't a
@@ -1589,6 +1598,7 @@ _OUTPUT_HOOKS = (
     "collect_errors",
     "begin_write",
     "end_write",
+    "outputs_not_off",
 )
 # The hooks a driver with a limits_model must implement itself: the base has no
 # ratings to resolve "none" by, or to check a policy against.

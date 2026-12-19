@@ -3745,6 +3745,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             self._store(ctx, snap)
         return ctx.unit.snapshot
 
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        """Each channel not read off now, with why: a fresh read in remote, framed
+        as ``snapshot`` is, and each channel judged as turning off judges it
+        (``off_verdict``: its state, and its measured voltage below OFF_VOLTS), so
+        a state or voltage that can't be read counts as not off. A combined output
+        is off only when every member is. Stored as the unit's snapshot."""
+        snap = None
+        try:
+            with self._reading(ctx):
+                snap = _blank(self.layout.channels)
+                self._read_state(ctx, snap, posetup=True)
+                reasons = self._read_measured(ctx, snap, snap["master"])
+        finally:
+            self._store(ctx, snap)
+        return [
+            f"{name} reads {snap['channels'][name]['live']} ({why})"
+            for name, why in reasons.items()
+            if snap["channels"][name]["live"] != "off"
+        ]
+
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Drain the error queue: until code 0 or 32 entries, noting a truncation.
         After a clear that dropped a reply, ``-410, "Query INTERRUPTED"`` is expected."""

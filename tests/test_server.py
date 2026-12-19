@@ -31,7 +31,7 @@ from pathlib import Path
 import anyio
 import jsonschema
 import pytest
-from conftest import FakeClock, make_unit_config
+from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from mcp import Client
 from mcp_types import ImageContent, TextContent
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -462,6 +462,7 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
         assert listed.description == spec.description
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
+        "bench_file_edit",
         "bench_reclaim",
         "command_live",
         "supply_limits_raise",
@@ -1062,6 +1063,22 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "bench_reclaim", {"units": ["supply"]}
         )
         results["bench_file_read"] = await c.call_tool("bench_file_read")
+        # Last of the writes: the limits tools refuse once an edit waits.
+        results["bench_file_edit"] = await c.call_tool(
+            "bench_file_edit",
+            {
+                "unit": "supply2",
+                "after": {
+                    "driver": "keithley2230",
+                    "usb_serial": "7654321",
+                    "instrument_serial": "7654321",
+                    "wiring_date": "2026-12-19",
+                    "limits": LIMITS_2220,
+                    "wiring": WIRING_2220,
+                },
+                "reason": "schema check",
+            },
+        )
         results["bench_log"] = await c.call_tool("bench_log", {"limit": 5})
         results["bench_safe"] = await c.call_tool("bench_safe")
         results["bench_status"] = await c.call_tool("bench_status")

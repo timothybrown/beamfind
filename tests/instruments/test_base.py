@@ -165,6 +165,9 @@ class Framed(Psu):
     def collect_errors(self, ctx) -> list[str]:
         return []
 
+    def outputs_not_off(self, ctx) -> list[str]:
+        return []
+
 
 class Framing:
     """Stands in for a SequenceContext around write_sequence: records each entry sent
