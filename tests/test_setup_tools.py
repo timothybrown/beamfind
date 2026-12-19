@@ -413,6 +413,41 @@ async def test_remove_needs_outputs_read_off(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_remove_reads_the_mode_and_master_again(tmp_path):
+    """In series with the master off, CH2 has no state of its own. A panel change
+    while the removal measures (out of series, master on, CH2 alone live below
+    0.1 V) leaves it unknown, never off."""
+    path = write_bench(tmp_path)
+    original = path.read_bytes()
+    async with served(path) as (app, client):
+        await settle(app)
+        whole = await table(client, "supply")
+        sim = app.sims["supply"]
+        sim.panel_set("CH1", volts=0.05)
+        sim.panel_combine("SERIES")
+        mark = len(sim.received)
+        held = sim.hold_next("MEASURE:VOLTAGE? ALL")
+        removing = asyncio.create_task(edit(client, "supply", before=whole))
+        try:
+            await wait_for(lambda: "MEASURE:VOLTAGE? ALL" in sim.received[mark:])
+            sim.panel_combine("NONE")
+            sim.panel_enable("CH1", False)
+            sim.panel_enable("CH3", False)
+            sim.panel_press_output()
+            assert sim.live() == {"CH2"}
+        finally:
+            held.set()
+        refused = await removing
+        assert refused.is_error
+        assert "CH2 reads unknown" in text(refused)
+        assert bench_edits(app) == []
+        assert app.retiring == set()
+        safe = await client.call_tool("bench_safe")
+        assert not safe.is_error, text(safe)
+    assert path.read_bytes() == original
+
+
+@pytest.mark.anyio
 async def test_removed_unit_only_reads_and_turns_off(tmp_path):
     path = write_bench(tmp_path)
     async with served(path) as (app, client):

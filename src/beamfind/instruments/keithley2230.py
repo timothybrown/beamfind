@@ -3749,14 +3749,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """Each channel not read off now, with why: a fresh read in remote, framed
         as ``snapshot`` is, and each channel judged as turning off judges it
         (``off_verdict``: its state, and its measured voltage below OFF_VOLTS), so
-        a state or voltage that can't be read counts as not off. A combined output
-        is off only when every member is. Stored as the unit's snapshot."""
+        a state or voltage that can't be read counts as not off. Then the mode and
+        master are read again (``_confirm_measured``), so a panel change during the
+        measurement never passes as off. A combined output is off only when every
+        member is. Stored as the unit's snapshot."""
         snap = None
         try:
             with self._reading(ctx):
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
                 reasons = self._read_measured(ctx, snap, snap["master"])
+                self._confirm_measured(ctx, snap, reasons)
         finally:
             self._store(ctx, snap)
         return [
@@ -3764,6 +3767,44 @@ class Keithley2230(SupplyLimitsTools, Driver):
             for name, why in reasons.items()
             if snap["channels"][name]["live"] != "off"
         ]
+
+    def _confirm_measured(
+        self, ctx: SequenceContext, snap: dict[str, Any], reasons: dict[str, str]
+    ) -> None:
+        """After ``_read_measured``, before its off verdicts count: a paired CH2,
+        which has no state bits, judged as status judges it
+        (``_judge_paired_member``, which reads the mode again), then the master and
+        the mode read again. A channel whose verdict rests on a master or mode
+        that didn't read the same afterwards is unknown, with why in ``reasons``."""
+        paired = snap["channels"].get("CH2")
+        was = None if paired is None else paired["live"]
+        self._judge_paired_member(ctx, snap, measure=False)
+        if paired is not None and paired["live"] != was:
+            reasons["CH2"] = (
+                "it has no state of its own while paired, and the mode didn't read"
+                f" {snap['combine']} again after the measurement"
+            )
+        master = _bit(ctx.query("output.state"))
+        mode = _combine_mode(ctx.query("instrument.combine"))
+        if master is None or master != snap["master"]:
+            names = list(self.layout.channels)
+            why = (
+                f"the master read {_shown_bit(snap['master'])} before the measurement"
+                f" and {_shown_bit(master)} after it"
+            )
+        elif mode is None or mode != snap["combine"]:
+            names = [name for name in self.layout.channels if name in COMBINED_CHANNELS]
+            why = (
+                f"the mode read {snap['combine'] or 'unreadable'} before the measurement"
+                f" and {mode or 'unreadable'} after it"
+            )
+        else:
+            return
+        for name in names:
+            channel = snap["channels"][name]
+            if channel["live"] == "off":
+                channel["live"] = "unknown"
+                reasons[name] = why
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         """Drain the error queue: until code 0 or 32 entries, noting a truncation.
