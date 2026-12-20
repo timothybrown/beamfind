@@ -62,7 +62,7 @@ import math
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
@@ -401,7 +401,7 @@ class Submit(Protocol):
 
     async def __call__(
         self,
-        fn: Callable[[SequenceContext], TimerAttempt],
+        fn: Callable[[SequenceContext], list[TimerAttempt]],
         *,
         label: str,
         authority: Authority,
@@ -409,7 +409,7 @@ class Submit(Protocol):
         deadline_s: float,
         priority: Priority,
         allow_unhealthy: bool,
-    ) -> TimerAttempt: ...
+    ) -> list[TimerAttempt]: ...
 
 
 class TimerBook:
@@ -825,118 +825,149 @@ def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
 
 
 class TimerItem:
-    """The timer's worker item for ``claim``: unless its operation is no longer
-    the channel's earliest due obligation, it turns that channel off, by the
-    emergency route where the worker delegated identity, stamped as a sessionless
-    stimulus whatever happens to the OFF: dated as the last OFF's send began, or
-    None if no OFF went out. A read of off after an OFF ends the obligations and
-    then writes the end record; anything else is tried again in ``RETRY_S``,
-    recorded once, here, against its operation and the connection it ran on.
-    ``ran`` says whether the worker ran it."""
+    """The timer's worker item for the ``claims`` due on one unit together. For
+    each, unless its operation is no longer the channel's earliest due
+    obligation, it turns that channel off, by the emergency route where the
+    worker delegated identity. A read of off after an OFF ends the channel's
+    obligations; anything else is tried again in ``RETRY_S``, recorded once, here,
+    against its operation and the connection it ran on. Every channel is sent
+    OFF before the end record is written, so no disk wait comes before an OFF.
+
+    It is stamped as one sessionless stimulus whatever happens to the OFFs:
+    dated as the last OFF's send began, or None if no OFF went out. ``ran`` says
+    whether the worker ran it; ``attempts`` holds how each claim it reached went,
+    also when it raised."""
 
     def __init__(
         self,
         book: TimerBook,
-        claim: Claim,
+        claims: Sequence[Claim],
         *,
         stamps: Stamps,
         turn_off: ChannelTurnOff,
     ) -> None:
         self.book = book
-        self.claim = claim
+        self.claims = list(claims)
         self.stamps = stamps
         self.turn_off = turn_off
         self.ran = False
+        self.attempts: list[TimerAttempt] = []
 
-    def __call__(self, ctx: SequenceContext) -> TimerAttempt:
+    def __call__(self, ctx: SequenceContext) -> list[TimerAttempt]:
         self.ran = True
-        book, claim, stamps = self.book, self.claim, self.stamps
+        book, stamps = self.book, self.stamps
         # The connection the worker opened for this item is counted by now.
         connection = book.connections
-        if not book.check(claim.channel, claim.op_id):
-            return TimerAttempt(claim.channel, claim.op_id, "stale")
-        stamps.sessionless_started(book.unit, label=TIMER_LABEL)
-        reading: Reading = "unknown"
-        detail = None
-        mark: OffMark | None = None
+        started = False
         sent_wall: float | None = None
-
-        def sending() -> None:
-            nonlocal mark, sent_wall
-            mark = book.before_off(claim.channel)
-            sent_wall = book.wall()
-
         try:
-            got = self.turn_off(
-                ctx, claim.channel, emergency=ctx.identity_delegated, sending=sending
-            )
-            reading = got if got in ("off", "on") else "unknown"
-            if reading == "off" and mark is None:
-                reading, detail = "unknown", "it read off, but no OFF was sent"
-            if reading == "off":
-                book.verified_off(claim.channel, mark)
+            for claim in self.claims:
+                if not book.check(claim.channel, claim.op_id):
+                    self.attempts.append(
+                        TimerAttempt(claim.channel, claim.op_id, "stale")
+                    )
+                    continue
+                if not started:
+                    stamps.sessionless_started(book.unit, label=TIMER_LABEL)
+                    started = True
+                marks: list[OffMark] = []
+
+                def sending(
+                    channel: str = claim.channel, marks: list[OffMark] = marks
+                ) -> None:
+                    nonlocal sent_wall
+                    marks.append(book.before_off(channel))
+                    sent_wall = book.wall()
+
+                reading: Reading = "unknown"
+                detail = None
+                try:
+                    got = self.turn_off(
+                        ctx,
+                        claim.channel,
+                        emergency=ctx.identity_delegated,
+                        sending=sending,
+                    )
+                except BaseException as e:
+                    book.attempt_failed(claim.channel, claim.op_id, connection)
+                    self.attempts.append(
+                        TimerAttempt(claim.channel, claim.op_id, "failed", _describe(e))
+                    )
+                    raise
+                reading = got if got in ("off", "on") else "unknown"
+                if reading == "off" and not marks:
+                    reading, detail = "unknown", "it read off, but no OFF was sent"
+                if reading == "off":
+                    book.verified_off(claim.channel, marks[-1])
+                else:
+                    book.attempt_failed(claim.channel, claim.op_id, connection)
+                self.attempts.append(
+                    TimerAttempt(claim.channel, claim.op_id, reading, detail)
+                )
         finally:
-            if reading != "off":
-                book.attempt_failed(claim.channel, claim.op_id, connection)
-            # Dated as the last OFF's send began; None if none went out.
-            stamps.record_stimulus(
-                book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
-            )
+            if started:
+                # Dated as the last OFF's send began; None if none went out.
+                stamps.record_stimulus(
+                    book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
+                )
             sync_notices(ctx, book)
-        problem = book.write_end_record() if reading == "off" else None
-        if problem is not None:
-            ctx.note(problem)
-        return TimerAttempt(claim.channel, claim.op_id, reading, problem or detail)
+        if any(a.result == "off" for a in self.attempts):
+            problem = book.write_end_record()
+            if problem is not None:
+                ctx.note(problem)
+                self.attempts = [
+                    replace(a, detail=problem) if a.result == "off" else a
+                    for a in self.attempts
+                ]
+        return list(self.attempts)
 
 
 def timer_item(
-    book: TimerBook, claim: Claim, *, stamps: Stamps, turn_off: ChannelTurnOff
+    book: TimerBook,
+    claims: Sequence[Claim],
+    *,
+    stamps: Stamps,
+    turn_off: ChannelTurnOff,
 ) -> TimerItem:
-    """The timer's worker item for ``claim`` (``TimerItem``)."""
-    return TimerItem(book, claim, stamps=stamps, turn_off=turn_off)
+    """The timer's worker item for ``claims`` (``TimerItem``)."""
+    return TimerItem(book, claims, stamps=stamps, turn_off=turn_off)
 
 
 async def run_due(
     book: TimerBook, *, submit: Submit, stamps: Stamps, turn_off: ChannelTurnOff
 ) -> list[TimerAttempt]:
-    """Submit the timer's item for each due obligation of ``book``'s unit, one
-    after another, on the safe route (``TIMER_AUTHORITY``, ``Priority.SAFE``,
-    past a quarantine), and say how each went. One that fails or never runs is
-    tried again in ``RETRY_S``. Every claim is released, even if this is
-    cancelled part way, so none is left never to fire."""
-    attempts = []
+    """Submit one timer item for every due obligation of ``book``'s unit, on the
+    safe route (``TIMER_AUTHORITY``, ``Priority.SAFE``, past a quarantine), and
+    say how each went. One that fails, or whose item never runs, is tried again
+    in ``RETRY_S``; one the item didn't reach, at the next wake. Every claim is
+    released, even if this is cancelled, so none is left never to fire."""
     claims = book.claim_due()
+    if not claims:
+        return []
+    item = timer_item(book, claims, stamps=stamps, turn_off=turn_off)
     try:
-        for claim in claims:
-            item = timer_item(book, claim, stamps=stamps, turn_off=turn_off)
-            try:
-                attempt = await submit(
-                    item,
-                    label=TIMER_LABEL,
-                    authority=TIMER_AUTHORITY,
-                    writes=True,
-                    deadline_s=TIMER_ITEM_S,
-                    priority=Priority.SAFE,
-                    allow_unhealthy=True,
-                )
-            except Exception as e:  # noqa: BLE001 - reported, and tried again
-                if not item.ran:  # one that ran recorded its own failure
-                    book.attempt_failed(
-                        claim.channel, claim.op_id, claim.connection
-                    )
-                log.warning(
-                    "%s: the service timer's turn-off of %s failed: %s",
-                    book.unit,
-                    claim.channel,
-                    _describe(e),
-                )
-                attempt = TimerAttempt(
-                    claim.channel, claim.op_id, "failed", _describe(e)
-                )
-            finally:
-                book.release(claim.channel)
-            attempts.append(attempt)
+        return await submit(
+            item,
+            label=TIMER_LABEL,
+            authority=TIMER_AUTHORITY,
+            writes=True,
+            deadline_s=TIMER_ITEM_S,
+            priority=Priority.SAFE,
+            allow_unhealthy=True,
+        )
+    except Exception as e:  # noqa: BLE001 - reported, and tried again
+        why = _describe(e)
+        log.warning("%s: the service timer's turn-off failed: %s", book.unit, why)
+        if not item.ran:  # one that ran recorded its own failures
+            for claim in claims:
+                book.attempt_failed(claim.channel, claim.op_id, claim.connection)
+        attempts = list(item.attempts)
+        reached = {a.channel for a in attempts}
+        return attempts + [
+            TimerAttempt(c.channel, c.op_id, "failed", why)
+            for c in claims
+            if c.channel not in reached
+        ]
     finally:
         for claim in claims:
             book.release(claim.channel)
-    return attempts

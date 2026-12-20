@@ -308,8 +308,8 @@ async def test_a_stale_operation_never_turns_off_a_newer_turn_on(tmp_path):
     turn_on(book, "op-2", 60)
     clock.sleep(60)  # op-2 is due too, but the item was op-1's
     turn_off = FakeTurnOff(log, [])
-    item = timer_item(book, claim, stamps=FakeStamps(log), turn_off=turn_off)
-    attempt = item(FakeCtx())
+    item = timer_item(book, [claim], stamps=FakeStamps(log), turn_off=turn_off)
+    [attempt] = item(FakeCtx())
     assert (attempt.op_id, attempt.result) == ("op-1", "stale")
     assert log.events == []  # no stamp, no OFF
     book.release(claim.channel)
@@ -319,7 +319,7 @@ async def test_a_stale_operation_never_turns_off_a_newer_turn_on(tmp_path):
     [claim] = book.claim_due()
     assert claim.op_id == "op-2"
     turn_on(book, "op-3", 600)
-    attempt = timer_item(book, claim, stamps=FakeStamps(log), turn_off=turn_off)(
+    [attempt] = timer_item(book, [claim], stamps=FakeStamps(log), turn_off=turn_off)(
         FakeCtx()
     )
     assert attempt.result == "stale" and log.events == []
@@ -775,3 +775,26 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
     again = make_book(state, clock2)
     again.restore(journal.operations())
     assert standing(again) == []
+
+    # Channels due together are all sent OFF before any end record is written:
+    # no disk wait comes before an OFF.
+    clock3, log3 = FakeClock(), Log()
+    state = tmp_path / "third"
+    state.mkdir()
+    book = make_book(state, clock3, channels=("CH1", "CH2"), log=log3)
+    turn_on(book, "op-1", 60)
+    turn_on(book, "op-2", 60, channels=("CH2",))
+    clock3.sleep(60)
+    attempts, submit = await fire(book, FakeCtx(), log3, ["off", "off"])
+    assert [(a.channel, a.result) for a in attempts] == [("CH1", "off"), ("CH2", "off")]
+    assert log3.kinds() == [
+        "started",
+        "OFF",
+        "read",
+        "OFF",
+        "read",
+        "stimulus",
+        "end record",
+    ]
+    assert len(submit.calls) == 1
+    assert [e["channel"] for e in log3.events[-1][2]["ended"]] == ["CH1", "CH2"]
