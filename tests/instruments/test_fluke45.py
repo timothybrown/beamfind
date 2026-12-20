@@ -45,8 +45,8 @@ from beamfind.instruments.fluke45 import (
     NEEDS_PROBE,
     NO_TOOL_ROUTE,
     ON_DMM4020,
-    REL,
     ON_FLUKE45,
+    REL,
     Fluke45Family,
     stream_line,
 )
@@ -2048,7 +2048,7 @@ def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
         {"wiring_date": "2026-13-20"},
         {"wiring_date": "yesterday"},
         {"current_jack": "10a"},
-        {"current_jack": "mA"},  # a mismatch is only ever recorded on 10A
+        {"current_jack": "5A"},  # no jack the bench file takes
         {"unit": "other"},
         {"instrument_serial": ""},
         {"recorded_at": -1.0},
@@ -2057,12 +2057,12 @@ def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
         {"wiring_date": "20261209"},  # a date, but not as the bench file writes it
     ):
         path.write_text(json.dumps(good | broken))
-        found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
+        found = jack_record.load(tmp_path, ten_amp, lambda: 2.0, FAMILY.current_jacks)
         assert found.unreadable is not None, broken
         assert found.recorded(ten_amp), broken
     # Another meter's serial is a record that doesn't apply, not a broken one.
     path.write_text(json.dumps(good | {"instrument_serial": "7654321"}))
-    found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
+    found = jack_record.load(tmp_path, ten_amp, lambda: 2.0, FAMILY.current_jacks)
     assert found.unreadable is None and not found.recorded(ten_amp)
 
 
