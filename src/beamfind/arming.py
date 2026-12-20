@@ -5,8 +5,18 @@ envelope, for 1 to 60 minutes, and only on the connection generation each unit h
 when it was granted. Inside it, an energizing call needs no prompt of its own: its
 commit asks ``covers`` with its final values.
 
+**Two kinds of entry.** A supply's channel is bounded by the most volts and amps
+(``ChannelLimit``); a generator's by a signed range, high and low in volts at its
+declared load (``LevelRange``). An instrument's entries are all one kind, the kind its
+driver's ``ceilings`` returns (``bench_arm`` checks that). A range covers a call's
+range when ``grant.low <= low`` and ``high <= grant.high``. A grant naming a range also
+keeps the lines that showed it to the user (``shown``), and counts its time on a
+second clock that counts time asleep (``boot``): its time left is the smaller of the
+two, so a sleep of the computer can't stretch what was approved. A grant with no
+range counts on the monotonic clock alone, as it always has.
+
 Grants are kept in memory only, so a service restart ends them all. A grant also ends
-at its expiry (on the monotonic clock), on ``bench_safe`` (``revoke_all``), on a new
+at its expiry (on the monotonic clock, and for a range also on ``boot``), on ``bench_safe`` (``revoke_all``), on a new
 connection generation for any unit it covers (``revoke_unit``, or ``covers`` finding
 one), when the same session's next grant replaces it, and when its session ends
 (``revoke_session``: the bridge's goodbye, or the grace after its last connection
@@ -44,6 +54,9 @@ import time
 import uuid
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from typing import Annotated, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from beamfind.config import ChannelLimit
 from beamfind.journal import public_id
@@ -86,6 +99,31 @@ def taken_back_while_arming(units: list[str]) -> str:
 
 _FIELDS = (("volts", "V"), ("amps", "A"))
 
+# A signed level in volts: finite, never a bool, an int kept as a float.
+Level = Annotated[float, Field(strict=True, allow_inf_nan=False)]
+
+
+class LevelRange(BaseModel):
+    """A generator channel's signed range, in volts at its declared load: the values
+    a commit carries, a grant's entry, and the limits its driver resolves (a "none"
+    taken as the rated window). Strict: finite, non-boolean bounds, high at least
+    low, and no other keys. Built with keywords."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    high: Level
+    low: Level
+
+    @model_validator(mode="after")
+    def _ordered(self) -> Self:
+        if not self.high >= self.low:
+            raise ValueError("high must be at least low")
+        return self
+
+
+# What a grant's entry or a commit's value is: one of the two kinds.
+type Bound = ChannelLimit | LevelRange
+
 
 class Superseded(ValueError):
     """Grants were ended, the session granted again, or a unit the request names was
@@ -108,9 +146,16 @@ class Grant:
     id: str
     session: str = field(repr=False)
     label: str
-    envelope: dict[str, dict[str, ChannelLimit]]
+    envelope: dict[str, dict[str, Bound]]
     generations: dict[str, int]
+    # The expiry on the monotonic clock. A copy that ``active`` or ``grant`` returns
+    # for a grant with a range has it moved to the effective expiry, as of when the
+    # copy was made, so ``expires_monotonic - monotonic()`` is its time left.
     expires_monotonic: float
+    # A grant with a range: its expiry on the clock that counts time asleep.
+    expires_boot: float | None = None
+    # A grant with a range: each instrument's lines that showed it, as checked.
+    shown: dict[str, list[str]] = field(default_factory=dict)
 
 
 def _is_number(value: object) -> bool:
@@ -143,9 +188,63 @@ def _number(value: float) -> str:
     return repr(float(value))
 
 
-def _copy(grant: Grant) -> Grant:
+def _is_level(value: object) -> bool:
+    """A finite number; an int too large for a float isn't one."""
+    if not _is_number(value):
+        return False
+    try:
+        number = float(value)
+    except OverflowError:
+        return False
+    return math.isfinite(number)
+
+
+def _range_problem(value: object) -> str | None:
+    """Why ``value`` isn't a usable signed range, or None."""
+    if not isinstance(value, LevelRange):
+        return f"isn't a signed range (high and low): {_show(value)}"
+    high, low = getattr(value, "high", None), getattr(value, "low", None)
+    for bound in (high, low):
+        if not _is_level(bound):
+            return f"{_show(bound)} V isn't a finite level"
+    if not high >= low:
+        return f"its high, {_number(high)} V, is below its low, {_number(low)} V"
+    return None
+
+
+def outside_limits(value: object, limits: LevelRange) -> str | None:
+    """Why the signed range ``value`` isn't within the signed bench ``limits`` in
+    force, or None: it isn't a usable range, or its low is below theirs, or its high
+    above theirs. Exact, bounds included: the generator's resolver quantizes a
+    "none" inward, so a range copied from the shown limits passes. (``covers``
+    checks a grant's own range itself.)"""
+    problem = _range_problem(value)
+    if problem is not None:
+        return f"the range {problem}"
+    assert isinstance(value, LevelRange)
+    if not limits.low <= value.low:
+        return (
+            f"{_number(value.low)} V is below the bench file's low limit of"
+            f" {_number(limits.low)} V"
+        )
+    if not value.high <= limits.high:
+        return (
+            f"{_number(value.high)} V is above the bench file's high limit of"
+            f" {_number(limits.high)} V"
+        )
+    return None
+
+
+def _bound_json(limit: Bound) -> dict[str, float]:
+    """A grant's entry as numbers, each kind by its own fields."""
+    if isinstance(limit, LevelRange):
+        return {"high": limit.high, "low": limit.low}
+    return {"volts": limit.volts, "amps": limit.amps}
+
+
+def _copy(grant: Grant, expires_monotonic: float | None = None) -> Grant:
     """A copy whose envelope and generations can be changed without changing the
-    grant itself."""
+    grant itself; with ``expires_monotonic``, that one (the effective expiry)."""
     return Grant(
         grant.id,
         grant.session,
@@ -155,19 +254,23 @@ def _copy(grant: Grant) -> Grant:
             for unit, channels in grant.envelope.items()
         },
         dict(grant.generations),
-        grant.expires_monotonic,
+        grant.expires_monotonic if expires_monotonic is None else expires_monotonic,
+        grant.expires_boot,
+        {unit: list(lines) for unit, lines in grant.shown.items()},
     )
 
 
-def _checked_envelope(envelope: object) -> dict[str, dict[str, ChannelLimit]]:
+def _checked_envelope(envelope: object) -> dict[str, dict[str, Bound]]:
     """A copy of the envelope. It must name at least one unit, each with at least one
-    channel, each limit a ChannelLimit of finite magnitudes: ValueError otherwise, or
-    TypeError for something that isn't a dict or a ChannelLimit."""
+    channel, each limit a ChannelLimit of finite magnitudes or a LevelRange of finite
+    levels, high at least low, and every limit of one instrument of the same kind:
+    ValueError otherwise, or TypeError for something that isn't a dict or one of
+    the two."""
     if not isinstance(envelope, dict):
         raise TypeError(f"a grant's envelope is a dict, not {_show(envelope)}")
     if not envelope:
         raise ValueError("a grant's envelope must name at least one unit")
-    copy: dict[str, dict[str, ChannelLimit]] = {}
+    copy: dict[str, dict[str, Bound]] = {}
     for unit, channels in envelope.items():
         if not isinstance(unit, str) or not isinstance(channels, dict):
             raise TypeError(
@@ -178,6 +281,23 @@ def _checked_envelope(envelope: object) -> dict[str, dict[str, ChannelLimit]]:
                 f"a grant's envelope must name at least one channel of {unit}"
             )
         copy[unit] = {}
+        kinds = {type(limit) for limit in channels.values()}
+        if kinds == {LevelRange}:
+            for channel, limit in channels.items():
+                if not isinstance(channel, str):
+                    raise TypeError(
+                        f"{unit}: a grant's channel is text, not {_show(channel)}"
+                    )
+                problem = _range_problem(limit)
+                if problem is not None:
+                    raise ValueError(f"{unit} {channel}: a grant's range {problem}")
+                copy[unit][channel] = limit.model_copy()
+            continue
+        if LevelRange in kinds:
+            raise ValueError(
+                f"{unit}: a grant gives each instrument's channels one kind of limit,"
+                " a signed range or volts and amps, not both"
+            )
         for channel, limit in channels.items():
             if not isinstance(channel, str) or not isinstance(limit, ChannelLimit):
                 raise TypeError(
@@ -198,8 +318,16 @@ def _checked_envelope(envelope: object) -> dict[str, dict[str, ChannelLimit]]:
 class Arming:
     """See the module docstring."""
 
-    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(
+        self,
+        clock: Callable[[], float] = time.monotonic,
+        boot: Callable[[], float] | None = None,
+    ) -> None:
+        """``clock`` is the monotonic clock every grant counts on; ``boot`` counts
+        time asleep too, and a grant with a range also counts on it (``clock``
+        itself when not given, the one fake clock of a test)."""
         self._clock = clock
+        self._boot = clock if boot is None else boot
         self._lock = threading.Lock()
         self._grants: dict[str, Grant] = {}  # grant ID -> grant
         self._by_session: dict[str, str] = {}  # session token -> grant ID
@@ -245,12 +373,13 @@ class Arming:
         self,
         session: str,
         label: str,
-        envelope: dict[str, dict[str, ChannelLimit]],
+        envelope: dict[str, dict[str, Bound]],
         minutes: float,
         generations: dict[str, int],
         since: Epochs | None = None,
         *,
         still: Callable[[], bool] = lambda: True,
+        shown: Mapping[str, list[str]] | None = None,
     ) -> Grant:
         """Grant ``envelope`` to ``session`` for ``minutes``, replacing the session's
         earlier grant, whose ID then covers nothing.
@@ -258,9 +387,12 @@ class Arming:
         ``generations`` gives each unit's connection generation, recorded after the
         unit was identified. Raises ValueError unless ``minutes`` is finite and 1 to
         60, the envelope names at least one unit and each of its units at least one
-        channel, each limit is a finite magnitude, and each unit has a generation of
-        at least 1 that is still its newest; TypeError for an argument of the wrong
-        type. (``bench_arm`` checks the envelope against the bench file first.)
+        channel, each limit is a finite magnitude (or each of an instrument's is a
+        signed range of finite levels, high at least low), and each unit has a
+        generation of at least 1 that is still its newest; TypeError for an argument
+        of the wrong type. (``bench_arm`` checks the envelope against the bench file
+        first.) ``shown`` gives the lines that showed an instrument's range to the
+        user, kept with the grant: only for an instrument the envelope names.
 
         ``since``, from ``epochs(session)`` as the request began: if the global or
         the session's epoch has moved, or the takeover epoch of a unit the envelope
@@ -290,7 +422,7 @@ class Arming:
                 raise refusal  # whatever else is wrong: it changes nothing
         try:
             return self._grant(
-                session, label, envelope, minutes, generations, since, still
+                session, label, envelope, minutes, generations, since, still, shown
             )
         except Superseded:
             # A newer request, or what ended grants since, decides: ending the
@@ -310,11 +442,12 @@ class Arming:
         self,
         session: str,
         label: str,
-        envelope: dict[str, dict[str, ChannelLimit]],
+        envelope: dict[str, dict[str, Bound]],
         minutes: float,
         generations: dict[str, int],
         since: Epochs | None,
         still: Callable[[], bool],
+        shown: Mapping[str, list[str]] | None,
     ) -> Grant:
         if not isinstance(label, str):
             raise TypeError(f"a grant's label is text, not {_show(label)}")
@@ -324,6 +457,20 @@ class Arming:
                 f" {_show(minutes)}"
             )
         checked = _checked_envelope(envelope)
+        lines: dict[str, list[str]] = {}
+        for unit, given in (shown or {}).items():
+            if unit not in checked:
+                raise ValueError(f"shown lines for {_show(unit)}, which isn't armed")
+            if not isinstance(given, list) or not all(
+                isinstance(line, str) for line in given
+            ):
+                raise TypeError(f"{unit}: shown lines are text, not {_show(given)}")
+            lines[unit] = list(given)
+        ranged = any(
+            isinstance(limit, LevelRange)
+            for channels in checked.values()
+            for limit in channels.values()
+        )
         if not isinstance(generations, dict):
             raise TypeError(f"generations must be a dict, not {_show(generations)}")
         recorded: dict[str, int] = {}
@@ -360,6 +507,8 @@ class Arming:
                 checked,
                 recorded,
                 self._clock() + minutes * 60,
+                self._boot() + minutes * 60 if ranged else None,
+                lines,
             )
             if not still():
                 raise ValueError(
@@ -368,7 +517,23 @@ class Arming:
             self._grants[grant_id] = grant
             self._by_session[session] = grant_id
             self._session_changed(session)  # an older request in flight is stale
+            return self._effective(grant, self._clock())
+
+    def _left(self, grant: Grant, now: float) -> float:
+        """Under the lock: the grant's seconds left, ``now`` being the monotonic
+        clock's reading; for a grant with a range, the smaller of that and its time
+        left on the clock that counts time asleep."""
+        left = grant.expires_monotonic - now
+        if grant.expires_boot is not None:
+            left = min(left, grant.expires_boot - self._boot())
+        return left
+
+    def _effective(self, grant: Grant, now: float) -> Grant:
+        """Under the lock: a copy of the grant, a range grant's with its expiry on
+        the monotonic clock moved to its effective one (``Grant.expires_monotonic``)."""
+        if grant.expires_boot is None:
             return _copy(grant)
+        return _copy(grant, now + self._left(grant, now))
 
     def covers(
         self,
@@ -376,7 +541,7 @@ class Arming:
         session: str,
         unit: str,
         generation: int,
-        values: dict[str, ChannelLimit],
+        values: dict[str, Bound],
         *,
         timer_s: float | str | None = None,
     ) -> str | None:
@@ -386,13 +551,18 @@ class Arming:
         grant lets turn on is off by the time it ends. Otherwise the reason it
         doesn't. A generation other than the one recorded ends the whole grant. A
         ``timer_s`` of None (a call that arms no timer, such as a cap write) isn't
-        checked here; NO_TIMER (a call that turns its timer off) is refused."""
+        checked here; NO_TIMER (a call that turns its timer off) is refused.
+
+        A channel the grant gives a signed range covers a call's signed range inside
+        it, bounds included; any other kind of value is refused. A grant with a
+        range has ended once either of its clocks says so (``_left``)."""
         with self._lock:
             grant = self._grants.get(grant_id) if isinstance(grant_id, str) else None
             if grant is None:
                 return NO_SUCH_GRANT
             now = self._clock()
-            if now >= grant.expires_monotonic:
+            left = self._left(grant, now)
+            if left <= 0:
                 return EXPIRED
             if grant.session != session:
                 return ANOTHER_SESSION
@@ -409,6 +579,21 @@ class Arming:
                 limit = limits.get(channel)
                 if limit is None:
                     return f"{channel} isn't in the grant"
+                if isinstance(limit, LevelRange):
+                    problem = _range_problem(value)
+                    if problem is not None:
+                        return f"{channel}'s final range {problem}"
+                    if not limit.low <= value.low:
+                        return (
+                            f"{channel} {_number(value.low)} V is below the grant's"
+                            f" low of {_number(limit.low)} V"
+                        )
+                    if not value.high <= limit.high:
+                        return (
+                            f"{channel} {_number(value.high)} V is above the grant's"
+                            f" high of {_number(limit.high)} V"
+                        )
+                    continue
                 if not isinstance(value, ChannelLimit):
                     return (
                         f"{channel}'s final values aren't a ChannelLimit:"
@@ -430,8 +615,8 @@ class Arming:
             if timer_s == NO_TIMER:
                 return NO_TIMER_UNDER_GRANT
             if timer_s is not None:
-                left = grant.expires_monotonic - now
-                if not (_is_magnitude(timer_s) and timer_s <= left):
+                fits = _is_magnitude(timer_s) and timer_s <= left
+                if not fits:
                     return (
                         f"its timer_s, {_show(timer_s)} s, would outlive the grant,"
                         f" which has {left:.0f} s left: an armed call's timer_s is at"
@@ -444,9 +629,10 @@ class Arming:
         """The session's grant, unless it has ended."""
         with self._lock:
             grant = self._grants.get(self._by_session.get(session, ""))
-            if grant is None or self._clock() >= grant.expires_monotonic:
+            now = self._clock()
+            if grant is None or self._left(grant, now) <= 0:
                 return None
-            return _copy(grant)
+            return self._effective(grant, now)
 
     def revoke_all(self, reason: str) -> None:
         """End every grant, and refuse every request already begun (bench_safe)."""
@@ -526,26 +712,33 @@ class Arming:
 
     def snapshot(self) -> list[dict]:
         """Each grant in force: its ID, its session's public ID, label, envelope and
-        seconds left. No token."""
+        seconds left (``_left``); and for a grant with a range, the lines that
+        showed it (``shown``). No token."""
         with self._lock:
             now = self._clock()
-            live = [g for g in self._grants.values() if now < g.expires_monotonic]
-            return [
-                {
+            left = {grant.id: self._left(grant, now) for grant in self._grants.values()}
+            live = [g for g in self._grants.values() if left[g.id] > 0]
+            entries = []
+            for grant in sorted(live, key=lambda g: (left[g.id], g.id)):
+                entry = {
                     "id": grant.id,
                     "session_id": public_id(grant.session),
                     "label": grant.label,
                     "envelope": {
                         unit: {
-                            channel: {"volts": limit.volts, "amps": limit.amps}
+                            channel: _bound_json(limit)
                             for channel, limit in channels.items()
                         }
                         for unit, channels in grant.envelope.items()
                     },
-                    "seconds_left": grant.expires_monotonic - now,
+                    "seconds_left": left[grant.id],
                 }
-                for grant in sorted(live, key=lambda g: (g.expires_monotonic, g.id))
-            ]
+                if grant.shown:
+                    entry["shown"] = {
+                        unit: list(lines) for unit, lines in grant.shown.items()
+                    }
+                entries.append(entry)
+            return entries
 
     def _session_changed(self, session: str) -> None:
         """Under the lock: move the session's epoch."""
