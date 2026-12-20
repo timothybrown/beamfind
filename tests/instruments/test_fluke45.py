@@ -2179,6 +2179,49 @@ async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):
         assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER | REL
 
 
+async def test_the_db_switch_clears_before_any_range_step(tmp_path):
+    # DBCLR also clears REL, which gives autorange back (p. 4-19): it goes before
+    # the range step, so the range the call asks for is the one it ends with.
+    for ranging, fixed in (({"autorange": False}, None), ({"range": 2}, 2)):
+        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+            await rig.configure(db="db")
+            await rig.configure(rel=True)
+            result = await rig.configure(**ranging, db="power", rel=False)
+            assert result.stopped is None, result.stopped
+            assert result.sent[0] == "DBCLR", result.sent
+            assert result.after.primary.autorange is False, result.after
+            if fixed is not None:
+                assert result.after.primary.range_code == fixed, result.after
+            assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER
+
+
+async def test_db_power_is_refused_unsent_on_a_reference_that_refuses_it(tmp_path):
+    # dB power needs a reference of 2, 4, 8 or 16 ohms, codes 1 to 4 (p. 4-19):
+    # on any other (16, 600 ohms, is the Fluke 45's default) it is refused with
+    # nothing sent, DBCLR included, unless the same call sets such a reference.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        await rig.configure(db_ref=16)
+        for start in ("off", "db"):
+            await rig.configure(db=start)
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match="reference"):
+                await rig.configure(db="power")
+            assert rig.requested(rig.since(count)) == [], rig.since(count)
+        result = await rig.configure(db_ref=2, db="power")
+        assert result.stopped is None, result.stopped
+        assert result.sent == ["DBCLR", "DBREF 2", "DBPOWER"], result.sent
+
+
+async def test_the_db_switch_is_refused_unsent_when_mod_is_unreadable(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        await rig.configure(db="db")
+        rig.sim._queries["MOD?"] = lambda t: "?"
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="MOD"):
+            await rig.configure(db="power")
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+
+
 async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):
     for tool in ("configure", "current_path"):
         async with ten_amp_rig(tmp_path) as rig:

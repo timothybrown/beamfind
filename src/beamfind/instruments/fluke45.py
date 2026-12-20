@@ -157,6 +157,9 @@ FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold
 MIN, MAX, HOLD, DB, DBPOWER, REL, COMP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 MINMAX = MIN | MAX
 FIXES_RANGE = REL | MINMAX
+# dB power needs a reference impedance of 2, 4, 8 or 16 ohms: DBREF codes 1 to 4
+# (p. 4-19, Table 4-10A).
+DB_POWER_REFS = frozenset({1, 2, 3, 4})
 # On the Fluke 45 profile, the range-affecting operations meter_current_path
 # can't send (it clears REL, MIN MAX and dB, and sets a range, autorange or rate):
 # with a current function on, only the panel does them.
@@ -1609,7 +1612,9 @@ class Fluke45Family(MeterDriver):
                     and args.function != displays.primary
                     else before.modifiers
                 )
-                steps = self._configure_steps(ctx, args, displays, profile, modifiers)
+                steps = self._configure_steps(
+                    ctx, args, displays, profile, modifiers, before.db_ref
+                )
             except ToolError as refused:
                 if profile == FLUKE45_PROFILE and (
                     displays.current or args.function in DC_AC_CURRENT | {"AACDC"}
@@ -1862,10 +1867,13 @@ class Fluke45Family(MeterDriver):
         displays: Displays,
         profile: str | None,
         modifiers: int | None,
+        db_ref: int | None,
     ) -> list[_Step]:
         """The call's steps, in the fixed order: the function change (left out,
-        with a note, when the display already has it), the wire mode, range or
-        autorange, rate, the modifiers, the trigger."""
+        with a note, when the display already has it), the wire mode, any DBCLR,
+        range or autorange, rate, the modifiers, the trigger. ``modifiers`` and
+        ``db_ref`` are as read at the start (the modifiers 0 when a primary
+        function change will clear them)."""
         unit = self.unit.name
         steps: list[_Step] = []
         wanted: tuple[str, str] | None = None
@@ -1886,6 +1894,18 @@ class Fluke45Family(MeterDriver):
         if args.wires is not None:
             steps.append(
                 step(Wires(args.wires), "function.wires", {"n": args.wires}, None)
+            )
+        # DBCLR also clears REL and MIN MAX, which gives autorange back (p. 4-19):
+        # it goes before the range step, so nothing it resets is set earlier.
+        clear, enter = self._db_switch(args, modifiers, db_ref)
+        if clear:
+            steps.append(
+                step(
+                    RangeOp("DBCLR"),
+                    "modifier.dbclr",
+                    None,
+                    _check_bits(DB | DBPOWER | FIXES_RANGE, 0),
+                )
             )
         if args.range is not None:
             steps.append(
@@ -1964,49 +1984,9 @@ class Fluke45Family(MeterDriver):
                     _check_number("modifier.dbref", args.db_ref),
                 )
             )
-        if args.db in ("db", "power"):
-            # Neither turns the other off, and DBCLR is the one way out of either
-            # (p. 4-19): switching between them clears first. DBCLR also clears
-            # REL and MIN MAX, so a switch with either on goes only if the call
-            # sets it again itself.
-            other = DBPOWER if args.db == "db" else DB
-            if modifiers is not None and modifiers & other:
-                lost = [
-                    name
-                    for bit, name, asked in (
-                        (REL, "REL", args.rel is not None or args.rel_base is not None),
-                        (MINMAX, "MIN MAX", args.minmax is not None),
-                    )
-                    if modifiers & bit and not asked
-                ]
-                if lost:
-                    unit = self.unit.name
-                    raise ToolError(
-                        f"switching {unit} between dB and dB power needs DBCLR first"
-                        f" (p. 4-19), which also clears {' and '.join(lost)}, on"
-                        " now; nothing was sent",
-                        unit=unit,
-                        next_step=(
-                            f"ask for {' and '.join(lost)} in the same call to set it"
-                            " again after, or clear it first"
-                        ),
-                    )
-                steps.append(
-                    step(
-                        RangeOp("DBCLR"),
-                        "modifier.dbclr",
-                        None,
-                        _check_bits(DB | DBPOWER | FIXES_RANGE, 0),
-                    )
-                )
-        if args.db is not None:
-            op, entry, mask, bits = {
-                "db": ("DB", "modifier.db", DB, DB),
-                "power": ("DBPOWER", "modifier.dbpower", DBPOWER, DBPOWER),
-                # DBCLR clears dB power, REL and MIN MAX too (p. 4-19).
-                "off": ("DBCLR", "modifier.dbclr", DB | DBPOWER | FIXES_RANGE, 0),
-            }[args.db]
-            steps.append(step(RangeOp(op), entry, None, _check_bits(mask, bits)))
+        if enter is not None:
+            op, entry, bit = enter
+            steps.append(step(RangeOp(op), entry, None, _check_bits(DB | DBPOWER, bit)))
         if args.rel_base is not None:
             steps.append(
                 step(
@@ -2034,6 +2014,66 @@ class Fluke45Family(MeterDriver):
         if args.trigger is not None:
             steps.append(self._trigger_step(args.trigger, profile))
         return steps
+
+    def _db_switch(
+        self, args: ConfigureArgs, modifiers: int | None, db_ref: int | None
+    ) -> tuple[bool, tuple[str, str, int] | None]:
+        """The dB switch, decided whole before anything is sent: whether DBCLR goes
+        (asked for, or the way from dB to dB power or back, as neither turns the
+        other off, p. 4-19), and the entry to send after it, if any. Refused with
+        nothing sent where the meter would refuse it or it would clear something
+        unasked: dB power on a reference other than 2, 4, 8 or 16 ohms, dB or dB
+        power while MOD? couldn't be read, or a switch while REL or MIN MAX is on
+        (DBCLR clears them too) unless the call sets it again."""
+        unit = self.unit.name
+        if args.db is None:
+            return False, None
+        if args.db == "off":
+            return True, None
+        if args.db == "power":
+            ref = args.db_ref if args.db_ref is not None else db_ref
+            if ref not in DB_POWER_REFS:
+                found = "couldn't be read" if ref is None else f"is DBREF {ref}"
+                raise ToolError(
+                    "dB power needs a reference impedance of 2, 4, 8 or 16 ohms"
+                    f" (DBREF 1 to 4, p. 4-19), and {unit}'s reference {found}, so"
+                    " it would refuse DBPOWER; nothing was sent",
+                    unit=unit,
+                    next_step="give db_ref 1 to 4 in the same call",
+                )
+            enter, other = ("DBPOWER", "modifier.dbpower", DBPOWER), DB
+        else:
+            enter, other = ("DB", "modifier.db", DB), DBPOWER
+        if modifiers is None:
+            raise ToolError(
+                f"{unit}'s modifiers (MOD?) couldn't be read just now, so whether"
+                f" {enter[0]} needs DBCLR first (p. 4-19) isn't known; nothing was"
+                " sent",
+                unit=unit,
+                next_step=f"read {unit}_status, then try again",
+            )
+        if not modifiers & other:
+            return False, enter
+        lost = [
+            name
+            for bit, name, asked in (
+                (REL, "REL", args.rel is not None or args.rel_base is not None),
+                (MINMAX, "MIN MAX", args.minmax is not None),
+            )
+            if modifiers & bit and not asked
+        ]
+        if lost:
+            raise ToolError(
+                f"switching {unit} between dB and dB power needs DBCLR first"
+                f" (p. 4-19), which also clears {' and '.join(lost)}, on now;"
+                " nothing was sent",
+                unit=unit,
+                next_step=(
+                    f"ask for {' and '.join(lost)} in the same call to set it"
+                    " again after, or clear it first"
+                ),
+            )
+        return True, enter
 
     def _trigger_step(self, trigger: int, profile: str | None) -> _Step:
         """The trigger type's step. Types 4 and 5 never render (the catalog takes 1
