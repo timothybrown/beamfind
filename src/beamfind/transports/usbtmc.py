@@ -291,6 +291,15 @@ class UsbtmcTransport(Transport):
             message = (command + "\n").encode("ascii")
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
+        self._write(port, message, command, deadline)
+
+    def send_bytes(self, message: bytes, deadline: float) -> None:
+        """Send one complete binary message verbatim. Keep its bytes out of errors."""
+        self._write(self._usable(), message, "binary message", deadline)
+
+    def _write(
+        self, port: KernelPort, message: bytes, command: str, deadline: float
+    ) -> None:
         port.set_timeout(self._timeout_until(deadline))
         self._command = command
         try:
@@ -519,6 +528,14 @@ def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:
     if contract.kind is ReplyKind.BLOCK:
         return _block_payload(raw)
     return raw
+
+
+def format_block(payload: bytes) -> bytes:
+    """Frame the payload as a definite-length block, without a terminator."""
+    length = str(len(payload)).encode("ascii")
+    if len(length) > 9:
+        raise ValueError("a definite-length block takes at most nine length digits")
+    return b"#" + str(len(length)).encode("ascii") + length + payload
 
 
 def _block_payload(raw: bytes) -> bytes:
