@@ -811,6 +811,11 @@ def test_cancel_cannot_unlock_an_unpowered_panel(afg):
     afg.sim.switch_off()
     afg.sim.panel_cancel_twice()
     assert afg.sim.klock
+    afg.sim.switch_on()
+    afg.clock.sleep(13)
+    afg.reopen()
+    assert afg.ask("SYST:KLOC?") == "1"
+    assert not afg.sim.panel_channel_on_off()
 
 
 def test_power_up_in_default_and_last_leaves_the_output_off(afg):
@@ -874,6 +879,23 @@ def test_panel_lock(afg):
     assert afg.ask("OUTPut1?") == "1"
     locked = [e.detail for e in afg.sim.log if e.kind == "locked"]
     assert locked == ["channel", "amplitude", "default"]
+
+
+def test_manual_trigger_preserves_the_bounds(afg):
+    # Programmer p. 2-95. The effect on the bounds remains an assumption.
+    afg.send(*BASELINE, "BURSt:STATe ON", "OUTPut1 ON")
+    before = afg.sim.real_output()
+    assert before.on
+    for header in (
+        "*TRG",
+        "TRIGger:SEQuence:IMMediate",
+        "TRIG:IMM",
+        "TRIG:SEQ",
+        "TRIG",
+    ):
+        afg.send(header)
+        assert afg.errors() == ["0"]
+        assert afg.sim.real_output() == before
 
 
 def test_trigger_out_runs_except_in_dc(afg):
@@ -1287,3 +1309,17 @@ def test_sim_assumptions_say_whether_the_bench_settled_them():
     assert "aren't modelled" in transients and "Not yet settled" in transients
     models = next(a for a in SIM_ASSUMPTIONS if a.startswith("Other models:"))
     assert "AFG3000" in models and "isn't modelled" in models
+
+
+@pytest.mark.parametrize(
+    "name,details",
+    [
+        ("Manual trigger", ("bounds",)),
+        ("Pulse timing", ("FM and PWM", "2b", "2c")),
+        ("Level ranges", ("MINimum", "MAXimum")),
+    ],
+)
+def test_unsettled_trigger_timing_and_level_assumptions(name, details):
+    by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
+    assert "Not yet settled" in by_name[name]
+    assert all(detail in by_name[name] for detail in details)

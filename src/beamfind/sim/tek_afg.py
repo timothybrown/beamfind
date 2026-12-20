@@ -122,10 +122,10 @@ SIM_ASSUMPTIONS: list[str] = [
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"
         " every level stays within the limit pair, itself within +/-10 V open"
         " circuit (+/-5 V into 50 ohms); a write beyond any of them is refused with"
-        " -222 and changes nothing (10 Vpp into 50 ohms: Quick Start p. 1). The"
-        " same holds in DC, though DC's real output is its offset alone. High and"
-        " low take no MINimum or MAXimum (-221). Settled on the bench"
-        " (2026-12-13) for the writes run 1 tried, not in DC."
+        " -222 and changes nothing (10 Vpp into 50 ohms: Quick Start p. 1)."
+        " Run 1 confirmed the numeric refusals it tried. Assume the same in DC,"
+        " though DC's real output is its offset alone. Assume high and low refuse"
+        " MINimum and MAXimum with -221. Not yet settled on the bench."
     ),
     (
         "Load setting: 1 ohm to 10 kohm, kept to 3 digits or 1 ohm, or INFinity"
@@ -195,9 +195,9 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Panel lock: SYSTem:KLOCk ON locks every key, Channel On/Off included, and"
-        " only Cancel pressed twice frees it; the server's writes still act. *RST"
-        " leaves the lock as it was, and a power cycle frees it. Settled on the"
-        " bench (2026-12-13), except *RST and the power cycle."
+        " only Cancel pressed twice frees it at the panel. Server writes still act"
+        " (run 3). Assume *RST and a power cycle both preserve the lock."
+        " Not yet settled on the bench."
     ),
     (
         "Panel actions: Channel On/Off turns the output on if off and off if on;"
@@ -222,7 +222,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " them. Not yet settled on the bench."
     ),
     (
+        "Manual trigger: assume *TRG and TRIGger[:SEQuence][:IMMediate]"
+        " (manual p. 2-95) are accepted without changing the voltage bounds."
+        " Not yet settled on the bench."
+    ),
+    (
         "Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges."
+        " In runs 2 and 2b the period followed the frequency and the FM and PWM"
+        " deviations changed without writes to them. The cause was not isolated."
+        " Run 2c did not reproduce the changes."
         " Run 4's 10 kHz pulse left 100 us, 50 us and 50% with DUTY held."
         " Assume entering pulse and changing frequency use the reciprocal"
         " period. A period write sets the reciprocal frequency only in pulse"
@@ -741,6 +749,7 @@ def _commands() -> list[_Command]:
         _Command(f"{o}:IMPedance", "s_load", "q_load"),
         _Command(f"{o}:POLarity", "s_polarity", "q_polarity"),
         _Command("OUTPut:TRIGger:MODE", "s_trigger_mode", "q_trigger_mode"),
+        _Command("TRIGger[:SEQuence][:IMMediate]", "s_nothing", None),
         _Command(f"{s}FUNCtion[:SHAPe]", "s_shape", "q_shape"),
         _Command(f"{s}FREQuency[:CW]", "s_frequency", "q_frequency"),
         _Command(f"{s}FREQuency:FIXed", "s_frequency", "q_frequency"),
@@ -1000,7 +1009,6 @@ class SimTekAFG:
         last = self.saved.get(0) if self.recall_auto else None
         self.setup = copy.deepcopy(last) if last is not None else _Setup()
         self.output_on = False
-        self.klock = False
         self.errors: list[tuple[int, str]] = []
         self.esr = 0
         self.ese = 0

@@ -100,6 +100,19 @@ def test_load_must_be_retained_exactly(unit_config):
 
 
 @pytest.mark.anyio
+async def test_connect_unlocks_the_panel_after_a_power_cycle(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        ADAPTER.lock(r.sim)
+        r.sim.power_cycle()
+        r.clock.sleep(13)
+        assert r.sim.klock
+        status = await r.tool("status")
+        assert r.writes == [ADAPTER.unlock]
+        assert status.panel_locked is False and not r.sim.klock
+        assert any("released" in note for note in status.notes)
+
+
+@pytest.mark.anyio
 async def test_the_power_on_setting_is_read_never_written(tmp_path):
     async with generator_rig(ADAPTER, tmp_path, power_on="last") as r:
         result = await r.tool("status")
