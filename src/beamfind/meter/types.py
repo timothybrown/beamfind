@@ -7,9 +7,12 @@ lowest. A reading's value is a number only when it is one: an overload or an
 underload is its validity, never a value.
 """
 
+from dataclasses import dataclass
 from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from beamfind.instruments.base import ModelRow, ToolInput, ToolResult
 
 # One of a meter's displays. A family with channels later adds its own names.
 Display = Literal["primary", "secondary"]
@@ -20,6 +23,15 @@ Validity = Literal["ok", "overload", "underload", "no_data"]
 # The trigger types a family's tools may set: 1 is the meter's own continuous
 # triggering, 2 and 3 a trigger from the host, without and with a settling delay.
 TriggerType = Literal[1, 2, 3]
+ReadMode = Literal["fresh", "latest", "settled", "burst"]
+WireMode = Literal[2, 4]
+
+
+@dataclass(frozen=True)
+class MeterModelRow(ModelRow):
+    """A meter model and the profile that verifies its queries in the catalog."""
+
+    profile: str
 
 
 class _Record(BaseModel):
@@ -44,6 +56,12 @@ class Reading(_Record):
     validity: Validity
     read_at: float
     measured_at: float | None = None
+    acquisition: Literal["fresh", "latest"]
+    may_be_arbitrarily_old: bool
+    sample_index: int  # from 1, shared by the two displays in the same reply
+    wire_mode_as_sent: WireMode | None = None
+    modifiers: int | None = None
+    resolution: float | None = None
 
     @model_validator(mode="after")
     def _value_only_when_ok(self) -> Self:
@@ -96,3 +114,49 @@ class MeterConfiguration(_Record):
     db_ref: int | None = None
     rel_base: float | None = Field(default=None, allow_inf_nan=False)
     read_at: float | None = None  # wall time of the read it comes from
+
+
+class StatusArgs(ToolInput):
+    pass
+
+
+class MeterStatus(ToolResult):
+    model: str | None = None
+    firmware: str | None = None
+    profile: str | None = None
+    configuration: MeterConfiguration = MeterConfiguration()
+    last_reading: Reading | None = None
+
+
+class ReadArgs(ToolInput):
+    mode: ReadMode = "fresh"
+    count: int = Field(default=10, strict=True, ge=1, description="Samples in a burst")
+    timeout_s: float = Field(
+        default=60,
+        strict=True,
+        gt=0,
+        le=60,
+        description="Time to keep sampling in settled or burst mode, in seconds",
+    )
+
+
+class Statistics(_Record):
+    """Only numeric readings count. An empty display has no statistics."""
+
+    count: int
+    minimum: float | None
+    maximum: float | None
+    mean: float | None
+
+
+class ReadResult(ToolResult):
+    mode: ReadMode
+    partial: bool
+    reason: str | None
+    samples: int
+    elapsed_s: float
+    samples_per_s: float | None
+    settled: bool | None
+    tolerance: float | None
+    statistics: dict[Display, Statistics]
+    readings: list[Reading]

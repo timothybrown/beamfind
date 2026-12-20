@@ -15,8 +15,6 @@ The tools, each declared once here with its effect, which never changes:
   measurement, which can open or close the circuit the meter is wired into, so the
   user approves each call in Claude Code's prompt.
 
-Their bodies are still to come: until then each refuses with nothing sent.
-
 Every sequence on a meter starts the same way, which the family's framing does:
 ``reading(ctx)`` for one that only reads (as a direct query is framed), and
 ``write_sequence(ctx)`` for one that changes a setting. Each reads the meter's
@@ -30,60 +28,36 @@ import inspect
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
-from typing import ClassVar, Literal
+from typing import ClassVar
 
 from beamfind.catalog.model import PROFILE_NAME
+from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
-    ModelRow,
     ToolError,
     ToolInput,
     ToolResult,
     equipment_class,
     tool,
 )
-from beamfind.meter.types import MeterConfiguration, Reading
+from beamfind.meter.readings import take_readings
+from beamfind.meter.types import (
+    MeterConfiguration,
+    MeterModelRow,
+    MeterStatus,
+    ReadArgs,
+    Reading,
+    ReadResult,
+    StatusArgs,
+    WireMode,
+)
 from beamfind.workers import SequenceContext
 
 # What every tool says until its body is built.
 NOT_BUILT = "isn't built yet, so nothing was sent to the meter"
-
-
-@dataclass(frozen=True)
-class MeterModelRow(ModelRow):
-    """A meter model: ``ModelRow`` with the profile it speaks, one way a family's
-    models answer commands (its own command set, or its emulation of another
-    model's). A catalog verifies its queries per profile (``verified_by_profile``),
-    and the worker judges a unit's queries by its identified row's profile."""
-
-    profile: str
-
-
-# The tools' arguments and results. The bodies that fill them are still to come.
-
-
-class StatusArgs(ToolInput):
-    pass
-
-
-class MeterStatus(ToolResult):
-    model: str | None = None
-    firmware: str | None = None
-    profile: str | None = None
-    configuration: MeterConfiguration = MeterConfiguration()
-    last_reading: Reading | None = None
-
-
-class ReadArgs(ToolInput):
-    mode: Literal["fresh", "latest", "settled", "burst"] = "fresh"
-
-
-class ReadResult(ToolResult):
-    readings: list[Reading]
 
 
 class ConfigureArgs(ToolInput):
@@ -120,6 +94,8 @@ class MeterDriver(Driver):
     current_jacks: ClassVar[frozenset[str]]
     output_bearing = False
 
+    read_sample = None
+
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
@@ -130,10 +106,19 @@ class MeterDriver(Driver):
         # cycle or a reconnect while no session held the meter in remote; a family keeps it across its own writes until they are read
         # back. The worker's thread alone changes it.
         self.remembered = MeterConfiguration()
+        self.last_sample: list[Reading] = []
+        # Only a successful typed wire selection can set this. A function
+        # query cannot distinguish two-wire from four-wire resistance.
+        self.wire_mode_as_sent: WireMode | None = None
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        self.wire_mode_as_sent = None
 
     def forget(self) -> None:
         """Make every remembered setting unknown, until the next read."""
         self.remembered = MeterConfiguration()
+        self.wire_mode_as_sent = None
+        self.last_sample = []
 
     @contextmanager
     def reading(self, ctx: SequenceContext) -> Iterator[list[str]]:
@@ -241,6 +226,25 @@ class MeterDriver(Driver):
             next_step="use the direct commands (command_search first) meanwhile",
         )
 
+    async def _passive[T](
+        self, call: CallContext, label: str, fn: Callable[[SequenceContext], T]
+    ) -> T:
+        """One worker item including the opening comparison, without a lease."""
+
+        def sequence(ctx: SequenceContext) -> T:
+            with self.reading(ctx) as found:
+                for note in found:
+                    ctx.note(note)
+                return fn(ctx)
+
+        return await call.app.workers[self.unit.name].submit(
+            sequence,
+            label=f"{self.unit.name}_{label}",
+            authority=call.authority,
+            writes=False,
+            deadline_s=60.0,
+        )
+
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
         """Read the meter's settings and its last reading.
@@ -250,8 +254,18 @@ class MeterDriver(Driver):
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take a reading from the meter.
-        Not built yet: every call is refused, with nothing sent to the meter."""
-        raise self._not_built("read")
+        Fresh requests a new measurement. Latest reads the display, which can
+        be arbitrarily old in trigger types 2 to 5. Times are when Beamfind read
+        the replies. Settled waits for three consecutive primary readings within
+        three counts on one range. Burst takes count fresh samples and reports
+        statistics per display. Both stop starting samples after timeout_s,
+        within a 60 second call. A change of settings can end the series early.
+        No mode changes settings or locks the panel."""
+        if self.read_sample is None:
+            raise self._not_built("read")
+        return await self._passive(
+            call, "read", lambda ctx: take_readings(self, ctx, args, call.app.wall)
+        )
 
     @tool(name="configure", title="Configure the meter", effect=Effect.CONFIGURE)
     async def configure(

@@ -93,6 +93,9 @@ PANEL = Panel(
     setting="TRIGGER 1",
     other_setting="TRIGGER 2",
     query="FUNC1?",
+    volts=lambda sim, value: sim.set_input("volts_dc", value),
+    trigger=lambda sim, value: sim.turn("trigger", value),
+    fix_range=lambda sim, code: sim.turn("range", code),
 )
 
 
@@ -1274,3 +1277,141 @@ async def test_a_refused_change_gives_the_panel_back_under_a_reservation(tmp_pat
         assert lines.index("REMS") < lines.index("LOCS"), lines
         assert rig.worker.state.remote == "local"
         assert rig.sim.state.remote == "local"
+
+
+# --- Readings ------------------------------------------------------------------------
+
+
+async def test_the_first_reading_waits_out_a_function_change(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("function", "OHMS")
+        rig.sim.set_input("ohms", 1000)
+        start = rig.clock.monotonic()
+        result = await rig.read(mode="latest")
+        assert rig.clock.monotonic() - start >= 5.5
+        assert result.readings[0].value == 1000
+        assert not any("bit 2" in note for note in result.notes)
+        rig.sim.turn("rate", "M")
+        start = rig.clock.monotonic()
+        assert (await rig.read()).readings[0].value == 1000
+        assert rig.clock.monotonic() - start >= 1.1
+        rig.sim.turn("trigger", 3)
+        rig.sim.turn("function", "VDC")
+        start = rig.clock.monotonic()
+        result = await rig.read(mode="burst", count=3)
+        assert rig.clock.monotonic() - start >= 5.5
+        assert len(result.readings) == 3 and not result.partial
+        assert rig.lines.count("*TRG") == 3
+        assert not any("bit 4" in note for note in result.notes)
+        # A VAL? may set bit 2 while returning a good reading. That must
+        # not truncate the series or turn up as a failed query.
+        original = rig.sim._queries["VAL?"]
+
+        def waited(t):
+            rig.sim.state.esr |= 4
+            return original(t)
+
+        rig.sim._queries["VAL?"] = waited
+        result = await rig.read(mode="burst", count=4)
+        assert result.samples == 4 and not result.partial
+        assert not any("bit 2" in note for note in result.notes)
+
+
+async def test_format_1_takes_the_unit_from_the_function(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("format", 1)
+        rig.sim.turn("function", "DIODE")
+        rig.sim.set_input("volts_dc", 0.2034)
+        start = len(rig.lines)
+        [reading] = (await rig.read()).readings
+        assert "FUNC1?" in rig.since(start)
+        assert (reading.function, reading.unit, reading.value) == (
+            "DIODE",
+            "VDC",
+            0.2034,
+        )
+        rig.sim._queries["FUNC1?"] = lambda t: "unreadable"
+        [unknown] = (await rig.read()).readings
+        assert unknown.function is None and unknown.unit is None
+        # A damaged sample poisons the link at the reading query. There
+        # must be no follow-up range query before recovery.
+        rig.sim._queries["MEAS1?"] = lambda t: "0"
+        with pytest.raises(AmbiguousIO) as failure:
+            await rig.read()
+        assert failure.value.command == "MEAS1?"
+        assert rig.lines[-2:] == ["MEAS1?", "*IDN?"]
+
+
+async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.set_input("volts_dc", 0.97)
+        rig.sim.set_input("volts_ac", 0.005)
+        rig.sim.turn("secondary", "VAC")
+        start = len(rig.lines)
+        result = await rig.read(mode="burst", count=2)
+        lines = rig.since(start)
+        assert lines.count("MEAS?") == 2 and "MEAS1?" not in lines
+        assert _setters(lines) == []
+        assert [
+            (r.display, r.function, r.unit, r.range_code, r.value)
+            for r in result.readings
+        ] == [
+            ("primary", "VDC", "VDC", 2, 0.97),
+            ("secondary", "VAC", "VAC", 1, 0.005),
+        ] * 2
+        assert result.statistics["primary"].mean == 0.97
+        assert result.statistics["secondary"].mean == 0.005
+        start = rig.clock.monotonic()
+        result = await rig.read(mode="burst", count=100)
+        assert 55 <= rig.clock.monotonic() - start <= 60
+        assert result.partial and "limit" in result.reason
+        assert len(result.readings) == result.samples * 2
+        assert result.statistics["secondary"].count == result.samples
+        assert rig.health is Health.OK
+        rig.sim._queries["MEAS?"] = lambda t: "+0.97E+0 VDC,"
+        result = await rig.read()
+        primary, secondary = result.readings
+        assert primary.value == 0.97
+        assert secondary.value is None and secondary.validity == "no_data"
+        assert result.partial and "no reading" in result.reason.lower()
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        # A fresh trigger alone cannot establish that Touch Hold changed
+        # the displayed sample (DMM4020 pp. 4-19, 4-21).
+        await rig.set("HOLD")
+        [reading] = (await rig.read()).readings
+        assert reading.modifiers == 4 and reading.may_be_arbitrarily_old
+
+
+async def test_the_fluke45_underload_spelling(tmp_path):
+    # The top ohms range below its lower limit (F45 pp. 3-7, A-7).
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
+    ) as rig:
+        rig.sim.turn("function", "OHMS")
+        rig.sim.turn("range", 7)
+        rig.sim.set_input("ohms", 1000)
+        [reading] = (await rig.read()).readings
+        assert reading.validity == "underload" and reading.value is None
+        assert reading.unit == "OHMS" and reading.range_code == 7
+        rig.sim.turn("secondary", "OHMS")
+        result = await rig.read()
+        assert result.readings[1].range_code is None
+        assert "RANGE2?" not in rig.lines
+
+
+@pytest.mark.parametrize("trigger", [4, 5])
+async def test_a_fresh_reading_in_trigger_4_or_5_is_refused_naming_latest(
+    tmp_path, trigger
+):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("trigger", trigger)
+        start = len(rig.lines)
+        with pytest.raises(ToolError) as caught:
+            await rig.read()
+        for word in ("latest", "meter_configure", "1", "2", "3", "panel"):
+            assert word in str(caught.value)
+        [latest] = (await rig.read(mode="latest")).readings
+        assert latest.may_be_arbitrarily_old
+        lines = rig.since(start)
+        assert lines.count("VAL?") == 1 and not _setters(lines)
+        assert not any(line.startswith("MEAS") for line in lines)

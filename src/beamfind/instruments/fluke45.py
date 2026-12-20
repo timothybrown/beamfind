@@ -49,7 +49,14 @@ from beamfind.instruments.base import (
     untested_notice,
 )
 from beamfind.meter.driver import MeterDriver, MeterModelRow
-from beamfind.meter.types import DisplayState, MeterConfiguration
+from beamfind.meter.readings import ConfigurationChanged
+from beamfind.meter.types import (
+    Display,
+    DisplayState,
+    MeterConfiguration,
+    Reading,
+    Validity,
+)
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
 from beamfind.transports.base import (
@@ -104,6 +111,7 @@ CURRENT_FUNCTIONS = frozenset({"ADC", "AAC", "AACDC"})
 # *ESR? bits (p. 4-14): power-on, and the errors the meter reports.
 POWER_ON = 0x80
 EXECUTION_ERROR = 0x10
+QUERY_ERROR = 0x04
 ERROR_BITS = (
     (0x20, "a command error (bit 5: a line it didn't understand)"),
     (
@@ -112,7 +120,7 @@ ERROR_BITS = (
     ),
     (0x08, "a device-dependent error (bit 3)"),
     (
-        0x04,
+        QUERY_ERROR,
         (
             "a query error (bit 2; the meter also sets it when a reading query"
             " waits for a fresh reading, with a good reading)"
@@ -158,7 +166,9 @@ RANGE_TABLE_SENTENCE = (
 # A reading as a meter streams it: a signed number with an exponent (``+1.0123E-3``,
 # the overload ``+1E+9``, a Fluke 45's underload ``+1 E-9``), with its unit in
 # format 2, and a second display's after a comma.
-_READING = r"[+-](?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+) ?E[+-][0-9]+(?: [A-Z]+)?"
+_NUMBER = r"[+-](?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+) ?E[+-][0-9]+"
+_READING = rf"{_NUMBER}(?: [A-Z]+)?"
+_VALUE = re.compile(rf"({_NUMBER})(?: ([A-Z]+))?")
 _STREAMED = re.compile(rf"{_READING}(?:, ?{_READING})?")
 _ECHO = "*IDN?"
 
@@ -702,6 +712,7 @@ class Fluke45Family(MeterDriver):
         else:
             return
         if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
+            self.wire_mode_as_sent = None
             ctx.report_takeover(detail, remote="unknown")
             if kind in ("setting", "approved"):
                 raise self._taken_back(ctx)
@@ -713,7 +724,7 @@ class Fluke45Family(MeterDriver):
         ctx.note(detail)
 
     def _configuration(
-        self, ctx: SequenceContext, trigger: int | None
+        self, ctx: SequenceContext, trigger: int | None, *, sampling: bool = False
     ) -> MeterConfiguration:
         """The comparison set as read now; what can't be read is unknown. The REL
         base reads like a reading, so it is read only once the stream is stopped,
@@ -722,7 +733,11 @@ class Fluke45Family(MeterDriver):
         secondary = self._function(ctx, 2)
         auto = self._number(ctx, "range.auto")
         rel_base = None
-        if self._stream_stopped and ctx.unit.profile == DMM4020_PROFILE:
+        if (
+            not sampling
+            and self._stream_stopped
+            and ctx.unit.profile == DMM4020_PROFILE
+        ):
             rel_base = _real(self._reply(ctx, "modifier.relset"))
         rate = self._reply(ctx, "rate")
         return MeterConfiguration(
@@ -743,8 +758,10 @@ class Fluke45Family(MeterDriver):
             trigger=trigger,
             modifiers=self._number(ctx, "modifier.query"),
             format=self._number(ctx, "format"),
-            hold_threshold=self._number(ctx, "modifier.holdthresh"),
-            db_ref=self._number(ctx, "modifier.dbref"),
+            hold_threshold=None
+            if sampling
+            else self._number(ctx, "modifier.holdthresh"),
+            db_ref=None if sampling else self._number(ctx, "modifier.dbref"),
             rel_base=rel_base,
             read_at=time.time(),
         )
@@ -785,6 +802,217 @@ class Fluke45Family(MeterDriver):
                 f" still work ({unit}_status, {unit}_read)"
             ),
         )
+
+    # Status and readings
+
+    def _observed(
+        self, ctx: SequenceContext, state: MeterConfiguration
+    ) -> MeterConfiguration:
+        """Complete the display report without changing the comparison baseline.
+        An out-of-domain code is unknown (DMM4020 pp. 4-19 to 4-25, Fluke 45
+        pp. 5-23 to 5-26).
+        """
+
+        def known(code: int | None, low: int, high: int) -> int | None:
+            return code if code is not None and low <= code <= high else None
+
+        primary = state.primary.model_copy(
+            update={"range_code": known(state.primary.range_code, 1, 7)}
+        )
+        secondary = state.secondary
+        # RANGE2? is verified only on the DMM4020 profile. AUTO? tells us
+        # about the primary alone.
+        if secondary.on and ctx.unit.profile == DMM4020_PROFILE:
+            code = self._number(ctx, "range.query", {"n": 2})
+            secondary = secondary.model_copy(update={"range_code": known(code, 1, 7)})
+        hold_max = FLUKE45_HOLD_MAX if ctx.unit.profile == FLUKE45_PROFILE else 4
+        return state.model_copy(
+            update={
+                "primary": primary,
+                "secondary": secondary,
+                "trigger": known(state.trigger, 1, 5),
+                "format": known(state.format, 1, 2),
+                "modifiers": known(state.modifiers, 0, 127),
+                "hold_threshold": known(state.hold_threshold, 1, hold_max),
+                "db_ref": known(state.db_ref, 1, 21),
+                "rel_base": None if state.rel_base in (1e9, -1e9) else state.rel_base,
+            }
+        )
+
+    def _finish_read(self, ctx: SequenceContext) -> None:
+        """Read events here so the sample sees power-on and status can give
+        the actual byte, including expected bits. The next send (if any)
+        enables the worker's error collection again."""
+        for line in self.collect_errors(ctx):
+            ctx.note(line)
+        ctx.skip_error_collection()
+
+    def _changed_during_read(self, ctx: SequenceContext, changed: list[str]) -> None:
+        if not changed:
+            return
+        detail = f"{self.unit.name}'s configuration changed during the read ({', '.join(changed)})"
+        if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
+            self.wire_mode_as_sent = None
+            ctx.report_takeover(detail, remote="unknown")
+            ctx.note(f"{TAKEN_BACK}. Writes wait for bench_reclaim.")
+        raise ConfigurationChanged(detail)
+
+    def _reading_reply(
+        self,
+        ctx: SequenceContext,
+        latest: bool,
+        trigger: int | None,
+        secondary: bool | None,
+    ) -> str:
+        """One prompt transaction per command (DMM4020 pp. 4-17, 4-23).
+        Each catalog deadline is 10 s. That covers even the first reading
+        after a function change (5.5 s) or a rate change alone (1.1 s).
+        """
+        if not latest:
+            if trigger not in TRIGGER_TYPES:
+                why = (
+                    f"trigger type {trigger}"
+                    if trigger in (4, 5)
+                    else "an unknown trigger type"
+                )
+                raise ToolError(
+                    f"A fresh reading is unavailable with {why}.",
+                    unit=self.unit.name,
+                    next_step=(
+                        f"Use latest to read the display, or {self.unit.name}_configure"
+                        " to select trigger type 1, 2 or 3 in local. At the panel,"
+                        " choose type 2 or 3 to leave rear triggering."
+                    ),
+                )
+            if trigger == 1:
+                if secondary is False:
+                    return ctx.query("measure.display", {"n": 1})
+                return ctx.query("measure.both")
+            # Check the stream before even triggering. This one-shot trigger
+            # changes no setting, so it leaves the write baseline alone.
+            if not self._stream_stopped:
+                raise ToolError(
+                    "Readings may be streaming.",
+                    unit=self.unit.name,
+                    next_step=STREAM_STEPS,
+                )
+            with ctx.framing():
+                ctx.send("common.trg")
+            ctx.check_cancelled()
+        reply = ctx.query("value.both")
+        # On the bench a VAL? that waited gave a good reading and set bit 2.
+        self._expected_bits |= QUERY_ERROR
+        return reply
+
+    def read_sample(
+        self,
+        ctx: SequenceContext,
+        before: MeterConfiguration,
+        latest: bool,
+        index: int,
+        wall: Callable[[], float],
+    ) -> tuple[list[Reading], MeterConfiguration]:
+        """Read the trigger type immediately before choosing the command.
+        Check both functions and the ranges with each reply. Discard a sample
+        straddling a configuration change rather than guess what it measured.
+        """
+        trigger = self._number(ctx, "trigger")
+        if trigger not in (1, 2, 3, 4, 5):
+            trigger = None
+        if before.trigger not in (1, 2, 3, 4, 5):
+            before = before.model_copy(update={"trigger": trigger})
+        elif trigger is not None and trigger != before.trigger:
+            self._changed_during_read(ctx, [f"trigger {before.trigger} -> {trigger}"])
+        ctx.check_cancelled()
+        try:
+            if index > 1 and trigger is None:
+                # No safe fresh command for this sample. Leave a gap in the
+                # series and check again, without assuming a settings change.
+                reply = ""
+                ctx.note(
+                    f"No reading for sample {index}. The trigger type was unknown."
+                )
+            else:
+                reply = self._reading_reply(ctx, latest, trigger, before.secondary.on)
+        except AmbiguousIO as error:
+            if not (
+                latest
+                and error.phase == "read"
+                and error.command == "VAL?"
+                and trigger != 1
+                and "deadline" in error.detail
+            ):
+                raise
+            # A blank display waits for the external trigger indefinitely.
+            # A lost reply looks the same. The worker recovers the poisoned
+            # link after this result. No more I/O here.
+            ctx.note(
+                f"No reading from VAL?. The display may be blank or the reply was lost ({error})."
+            )
+            reply = ""
+        except InstrumentRefused as error:
+            ctx.note(f"No reading ({error}).")
+            reply = ""
+        read_at = wall()
+        parts = reply.split(",")
+        if len(parts) > 2 or "\n" in reply:
+            ctx.poison(f"Unexpected meter reading {reply!r}")
+        values = [_parse_value(ctx, part.strip()) for part in parts]
+        if ctx.transport.poisoned:
+            state = before
+        else:
+            ctx.check_cancelled()
+            state = self._configuration(
+                ctx, self._number(ctx, "trigger"), sampling=True
+            )
+            state = self._observed(ctx, state)
+            self._finish_read(ctx)
+            if self._power_on_pending:
+                raise ConfigurationChanged(
+                    f"{self.unit.name} {POWERED_ON} during the read."
+                )
+            self._changed_during_read(ctx, _differences(before, state, sampling=True))
+
+        # MIN, MAX and Touch Hold (DMM4020 p. 4-21) can keep an earlier
+        # value on display even when a fresh measurement was requested.
+        may_be_old = (
+            state.modifiers is None
+            or bool(state.modifiers & 0x07)
+            or (latest and (trigger != 1 or state.trigger != 1))
+        )
+        readings = []
+        sides: tuple[tuple[Display, DisplayState], ...] = (
+            ("primary", state.primary),
+            ("secondary", state.secondary),
+        )
+        for n, (display, side) in enumerate(sides):
+            if n == len(values):
+                if not side.on:
+                    break
+                values.append((None, None, "no_data"))
+            value, unit, validity = values[n]
+            if unit is None and state.format == 1 and validity != "no_data":
+                unit = _implied_unit(ctx.unit.profile, side.function)
+            readings.append(
+                Reading(
+                    display=display,
+                    function=side.function,
+                    unit=unit,
+                    range_code=side.range_code,
+                    value=value,
+                    validity=validity,
+                    read_at=read_at,
+                    sample_index=index,
+                    acquisition="latest" if latest else "fresh",
+                    may_be_arbitrarily_old=may_be_old,
+                    wire_mode_as_sent=self.wire_mode_as_sent
+                    if side.function == "OHMS"
+                    else None,
+                    modifiers=state.modifiers,
+                    resolution=_resolution(ctx.unit.profile, state, side),
+                )
+            )
+        return readings, _sampling_reference(before, state)
 
     # Writes, errors and recovery
 
@@ -1017,7 +1245,38 @@ def _merged(old: MeterConfiguration, new: MeterConfiguration) -> MeterConfigurat
     )
 
 
-def _differences(old: MeterConfiguration, new: MeterConfiguration) -> list[str]:
+def _sampling_reference(
+    before: MeterConfiguration, observed: MeterConfiguration
+) -> MeterConfiguration:
+    """Retain the first evidence of each setting for this series alone.
+
+    An unanswered query must neither hide a subsequent change nor supply
+    the missing field of a reading. Only pair a fixed code with a fixed
+    flag observed at the same time.
+    """
+    old, new = before.primary, observed.primary
+    auto = new.autorange if old.autorange is None else old.autorange
+    fixed = old.range_code if old.autorange is False else None
+    if fixed is None and new.autorange is False:
+        fixed = new.range_code
+    return MeterConfiguration(
+        primary=DisplayState(
+            on=True,
+            function=old.function or new.function,
+            autorange=auto,
+            range_code=fixed,
+        ),
+        secondary=observed.secondary
+        if before.secondary.on is None
+        else before.secondary,
+        rate=before.rate or observed.rate,
+        trigger=before.trigger or observed.trigger,
+    )
+
+
+def _differences(
+    old: MeterConfiguration, new: MeterConfiguration, *, sampling: bool = False
+) -> list[str]:
     """What differs between two readings of the comparison set, where both are
     known: the functions, the autorange flag, the range only when fixed (an
     autoranging range moves with the signal), and the rest of the set."""
@@ -1035,9 +1294,11 @@ def _differences(old: MeterConfiguration, new: MeterConfiguration) -> list[str]:
     differ("autorange", old.primary.autorange, new.primary.autorange)
     if old.primary.autorange is False and new.primary.autorange is False:
         differ("range", old.primary.range_code, new.primary.range_code)
+    differ("rate", old.rate, new.rate)
+    differ("trigger", old.trigger, new.trigger)
+    if sampling:
+        return found
     for name in (
-        "rate",
-        "trigger",
         "modifiers",
         "format",
         "hold_threshold",
@@ -1046,3 +1307,85 @@ def _differences(old: MeterConfiguration, new: MeterConfiguration) -> list[str]:
     ):
         differ(name.replace("_", " "), getattr(old, name), getattr(new, name))
     return found
+
+
+def _parse_value(
+    ctx: SequenceContext, part: str
+) -> tuple[float | None, str | None, Validity]:
+    """Check the reply before another send. The sign, exponent and space
+    in the underload spelling matter (Fluke 45 pp. 3-7, A-7)."""
+    if not part:
+        return None, None, "no_data"
+    match = _VALUE.fullmatch(part)
+    if not match:
+        ctx.poison(f"Unexpected meter reading {part!r}")
+    number, unit = match.groups()
+    if number == "+1 E-9":
+        return None, unit, "underload"
+    value = _real(number.replace(" ", ""))
+    if value is None:
+        ctx.poison(f"Invalid number in meter reading {part!r}")
+    # DMM4020 p. 4-9. The bench gave +1E+9 without a decimal point.
+    if abs(value) == 1e9:
+        return None, unit, "overload"
+    return value, unit, "ok"
+
+
+def _implied_unit(profile: str | None, function: str | None) -> str | None:
+    # Format 2 spellings seen on the DMM4020, including OHMS in continuity.
+    # A Fluke 45 gives volts in continuity (its manual p. 5-28).
+    if function == "CONT":
+        return "VDC" if profile == FLUKE45_PROFILE else "OHMS"
+    if function == "DIODE":
+        return "VDC"
+    if function == "FREQ":
+        return "HZ"
+    return function
+
+
+# Powers of ten giving one count in base units, by range code from 1.
+# DMM4020 pp. 1-16 to 1-20, 4-22. Rates M and F lose one digit.
+_DMM_S = {
+    "VDC": (-6, -5, -4, -3, -2),
+    "VAC": (-6, -5, -4, -3, -2),
+    "ADC": (-9, -8, -7, -6, -5, -4),
+    "AAC": (-7, -6, -5, -4),
+    "OHMS": (-3, -2, -1, 0, 1, 2, 3),
+}
+# Fluke 45 pp. 3-6, 3-7 and 5-25. Range codes change meaning with
+# the rate. F uses M's ranges with one digit fewer.
+_F45_S = {
+    "VDC": (-6, -5, -4, -3, -2),
+    "VAC": (-6, -5, -4, -3, -2),
+    "ADC": (-7, -6, -4),
+    "AAC": (-7, -6, -4),
+    "OHMS": (-3, -2, -1, 0, 1, 2, 5),
+}
+_F45_M = {
+    "VDC": (-5, -4, -3, -2, -1),
+    "VAC": (-5, -4, -3, -2, -1),
+    "ADC": (-6, -5, -3),
+    "AAC": (-6, -5, -3),
+    "OHMS": (-2, -1, 0, 1, 2, 3, 5),
+}
+
+
+def _resolution(
+    profile: str | None, state: MeterConfiguration, side: DisplayState
+) -> float | None:
+    rate, code, function = state.rate, side.range_code, side.function
+    if rate is None or code is None or function is None or state.modifiers != 0:
+        return None
+    if profile == DMM4020_PROFILE:
+        if function in ("CONT", "DIODE") and code == 1 and rate == "F":
+            return 0.01 if function == "CONT" else 0.0001
+        table, shift = _DMM_S, 0 if rate == "S" else 1
+    elif profile == FLUKE45_PROFILE:
+        table, shift = (_F45_S if rate == "S" else _F45_M), 1 if rate == "F" else 0
+    else:
+        return None
+    # No reliable count size for frequency or for a range we cannot map.
+    counts = table.get(function, ())
+    if not 1 <= code <= len(counts):
+        return None
+    return 10.0 ** (counts[code - 1] + shift)

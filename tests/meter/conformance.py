@@ -60,6 +60,10 @@ power, and the texts of an ordinary direct setting and query):
   wedged; nothing it does keeps a restart waiting, and once back the next call
   opens it again.
 
+The readings checks start on DC volts in autorange. They use the panel to
+choose a trigger type or fix the range, and vary the input between samples.
+They check the commands on the link as well as the records returned.
+
 What it assumes, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
 ``*IDN?``'s reply names the maker and model a row lists; its catalog names the
@@ -70,10 +74,12 @@ event status query ``common.esr`` and the remote and local commands ``remote`` a
 import asyncio
 import contextlib
 import itertools
+import threading
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -87,7 +93,7 @@ from beamfind.command_tools import _query_sequence, _set_sequence
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
-from beamfind.meter.driver import MeterDriver
+from beamfind.meter.driver import MeterDriver, ReadArgs
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.serial import SerialTransport
@@ -127,6 +133,9 @@ class Panel:
     setting: str
     other_setting: str
     query: str
+    volts: Callable[[Any, float], None]
+    trigger: Callable[[Any, int], None]
+    fix_range: Callable[[Any, int], None]
 
 
 def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
@@ -279,6 +288,28 @@ class MeterRig:
 
     def since(self, count: int) -> list[str]:
         return self.lines[count:]
+
+    @property
+    def call(self):
+        app = SimpleNamespace(
+            workers={self.unit.name: self.worker}, wall=self.clock.wall
+        )
+        return SimpleNamespace(app=app, authority=READER)
+
+    async def read(self, **args):
+        return await self.driver.read(self.call, ReadArgs(**args))
+
+    def after_reply(self, entry: str, action: Callable[[int], None]) -> None:
+        """Arrange a change on the worker's clock, between prompt transactions."""
+        observe = self.driver.observe_reply
+        replies = itertools.count(1)
+
+        def observed(ctx, entry_id, reply):
+            observe(ctx, entry_id, reply)
+            if entry_id == entry:
+                action(next(replies))
+
+        self.driver.observe_reply = observed
 
     async def stop(self) -> None:
         await self.worker.stop(drain_s=WAIT_S)
@@ -500,6 +531,18 @@ async def check_a_power_cycle_reidentifies_before_any_write(
         assert rig.worker.takeovers() == 1
         assert rig.worker.state.remote == "local"
         assert (await rig.query(panel.query)).reply.strip()  # reads go on
+    # Mid-burst, a power-up invalidates the comparison. Nothing else (even
+    # the worker's error read) goes out under the old identity.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        rig.after_reply(
+            "measure.display", lambda n: panel.power_cycle(rig.sim) if n == 2 else None
+        )
+        result = await rig.read(mode="burst", count=5)
+        assert result.partial and "power-on" in result.reason and result.samples == 1
+        assert rig.worker.takeovers() == 1
+        assert rig.lines[-1] == esr and rig.worker.state.identity is None
     # An approved call (route prompt, a direct set's sequence) meeting the power
     # cycle: refused, with nothing it asked for sent.
     async with meter_rig(family, make_sim, tmp_path) as rig:
@@ -627,6 +670,193 @@ async def check_the_meter_is_never_quarantined_or_wedged(
         assert rig.health is Health.OK
 
 
+# --- Readings and status -------------------------------------------------------------
+
+
+async def check_a_fresh_reading_in_trigger_1(family, make_sim, tmp_path, *, panel):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        panel.volts(rig.sim, 0.125)
+        start = len(rig.lines)
+        [reading] = (await rig.read()).readings
+        lines = rig.since(start)
+        assert all(line.endswith("?") for line in lines)
+        assert lines.count("MEAS1?") == 1 and "VAL?" not in lines
+        assert reading.acquisition == "fresh" and reading.validity == "ok"
+        assert reading.value == 0.125 and reading.range_code == 1
+        assert reading.display == "primary" and reading.measured_at is None
+        assert not panel.in_remote(rig.sim)
+
+
+async def check_a_fresh_reading_in_trigger_2_or_3_triggers_then_reads(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        panel.trigger(rig.sim, 2)
+        panel.volts(rig.sim, 0.15)
+        start = len(rig.lines)
+        [reading] = (await rig.read()).readings
+        lines = rig.since(start)
+        assert _setters(rig, lines) == ["*TRG"]
+        assert lines[lines.index("*TRG") + 1] == "VAL?"
+        assert not any(line.startswith("MEAS") for line in lines)
+        assert reading.value == 0.15 and reading.acquisition == "fresh"
+        assert not panel.in_remote(rig.sim)
+
+
+async def check_latest_says_when_it_was_read_and_may_be_old(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        panel.volts(rig.sim, 0.12)
+        panel.trigger(rig.sim, 3)
+        [first] = (await rig.read()).readings
+        panel.volts(rig.sim, 0.16)
+        rig.clock.sleep(3600)
+        start, now = len(rig.lines), rig.clock.wall()
+        [latest] = (await rig.read(mode="latest")).readings
+        assert latest.value == first.value == 0.12
+        assert latest.acquisition == "latest" and latest.may_be_arbitrarily_old
+        assert latest.measured_at is None and now <= latest.read_at <= rig.clock.wall()
+        assert latest.read_at >= first.read_at + 3600
+        # A rate change blanks the display until the next external trigger.
+        panel.change(rig.sim)
+        result = await rig.read(mode="latest")
+        [blank] = result.readings
+        assert blank.validity == "no_data" and blank.value is None
+        assert "no reading" in result.reason.lower()
+        lines = rig.since(start)
+        assert lines.count("VAL?") == 2 and not _setters(rig, lines)
+        assert not any(line.startswith("MEAS") for line in lines)
+        assert rig.health is Health.OK
+
+
+async def check_overload_of_either_sign_is_never_a_value(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        panel.fix_range(rig.sim, 1)
+        panel.volts(rig.sim, 1)
+        [positive] = (await rig.read()).readings
+        panel.volts(rig.sim, -1)
+        result = await rig.read(mode="burst", count=2)
+        assert len(result.readings) == 2
+        for reading in [positive, *result.readings]:
+            assert reading.validity == "overload" and reading.value is None
+        stats = result.statistics["primary"]
+        assert stats.count == 0 and stats.mean is stats.minimum is stats.maximum is None
+
+
+async def check_settled_ends_when_steady_or_at_its_limit(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        # Less than three counts apart, but on different ranges. The first
+        # sample can't count toward the window on the new range.
+        panel.volts(rig.sim, 0.199999)
+        rig.after_reply(
+            "common.esr", lambda n: panel.volts(rig.sim, 0.2) if n == 2 else None
+        )
+        start = len(rig.lines)
+        result = await rig.read(mode="settled")
+        assert result.settled and not result.partial
+        assert [r.range_code for r in result.readings] == [1, 2, 2, 2]
+        assert result.tolerance == pytest.approx(3e-5)
+        assert not _setters(rig, rig.since(start))
+
+        rig.sim._queries["RANGE1?"] = lambda t: "?"
+        start = rig.clock.monotonic()
+        result = await rig.read(mode="settled", timeout_s=3)
+        assert result.settled is None and result.partial and result.tolerance is None
+        assert "range" in result.reason and "limit" in result.reason
+        assert len(result.readings) >= 3
+        assert all(r.range_code is None for r in result.readings)
+        assert rig.clock.monotonic() - start <= 4
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        # On the fast rate the last digit here is 10 microvolts. A spread
+        # of exactly three counts qualifies, but four counts doesn't.
+        panel.change(rig.sim)
+        panel.volts(rig.sim, 0.1)
+
+        def vary(n):
+            if n == 2:
+                panel.volts(rig.sim, 0.10004)
+            if n == 3:
+                panel.volts(rig.sim, 0.10001)
+
+        rig.after_reply("common.esr", vary)
+        result = await rig.read(mode="settled")
+        assert result.settled and result.samples == 4
+        assert result.tolerance == pytest.approx(3e-5)
+
+
+async def check_burst_reports_statistics_and_ends_only_on_a_configuration_change(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        panel.volts(rig.sim, 0.1)
+        # The opening rate query fails. The first sample establishes the
+        # rate against which the later panel change must still be caught.
+        rate = rig.sim._queries["RATE?"]
+
+        def unreadable_once(t):
+            rig.sim._queries["RATE?"] = rate
+            return "?"
+
+        rig.sim._queries["RATE?"] = unreadable_once
+
+        def change(n):
+            if n == 2:
+                panel.volts(rig.sim, 1.0)  # autorange moves
+            if n == 3:
+                panel.take_back(rig.sim)
+                panel.change(rig.sim)
+
+        rig.after_reply("common.esr", change)
+        start = len(rig.lines)
+        result = await rig.read(mode="burst", count=6)
+        assert result.partial and "rate" in result.reason
+        assert [r.range_code for r in result.readings] == [1, 2]
+        stats = result.statistics["primary"]
+        assert stats.count == 2 and stats.minimum == 0.1 and stats.maximum == 1.0
+        assert stats.mean == pytest.approx(0.55) and result.samples_per_s > 0
+        assert rig.worker.takeovers() == 1
+        assert not _setters(rig, rig.since(start))
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set(panel.other_setting)
+    # The opening comparison can find the takeover before the first sample.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        panel.take_back(rig.sim)
+        panel.change(rig.sim)
+        result = await rig.read(mode="burst", count=5)
+        assert result.partial and not result.readings
+        assert rig.worker.takeovers() == 1 and "MEAS1?" not in rig.lines
+    # Cancel while the first reply is arriving. Let the worker finish the
+    # transaction, then wait behind it to check there was no second sample.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        arrived, resume = threading.Event(), threading.Event()
+
+        def pause(n):
+            if n == 1:
+                arrived.set()
+                assert resume.wait(WAIT_S)
+
+        rig.after_reply("measure.display", pause)
+        call = asyncio.create_task(rig.read(mode="burst", count=5))
+        try:
+            assert await asyncio.to_thread(arrived.wait, WAIT_S)
+            call.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await call
+        finally:
+            resume.set()
+        await rig.settle()
+        assert rig.lines.count("MEAS1?") == 1
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_and_unknown_jacks": check_refuses_limits_and_unknown_jacks,
@@ -647,6 +877,18 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     ),
     "the_meter_is_never_quarantined_or_wedged": (
         check_the_meter_is_never_quarantined_or_wedged
+    ),
+    "a_fresh_reading_in_trigger_1": check_a_fresh_reading_in_trigger_1,
+    "a_fresh_reading_in_trigger_2_or_3_triggers_then_reads": (
+        check_a_fresh_reading_in_trigger_2_or_3_triggers_then_reads
+    ),
+    "latest_says_when_it_was_read_and_may_be_old": (
+        check_latest_says_when_it_was_read_and_may_be_old
+    ),
+    "overload_of_either_sign_is_never_a_value": check_overload_of_either_sign_is_never_a_value,
+    "settled_ends_when_steady_or_at_its_limit": check_settled_ends_when_steady_or_at_its_limit,
+    "burst_reports_statistics_and_ends_only_on_a_configuration_change": (
+        check_burst_reports_statistics_and_ends_only_on_a_configuration_change
     ),
 }
 
