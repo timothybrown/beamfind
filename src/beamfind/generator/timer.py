@@ -77,7 +77,7 @@ from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 import anyio
 
 from beamfind.arming import NO_TIMER
-from beamfind.journal import INTENTS, Journal, JournalError
+from beamfind.journal import INTENTS, Journal
 from beamfind.stores import write_json_atomic
 from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Priority
@@ -883,8 +883,8 @@ class TimerBook:
         standing notice; every readable obligation still stands."""
         try:
             operations = journal.operations()
-        except JournalError as e:
-            return self.restore(None, why=str(e))
+        except Exception as e:  # noqa: BLE001 - JournalError, OSError: unreadable
+            return self.restore(None, why=_describe(e))
         skipped = [d for d in journal.diagnostics if f"{INTENTS}, line" in d]
         return self.restore(operations, skipped=skipped)
 

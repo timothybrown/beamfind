@@ -850,6 +850,16 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
         book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
         assert book.restore_from(Journal(tmp_path / "unread")) == []
         assert len(book.notices()) == 2 and "can't read it" in book.notices()[0]
+
+        class Unreadable:
+            diagnostics = ()
+
+            def operations(self):
+                raise PermissionError("intents.jsonl: permission denied")
+
+        book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
+        assert book.restore_from(Unreadable()) == []
+        assert len(book.notices()) == 2 and "permission" in book.notices()[0]
         journal_op(journal, before, "A", 600, "done")
         with (tmp_path / "intents.jsonl").open("a") as f:
             f.write('{"type": "intent", "op_id": "B", "torn\n')
