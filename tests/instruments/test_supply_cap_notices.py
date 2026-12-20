@@ -80,8 +80,7 @@ async def test_verbatim(bench, session, mode):
     assert final == (["3 V"] if mode in ("series", "recheck") else [])
 
 
-@pytest.mark.parametrize("check", ["result", "standing", "recorded", "verified"])
-async def test_live_result(bench, session, check):
+async def test_live_result(bench, session):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable("CH1", True)
         sim.panel_on("CH1")
@@ -104,16 +103,14 @@ async def test_live_result(bench, session, check):
         standing = await supply_notices(client)
         result_lines = result.structured_content["notices"]
     assert targets(standing) == ["3 V"]
-    if check in ("result", "recorded"):
-        lines = result_lines if check == "result" else recorded
+    for lines in (result_lines, recorded):
         assert targets(lines) == ["3 V"], lines
         assert any("CH1 is on:" in n for n in lines)
         assert any(
             "a turn-off was waiting" in n and n.endswith(". The target for CH1 is 3 V")
             for n in lines
         )
-    else:
-        lines = verified if check == "verified" else standing
+    for lines in (verified, standing):
         assert not [n for n in lines if n.startswith("CH1 is on:")]
         assert targets(lines) == ["3 V"]
 
