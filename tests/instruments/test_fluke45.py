@@ -1904,6 +1904,51 @@ async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_p
             assert (await rig.jack()).mismatch.state == "recorded", tool
 
 
+async def test_a_probe_that_raises_leaves_no_older_proof_standing(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        await rig.configure(function="ADC")
+        assert rig.driver.last_probe.outcome == "10A"
+
+        def lose(ctx, name, reply):
+            raise AmbiguousIO("read", "RANGE1?", "the answer was lost")
+
+        during_probe(rig, "range.query", lose)
+        with pytest.raises(Exception) as caught:  # noqa: PT011 - any failure
+            await rig.configure(function="VDC")
+        assert rig.driver.last_probe.outcome == "inconclusive"
+        assert "Settings sent before the failure: RANGE 5" in "\n".join(
+            getattr(caught.value, "__notes__", [])
+        ), caught.value
+        assert rig.sim.state.function == "ADC"  # the leave was never sent
+
+
+async def test_a_reply_out_of_contract_in_the_probe_still_restores_the_range(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+
+        def garble(ctx, name, reply):
+            raise ContractViolation("RANGE1? answered more than 64 bytes")
+
+        during_probe(rig, "range.query", garble)
+        # Before a leave: refused, naming the marked tool, autorange put back.
+        with pytest.raises(ToolError, match="meter_current_path"):
+            await rig.configure(function="VDC")
+        assert rig.driver.last_probe.outcome == "inconclusive"
+        assert rig.sim.state.function == "ADC"
+        assert (await rig.query("AUTO?")).reply.strip() == "1"
+    # After an entry: the call stops, naming the marked tool.
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        during_probe(rig, "range.query", garble)
+        result = await rig.configure(function="ADC", rate="F")
+        assert result.probes[-1].outcome == "inconclusive"
+        assert result.stopped and "meter_current_path" in result.stopped
+        assert "RATE F" not in rig.lines
+        assert (await rig.query("AUTO?")).reply.strip() == "1"
+
+
 async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_path):
     async with ten_amp_rig(tmp_path) as rig:
         rig.sim.move_lead("10A")

@@ -1378,9 +1378,42 @@ class Fluke45Family(MeterDriver):
         refuse it; on a declared 10 A jack it is recorded. Anything else is
         inconclusive, saying what blocked it, and records nothing: an S key
         recalls a setup even in remote, so a function that changed during the
-        probe makes its answer no proof."""
-        unit = self.unit.name
+        probe makes its answer no proof.
+
+        A probe that raises is kept as inconclusive first, so no earlier proof
+        stands as the last probe. After a reply out of contract (read to its end:
+        the link is still in step) it puts the range back if its own range went
+        out, and is inconclusive; after ambiguous I/O nothing more is sent, and
+        the error goes on."""
         seen = _ProbeSeen(when=self._wall())
+        try:
+            return self._probe_steps(ctx, seen)
+        except ContractViolation as e:
+            self._probe_done(ctx, seen, "inconclusive", f"a reply didn't fit ({e})")
+            restore = None
+            if seen.sent:
+                restore = self._restore_range(ctx, seen.auto == 1, seen.fixed)
+            detail = f"a reply didn't fit its contract ({e})"
+            if seen.sent:
+                detail += (
+                    f"; putting back {seen.put_back} failed: {restore}"
+                    if restore
+                    else f"; {seen.put_back} put back"
+                )
+            return self._probe_done(ctx, seen, "inconclusive", detail)
+        except BaseException as e:
+            self._probe_done(
+                ctx,
+                seen,
+                "inconclusive",
+                f"the probe failed ({type(e).__name__}: {e})"
+                + (f", after RANGE {PROBE_RANGE.get(seen.function or '')} went out" if seen.sent else ""),
+            )
+            raise
+
+    def _probe_steps(self, ctx: SequenceContext, seen: _ProbeSeen) -> ProbeRecord:
+        """The probe's steps (``_probe``), noting what it finds in ``seen``."""
+        unit = self.unit.name
         if ctx.unit.profile != DMM4020_PROFILE:
             return self._probe_done(
                 ctx, seen, "inconclusive", "the probe runs only on the DMM4020 profile"
@@ -1543,39 +1576,41 @@ class Fluke45Family(MeterDriver):
             probes: list[ProbeRecord] = []
             stopped = None
             state = displays
-            for step, judged in planned:
-                expected = after(step.op, state)
-                if "before" in judged.probe:
-                    probe = self._probe(ctx)
-                    probes.append(probe)
-                    if probe.outcome != "10A":
-                        raise ToolError(
-                            f"{step.text} wasn't sent: it rests on the 10 A jack, and"
-                            f" the probe didn't confirm it ({probe.outcome}:"
-                            f" {probe.detail})",
-                            unit=unit,
-                            next_step=(
-                                f"use {unit}_current_path, which asks the user, to"
-                                " make the change anyway"
-                            ),
-                        )
-                count = len(sent)
-                stopped = self._run_step(ctx, step, sent, expected)
-                # An entry the meter took is probed even if its read-back differs:
-                # the circuit may be closed, and a mismatch must still be found.
-                if len(sent) > count and "after" in judged.probe:
-                    probe = self._probe(ctx)
-                    probes.append(probe)
-                    if probe.outcome != "10A":
-                        stopped = _joined(
-                            stopped,
-                            f"the probe after {step.text} didn't confirm the 10 A"
-                            f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                            " more was sent",
-                        )
-                if stopped is not None:
-                    break
-                state = expected
+            with ctx.report_writes_on_error():
+                for step, judged in planned:
+                    expected = after(step.op, state)
+                    if "before" in judged.probe:
+                        probe = self._probe(ctx)
+                        probes.append(probe)
+                        if probe.outcome != "10A":
+                            raise ToolError(
+                                f"{step.text} wasn't sent: it rests on the 10 A jack, and"
+                                f" the probe didn't confirm it ({probe.outcome}:"
+                                f" {probe.detail})",
+                                unit=unit,
+                                next_step=(
+                                    f"use {unit}_current_path, which asks the user, to"
+                                    " make the change anyway"
+                                ),
+                            )
+                    count = len(sent)
+                    stopped = self._run_step(ctx, step, sent, expected)
+                    # An entry the meter took is probed even if its read-back differs:
+                    # the circuit may be closed, and a mismatch must still be found.
+                    if len(sent) > count and "after" in judged.probe:
+                        probe = self._probe(ctx)
+                        probes.append(probe)
+                        if probe.outcome != "10A":
+                            stopped = _joined(
+                                stopped,
+                                f"the probe after {step.text} didn't confirm the 10 A"
+                                f" jack ({probe.outcome}: {probe.detail}), so nothing"
+                                f" more was sent: {unit}_current_path, which asks the"
+                                " user, makes any further current change",
+                            )
+                    if stopped is not None:
+                        break
+                    state = expected
             after_read = self._read_back(ctx)
         notes = _found_notes(unit, found)
         if stopped is not None:
@@ -1937,86 +1972,87 @@ class Fluke45Family(MeterDriver):
                 )
             steps = self._current_path_steps(args, displays, profile)
             final = displays
-            for step in steps:
-                final = after(step.op, final)
-            path = reckon_path(displays, final, [step.op for step in steps])
-            if path is None:
-                raise ToolError(
-                    f"{unit}_current_path wasn't sent: by the server's reckoning it"
-                    f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
-                    unit=unit,
-                    next_step=f"use {unit}_configure, which needs no approval",
-                )
-            recorded = self._mismatch_state(ctx).recorded(self.unit)
-            wrong = []
-            if args.current_path != path:
-                wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
-            if args.jack != self.unit.current_jack:
-                wrong.append(
-                    f"jack is {self.unit.current_jack!r} (the bench file's"
-                    f" current_jack), not {args.jack!r}"
-                )
-            if args.wiring_mismatch != recorded:
-                wrong.append(
-                    f"wiring_mismatch is {str(recorded).lower()}, not"
-                    f" {str(args.wiring_mismatch).lower()}"
-                )
-            if args.profile != profile:
-                wrong.append(f"profile is {profile!r}, not {args.profile!r}")
-            if wrong:
-                raise ToolError(
-                    f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
-                    f" was sent.{tail}",
-                    unit=unit,
-                    next_step="call again with the right values, if the change is still wanted",
-                )
-            texts = [step.text for step in steps]
-            op_id = ctx.commit(
-                Effect.ENERGIZE,
-                {
-                    "sends": texts,
-                    "current_path": path,
-                    "displays": {
-                        "primary": displays.primary,
-                        "secondary": displays.secondary,
+            with ctx.report_writes_on_error():
+                for step in steps:
+                    final = after(step.op, final)
+                path = reckon_path(displays, final, [step.op for step in steps])
+                if path is None:
+                    raise ToolError(
+                        f"{unit}_current_path wasn't sent: by the server's reckoning it"
+                        f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
+                        unit=unit,
+                        next_step=f"use {unit}_configure, which needs no approval",
+                    )
+                recorded = self._mismatch_state(ctx).recorded(self.unit)
+                wrong = []
+                if args.current_path != path:
+                    wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
+                if args.jack != self.unit.current_jack:
+                    wrong.append(
+                        f"jack is {self.unit.current_jack!r} (the bench file's"
+                        f" current_jack), not {args.jack!r}"
+                    )
+                if args.wiring_mismatch != recorded:
+                    wrong.append(
+                        f"wiring_mismatch is {str(recorded).lower()}, not"
+                        f" {str(args.wiring_mismatch).lower()}"
+                    )
+                if args.profile != profile:
+                    wrong.append(f"profile is {profile!r}, not {args.profile!r}")
+                if wrong:
+                    raise ToolError(
+                        f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
+                        f" was sent.{tail}",
+                        unit=unit,
+                        next_step="call again with the right values, if the change is still wanted",
+                    )
+                texts = [step.text for step in steps]
+                op_id = ctx.commit(
+                    Effect.ENERGIZE,
+                    {
+                        "sends": texts,
+                        "current_path": path,
+                        "displays": {
+                            "primary": displays.primary,
+                            "secondary": displays.secondary,
+                        },
+                        "jack": self.unit.current_jack,
+                        "wiring_mismatch": recorded,
+                        "profile": profile,
                     },
-                    "jack": self.unit.current_jack,
-                    "wiring_mismatch": recorded,
-                    "profile": profile,
-                },
-                values={},
-            )
-            sent: list[str] = []
-            stopped = None
-            probe = None
-            state = displays
-            for step in steps:
-                count = len(sent)
-                stopped = self._run_step(ctx, step, sent, after(step.op, state))
-                entered = (
-                    isinstance(step.op, Function)
-                    and step.op.display == "primary"
-                    and step.op.function in DC_AC_CURRENT
-                    and state.primary != step.op.function
+                    values={},
                 )
-                state = after(step.op, state)
-                # An entry the meter took is probed even if its read-back differs.
-                if (
-                    len(sent) > count
-                    and entered
-                    and self.unit.current_jack == "10A"
-                    and profile == DMM4020_PROFILE
-                ):
-                    probe = self._probe(ctx)
-                    if probe.outcome != "10A":
-                        stopped = _joined(
-                            stopped,
-                            f"the probe after {step.text} didn't confirm the 10 A"
-                            f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                            " more was sent",
-                        )
-                if stopped is not None:
-                    break
+                sent: list[str] = []
+                stopped = None
+                probe = None
+                state = displays
+                for step in steps:
+                    count = len(sent)
+                    stopped = self._run_step(ctx, step, sent, after(step.op, state))
+                    entered = (
+                        isinstance(step.op, Function)
+                        and step.op.display == "primary"
+                        and step.op.function in DC_AC_CURRENT
+                        and state.primary != step.op.function
+                    )
+                    state = after(step.op, state)
+                    # An entry the meter took is probed even if its read-back differs.
+                    if (
+                        len(sent) > count
+                        and entered
+                        and self.unit.current_jack == "10A"
+                        and profile == DMM4020_PROFILE
+                    ):
+                        probe = self._probe(ctx)
+                        if probe.outcome != "10A":
+                            stopped = _joined(
+                                stopped,
+                                f"the probe after {step.text} didn't confirm the 10 A"
+                                f" jack ({probe.outcome}: {probe.detail}), so nothing"
+                                " more was sent",
+                            )
+                    if stopped is not None:
+                        break
             if stopped is not None:
                 ctx.set_outcome(
                     "unknown" if sent else "failed", {"stopped": stopped, "sent": sent}
