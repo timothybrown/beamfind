@@ -585,8 +585,14 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
     # The notice stands, but this caller may not have seen it.
     assert stop in str(refused.value) + "".join(notes)
 
-    # Once the link clears, bench_safe reads it off and the notice goes.
+    # Once the link clears, the notice goes, even with the output unread.
     r.adapter.unjam_link(r)
+    r.garble(r.adapter.output)
+    report = await r.bench_safe()
+    assert report.outputs == {r.channel: "unknown"}
+    assert not any(stop in notice for notice in r.worker.state.notices)
+    # Then bench_safe reads it off.
+    r.tap.rewrite = None
     report = await r.bench_safe()
     assert report.outputs == {r.channel: "off"} and not r.adapter.is_on(r.sim)
     assert not any(stop in notice for notice in r.worker.state.notices)

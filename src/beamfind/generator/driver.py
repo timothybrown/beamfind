@@ -661,7 +661,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # Until this identity is accepted, nothing read before it stands.
         self._held = None
         self._record(ctx, {}, whole=True)
-        return super().identify(ctx)
+        identity = super().identify(ctx)
+        # It answered on a link that opened or cleared: the panel isn't needed.
+        self._withdraw_panel_notice(ctx)
+        return identity
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         self._read_outputs(ctx)
@@ -734,6 +737,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             transport.clear(ctx.deadline)
         finally:
             self._quiet_generation = None
+        # Cleared, the link no longer needs the panel, whatever the outputs read.
+        self._withdraw_panel_notice(ctx)
 
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """Clear the link, identify, then read every output afresh. Until read,
@@ -759,8 +764,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.note(f"recovery failed after the link clear: {_described(e)}")
             return Health.QUARANTINED
         if unidentified:
-            # The worker accepted no identity on this connection, and closes
-            # it if its own check met the fault: nothing read here stands.
+            # The fault met the worker's own identity check. Recovery's *IDN?
+            # is accepted, but the worker then closes this connection, and a
+            # reading taken here would outlive it: leave every output unknown.
             self._record(ctx, {}, whole=True)
         return Health.OK
 
@@ -775,9 +781,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> SafeReport:
         """Every Beamfind turn-off. A poisoned link is cleared first, and on
         the emergency route the identity is checked before any write. Then
-        OFF goes to each channel, and every output is read afresh. No lease,
-        drain, quarantine or reading stops it. Nothing here waits on the disk
-        before an OFF."""
+        OFF goes to each channel, and every output is read afresh. Once this
+        sequence runs, no lease, drain, quarantine or reading stops it, though
+        output_off is still refused at admission as any ordinary call is; only
+        bench_safe goes past that. Nothing here waits on the disk before an
+        OFF."""
         unit = self.unit.name
         transport = ctx.transport
         if transport is None:
@@ -952,6 +960,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"{unit}'s link failed during the turn-off: {_described(error)}",
                 unit=unit,
             )
+            for note in getattr(error, "__notes__", ()):
+                raised.add_note(note)
         for name in lacking:
             raised.add_note(
                 f"{name} isn't a channel of {unit}, which has only"
