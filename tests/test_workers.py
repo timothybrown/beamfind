@@ -3200,3 +3200,19 @@ async def test_a_prompt_link_sends_only_identity_before_it_matches(make_bench):
     bench.driver.hooks["identify"] = before_identity
     assert await bench.run(lambda ctx: ctx.query("function"), writes=False) == "VDC"
     assert port.lines_sent() == ["\x03", "\x03", "*IDN?", "FUNC?"]
+
+
+async def test_a_refusal_keeps_the_writes_sent_before_it(make_bench):
+    """A refusal the worker turns into a plain one keeps the notes it carried,
+    such as the settings report_writes_on_error says were sent before it."""
+    bench, _, _ = meter_bench(make_bench)
+
+    def two(ctx):
+        with ctx.report_writes_on_error():
+            ctx.send("range", {"code": 1})
+            ctx.send("range", {"code": 5})
+
+    with pytest.raises(Refused, match=r"\(!>, execution") as refused:
+        await bench.run(two)
+    assert "Settings sent before the failure: RANGE 1" in refused.value.__notes__
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", True)

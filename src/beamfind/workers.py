@@ -2696,6 +2696,8 @@ class InstrumentWorker:
             " so it wasn't carried out; the link is still usable"
         )
         refused.__cause__ = error
+        for note in getattr(error, "__notes__", ()):
+            refused.add_note(note)
         return refused
 
     def _stale(
