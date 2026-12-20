@@ -107,27 +107,38 @@ def test_unread_off(bench, monkeypatch):
     t.fails(p._verdict(b), "without reading")
 
 
+STOP_FIRST = [
+    "bench_safe",
+    "supply_output_off",
+    "no queue",
+    "no stop",
+    "unread stop",
+    "unknown stop",
+    "wrong stop",
+    "incomplete stop",
+    "late",
+    "no result",
+    "other channel",
+    "no store",
+    "lost notice",
+    "replaced notice",
+    "relight",
+    "late partial",
+    "partial",
+]
+
+
+# Each case once, the layouts taken in turn down the list (2230 first). The
+# stop and the lower touch only CH1, which neither rule treats differently by
+# layout. The order puts the two partial-install cases on different layouts.
 @pytest.mark.parametrize(
-    "case",
+    "case,bench",
     [
-        "bench_safe",
-        "supply_output_off",
-        "no queue",
-        "no stop",
-        "unread stop",
-        "unknown stop",
-        "wrong stop",
-        "incomplete stop",
-        "late",
-        "no result",
-        "other channel",
-        "no store",
-        "lost notice",
-        "replaced notice",
-        "late partial",
-        "relight",
-        "partial",
+        (case, (p.WithGrant, p.WithGrant2220)[i % 2])
+        for i, case in enumerate(STOP_FIRST)
     ],
+    ids=[f"{case}-{('2230', '2220')[i % 2]}" for i, case in enumerate(STOP_FIRST)],
+    indirect=["bench"],
 )
 def test_stop_first(bench, case):
     from instruments.test_supply_limits_raise import (
