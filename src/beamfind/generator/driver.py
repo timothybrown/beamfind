@@ -315,6 +315,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         change = self._proposed_change(after) if after is not None else None
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         notices = [*ctx.unit.notices, *self.limit_notices()]
+        if (
+            after is not None
+            and any(after[ch]["load"] != s.declared_load for ch, s in channels.items())
+            and any(s.output != "off" for s in channels.values())
+        ):
+            unit = self.unit.name
+            notices.append(
+                f"{unit}_limits_raise will refuse this load change until every output "
+                f"reads off. Use {unit}_output_off first."
+            )
         if ctx.frozen_notice:
             notices.append(ctx.frozen_notice)
         result = GeneratorStatus(

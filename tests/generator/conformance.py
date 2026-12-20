@@ -997,8 +997,11 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     ch = r.channel
     unbounded = {"low": "none", "high": "none", "load": "high_z"}
     before = r.before | {ch: unbounded}
+    r.adapter.turn_on(r.sim)
     status = await r.client.call_tool("wave_status", {"after": before})
     assert not status.is_error, text(status)
+    assert not any("wave_output_off" in n for n in status.structured_content["notices"])
+    r.adapter.turn_off(r.sim)
     first = {
         "before": r.before,
         "after": before,
@@ -1010,6 +1013,7 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     after = before | {ch: unbounded | {"load": r.adapter.panel_load}}
     status = await r.client.call_tool("wave_status", {"after": after})
     assert not status.is_error, text(status)
+    assert not any("wave_output_off" in n for n in status.structured_content["notices"])
     change = status.structured_content["change"]
     old = status.structured_content["channels"][ch]["limits"]
     bounds = resolve_limits(r.row, after[ch])
@@ -1036,8 +1040,21 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     assert r.app.journal.operations()[-1]["status"] == "failed"
     r.app.journal.intent = intent
     r.tap.before = None
+
+    async def check_preview(state):
+        preview = await r.client.call_tool("wave_status", {"after": after})
+        assert not preview.is_error, text(preview)
+        data = preview.structured_content
+        assert data["channels"][ch]["output"] == state and data["change"] == change
+        assert any(
+            "wave_limits_raise" in n and "every output" in n and "wave_output_off" in n
+            for n in data["notices"]
+        )
+
+    await check_preview("unknown")
     r.tap.rewrite = None
     r.adapter.turn_on(r.sim)
+    await check_preview("on")
     live = await r.client.call_tool("wave_limits_raise", args)
     assert live.is_error and "wave_output_off" in text(live)
     assert r.path.read_bytes() == original and not events
