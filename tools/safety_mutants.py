@@ -2618,8 +2618,8 @@ MUTANTS = (
                 + '                    ctx.send("remote")\n',
             ),
         ),
-        (f"{_FLUKE45_TESTS}::test_conformance[a_takeover_while_held_sends_no_setter]",),
-        "assert _setters(rig, rig.since(count)) == [], rig.since(count)",
+        (f"{_FLUKE45_TESTS}::test_a_change_never_read_back_never_hides_a_takeover",),
+        'assert _setters(rig.since(count)) == ["LOCS"], rig.since(count)',
     ),
     Mutant(
         "METER_SERIAL_POISON",
