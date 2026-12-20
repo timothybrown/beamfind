@@ -1559,15 +1559,19 @@ class Fluke45Family(MeterDriver):
                                 " make the change anyway"
                             ),
                         )
+                count = len(sent)
                 stopped = self._run_step(ctx, step, sent, expected)
-                if stopped is None and "after" in judged.probe:
+                # An entry the meter took is probed even if its read-back differs:
+                # the circuit may be closed, and a mismatch must still be found.
+                if len(sent) > count and "after" in judged.probe:
                     probe = self._probe(ctx)
                     probes.append(probe)
                     if probe.outcome != "10A":
-                        stopped = (
+                        stopped = _joined(
+                            stopped,
                             f"the probe after {step.text} didn't confirm the 10 A"
                             f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                            " more was sent"
+                            " more was sent",
                         )
                 if stopped is not None:
                     break
@@ -1987,9 +1991,8 @@ class Fluke45Family(MeterDriver):
             probe = None
             state = displays
             for step in steps:
+                count = len(sent)
                 stopped = self._run_step(ctx, step, sent, after(step.op, state))
-                if stopped is not None:
-                    break
                 entered = (
                     isinstance(step.op, Function)
                     and step.op.display == "primary"
@@ -1997,19 +2000,23 @@ class Fluke45Family(MeterDriver):
                     and state.primary != step.op.function
                 )
                 state = after(step.op, state)
+                # An entry the meter took is probed even if its read-back differs.
                 if (
-                    entered
+                    len(sent) > count
+                    and entered
                     and self.unit.current_jack == "10A"
                     and profile == DMM4020_PROFILE
                 ):
                     probe = self._probe(ctx)
                     if probe.outcome != "10A":
-                        stopped = (
+                        stopped = _joined(
+                            stopped,
                             f"the probe after {step.text} didn't confirm the 10 A"
                             f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                            " more was sent"
+                            " more was sent",
                         )
-                        break
+                if stopped is not None:
+                    break
             if stopped is not None:
                 ctx.set_outcome(
                     "unknown" if sent else "failed", {"stopped": stopped, "sent": sent}
@@ -2327,6 +2334,10 @@ def _family_catalog(path) -> Catalog:
 
 def jack_condition(condition: str) -> str:
     return CONDITIONS.get(condition, condition)
+
+
+def _joined(first: str | None, then: str) -> str:
+    return then if first is None else f"{first}; {then}"
 
 
 def _found_notes(unit: str, found: list[str]) -> list[str]:

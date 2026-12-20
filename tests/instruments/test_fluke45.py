@@ -1875,3 +1875,31 @@ async def test_a_step_read_back_checks_the_displays_it_rests_on(tmp_path):
         assert result.stopped and "OHMS" in result.stopped, result.stopped
         assert "TRIGGER 2" not in rig.lines
 
+
+async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_path):
+    for tool in ("configure", "current_path"):
+        async with ten_amp_rig(tmp_path) as rig:
+            rig.sim.move_lead("mA")
+            secondary = rig.sim._secondary
+            rig.sim._secondary = lambda: (
+                "PERIOD" if rig.sim.state.function == "ADC" else secondary()
+            )
+            if tool == "configure":
+                result = await rig.configure(function="ADC", rate="F")
+                probe = result.probes[-1]
+            else:
+                result = await rig.current_path(
+                    expect={"primary": "VDC", "secondary": "off"},
+                    function="ADC",
+                    rate="F",
+                    current_path="enters",
+                    jack="10A",
+                    wiring_mismatch=False,
+                    profile="dmm4020",
+                )
+                probe = result.probe
+            assert result.stopped, tool
+            assert probe is not None and probe.outcome == "mismatch", (tool, probe)
+            assert "RANGE 5" in rig.lines and "RATE F" not in rig.lines, tool
+            assert (await rig.jack()).mismatch.state == "recorded", tool
+
