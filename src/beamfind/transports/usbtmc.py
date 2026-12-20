@@ -4,6 +4,7 @@ What the driver does, from its source (7.2.15's ``drivers/usb/class/usbtmc.c``):
 - ``write()`` sends one message with EOM set.
 - Every ``read()`` sends a new REQUEST_DEV_DEP_MSG_IN and returns one device transfer,
   of at most the size asked for. ``MSG_IN_ATTR`` then gives that transfer's EOM bit.
+- ``USBTMC_IOCTL_WRITE`` can send just the request, leaving collection to user space.
 - ``USBTMC_IOCTL_READ`` collects bulk-IN data, header included, without a request.
 - A late reply to an earlier request carries an old tag, and ``read()`` returns
   nothing for it. So a zero-length read always means something went wrong.
@@ -58,6 +59,7 @@ def _ioc(direction: int, nr: int, size: int) -> int:
 
 
 SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
+WRITE = _ioc(_IOC_READ | _IOC_WRITE, 13, 12 + struct.calcsize("P"))
 READ = _ioc(_IOC_READ | _IOC_WRITE, 14, 12 + struct.calcsize("P"))
 MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
 CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
@@ -92,6 +94,10 @@ class KernelPort(Protocol):
 
     def read(self, size: int) -> bytes:
         """One request: up to ``size`` bytes of one device transfer."""
+        ...
+
+    def request_read(self, size: int) -> None:
+        """Request one transfer without collecting or discarding any reply."""
         ...
 
     def read_raw(self, size: int) -> tuple[bytes, bool]:
@@ -175,6 +181,19 @@ class FdKernelPort(KernelPort):
     def read(self, size: int) -> bytes:
         with _signals_blocked():
             return self._call(os.read, self._fd, size)
+
+    def request_read(self, size: int) -> None:
+        # REQUEST_DEV_DEP_MSG_IN, no termination character. Use the bench's
+        # tag. Recovery collects every tag in order, including older ones.
+        packet = ctypes.create_string_buffer(12)
+        struct.pack_into("<BBBxI4x", packet, 0, 2, 0x55, 0xAA, size)
+        message = bytearray(12 + struct.calcsize("P"))
+        struct.pack_into("=III", message, 0, len(packet), 0, 0)
+        struct.pack_into("P", message, 12, ctypes.addressof(packet))
+        with _signals_blocked():
+            self._call(fcntl.ioctl, self._fd, WRITE, message)
+        if struct.unpack_from("=I", message, 4)[0] != len(packet):
+            raise OSError(errno.EIO, "short USBTMC read request")
 
     def read_raw(self, size: int) -> tuple[bytes, bool]:
         # linux/usb/tmc.h: packed usbtmc_message. Allow a DEV_DEP_MSG_IN

@@ -12,8 +12,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
     may define ``on_read_request(size)``, and the port then calls it at the start of
     each read, before it waits, so a device that paces a long reply knows how big a
     transfer the read is waiting for.
-- **Raw bulk-IN:** ``read_raw(size)`` waits for a transfer the device has already
-  been asked for. Only a device with ``raw_transfer(size)`` models this endpoint.
+- **Raw bulk-IN:** ``request_read(size)`` sends only a request. ``read_raw(size)``
+  waits for a transfer the device has already been asked for. Only a device
+  with ``raw_transfer(size)`` models this endpoint.
   A timeout adds no request and leaves the ordinary read's attributes alone.
 - **The 2230's wedge:** a read with no reply ready or coming calls
   ``device.on_unanswered_read()`` and raises TimeoutError. A write while the device is
@@ -79,6 +80,15 @@ from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort, RawReadT
 
 DEFAULT_TIMEOUT_MS = 5000  # USBTMC_TIMEOUT: every descriptor starts with it
 _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
+
+SIM_ASSUMPTIONS = [
+    (
+        "Raw requests: the AFG held the request tagged 0x55 behind a previous"
+        " one (2026-12-13). Assume it also keeps both requests during a slow"
+        " waveform, even if the host fails to collect the first transfer."
+        " Not yet settled on the bench."
+    ),
+]
 
 
 class SimDevice(Protocol):
@@ -240,6 +250,13 @@ class SimKernelPort(KernelPort):
         self._sleep_until(end)
         self.device.on_unanswered_read()
         raise TimeoutError(errno.ETIMEDOUT, "no reply")
+
+    def request_read(self, size: int) -> None:
+        self._check()
+        requested = getattr(self.device, "on_read_request", None)
+        if requested is None or not self._tracks_tags:
+            raise OSError(errno.ENOTSUP, "device does not track read requests")
+        requested(size)
 
     def read_raw(self, size: int) -> tuple[bytes, bool]:
         self._check()

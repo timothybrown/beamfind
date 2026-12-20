@@ -15,6 +15,53 @@ from beamfind.transports import usbtmc
 from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 
 
+def test_request_read_sends_only_the_usbtmc_request(monkeypatch, tmp_path):
+    node = tmp_path / "usbtmc0"
+    node.touch()
+    packets = []
+    written = 12
+
+    def ioctl(fd, request, arg):
+        if request == usbtmc.AUTO_ABORT:
+            return 0
+        assert request == (0xC0145B0D if struct.calcsize("P") == 8 else 0xC0105B0D)
+        size, _, flags = struct.unpack_from("=III", arg)
+        assert size == 12 and flags == 0
+        address = struct.unpack_from("P", arg, 12)[0]
+        packets.append(ctypes.string_at(address, size))
+        struct.pack_into("=I", arg, 4, written)
+        return 0
+
+    monkeypatch.setattr(fcntl, "ioctl", ioctl)
+    port = usbtmc.FdKernelPort(node)
+    try:
+        port.request_read(262153)
+        assert packets == [b"\x02\x55\xaa\x00\x09\x00\x04\x00" + bytes(4)]
+        written = 11
+        with pytest.raises(OSError, match="short"):
+            port.request_read(8192)
+        assert len(packets) == 2
+    finally:
+        port.close()
+
+
+def test_raw_collection_keeps_the_reply_to_an_older_request():
+    clock = FakeClock()
+    device = SimTekAFG(clock=clock.monotonic)
+    port = SimKernelPort(device, clock=clock.monotonic, sleep=clock.sleep)
+    port.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        port.read(64)
+    port.write(b"OUTPut1?\n")
+    port.request_read(64)
+    assert port.read_raw(64) == (b"0\n", True)
+    assert device.requests_behind == 1
+    port.write(b"*IDN?\n")
+    assert port.read_raw(64)[0].startswith(b"TEKTRONIX,AFG2021,1234567,")
+    assert device.requests_behind == 0
+    assert port.read_calls == 1
+
+
 def test_raw_read_sends_no_request(monkeypatch, tmp_path):
     # linux/usb/tmc.h: packed usbtmc_message, three u32s then a native pointer.
     node = tmp_path / "usbtmc0"
