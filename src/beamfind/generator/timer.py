@@ -67,6 +67,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from beamfind.arming import NO_TIMER
+from beamfind.journal import INTENTS, Journal, JournalError
 from beamfind.stores import write_json_atomic
 from beamfind.workers import Authority, Priority
 
@@ -806,20 +807,40 @@ class TimerBook:
 
     # Start-up
 
+    def restore_from(self, journal: Journal) -> list[str]:
+        """At start-up, before the service serves: ``restore`` from ``journal``,
+        with what its reader skipped. A journal that can't be read, or whose
+        intents file had lines the reader skipped, gives every channel the
+        standing notice; every readable obligation still stands."""
+        try:
+            operations = journal.operations()
+        except JournalError as e:
+            return self.restore(None, why=str(e))
+        skipped = [d for d in journal.diagnostics if f"{INTENTS}, line" in d]
+        return self.restore(operations, skipped=skipped)
+
     def restore(
-        self, operations: Sequence[Mapping[str, Any]] | None, *, why: str | None = None
+        self,
+        operations: Sequence[Mapping[str, Any]] | None,
+        *,
+        why: str | None = None,
+        skipped: Sequence[str] = (),
     ) -> list[str]:
-        """At start-up, before the service serves: replay ``operations``
-        (``Journal.operations()``) and the end record for this unit's serial. None
-        means the journal couldn't be read (``why``): every channel then gets a
-        standing notice, published at once. Returns what couldn't be read. Reads
-        the disk, so it runs where start-up does its file I/O."""
-        problems = self._restore(operations, why)
+        """Replay ``operations`` (``Journal.operations()``) and the end records
+        for this unit's serial (``restore_from`` gives it the journal's). None
+        means the journal couldn't be read (``why``), and ``skipped`` names lines
+        its reader skipped: either way every channel gets a standing notice,
+        published at once. Returns what couldn't be read. Reads the disk, so it
+        runs where start-up does its file I/O."""
+        problems = self._restore(operations, why, list(skipped))
         self.publish()
         return problems
 
     def _restore(
-        self, operations: Sequence[Mapping[str, Any]] | None, why: str | None
+        self,
+        operations: Sequence[Mapping[str, Any]] | None,
+        why: str | None,
+        skipped: list[str],
     ) -> list[str]:
         problems: list[str] = []
         ended: Ended = {}
@@ -865,8 +886,10 @@ class TimerBook:
                     continue
                 self._channels[name].obligations = list(obligations)
             problems.extend(bad)
-            if bad:
-                reason = "; ".join(bad)
+            if bad or skipped:
+                # The journal's own diagnostics report skipped lines: they are in
+                # the notice, not repeated in what this returns.
+                reason = "; ".join(skipped + bad)
                 for channel in self._channels.values():
                     channel.unreadable = reason
         return problems

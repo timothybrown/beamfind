@@ -688,7 +688,29 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
             assert standing(book) == []
         return
     if case == "unreadable":
+        # Straight from the journal: one that can't be read at all, and one whose
+        # reader skipped a damaged line. The readable obligations stand, and
+        # every channel gets the notice.
+        (tmp_path / "unread").mkdir()
+        (tmp_path / "unread" / "intents.jsonl").mkdir()
         book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
+        assert book.restore_from(Journal(tmp_path / "unread")) == []
+        assert len(book.notices()) == 2 and "can't read it" in book.notices()[0]
+        journal_op(journal, before, "A", 600, "done")
+        with (tmp_path / "intents.jsonl").open("a") as f:
+            f.write('{"type": "intent", "op_id": "B", "torn\n')
+        book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
+        assert book.restore_from(journal) == []
+        assert standing(book) == ["A"]
+        assert [line.split(" may have")[0] for line in book.notices()] == [
+            f"{NOTICE_PREFIX} afg CH1",
+            f"{NOTICE_PREFIX} afg CH2",
+        ]
+        assert "intents.jsonl, line 3: skipped" in book.notices()[0]
+        journal = Journal(tmp_path / "fresh")
+        (tmp_path / "fresh").mkdir()
+
+        book = make_book(tmp_path / "fresh", clock, channels=("CH1", "CH2"))
         book.restore(None, why="intents.jsonl: can't read it")
         assert standing(book) == []
         lines = [
