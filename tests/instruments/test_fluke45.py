@@ -1881,7 +1881,7 @@ async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_p
         async with ten_amp_rig(tmp_path) as rig:
             rig.sim.move_lead("mA")
             secondary = rig.sim._secondary
-            rig.sim._secondary = lambda: (
+            rig.sim._secondary = lambda rig=rig, secondary=secondary: (
                 "PERIOD" if rig.sim.state.function == "ADC" else secondary()
             )
             if tool == "configure":
@@ -1914,7 +1914,7 @@ async def test_a_probe_that_raises_leaves_no_older_proof_standing(tmp_path):
             raise AmbiguousIO("read", "RANGE1?", "the answer was lost")
 
         during_probe(rig, "range.query", lose)
-        with pytest.raises(Exception) as caught:  # noqa: PT011 - any failure
+        with pytest.raises(AmbiguousIO) as caught:
             await rig.configure(function="VDC")
         assert rig.driver.last_probe.outcome == "inconclusive"
         assert "Settings sent before the failure: RANGE 5" in "\n".join(
@@ -1990,7 +1990,7 @@ async def test_a_declared_mismatch_confirmed_by_the_probe_carries_on(tmp_path):
 
 
 async def test_fluke45_current_refusals_say_where_range_names_come_from(tmp_path):
-    fluke45 = lambda **o: make_sim(model="45", **o)  # noqa: E731
+    fluke45 = lambda **o: make_sim(model="45", **o)
     async with meter_rig(FAMILY, fluke45, tmp_path) as rig:
         rig.sim.turn("function", "ADC")
         # One the marked tool can do: it names the tool, and the range table.
@@ -2017,6 +2017,20 @@ async def test_fluke45_current_refusals_say_where_range_names_come_from(tmp_path
                 profile="fluke45",
             )
         assert RANGE_TABLE in str(caught.value), caught.value
+
+
+async def test_a_direct_set_owes_a_read_back_of_what_it_forgot(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+
+        def forget_only(ctx):
+            with rig.driver.changing(ctx):
+                rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
+                return rig.driver._unread is ctx
+
+        count = len(rig.lines)
+        assert await rig.run(forget_only, writes=True)
+        # Nothing was sent, but the framing's end read the settings back.
+        assert rig.since(count).count("RATE?") >= 2, rig.since(count)
 
 
 def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):

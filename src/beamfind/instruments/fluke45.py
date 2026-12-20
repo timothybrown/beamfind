@@ -1310,9 +1310,16 @@ class Fluke45Family(MeterDriver):
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """A direct set may change anything: forget the remembered settings (the
         functions and range among them), the wire mode as last sent and the last
-        probe; never the mismatch record."""
+        probe; never the mismatch record. The baseline is then owed a read-back
+        (``_unread``), so a comparison never rests on what was forgotten, even if
+        the set itself never goes. ``*TRG`` changes no setting: it forgets
+        nothing and owes nothing."""
+        if parsed.form.wire == TRIGGER_WIRE:
+            return
         self.forget()
         self.last_probe = None
+        self._read_in = None
+        self._unread = ctx
 
     def jack_status(self, ctx: SequenceContext) -> JackStatus:
         """The current jack for the meter's status: as the bench file declares it;
@@ -1414,7 +1421,11 @@ class Fluke45Family(MeterDriver):
                 seen,
                 "inconclusive",
                 f"the probe failed ({type(e).__name__}: {e})"
-                + (f", after RANGE {PROBE_RANGE.get(seen.function or '')} went out" if seen.sent else ""),
+                + (
+                    f", after RANGE {PROBE_RANGE.get(seen.function or '')} went out"
+                    if seen.sent
+                    else ""
+                ),
             )
             raise
 
@@ -1507,7 +1518,10 @@ class Fluke45Family(MeterDriver):
                 f" ({restore}): {unit} may be left on range {code}",
             )
         return self._probe_done(
-            ctx, seen, "10A", f"{sent} was accepted in {function}, and {put_back} put back"
+            ctx,
+            seen,
+            "10A",
+            f"{sent} was accepted in {function}, and {put_back} put back",
         )
 
     def _moved(self, ctx: SequenceContext, function: str | None) -> str | None:
