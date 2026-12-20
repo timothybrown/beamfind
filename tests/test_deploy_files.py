@@ -229,7 +229,27 @@ def bench_config(tmp_path):
 
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
-    assert set(bench.units) == {"supply", "scope"}
+    assert set(bench.units) == {"supply", "scope", "meter"}
+    meter = bench.units["meter"]
+    assert meter.driver == "fluke45" and meter.instrument_serial == "1234567"
+    assert (meter.usb_vid, meter.usb_pid, meter.usb_serial) == (
+        "0403",
+        "6001",
+        "A1B2C3D4",
+    )
+    assert (meter.baud, meter.data_bits, meter.parity, meter.stop_bits) == (
+        9600,
+        8,
+        "none",
+        1,
+    )
+    assert meter.flow_control == "none" and meter.current_jack == "10A"
+    assert meter.wiring_date and not meter.limits
+    assert meter.wiring == {
+        "volts": "Across the 10 Ω load on supply CH1",
+        "current": "10 A input in series with the CH1 load",
+        "connector": "USB-serial cable only on the DB-9",
+    }
     scope = bench.units["scope"]
     assert scope.driver == "tek_mso2000"
     assert scope.usb_serial == scope.instrument_serial == "C000000"
