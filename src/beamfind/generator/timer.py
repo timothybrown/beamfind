@@ -936,7 +936,8 @@ def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
 
 
 class TimerItem:
-    """The timer's worker item for the ``claims`` due on one unit together. For
+    """The timer's worker item for the ``claims`` due on one unit together, and
+    any that come due before it finishes its OFFs (added to ``claims``). For
     each, unless its operation is no longer the channel's earliest due
     obligation, it turns that channel off, by the emergency route where the
     worker delegated identity. A read of off after an OFF ends the channel's
@@ -972,7 +973,16 @@ class TimerItem:
         started = False
         sent_wall: float | None = None
         try:
-            for claim in self.claims:
+            index = 0
+            while True:
+                if index == len(self.claims):
+                    # Any channel that came due while this item waited or ran is
+                    # turned off here too, before the end record's disk wait.
+                    self.claims.extend(book.claim_due())
+                    if index == len(self.claims):
+                        break
+                claim = self.claims[index]
+                index += 1
                 if not book.check(claim.channel, claim.op_id):
                     self.attempts.append(
                         TimerAttempt(claim.channel, claim.op_id, "stale")
@@ -1058,8 +1068,9 @@ async def run_due(
     """Submit one timer item for every due obligation of ``book``'s unit, on the
     safe route (``TIMER_AUTHORITY``, ``Priority.SAFE``, past a quarantine), and
     say how each went. One that fails, or whose item never runs, is tried again
-    in ``RETRY_S``; one the item didn't reach, at the next wake. Every claim is
-    released, even if this is cancelled, so none is left never to fire."""
+    in ``RETRY_S``; one the item didn't reach, at the next wake. Every claim,
+    those the item took up as it ran included, is released, even if this is
+    cancelled, so none is left never to fire."""
     claims = book.claim_due()
     if not claims:
         return []
@@ -1084,9 +1095,9 @@ async def run_due(
         reached = {a.channel for a in attempts}
         return attempts + [
             TimerAttempt(c.channel, c.op_id, "failed", why)
-            for c in claims
+            for c in item.claims
             if c.channel not in reached
         ]
     finally:
-        for claim in claims:
+        for claim in item.claims:
             book.release(claim.channel)

@@ -960,3 +960,39 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         journal.outcome(op_id, "done", {})
     restarted.restore_from(journal)
     assert standing(restarted) == [] and standing(restarted, "CH2") == ["op-4"]
+
+    # One that comes due while the item waits on the worker is turned off in the
+    # same item, before the record: still no disk wait before an OFF.
+    log3.events.clear()
+    turn_on(book, "op-5", 1)
+    turn_on(book, "op-6", 2, channels=("CH2",))
+    clock3.sleep(1)
+    ctx = FakeCtx()
+
+    async def slow_start(fn, **kwargs):
+        clock3.sleep(1)  # the worker opens and identifies first
+        return fn(ctx)
+
+    attempts = await run_due(
+        book,
+        submit=slow_start,
+        stamps=FakeStamps(log3),
+        turn_off=FakeTurnOff(log3, ["off", "off"]),
+    )
+    assert [(a.channel, a.op_id, a.result) for a in attempts] == [
+        ("CH1", "op-5", "off"),
+        ("CH2", "op-6", "off"),
+    ]
+    assert log3.kinds() == [
+        "started",
+        "OFF",
+        "read",
+        "OFF",
+        "read",
+        "stimulus",
+        "end record",
+    ]
+    assert [c.channel for c in book.claim_due()] == []
+    turn_on(book, "op-7", 1, channels=("CH2",))
+    clock3.sleep(1)
+    assert [c.channel for c in book.claim_due()] == ["CH2"]  # released
