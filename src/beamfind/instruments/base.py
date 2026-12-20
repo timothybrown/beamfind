@@ -1301,8 +1301,14 @@ def _check_transport(cls: type[Driver], name: str) -> None:
             )
         return
     problems = []
-    if inspect.getattr_static(cls, "open_transport") is vars(Driver)["open_transport"]:
+    opener = inspect.getattr_static(cls, "open_transport")
+    if opener is vars(Driver)["open_transport"]:
         problems.append("override open_transport, to open the unit's cable")
+    elif not _opens_a_unit(opener):
+        problems.append(
+            "make open_transport a classmethod taking (cls, unit), as the base's is:"
+            f" the worker opens each connection with it, not {opener!r}"
+        )
     if cls.line_framing is None:
         problems.append("set line_framing")
     if cls.vid is not None:
@@ -1321,6 +1327,27 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         )
     if problems:
         raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
+
+
+def _opens_a_unit(opener: object) -> bool:
+    """Whether ``opener`` is ``open_transport`` as the worker calls it: a classmethod
+    whose plain function takes ``(cls, unit)`` and returns plainly."""
+    if not isinstance(opener, classmethod):
+        return False
+    function = opener.__func__
+    if not isinstance(function, FunctionType) or (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    ):
+        return False
+    try:
+        inspect.signature(function, annotation_format=Format.FORWARDREF).bind(
+            None, None
+        )
+    except TypeError:
+        return False
+    return True
 
 
 def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:

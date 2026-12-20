@@ -2114,6 +2114,16 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
             "have vid None.*; have no row with a pid",
         ),
         ({"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+        # An override the worker couldn't call to open a connection.
+        ({"open_transport": None}, "make open_transport a classmethod"),
+        (
+            {"open_transport": classmethod(lambda cls: None)},
+            r"make open_transport a classmethod taking \(cls, unit\)",
+        ),
+        (
+            {"open_transport": staticmethod(lambda unit: None)},
+            "make open_transport a classmethod",
+        ),
     ):
         bad = type("Bad", (SerialMeter,), {"model": "bad", **attributes})
         with pytest.raises(TypeError, match=f"serial driver, so it must {wanted}"):
