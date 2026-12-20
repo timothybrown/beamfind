@@ -10,7 +10,7 @@ from tools.coverage import coverage, form_status, main
 def test_coverage_preserves_header_alternatives_and_escapes_prose():
     catalog = load_catalog(CATALOG_DIR / "tek_afg.json")
     alternatives = [e for e in catalog.entries if "|" in e.header]
-    assert len(alternatives) == 9
+    assert len(alternatives) == 10
     alternatives[0].refused = "use A | B"
     matrix = coverage(catalog)
     for row, entry in zip(matrix.splitlines()[2:], catalog.entries, strict=True):

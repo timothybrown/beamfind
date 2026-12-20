@@ -2444,6 +2444,21 @@
       }
     },
     {
+      "id": "trace.data",
+      "header": "TRACe|DATA[:DATA]",
+      "page": "2-89",
+      "group": "Trace",
+      "description": "Loads a binary block of waveform samples into edit memory.",
+      "pattern": "TRACe[:DATA]",
+      "set": {
+        "wire": "TRACe:DATA",
+        "effect": "CONFIGURE",
+        "args": [{"name": "memory", "type": "enum", "values": ["EMEMory"]}],
+        "block_arg": true,
+        "internal": "use <unit>_arb_load to upload a waveform into edit memory"
+      }
+    },
+    {
       "id": "trace.line",
       "header": "TRACe|DATA[:DATA]:LINE",
       "page": "2-90",

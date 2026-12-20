@@ -164,6 +164,7 @@ INTERNAL = {
     "OUTPut1:IMPedance": ("configure",),
     "OUTPut:IMPedance": ("configure",),
     "TRACe:COPY": ("arb_save",),
+    "TRACe:DATA": ("arb_load",),
     "TRACe:DEFine": ("arb_load",),
     "*ESR?": ("status",),
     "SYSTem:ERRor?": ("status",),
@@ -185,11 +186,9 @@ def test_classes(catalog):
     assert catalog.model == "tek_afg"
     assert catalog.entry("common.idn").query.wire == "*IDN?"
     index = {e.header: e for e in load_index(CATALOGS / "tek_afg.index.json")}
-    # Every non-query heading has a set except the binary upload. Load and
+    # Every non-query heading has a set, including the binary upload. Load and
     # burst count each have numeric and INFinity forms (pp. 2-7, 2-33, 2-41–42).
-    expected = Counter(
-        h for h in index if not h.endswith("?") and h != "TRACe|DATA[:DATA]"
-    )
+    expected = Counter(h for h in index if not h.endswith("?"))
     expected["OUTPut[1]:IMPedance"] += 1
     expected["[SOURce[1]]:BURSt:NCYCles"] += 1
     assert Counter(e.header for e in catalog.entries if e.set) == expected
@@ -198,6 +197,7 @@ def test_classes(catalog):
         assert (entry.group, entry.page) == (printed.group, printed.page)
         if form := entry.set:
             wire = header(entry, form)
+            assert form.block_arg is (wire == "TRACe:DATA")
             assert not form.raw and form.reply is ReplyKind.NONE
             if wire in FORBIDDEN_SETS:
                 assert form.effect is Effect.FORBIDDEN
@@ -275,6 +275,19 @@ def test_infinite_burst_uses_the_default_channel(catalog):
             parse(catalog, text)
 
 
+async def search(catalog, query):
+    driver = SimpleNamespace(index_path=lambda: CATALOGS / "tek_afg.index.json")
+    app = SimpleNamespace(
+        config=SimpleNamespace(units={"gen"}),
+        workers={"gen": SimpleNamespace(state=SimpleNamespace(profile=None))},
+        catalogs={"gen": catalog},
+        drivers={"gen": driver},
+        disk_read_limiter=None,
+    )
+    args = SearchArgs(unit="gen", query=query)
+    return await _command_search(SimpleNamespace(app=app), args)
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "query,primary,alternate",
@@ -295,16 +308,7 @@ def test_infinite_burst_uses_the_default_channel(catalog):
 async def test_search_shows_alternate_spellings(catalog, query, primary, alternate):
     # Search joins one catalog entry to each printed heading. Keep the
     # verified query visible and explain the other spelling in the same hit.
-    driver = SimpleNamespace(index_path=lambda: CATALOGS / "tek_afg.index.json")
-    app = SimpleNamespace(
-        config=SimpleNamespace(units={"gen"}),
-        workers={"gen": SimpleNamespace(state=SimpleNamespace(profile=None))},
-        catalogs={"gen": catalog},
-        drivers={"gen": driver},
-        disk_read_limiter=None,
-    )
-    args = SearchArgs(unit="gen", query=query)
-    result = await _command_search(SimpleNamespace(app=app), args)
+    result = await search(catalog, query)
     entry = catalog.entry(primary)
     [hit] = [hit for hit in result.hits if hit.header == entry.header]
     assert hit.pattern == entry.pattern
@@ -313,7 +317,8 @@ async def test_search_shows_alternate_spellings(catalog, query, primary, alterna
         assert detail in hit.description
 
 
-def test_refused_and_internal_forms_carry_their_reasons(catalog):
+@pytest.mark.anyio
+async def test_refused_and_internal_forms_carry_their_reasons(catalog):
     internal = {}
     refused = set()
     for entry in catalog.entries:
@@ -337,6 +342,13 @@ def test_refused_and_internal_forms_carry_their_reasons(catalog):
     for state in ("ON", "OFF"):
         with pytest.raises(ToolError, match="afg_output_on.*afg_output_off"):
             check_form("command_set", catalog, parse(catalog, f"OUTP1 {state}"), "afg")
+    result = await search(catalog, "trace data")
+    [hit] = [hit for hit in result.hits if hit.header == "TRACe|DATA[:DATA]"]
+    [upload] = hit.forms
+    assert (upload.wire, upload.status, upload.tool) == ("TRACe:DATA", "internal", None)
+    assert "gen_arb_load" in upload.reason
+    with pytest.raises(ToolError, match="gen_arb_load"):
+        check_form("command_set", catalog, parse(catalog, "TRAC:DATA EMEM"), "gen")
 
 
 def test_verified_queries_match_the_bench_list(catalog):
