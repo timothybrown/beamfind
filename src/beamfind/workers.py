@@ -1960,7 +1960,8 @@ class InstrumentWorker:
         allow_unhealthy: bool = False,
     ) -> T:
         """Queue ``fn`` and wait for its result. If this wait is cancelled before the
-        sequence commits, the sequence is skipped or stopped; after, it runs on. Its
+        sequence commits, the sequence is skipped or stopped; after, it runs on.
+        A sessionless safe item runs on through a drain even if its wait ends. Its
         commit is refused after any bench_safe begun since the call was received
         (``authority.safe_epochs``), or, without that, since now.
 
@@ -2023,6 +2024,14 @@ class InstrumentWorker:
         try:
             return await item.future
         except asyncio.CancelledError:
+            if (
+                self.draining
+                and authority.route == "safe"
+                and authority.session is None
+            ):
+                # The service stopped waiting. A stop it already queued still
+                # goes before the end-of-queue marker when the worker resumes.
+                raise
             # Never held for long: a commit syncs its intent outside the item's lock
             # (F4, F16). One COMMITTING (writing its intent, or a raise in its
             # recheck) hasn't committed.

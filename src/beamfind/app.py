@@ -992,8 +992,8 @@ class App:
                 for worker in workers:
                     tg.start_soon(stop_one, worker)
         finally:
-            # Keep safe items running through the drain. Cancelling a submit
-            # before the worker stops would cancel its queued turn-off too.
+            # Keep taking due stops through the drain. A stop already queued
+            # outlives this wait if the drain time ran out.
             if self._timer_tasks:
                 for task in self._timer_tasks:
                     task.cancel()

@@ -392,6 +392,37 @@ async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
         assert not sim.output_on and not book.notices()
 
 
+async def test_a_queued_timer_stop_survives_the_end_of_the_drain(
+    bench, clock, monkeypatch
+):
+    app = bench()
+    sim = app.sims["afg"]
+    sim.panel_channel_on_off()
+    reading, resume = threading.Event(), threading.Event()
+    handle = sim.handle
+
+    def receive(message):
+        if message == b"OUTPut1?\n" and not reading.is_set():
+            reading.set()
+            assert resume.wait(10)
+        handle(message)
+
+    monkeypatch.setattr(sim, "handle", receive)
+    async with running(app):
+        worker = app.workers["afg"]
+        try:
+            await wait_for(reading.is_set)
+            book = due(app, clock)
+            await wait_for(lambda: worker.state.queued == 1)
+            await app.stop(0)
+        finally:
+            resume.set()
+        await wait_for(worker._exited.is_set)
+        assert not sim.output_on
+        assert book.pending_op("CH1") is None
+        assert book.path.exists()
+
+
 async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
     scope = SimMSO2000(clock=clock.monotonic, serial="1234567")
     scope.trigger_source = "CH4"
