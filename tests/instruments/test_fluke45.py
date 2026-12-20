@@ -2119,3 +2119,19 @@ def test_a_replaced_record_always_loads_again(tmp_path):
             )
             assert corrected.unreadable is None and not corrected.recorded(ten_amp)
 
+
+async def test_a_rate_goes_beside_a_secondary_current_entry(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        result = await rig.current_path(
+            expect={"primary": "VDC", "secondary": "off"},
+            display="secondary",
+            function="ADC",
+            rate="F",
+            current_path="enters",
+            jack="10A",
+            wiring_mismatch=False,
+            profile="dmm4020",
+        )
+        assert result.sent == ["ADC2", "RATE F"], result.sent
+        assert result.stopped is None
+

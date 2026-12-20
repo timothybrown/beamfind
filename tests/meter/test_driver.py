@@ -183,7 +183,6 @@ def test_a_display_given_must_mean_something():
         {"display": "secondary", "rate": "F"},
         {"display": "primary", "clear": "secondary"},
         {"display": "secondary", "clear": "rel"},
-        {"display": "secondary", "function": "ADC", "rate": "F"},
         {"display": "secondary", "function": "ADC", "range": 2},
     ):
         with pytest.raises(ValueError, match="display"):
@@ -202,6 +201,8 @@ def test_a_display_given_must_mean_something():
     CurrentPathArgs(**expect, display="secondary", clear="secondary")
     CurrentPathArgs(**expect, display="secondary", function="AAC")
     CurrentPathArgs(**expect, function="AAC", range=2, rate="F")
+    # The rate is the whole meter's, so it may go beside a secondary function.
+    CurrentPathArgs(**expect, display="secondary", function="ADC", rate="F")
     ConfigureArgs(display="secondary", function="VDC", rate="F")
     ConfigureArgs(clear_secondary=True, display="secondary")
     ConfigureArgs(range=3)

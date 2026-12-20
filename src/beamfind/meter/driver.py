@@ -191,10 +191,11 @@ class CurrentPathArgs(ToolInput):
                     )
             elif self.function is None:
                 raise ValueError(DISPLAY_ONLY_WITH_FUNCTION)
-            elif self.display == "secondary" and (ranged or self.rate is not None):
+            elif self.display == "secondary" and ranged:
+                # The rate is the whole meter's, so it may go beside one.
                 raise ValueError(
-                    "a range, autorange or rate acts on the primary display, so it"
-                    " can't go with a function on the secondary display"
+                    "a range or autorange acts on the primary display, so it can't"
+                    " go with a function on the secondary display"
                 )
         if self.function is not None:
             if self.clear is not None:
