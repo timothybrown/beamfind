@@ -1624,7 +1624,7 @@ async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
     assert built.state.serial == unit.instrument_serial
     assert built.state.line_settings == app.drivers["meter"].line_settings_for(unit)
     # The meter the App built streams every reading at rate M (one every 50 ms, from
-    # about 5.5 s after the rate changes), as PRINT 1 left it: on the App's fake
+    # about 1.1 s after the rate changes), as PRINT 1 left it: on the App's fake
     # clock, so the readings come as the App's time passes.
     meter = built
     meter.turn("rate", "M")
