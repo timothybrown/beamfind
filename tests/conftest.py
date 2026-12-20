@@ -147,14 +147,24 @@ def pytest_collection_modifyitems(
     session: pytest.Session, items: list[pytest.Item]
 ) -> None:
     def machine_examples(item: pytest.Item) -> int:
-        if item.name == "runTest" and item.path.name == "test_safety_property.py":
+        if item.name == "runTest" and item.path.name in (
+            "test_safety_property.py",
+            "test_scope_property.py",
+        ):
             return item.cls.settings.max_examples
         return 0
 
-    # With loadgroup each worker gets one test before any gets a second.
-    # Start the four full runs first so only the short one has to wait.
+    def scope_machine(item: pytest.Item) -> bool:
+        return item.path.name == "test_scope_property.py"
+
+    # With loadgroup each worker gets one test before any gets a second. Start
+    # the machines first, the most examples first and, among equals, the
+    # scope's two (the longest), so that a long one isn't left running alone at
+    # the end of the run.
     if xdist.is_xdist_worker(session):
-        items.sort(key=machine_examples, reverse=True)
+        items.sort(
+            key=lambda item: (machine_examples(item), scope_machine(item)), reverse=True
+        )
         counts = Counter(item.nodeid for item in items)
         for item in items:
             if counts[item.nodeid] > 1 and machine_examples(item):
