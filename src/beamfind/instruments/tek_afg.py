@@ -25,7 +25,7 @@ from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Refused, SequenceContext
 
 
-def _step(value: float, digits: int, places: int) -> Decimal:
+def _step(value: float | Decimal, digits: int, places: int) -> Decimal:
     """Use the coarser of the significant digits and decimal places."""
     exponent = Decimal(str(value)).adjusted() - digits + 1 if value else -places
     return Decimal(1).scaleb(max(-places, exponent))
@@ -46,13 +46,14 @@ class _AFGRow(GeneratorModelRow):
         amplitude, offset = signal["amplitude"], signal["offset"]
         amp_error = _step(amplitude, *_PRECISION["amplitude"]) / 2
         offset_error = _step(offset, *_PRECISION["offset"]) / 2
-        # High and low can contradict these readings, but cannot narrow the
-        # bounds. Run 1 saw the endpoints rounded again from the display.
+        # Run 1 showed 1.905 Vpp as ±0.953 V. Both endpoints come from
+        # the same displayed pair. Allow their final rounding only. Giving
+        # each end its own amplitude error could hide a shifted midpoint.
         half, center = Decimal(str(amplitude)) / 2, Decimal(str(offset))
         for key, nominal in (("high", center + half), ("low", center - half)):
             endpoint = signal.get(key)
             if endpoint is not None:
-                error = offset_error + amp_error / 2 + _step(endpoint, 4, 3) / 2
+                error = _step(nominal, 4, 3) / 2
                 if abs(Decimal(str(endpoint)) - nominal) > error:
                     return None
         return amp_error, offset_error

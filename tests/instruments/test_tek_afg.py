@@ -319,18 +319,30 @@ async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("offset", [10, 5, 1])
-async def test_impossible_display_levels_never_earn_a_write(tmp_path, offset):
+@pytest.mark.parametrize(
+    "amplitude,query,reply",
+    [
+        (2, "SOURce1:VOLTage:OFFSet?", 10),
+        (None, "SOURce1:VOLTage:OFFSet?", 5),
+        (None, "SOURce1:VOLTage:OFFSet?", 1),
+        # A coarse amplitude cannot explain a displacement of both ends.
+        (10.004, "SOURce1:VOLTage:OFFSet?", 0.003),
+        (10.004, "SOURce1:VOLTage:OFFSet?", -0.003),
+        # An offset error cannot explain a wider swing either.
+        (2, ADAPTER.amplitude, 2.002),
+    ],
+)
+async def test_impossible_display_levels_never_earn_a_write(
+    tmp_path, amplitude, query, reply
+):
     async with generator_rig(ADAPTER, tmp_path) as r:
-        if offset == 10:
-            await r.tool("configure")
+        if amplitude is not None:
+            await r.tool("configure", amplitude=amplitude)
         # At 50 Ω even 1 V offset, though within the physical rating, is
         # impossible with the observed endpoints of a centred 1 Vpp sine.
         before = r.writes
         r.tap.rewrite = lambda m: (
-            (lambda _: f"{offset}\n".encode())
-            if m == "SOURce1:VOLTage:OFFSet?"
-            else None
+            (lambda _: f"{reply}\n".encode()) if m == query else None
         )
         ch = (await r.tool("status")).channels["CH1"]
         assert ch.peaks is None and ch.peaks_reason
