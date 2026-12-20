@@ -42,7 +42,11 @@ def _steady(
     Compare in decimal so a difference of exactly three display counts passes.
     A missing sample breaks the run, as does any change of range.
     """
-    if reading.value is None or reading.resolution is None:
+    if (
+        reading.value is None
+        or reading.range_code is None
+        or reading.resolution is None
+    ):
         window.clear()
         if reading.validity == "no_data":
             why = "there was no reading"

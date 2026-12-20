@@ -815,6 +815,15 @@ class Fluke45Family(MeterDriver):
             "mismatch": "not loaded",
         }
 
+    def _secondary_range(
+        self, ctx: SequenceContext, secondary: DisplayState
+    ) -> int | None:
+        # RANGE2? is verified only on the DMM4020 profile. AUTO? tells us
+        # about the primary alone.
+        if secondary.on and ctx.unit.profile == DMM4020_PROFILE:
+            return self._number(ctx, "range.query", {"n": 2})
+        return None
+
     def _observed(
         self, ctx: SequenceContext, state: MeterConfiguration
     ) -> MeterConfiguration:
@@ -829,12 +838,8 @@ class Fluke45Family(MeterDriver):
         primary = state.primary.model_copy(
             update={"range_code": known(state.primary.range_code, 1, 7)}
         )
-        secondary = state.secondary
-        # RANGE2? is verified only on the DMM4020 profile. AUTO? tells us
-        # about the primary alone.
-        if secondary.on and ctx.unit.profile == DMM4020_PROFILE:
-            code = self._number(ctx, "range.query", {"n": 2})
-            secondary = secondary.model_copy(update={"range_code": known(code, 1, 7)})
+        code = self._secondary_range(ctx, state.secondary)
+        secondary = state.secondary.model_copy(update={"range_code": known(code, 1, 7)})
         hold_max = FLUKE45_HOLD_MAX if ctx.unit.profile == FLUKE45_PROFILE else 4
         return state.model_copy(
             update={
@@ -944,6 +949,12 @@ class Fluke45Family(MeterDriver):
         Check both functions and the ranges with each reply. Discard a sample
         straddling a configuration change rather than guess what it measured.
         """
+        # RANGE reports the present input. Bracket each fresh acquisition,
+        # including *TRG itself. A latest value can predate both queries.
+        primary_range = secondary_range = None
+        if not latest:
+            primary_range = self._number(ctx, "range.query", {"n": 1})
+            secondary_range = self._secondary_range(ctx, before.secondary)
         trigger = self._number(ctx, "trigger")
         if trigger not in (1, 2, 3, 4, 5):
             trigger = None
@@ -1009,16 +1020,18 @@ class Fluke45Family(MeterDriver):
             or (latest and (trigger != 1 or state.trigger != 1))
         )
         readings = []
-        sides: tuple[tuple[Display, DisplayState], ...] = (
-            ("primary", state.primary),
-            ("secondary", state.secondary),
+        sides: tuple[tuple[Display, DisplayState, int | None], ...] = (
+            ("primary", state.primary, primary_range),
+            ("secondary", state.secondary, secondary_range),
         )
-        for n, (display, side) in enumerate(sides):
+        for n, (display, side, prior_range) in enumerate(sides):
             if n == len(values):
                 if not side.on:
                     break
                 values.append((None, None, "no_data"))
             value, unit, validity = values[n]
+            if may_be_old or validity == "no_data" or side.range_code != prior_range:
+                side = side.model_copy(update={"range_code": None})
             if unit is None and state.format == 1 and validity != "no_data":
                 unit = _implied_unit(ctx.unit.profile, side.function)
             readings.append(

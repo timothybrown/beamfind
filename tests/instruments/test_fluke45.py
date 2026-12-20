@@ -1347,6 +1347,10 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         rig.sim.set_input("volts_dc", 0.97)
         rig.sim.set_input("volts_ac", 0.005)
         rig.sim.turn("secondary", "VAC")
+        # Both displays leave their initial top ranges during the first read.
+        primary, secondary = (await rig.read()).readings
+        assert primary.value == 0.97 and secondary.value == 0.005
+        assert primary.range_code is secondary.range_code is None
         start = len(rig.lines)
         result = await rig.read(mode="burst", count=2)
         lines = rig.since(start)
@@ -1371,6 +1375,11 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert len(result.readings) == result.samples * 2
         assert result.statistics["secondary"].count == result.samples
         assert rig.health is Health.OK
+        rig.after_reply("measure.both", lambda n: rig.sim.set_input("volts_ac", 0.5))
+        primary, secondary = (await rig.read()).readings
+        assert primary.range_code == 2 and primary.resolution == 1e-5
+        assert secondary.value == 0.005
+        assert secondary.range_code is None and secondary.resolution is None
         rig.sim._queries["MEAS?"] = lambda t: "+0.97E+0 VDC,"
         result = await rig.read()
         primary, secondary = result.readings

@@ -714,11 +714,13 @@ async def check_latest_says_when_it_was_read_and_may_be_old(
         panel.volts(rig.sim, 0.12)
         panel.trigger(rig.sim, 3)
         [first] = (await rig.read()).readings
-        panel.volts(rig.sim, 0.16)
+        panel.volts(rig.sim, 1.6)
         rig.clock.sleep(3600)
         start, now = len(rig.lines), rig.clock.wall()
         [latest] = (await rig.read(mode="latest")).readings
         assert latest.value == first.value == 0.12
+        assert first.range_code == 1
+        assert latest.range_code is None and latest.resolution is None
         assert latest.acquisition == "latest" and latest.may_be_arbitrarily_old
         assert latest.measured_at is None and now <= latest.read_at <= rig.clock.wall()
         assert latest.read_at >= first.read_at + 3600
@@ -776,10 +778,28 @@ async def check_settled_ends_when_steady_or_at_its_limit(
         assert all(r.range_code is None for r in result.readings)
         assert rig.clock.monotonic() - start <= 4
     async with meter_rig(family, make_sim, tmp_path) as rig:
+        # The second measurement dips just below the boundary. By the
+        # range query the input is back, within one count of every sample.
+        panel.volts(rig.sim, 0.2)
+        rig.after_reply(
+            "common.esr", lambda n: panel.volts(rig.sim, 0.199999) if n == 2 else None
+        )
+        rig.after_reply(
+            "measure.display", lambda n: panel.volts(rig.sim, 0.2) if n == 2 else None
+        )
+        result = await rig.read(mode="settled")
+        second = result.readings[1]
+        assert second.value == 0.199999
+        assert second.range_code is None and second.resolution is None
+        assert [r.range_code for r in result.readings] == [2, None, 2, 2, 2]
+        assert result.settled and not result.partial
+        assert result.tolerance == pytest.approx(3e-5)
+    async with meter_rig(family, make_sim, tmp_path) as rig:
         # On the fast rate the last digit here is 10 microvolts. A spread
         # of exactly three counts qualifies, but four counts doesn't.
         panel.change(rig.sim)
         panel.volts(rig.sim, 0.1)
+        await rig.read()  # Let autorange settle after the rate change.
 
         def vary(n):
             if n == 2:
@@ -790,6 +810,7 @@ async def check_settled_ends_when_steady_or_at_its_limit(
         rig.after_reply("common.esr", vary)
         result = await rig.read(mode="settled")
         assert result.settled and result.samples == 4
+        assert all(r.range_code == 1 for r in result.readings)
         assert result.tolerance == pytest.approx(3e-5)
 
 
