@@ -500,6 +500,8 @@ _OUTPUT_ON_NEVER_SENT = (
 
 # The meter's guards.
 _FLUKE45 = "src/beamfind/instruments/fluke45.py"
+_FLUKE45_TESTS = "tests/instruments/test_fluke45.py"
+_DIRECT_LEAVE = "test_a_direct_leave_with_no_current_primary_is_refused_end_to_end"
 _METER_EFFECTS = "src/beamfind/meter/effects.py"
 _NEVER = "                    if False:\n"
 _RANGE_IN_CURRENT = (
@@ -2569,7 +2571,7 @@ MUTANTS = (
     Mutant(
         "METER_DIRECT_PATH",
         "a direct set that changes the current path passes",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _FLUKE45,
@@ -2577,12 +2579,14 @@ MUTANTS = (
                 "            CHANGES_CURRENT_PATH: False,\n",
             ),
         ),
+        (f"{_FLUKE45_TESTS}::{_DIRECT_LEAVE}",),
+        'assert failed and "meter_current_path, which asks the user" in said, said',
     ),
     Mutant(
         "METER_UNVERIFIED_QUERY",
         "a rendered query the bench hasn't verified on the unit's profile is sent"
         " (RANGE2? on the Fluke 45 profile)",
-        "ScopeNoTrouble",
+        None,
         (
             ("src/beamfind/workers.py", _VERIFIED_AT_SEND, _NEVER_AT_SEND),
             (
@@ -2591,6 +2595,8 @@ MUTANTS = (
                 "        if secondary.on:\n",
             ),
         ),
+        (f"{_FLUKE45_TESTS}::test_the_fluke45_underload_spelling",),
+        "assert result.readings[1].range_code is None",
     ),
     Mutant(
         "METER_SETTER_BEFORE_IDENTITY",
@@ -2601,17 +2607,19 @@ MUTANTS = (
     ),
     Mutant(
         "METER_TAKEOVER_SETTER",
-        "a change found taken over while held sends its setters",
-        "ScopeNoTrouble",
+        "a change found taken over while held takes remote again before refusing",
+        None,
         (
             (
                 _FLUKE45,
                 _HELD_TAKEOVER,
-                _HELD_TAKEOVER.replace(
-                    'if kind in ("setting", "approved"):', "if False:"
-                ),
+                _HELD_TAKEOVER
+                + "                with ctx.framing():\n"
+                + '                    ctx.send("remote")\n',
             ),
         ),
+        (f"{_FLUKE45_TESTS}::test_conformance[a_takeover_while_held_sends_no_setter]",),
+        "assert _setters(rig, rig.since(count)) == [], rig.since(count)",
     ),
     Mutant(
         "METER_SERIAL_POISON",
