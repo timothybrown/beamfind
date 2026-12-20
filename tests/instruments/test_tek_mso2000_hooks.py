@@ -1392,121 +1392,97 @@ def replace_reply(wire: str, reply: bytes):
     return lambda text: (lambda _: reply + b"\n") if text == wire else None
 
 
-@pytest.mark.parametrize(
-    ("wire", "reply", "hook", "field", "unread"),
-    [
-        ("SELect:CH1?", b"0\x85", "channel_get", "enabled", None),
-        ("CH1:COUPling?", b"DC\xa0", "channel_get", "coupling", None),
-        ("CH1:PRObe:ID:TYPE?", b'"bad\x00probe"', "channel_get", "probe_type", None),
-        ("HORizontal:DELay:MODe?", b"\x1c0", "timebase_get", "delay_on", None),
-        ("TRIGger:STATE?", b":TRIG:STATE \x85SAV", "trigger_state", None, "unknown"),
-        ("ACQuire:STATE?", b"0\xa0", "running", None, None),
-        ("ACQuire:NUMACq?", b"0\x85", "acquisition_counter", None, None),
-    ],
-)
-async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(
-    tmp_path, wire, reply, hook, field, unread
-):
+async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(tmp_path):
     async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
-        value = await r.call(hook, *(["CH1"] if hook == "channel_get" else []))
-        assert (getattr(value, field) if field else value) == unread
-        if wire == "SELect:CH1?":
-            with pytest.raises(ToolError, match="whether CH1 is on"):
-                await r.call("channel_on", "CH1")
+        # An unreadable switch cannot confirm that the channel is off.
+        r.tap.rewrite = replace_reply("SELect:CH1?", b"0\x85")
+        assert (await r.call("channel_get", "CH1")).enabled is None
+        with pytest.raises(ToolError, match="whether CH1 is on"):
+            await r.call("channel_on", "CH1")
 
+        r.tap.rewrite = replace_reply("CH1:COUPling?", b"DC\xa0")
+        assert (await r.call("channel_get", "CH1")).coupling is None
+        r.tap.rewrite = replace_reply("CH1:PRObe:ID:TYPE?", b'"bad\x00probe"')
+        assert (await r.call("channel_get", "CH1")).probe_type is None
+        r.tap.rewrite = replace_reply("HORizontal:DELay:MODe?", b"\x1c0")
+        assert (await r.call("timebase_get")).delay_on is None
+        r.tap.rewrite = replace_reply("TRIGger:STATE?", b":TRIG:STATE \x85SAV")
+        assert await r.call("trigger_state") == "unknown"
+        r.tap.rewrite = replace_reply("ACQuire:STATE?", b"0\xa0")
+        assert await r.call("running") is None
+        r.tap.rewrite = replace_reply("ACQuire:NUMACq?", b"0\x85")
+        assert await r.call("acquisition_counter") is None
 
-@pytest.mark.parametrize(
-    ("wire", "reply", "field"),
-    [
-        ("CH1:PRObe:GAIN?", b"1E-310", "probe_ratio"),
-        ("CH1:OFFSet?", b"-1E-999", "offset_v"),
-    ],
-)
-async def test_unrepresentable_channel_reading_is_not_read(
-    tmp_path, wire, reply, field
-):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
-        channel = await r.call("channel_get", "CH1")
-        assert getattr(channel, field) is None
-        assert channel.volts_per_div is not None
+        # A bad gain or offset leaves the scale readable.
+        for wire, reply, field in [
+            ("CH1:PRObe:GAIN?", b"1E-310", "probe_ratio"),  # Reciprocal overflows
+            ("CH1:OFFSet?", b"-1E-999", "offset_v"),  # Underflows to zero
+        ]:
+            r.tap.rewrite = replace_reply(wire, reply)
+            channel = await r.call("channel_get", "CH1")
+            assert getattr(channel, field) is None, field
+            assert channel.volts_per_div is not None, field
 
-
-async def test_sentinel_in_whole_number_form_is_not_a_count(tmp_path):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"991" + b"0" * 35 + b"\n")
-            if text == "HORizontal:RECOrdlength?"
-            else None
-        )
+        # The sentinel written as an integer still isn't a count.
+        r.tap.rewrite = replace_reply("HORizontal:RECOrdlength?", b"991" + b"0" * 35)
         timebase = await r.call("timebase_get")
         assert timebase.record_length_actual is None
         assert timebase.record_length_nominal is None
 
+        # Stray spacing after a bare word or between a header and its word.
+        for reply in (b"NON\x85", b"LOC\xa0NONE", b"LOC\x1cNONE"):
+            r.tap.rewrite = replace_reply("LOCk?", reply)
+            assert await r.call("panel_lock_state") == "unknown", reply
 
-@pytest.mark.parametrize(
-    "token", [b"TEKTRONIX", b"MSO2024B", SERIAL.encode(), b"CF:91.1CT", b"FV:v1.56"]
-)
-async def test_identity_does_not_discard_stray_bytes(tmp_path, token):
-    async with rig(tmp_path, initialize=False) as r:
-        r.tap.rewrite = lambda wire: (
-            (lambda reply: reply.replace(token, token + b"\x85"))
-            if wire == "*IDN?"
-            else None
-        )
-        with pytest.raises(ToolError):
-            await r.call("running")
-        assert r.received and set(r.received) == {"*IDN?"}
-        assert r.worker.state.identity is None
-
-
-@pytest.mark.parametrize("reply", [b"NON\x85", b"LOC\xa0NONE", b"LOC\x1cNONE"])
-async def test_lock_with_stray_spacing_is_unknown(tmp_path, reply):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda wire: (
-            (lambda _: reply + b"\n") if wire == "LOCk?" else None
-        )
-        assert await r.call("panel_lock_state") == "unknown"
-
-
-@pytest.mark.parametrize(
-    "wire,bad",
-    [
-        ("DATa:SOUrce?", b"CH1\x85"),
-        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV,\x85COMPOSITE_YT"),
-        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV\x85,COMPOSITE_YT"),
-        ("DATa:COMPosition?", b"COMPOSITE_YT\x1c"),
-    ],
-)
-async def test_stray_bytes_refuse_a_transfer_before_record_queries(tmp_path, wire, bad):
-    async with rig(tmp_path) as r:
-        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
-        r.sim.acquire()
-        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
-        with pytest.raises(ToolError):
-            await r.call("waveform_read", "CH1", width=1)
-        assert r.sent[-1] == wire and not waveform_queries(r.sent)
-
-
-async def test_direct_snapshot_does_not_strip_corruption(tmp_path):
-    async with rig(tmp_path) as r:
+        # A direct snapshot preserves the bytes it read.
         parsed = parse(CATALOG, "SELect:CH2 ON")
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"0\x85\n") if text == "SELect:CH2?" else None
-        )
+        r.tap.rewrite = replace_reply("SELect:CH2?", b"0\x85")
         assert await r.call("direct_snapshot", parsed) == {"SELect:CH2?": "0\x85"}
 
-
-async def test_stray_control_in_learn_string_refuses_first_change(tmp_path):
-    async with rig(tmp_path) as r:
+        # A corrupt learn string must stop the first change of the lease.
         r.epoch = 1
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"*RST;\x85:CH1:SCA 1\n") if text == "SET?" else None
-        )
+        r.tap.rewrite = replace_reply("SET?", b"*RST;\x85:CH1:SCA 1")
         with pytest.raises(ToolError, match="SET"):
             await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         assert r.sent == ["SET?"] and r.kept == 0
+
+
+async def test_identity_does_not_discard_stray_bytes(tmp_path):
+    # Start a new connection for each field and each firmware token.
+    for token in (
+        b"TEKTRONIX",
+        b"MSO2024B",
+        SERIAL.encode(),
+        b"CF:91.1CT",
+        b"FV:v1.56",
+    ):
+        async with rig(tmp_path, initialize=False) as r:
+            r.tap.rewrite = lambda wire, token=token: (
+                (lambda reply: reply.replace(token, token + b"\x85"))
+                if wire == "*IDN?"
+                else None
+            )
+            with pytest.raises(ToolError):
+                await r.call("running")
+            assert r.received and set(r.received) == {"*IDN?"}, token
+            assert r.worker.state.identity is None, token
+
+
+async def test_stray_bytes_refuse_a_transfer_before_record_queries(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        for wire, bad in [
+            ("DATa:SOUrce?", b"CH1\x85"),  # Source read-back
+            # Corruption in the required composition or its neighbour
+            ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV,\x85COMPOSITE_YT"),
+            ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV\x85,COMPOSITE_YT"),
+            ("DATa:COMPosition?", b"COMPOSITE_YT\x1c"),  # Composition read-back
+        ]:
+            r.tap.rewrite = replace_reply(wire, bad)
+            with pytest.raises(ToolError):
+                await r.call("waveform_read", "CH1", width=1)
+            assert r.sent[-1] == wire and not waveform_queries(r.sent), bad
 
 
 async def test_probe_refusal_names_the_detected_probe(tmp_path):
