@@ -261,6 +261,10 @@ class _Channel:
     # that operation may be tried again. None to try at once.
     retry: tuple[str, float] | None = None
     in_flight: bool = False
+    # Claimed by an item that stopped before reaching it (an earlier channel's
+    # turn-off raised): it goes first in the next, so one channel that keeps
+    # failing never keeps another from its OFF.
+    passed_over: bool = False
     # Why the journal couldn't be read at start, while no verified off has
     # followed; None otherwise.
     unreadable: str | None = None
@@ -744,11 +748,16 @@ class TimerBook:
 
     def claim_due(self) -> list[Claim]:
         """Each channel whose earliest obligation is due, not tried within
-        ``RETRY_S``, and not already claimed: claimed until ``release``."""
+        ``RETRY_S``, and not already claimed: claimed until ``release``. Those an
+        earlier item passed over come first."""
         now = self.clock()
         claims = []
         with self._lock:
-            for name, channel in sorted(self._channels.items()):
+            ordered = sorted(
+                self._channels.items(),
+                key=lambda item: (not item[1].passed_over, item[0]),
+            )
+            for name, channel in ordered:
                 found = self._earliest(channel.obligations)
                 if found is None or found.deadline > now or channel.in_flight:
                     continue
@@ -758,6 +767,14 @@ class TimerBook:
                 claims.append(Claim(name, found.op_id, self._connections))
         self.publish()
         return claims
+
+    def passed_over(self, channels: Iterable[str], reached: bool = False) -> None:
+        """Mark ``channels`` as claimed but not reached by an item that stopped
+        (``reached`` False), or as reached now (True)."""
+        with self._lock:
+            for name in channels:
+                if name in self._channels:
+                    self._channels[name].passed_over = not reached
 
     def release(self, channel: str) -> None:
         with self._lock:
@@ -983,6 +1000,7 @@ class TimerItem:
                         break
                 claim = self.claims[index]
                 index += 1
+                book.passed_over([claim.channel], reached=True)
                 if not book.check(claim.channel, claim.op_id):
                     self.attempts.append(
                         TimerAttempt(claim.channel, claim.op_id, "stale")
@@ -1014,6 +1032,9 @@ class TimerItem:
                     self.attempts.append(
                         TimerAttempt(claim.channel, claim.op_id, "failed", _describe(e))
                     )
+                    # Nothing more goes out on this item after a failure: the
+                    # channels it didn't reach go first in the next.
+                    book.passed_over(c.channel for c in self.claims[index:])
                     raise
                 reading = got if got in ("off", "on") else "unknown"
                 if reading == "off" and not marks:

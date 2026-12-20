@@ -457,6 +457,34 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     assert standing(book) == [] and standing(book, "CH2") == ["op-2"]
     assert len(book.busy_reasons()) == 1
 
+    # A channel whose turn-off keeps failing never keeps another from its OFF:
+    # one an item didn't reach goes first in the next.
+    fair = make_book(tmp_path / "fair", clock, channels=("CH1", "CH2"))
+    (tmp_path / "fair").mkdir()
+    turn_on(fair, "A", 1, channels=("CH1", "CH2"))
+    clock.sleep(1)
+    seen = []
+
+    def stuck_ch1(ctx, channel, *, emergency, sending):
+        seen.append(channel)
+        sending()
+        if channel == "CH1":
+            raise TimeoutError("lost reply")
+        return "off"
+
+    async def recovering(fn, **kwargs):
+        try:
+            return fn(FakeCtx())
+        finally:
+            clock.sleep(11)  # the worker's recovery, before the result arrives
+
+    for _ in range(3):
+        await run_due(
+            fair, submit=recovering, stamps=FakeStamps(Log()), turn_off=stuck_ch1
+        )
+    assert seen == ["CH1", "CH2", "CH1", "CH1"]
+    assert standing(fair, "CH2") == [] and standing(fair) == ["A"]
+
     # Cancelled part way, every claim is still released: none is left never to
     # fire.
     clock.sleep(6000)
