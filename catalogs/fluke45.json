@@ -417,7 +417,7 @@
       "header": "FUNC<n>?",
       "page": "4-18",
       "group": "Function Commands and Queries",
-      "description": "Reads a display's function as its mnemonic: 1 the primary, 2 the secondary, which is refused when the secondary is off. Query only.",
+      "description": "Reads a display's function as its mnemonic: FUNC1? the primary, FUNC2? the secondary, which is refused when the secondary is off. Query only.",
       "pattern": "FUNC<n>",
       "infixes": {
         "n": [
@@ -1023,7 +1023,7 @@
       "header": "RANGE<n>?",
       "page": "4-22",
       "group": "Range and Measurement Rate Commands and Queries",
-      "description": "Reads a display's range code: 1 the primary, 2 the secondary, refused when it is off. RANGE2? is verified on the DMM4020 profile only. Query only.",
+      "description": "Reads a display's range code: RANGE1? the primary, RANGE2? the secondary, refused when it is off. RANGE2? is verified on the DMM4020 profile only. Query only.",
       "pattern": "RANGE<n>",
       "infixes": {
         "n": [
@@ -1118,7 +1118,7 @@
       "header": "MEAS<n>?",
       "page": "4-23",
       "group": "Measurement Queries",
-      "description": "Reads one display after the next triggered measurement: 1 the primary, 2 the secondary, refused when it is off. Query only.",
+      "description": "Reads one display after the next triggered measurement: MEAS1? the primary, MEAS2? the secondary, refused when it is off. Query only.",
       "pattern": "MEAS<n>",
       "infixes": {
         "n": [
@@ -1172,7 +1172,7 @@
       "header": "VAL<n>?",
       "page": "4-23",
       "group": "Measurement Queries",
-      "description": "Reads one display's value: 1 the primary, 2 the secondary, refused when it is off; a blank display waits for its next reading. VAL2? is verified on the DMM4020 profile only. Query only.",
+      "description": "Reads one display's value: VAL1? the primary, VAL2? the secondary, refused when it is off; a blank display waits for its next reading. VAL2? is verified on the DMM4020 profile only. Query only.",
       "pattern": "VAL<n>",
       "infixes": {
         "n": [

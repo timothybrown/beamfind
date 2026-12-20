@@ -17,6 +17,8 @@ from types import SimpleNamespace
 import pytest
 from meter.conformance import CHECKS, meter_rig, meter_unit, run_conformance
 
+from beamfind.catalog.index import load_index
+from beamfind.catalog.index import search as search_index
 from beamfind.catalog.model import ArgType, Form, load_catalog
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
 from beamfind.effects import Effect
@@ -632,3 +634,32 @@ async def test_hold_threshold_four_only_on_the_dmm4020_profile(
             assert four is None
         else:
             assert four is not None and "1 to 3" in four, four
+
+
+# Each numbered spelling the index folds into a <n> or <d> header, with the header
+# of the entry it belongs to.
+SPELLINGS = {
+    "FUNC1?": "FUNC<n>?",
+    "FUNC2?": "FUNC<n>?",
+    "RANGE1?": "RANGE<n>?",
+    "RANGE2?": "RANGE<n>?",
+    "VAL1?": "VAL<n>?",
+    "VAL2?": "VAL<n>?",
+    "MEAS1?": "MEAS<n>?",
+    "MEAS2?": "MEAS<n>?",
+    "WIRE2": "WIRE<n>",
+    "WIRE4": "WIRE<n>",
+    "CLR2": "CLR2",
+    "DIODE2": "DIODE2",
+    "VDC2": "VDC2",
+    "AAC2": "AAC2",
+}
+
+
+@pytest.mark.parametrize("spelling", list(SPELLINGS))
+def test_command_search_finds_each_numbered_spelling(spelling):
+    # As command_search searches: the index, with the catalog's descriptions.
+    index = load_index(FAMILY.index_path())
+    descriptions = {entry.header: entry.description for entry in CATALOG.entries}
+    hits = search_index(index, spelling, 10, descriptions)
+    assert hits and hits[0].header == SPELLINGS[spelling], [h.header for h in hits]
