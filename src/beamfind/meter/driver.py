@@ -9,8 +9,10 @@ The tools, each declared once here with its effect, which never changes:
 
 - ``status`` (PASSIVE): read the meter's settings and its last reading;
 - ``read`` (PASSIVE): take a reading;
-- ``configure`` (CONFIGURE): change the measurement settings that leave the current
-  path alone;
+- ``configure`` (CONFIGURE): change the measurement settings; it changes the
+  current path only in the owner's ordinary cases (entering or leaving DC or AC
+  current with the 10 A jack declared, no mismatch recorded and the jack probed),
+  and refuses every other change to it;
 - ``current_path`` (ENERGIZE, never armable): switch into or out of current
   measurement, which can open or close the circuit the meter is wired into, so the
   user approves each call in Claude Code's prompt.
@@ -21,9 +23,11 @@ The tools, each declared once here with its effect, which never changes:
 
 Every sequence on a meter starts the same way, which the family's framing does:
 ``reading(ctx)`` for one that only reads (as a direct query is framed), and
-``write_sequence(ctx)`` for one that changes a setting. Each reads the meter's
-power-on bit first (re-identifying the meter after a power cycle), then compares
-the settings with ``remembered``, the configuration Beamfind last set or read:
+``write_sequence(ctx)`` for one that changes a setting (a typed tool starts with
+``changing(ctx)``, which also takes remote before it reads anything it judges by).
+Each reads the meter's power-on bit first (re-identifying the meter after a power
+cycle), then compares the settings with ``remembered``, the configuration Beamfind
+last read:
 while a session held the meter in remote before the sequence, a difference
 Beamfind didn't make is a takeover, and a write is refused.
 """
@@ -474,13 +478,16 @@ class MeterDriver(Driver):
         clear_secondary); the rest follow in this order: wires (resistance only),
         range or autorange, rate, the modifiers, trigger (types 1 to 3). Every step
         is judged before anything is sent, in the state it will run in; a step that
-        would switch the meter into or out of current measurement is refused,
-        naming the current-path tool. The exceptions: entering DC or AC current on
-        the primary when the bench file declares the 10 A jack and no wiring
-        mismatch is recorded (the jack is probed right after), and leaving DC or AC
-        current, or entering it on the secondary, once a probe in the same call
-        confirms the 10 A jack. A read-back that doesn't match stops the call and
-        says what was sent. Reports the settings before and after, read back."""
+        would switch the meter into or out of current measurement (or, on the
+        Fluke 45 profile, change the range or rate while current is on) is
+        refused with nothing sent, naming the current-path tool, or the panel
+        where no tool can do it. The exceptions: entering DC or AC current on the
+        primary when the bench file declares the 10 A jack and no wiring mismatch
+        is recorded (the jack is probed right after, and a mismatch it finds is
+        recorded), and leaving DC or AC current, or entering it on the secondary,
+        once a probe in the same call confirms the 10 A jack. Each step is read
+        back, with both displays; one that doesn't match stops the call and says
+        what was sent. Reports the settings before and after, read back."""
         return await self._submit(
             call, "configure", lambda ctx: self.configure_in(ctx, args)
         )
@@ -504,8 +511,12 @@ class MeterDriver(Driver):
         recorded) and profile (dmm4020 or fluke45). Each is checked against a fresh
         read and the bench file before anything is sent, and refused with the right
         value if it is wrong; a change that leaves the current path alone is
-        refused, naming the configure tool. After entering DC or AC current on a
-        declared 10 A jack it probes the jack, and records a mismatch it finds."""
+        refused, naming the configure tool. changes function means one current
+        function left for another; adding a current function beside another is
+        enters, and clearing one is leaves. After entering DC or AC current on the
+        primary with the 10 A jack declared (DMM4020 profile), it probes the jack:
+        a mismatch it finds is recorded, and the call stops unless it was approved
+        with wiring_mismatch true; it never probes before the user approves."""
         return await self._submit(
             call, "current_path", lambda ctx: self.current_path_in(ctx, args)
         )
