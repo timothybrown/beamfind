@@ -1093,10 +1093,7 @@ async def test_an_emptied_limits_record_brings_back_no_old_limits(tmp_path):
 # Serial units: a meter on a USB-serial cable (tests/instruments/test_base.py's
 # SerialMeter, as a drop-in driver)
 
-CABLE_REFUSAL = (
-    "to change an instrument's USB-serial cable or its line settings, remove it and"
-    " add it again"
-)
+CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
 METER = {
     **{name: value for name, value in SERIAL_UNIT.items() if name != "name"},
     "wiring_date": "2026-12-20",
@@ -1227,12 +1224,22 @@ async def test_bench_file_edit_adds_a_serial_unit(tmp_path):
             "limits": {},
         }
 
-        # The cable and line settings change only as serials do; the jack changes.
-        for name, value in (("baud", 19200), ("usb_vid", "067b"), ("parity", "even")):
+        # The cable changes only as serials do; its line settings and the jack
+        # change by an ordinary edit.
+        for name, value in (("usb_vid", "067b"), ("usb_pid", "6015")):
             result = await edit(
                 client, "meter", before={name: METER[name]}, after={name: value}
             )
             assert result.is_error and text(result) == CABLE_REFUSAL
+        changed = edited(
+            await edit(
+                client,
+                "meter",
+                before={"baud": 9600, "parity": "none"},
+                after={"baud": 19200, "parity": "even"},
+            )
+        )
+        assert changed["changes"] == ["baud: 9600 → 19200", 'parity: "none" → "even"']
         changed = edited(
             await edit(
                 client,
@@ -1249,7 +1256,7 @@ async def test_bench_file_edit_adds_a_serial_unit(tmp_path):
         result = await edit(client, "meter", before=partial_before)
         assert result.is_error and "baud is missing" in text(result)
         removed = edited(await edit(client, "meter", before=shown))
-        assert "baud: 9600 → (absent)" in removed["changes"]
+        assert "baud: 19200 → (absent)" in removed["changes"]
         assert 'current_jack: "mA" → (absent)' in removed["changes"]
     assert "meter" not in load_bench(path).units
 

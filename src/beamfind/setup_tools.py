@@ -127,8 +127,7 @@ SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove it and add it again"
 )
 CABLE_REFUSAL = (
-    "to change an instrument's USB-serial cable or its line settings, remove it and"
-    " add it again"
+    "to change an instrument's USB-serial cable, remove it and add it again"
 )
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
@@ -163,8 +162,10 @@ _FIELDS = (
 )
 _TABLES = ("limits", "wiring")
 _IDENTITY = ("driver", "usb_serial", "instrument_serial")
-# A serial unit's cable (with its usb_serial, in _IDENTITY) and line settings.
-_CABLE = SERIAL_FIELDS
+# A serial unit's cable, which changes only as its serials do (its usb_serial is in
+# _IDENTITY). Its line settings change by an ordinary edit, which waits for a
+# restart like any other: a running unit can't take them (Driver.replace_unit).
+_CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -1194,12 +1195,13 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " instrument, put all its settings in after and omit before. To remove"
                 " it, confirm every output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
-                " wiring_date, fixture_revision, timer_default_s or current_jack, copy"
-                " the current values from bench_file_read into before and put the new"
-                " values for the same fields in after. Change limits only with the"
-                " instrument's limits tools. To change serials, the driver, a serial"
-                " instrument's cable or its line settings, remove the instrument and"
-                " add it again. Settings stay in effect until bench_restart."
+                " wiring_date, fixture_revision, timer_default_s, current_jack or a"
+                " serial instrument's line settings, copy the current values from"
+                " bench_file_read into before and put the new values for the same"
+                " fields in after. Change limits only with the instrument's limits"
+                " tools. To change serials, the driver or a serial instrument's cable,"
+                " remove the instrument and add it again. Settings stay in effect"
+                " until bench_restart."
                 " Until then, a removed instrument allows only readings and turn-offs."
             ),
             input_model=EditArgs,
