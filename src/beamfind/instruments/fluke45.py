@@ -234,12 +234,21 @@ class Fluke45Family(MeterDriver):
 
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
-        secondary the meter refuses to name with ``!>`` (the bench's answer with
-        none on), or None when unknown."""
+        secondary the meter refuses to name with a bare ``!>`` (the bench's answer
+        with none on), or None when unknown. A ``!>`` after any line but an echo of
+        the query or a streamed reading isn't that answer, so it is unknown."""
         try:
             reply = ctx.query("function.query", {"n": display})
         except InstrumentRefused as refused:
-            return "off" if display == 2 and refused.prompt == "!>" else None
+            if display != 2 or refused.prompt != "!>":
+                return None
+            echo = f"FUNC{display}?"
+            data = [
+                line
+                for line in (line.strip() for line in refused.lines)
+                if line and line != echo and not stream_line(line)
+            ]
+            return None if data else "off"
         text = reply.strip()
         return text if text in FUNCTIONS else None
 

@@ -12,6 +12,7 @@ checked. Pages are the DMM4020 Users Manual's (077-0364-02) unless marked F45.
 
 import itertools
 from dataclasses import dataclass
+from types import SimpleNamespace
 
 import pytest
 from meter.conformance import CHECKS, meter_rig, meter_unit, run_conformance
@@ -30,6 +31,7 @@ from beamfind.instruments.fluke45 import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
+from beamfind.transports.base import InstrumentRefused
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -546,3 +548,43 @@ def test_one_command_per_line_within_the_length_limit():
     # Several commands on one line are refused before anything is sent.
     with pytest.raises(CommandRefused, match="one command per call"):
         parse(CATALOG, "VDC;*IDN?")
+
+
+# --- Fixes from review ---------------------------------------------------------------
+
+
+def fake_ctx(profile: str, replies: dict[str, object]):
+    """A sequence context that answers ``ctx.query`` from ``replies`` (a reply, or
+    an exception to raise), keyed by the text the query renders to."""
+
+    def query(entry_id, args=None):
+        text = render(CATALOG.entry(entry_id).query, args or {})
+        reply = replies[text]
+        if isinstance(reply, BaseException):
+            raise reply
+        return reply
+
+    return SimpleNamespace(unit=SimpleNamespace(profile=profile), query=query)
+
+
+def test_a_refused_secondary_with_data_lines_is_unknown():
+    meter = driver()
+    clr2 = parse(CATALOG, "CLR2")
+    # A bare !> (once an echo and streamed readings are set aside) is the bench's
+    # answer with no secondary on: nothing current, so CLR2 goes.
+    for lines in ((), ("FUNC2?",), ("+1.0E+0 VDC", "FUNC2?")):
+        ctx = fake_ctx(
+            "dmm4020",
+            {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
+        )
+        live = meter.live_predicates(ctx, clr2)
+        assert live[CURRENT] is False and refusal(clr2, live) is None, lines
+    # Any data line before the !> isn't that answer: the secondary is unknown, so
+    # the interim guard refuses.
+    for lines in (("ADC",), ("FUNC2?", "ADC"), ("VDC",)):
+        ctx = fake_ctx(
+            "dmm4020",
+            {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
+        )
+        live = meter.live_predicates(ctx, clr2)
+        assert live[CURRENT] is True and refusal(clr2, live) is not None, lines
