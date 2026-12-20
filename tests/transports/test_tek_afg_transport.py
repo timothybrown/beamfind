@@ -27,24 +27,31 @@ LINE = ReplyContract(ReplyKind.LINE, max_bytes=256)
 WAVEFORM = "TRACe:DATA? EMEMory"
 
 
-@pytest.fixture(autouse=True, params=["status_eio", "status_mav"])
-def status_byte(request, monkeypatch):
-    """Run every case both ways: READ_STB failing while a reply waits, as the
-    2230's did on the bench (the sim's default), and answering with MAV."""
-    monkeypatch.setattr(Link, "answers_status", request.param == "status_mav")
-    return request.param
+@pytest.fixture(autouse=True)
+def no_status_byte(monkeypatch):
+    """No resync reads READ_STB. The AFG's answer while a reply waits is
+    unknown, the 2230 failed it with EIO, and a stalled one takes 5 s."""
+    calls = []
+    read_stb = SimKernelPort.read_stb
+
+    def counted(port):
+        calls.append(port)
+        return read_stb(port)
+
+    monkeypatch.setattr(SimKernelPort, "read_stb", counted)
+    yield
+    assert not calls, "the AFG transport read the status byte"
 
 
 class Link:
-    answers_status = False
-
     def __init__(self):
         self.clock = FakeClock()
-        self.device = SimTekAFG(
-            clock=self.clock.monotonic,
-            answers_read_stb_while_waiting=self.answers_status,
-        )
-        self.transport = TekAFGTransport(
+        self.device = SimTekAFG(clock=self.clock.monotonic)
+        self.transport = self.new_transport()
+
+    def new_transport(self):
+        """A fresh transport, as the worker makes for every open."""
+        return TekAFGTransport(
             self.port_for_device,
             StbMode.NONE,
             clock=self.clock.monotonic,
@@ -116,7 +123,8 @@ def test_another_clear_never_requests_the_previous_probe(monkeypatch):
     t.poison("connection state unknown")
     t.clear(link.deadline)
     assert link.port.read_calls == 0
-    assert link.port.writes == [PROBE, PROBE]
+    # Open's own request costs a probe. The clear needs only one.
+    assert link.port.writes == [PROBE] * 3
     assert link.ask("*IDN?") == IDN
 
     # If collection failed, the late probe still belongs to raw bulk-IN.
@@ -652,7 +660,7 @@ def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeyp
         assert port.read_calls == 0
 
 
-@pytest.mark.parametrize("rate", [131072, 65536])
+@pytest.mark.parametrize("rate", [131072, 65536, 50000])
 @pytest.mark.parametrize("pending", [262153, 262144, 65536, None])
 def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending):
     link = Link()
@@ -686,11 +694,11 @@ def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending)
         ("open", "never_empty"),
         ("open", "raw_eio"),
         ("open", "write_timeout"),
-        ("open", "status_stalled"),
+        ("open", "request_eio"),
         ("clear", "never_empty"),
         ("clear", "raw_eio"),
         ("clear", "write_timeout"),
-        ("clear", "status_stalled"),
+        ("clear", "request_eio"),
         ("clear", "bad_block"),
     ],
 )
@@ -715,26 +723,22 @@ def test_every_failed_resync_raises_resync_failed(call, fault, monkeypatch):
             monkeypatch.setattr(port, "read_raw", Mock(side_effect=failure))
         elif fault == "bad_block":
             monkeypatch.setattr(port, "read_raw", lambda size: (b"#(", False))
+        elif fault == "request_eio":
+            failure = OSError(errno.EIO, "request failed")
+            monkeypatch.setattr(port, "request_read", Mock(side_effect=failure))
         return port
 
     if call == "clear":
         t.open()
         monkeypatch.setattr(t, "_port", faulty_port())
         if fault != "bad_block":
-            # Leave the state unknown, so the resync reads the status byte.
+            # Leave the state unknown, so the resync must request a reply.
             t.send("*IDN?", link.deadline)
         t.poison("lost the reply")
     else:
         monkeypatch.setattr(t, "_open_port", faulty_port)
     if fault == "write_timeout":
         monkeypatch.setattr(link.device, "bulk_out_fault", lambda: errno.ETIMEDOUT)
-    elif fault == "status_stalled":
-
-        def stalled():
-            link.clock.sleep(5)
-            raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
-
-        monkeypatch.setattr(link.device, "stb", stalled)
     with pytest.raises(ResyncFailed):
         t.open() if call == "open" else t.clear(link.deadline)
     assert t.poisoned
@@ -771,67 +775,59 @@ def test_open_budgets_for_a_stalled_status_read(monkeypatch):
 
     monkeypatch.setattr(link.device, "stb", stalled)
     start = link.clock.now
-    with pytest.raises(TransportError, match="status byte stalled"):
-        t.open()
-    assert link.clock.now - start <= t.clear_budget_s
-    assert t.poisoned and not link.port.writes
-    with pytest.raises(TransportError, match="not open"):
-        t.send("OUTPut1 OFF", link.deadline)
-
-
-@pytest.mark.parametrize("behind", [0, 1])
-def test_open_resyncs_when_the_status_byte_always_fails(behind, monkeypatch):
-    # Stricter than the sim's assumption: READ_STB fails even while idle.
-    link = Link()
-    link.device.panel_channel_on_off()
-    old = link.port_for_device()
-    for _ in range(behind):
-        with pytest.raises(TimeoutError):
-            old.read(256)
-    old.close()
-    failure = OSError(errno.EIO, "READ_STB failed")
-    monkeypatch.setattr(link.device, "stb", Mock(side_effect=failure))
-    t = link.transport
-    deadline = link.clock.now + t.clear_budget_s
     t.open()
-    assert link.port.stb_calls == 1 and link.port.read_calls == 0
-    # The resync's own request is left held. A probe spends it, and one
-    # more finds nothing.
-    assert link.port.writes == [PROBE] * (2 + behind)
-    assert not link.device.requests_behind
+    assert link.clock.now - start <= t.clear_budget_s
+    assert link.port.stb_calls == 0 and not t.poisoned
     assert link.ask("*IDN?") == IDN
-    link.stop_and_verify(deadline)
 
 
-def test_a_retry_after_a_failed_status_byte_does_not_read_it_again(monkeypatch):
+@pytest.mark.parametrize("status", ["stalls", "eio", "always_mav", "always_zero"])
+@pytest.mark.parametrize("link_state", ["idle", "one_behind", "two_behind", "cut"])
+def test_each_fresh_transport_resyncs_whatever_the_status_byte_does(
+    status, link_state, monkeypatch
+):
+    # The worker makes a fresh transport for every open, so nothing a failed
+    # one learned survives. None may depend on READ_STB, which could stall
+    # for 5 s, fail, or report MAV wrongly either way.
+
+    def stb():
+        if status == "stalls":
+            link.clock.sleep(5)
+            raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
+        if status == "eio":
+            raise OSError(errno.EIO, "READ_STB failed")
+        return 16 if status == "always_mav" else 0
+
     link = Link()
     link.device.edit = (9000,) * 131072
     link.device.panel_channel_on_off()
+    monkeypatch.setattr(link.device, "stb", stb)
     old = link.port_for_device()
-    old.write((WAVEFORM + "\n").encode("ascii"))
-    assert old.read(8192).startswith(b"#6262144")
+    behind = {"one_behind": 1, "two_behind": 2}.get(link_state, 0)
+    for _ in range(behind):
+        with pytest.raises(TimeoutError):
+            old.read(256)
+    if link_state == "cut":
+        old.write((WAVEFORM + "\n").encode("ascii"))
+        assert old.read(8192).startswith(b"#6262144")
     old.close()
-    t = link.transport
-
-    def stalled():
-        link.clock.sleep(5)
-        raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(link.device, "stb", stalled)
-        with pytest.raises(ResyncFailed, match="status byte stalled"):
-            t.open()
-        assert not link.port.writes and link.device.reply_open
-        # The next descriptor asks for the rest of the reply instead.
-        deadline = link.clock.now + t.clear_budget_s
+    # The resync's own request comes back with the rest of a cut reply.
+    # Otherwise it is left held, a probe spends it, and one more finds
+    # nothing. Each held request costs one more probe.
+    probes = 1 if link_state == "cut" else 2 + behind
+    for attempt in range(2):
+        link.transport = t = link.new_transport()
+        start = link.clock.now
         t.open()
-        assert link.port.stb_calls == 0 and link.port.writes == [PROBE]
-    assert not link.device.reply_open and not link.device.requests_behind
-    link.stop_and_verify(deadline)
-    # Once a resync finishes, the next one reads the status byte again.
-    t.close()
-    t.open()
-    assert link.port.stb_calls == 1 and link.port.writes == [PROBE]
+        assert link.port.stb_calls == 0 and link.port.read_calls == 0
+        assert link.port.writes == [PROBE] * (probes if attempt == 0 else 2)
+        assert not link.device.requests_behind and not link.device.reply_open
+        assert link.ask("*IDN?") == IDN
+        if attempt:
+            link.stop_and_verify(start + t.clear_budget_s)
+        else:
+            assert link.clock.now - start <= t.clear_budget_s
+        t.close()
 
 
 def test_open_resyncs_before_returning(monkeypatch):
@@ -850,7 +846,8 @@ def test_open_resyncs_before_returning(monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(t, "_clock", during_open)
         t.open()
-    assert link.port.writes == [PROBE, PROBE]
+    # The held request, the resync's own, then nothing.
+    assert link.port.writes == [PROBE] * 3
     assert not t.poisoned and link.device.requests_behind == 0
     assert link.port.read_calls == link.port.clear_calls == 0
     assert link.ask("*IDN?") == IDN
@@ -890,5 +887,6 @@ def test_the_resync_query_is_the_catalogs_verified_idn_and_is_declared():
     assert 0 < t.clear_budget_s < 10
     t.open()
     t.clear(link.deadline)
-    assert link.port.writes == [(wire + "\n").encode("ascii")] * 2
+    # Open's own request is left held, so its first probe spends it.
+    assert link.port.writes == [(wire + "\n").encode("ascii")] * 3
     assert link.port.read_calls == link.port.clear_calls == 0
