@@ -148,10 +148,18 @@ def level(row: GeneratorModelRow, volts: float) -> Decimal:
 
 
 def contains(row: GeneratorModelRow, outer: Levels, inner: Levels | None) -> bool:
+    """Compare at the row's resolution unless a bound specifies finer detail."""
+
+    def within(value: float, ceiling: float) -> bool:
+        bound = Decimal(str(ceiling))
+        if level(row, ceiling) != bound:
+            return Decimal(str(value)) <= bound
+        return level(row, value) <= bound
+
     return (
         inner is not None
-        and level(row, outer.low) <= level(row, inner.low)
-        and level(row, inner.high) <= level(row, outer.high)
+        and within(-inner.low, -outer.low)
+        and within(inner.high, outer.high)
     )
 
 

@@ -290,6 +290,15 @@ async def test_configure_reports_unwritten_changes_even_during_display_repair(tm
 
 
 @pytest.mark.anyio
+async def test_configure_keeps_fractional_millivolt_limits(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, limit=0.1236) as r:
+        result = await r.tool("configure", amplitude=0.2478, offset=0)
+        assert result.after.limits == "CH1 −0.1236 V to +0.1236 V at High Z"
+        assert r.sim.setup.amplitude / 2 == 0.1239
+        assert any("wave_output_on would refuse" in n for n in result.notes)
+
+
+@pytest.mark.anyio
 async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
     async with generator_rig(ADAPTER, tmp_path, limit=5) as r:
         result = await r.tool("configure", amplitude=10.004)

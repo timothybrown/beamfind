@@ -88,6 +88,14 @@ def test_levels_compare_at_the_rows_resolution():
     assert positive == Levels(-0.7505, 0.2505)
     assert not contains(ROW, Levels(-1, 0.25), positive)
     assert not contains(ROW, Levels(-0.25, 1), negative)
+    # A bound between ticks keeps exactly the precision the owner chose.
+    for bound in (0.1234, 0.1236):
+        explicit = Levels(-bound, bound)
+        assert contains(ROW, explicit, explicit)
+        assert not contains(ROW, explicit, Levels(-bound - 0.00001, 0))
+        assert not contains(ROW, explicit, Levels(0, bound + 0.00001))
+        assert not contains(ROW, Levels(bound, 1), Levels(bound - 0.00001, 1))
+        assert not contains(ROW, Levels(-1, -bound), Levels(-1, -bound + 0.00001))
 
 
 def test_none_resolves_to_the_window_at_the_declared_load():
