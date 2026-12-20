@@ -285,6 +285,55 @@ def test_the_last_unit_writer_wins_and_replies_follow_it(afg):
     assert afg.errors() == ["16", refused(-221, "SOURce1:VOLTage:UNIT DBM")]
 
 
+@pytest.mark.parametrize("unit,value", [("VRMS", 1), ("DBM", 0)])
+def test_round_amplitude_converts_before_rounding(afg, unit, value):
+    # Run 1 read these units from Vpp. Test the reverse conversion too.
+    afg.send(f"VOLT:UNIT {unit}", f"VOLT {value}")
+    assert float(afg.ask("VOLT?")) == value
+    assert afg.sim.panel_set_amplitude(value)
+    assert float(afg.ask("VOLT?")) == value
+    assert afg.errors() == ["0"]
+
+
+def test_peak_readback_at_the_limit_keeps_the_outer_rounding(afg):
+    # Run 1 showed +/-953 mV for 1.905 Vpp at 1 kohm. At maximum the
+    # corresponding outward rounding is assumed, even past the shown limits.
+    afg.send("OUTP1:IMP 1000", "VOLT MAX", "OUTP1 ON")
+    assert afg.ask("VOLT?") == "19.05E0"
+    assert (afg.ask("VOLT:HIGH?"), afg.ask("VOLT:LOW?")) == ("9.525E0", "-9.525E0")
+    assert (afg.ask("VOLT:LIM:HIGH?"), afg.ask("VOLT:LIM:LOW?")) == (
+        "9.524E0",
+        "-9.524E0",
+    )
+    real = afg.sim.real_output()
+    assert (real.high, real.low) == (10, -10)
+    afg.send("VOLT:UNIT VRMS")
+    assert afg.ask("VOLT? MAX") == "6.734E0"
+    assert afg.ask("VOLT?") == afg.ask("VOLT? MAX")
+
+
+@pytest.mark.parametrize(
+    "write", ["VOLT 9999DBM", "*SAV 1E999", "DATA:DEF EMEM,1E999", "AM:STAT 1E999"]
+)
+def test_conversion_overflow_refuses_the_write(afg, write):
+    # Extend run 1's -222 refusal to values too large to convert.
+    afg.send("OUTP1 ON")
+    before = afg.sim.real_output()
+    edit = afg.sim.edit
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert afg.sim.real_output() == before
+    assert afg.sim.edit == edit
+    assert not afg.sim.saved
+
+
+def test_panel_refuses_dbm_overflow(afg):
+    afg.send("VOLT:UNIT DBM", "OUTP1 ON")
+    before = afg.sim.real_output()
+    assert not afg.sim.panel_set_amplitude(9999)
+    assert afg.sim.real_output() == before
+
+
 def test_phase_replies_in_radians(afg):
     # Run 1: 90 degrees reads back as radians; 10 rad is beyond 2 pi.
     afg.send(*BASELINE, "SOURce1:PHASe 90DEG")

@@ -107,10 +107,16 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Load scaling: levels and the limit pair are held open-circuit and shown at"
-        " the load setting, open-circuit x R/(R+50), or open-circuit at High Z; a"
-        " load change changes only what is shown. High and low are shown as the"
-        " shown offset plus or minus half the shown amplitude, rounded half up."
+        " the load setting, open-circuit x R/(R+50), or open-circuit at High Z."
+        " Runs 1 and 2 saw the readback scale and the physical output stay put."
         " Settled on the bench (2026-12-13)."
+    ),
+    (
+        "Level rounding: run 1 showed +/-953 mV for 1.905 Vpp at 1 kohm."
+        " Assume high and low use the displayed offset and Vpp, rounded half up."
+        " At maximum this keeps the wider +/-9.525 V even though the limits read"
+        " +/-9.524 V. No maximum waveform was measured there. Not yet settled on"
+        " the bench."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"
@@ -128,12 +134,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " beyond 0, 50 and 1000 ohms and High Z."
     ),
     (
-        "Limit pair: tightening a limit past a level shrinks the amplitude about"
-        " the offset, or, when the offset no longer fits, sets the minimum"
-        " amplitude centred in the window; writing low above high raises high to"
-        " low plus the minimum amplitude. Writing high below low lowers low the"
-        " same way, and a partner pushed past +/-10 V open circuit refuses the"
-        " write. Settled on the bench (2026-12-13), except the last two."
+        "Limit pair: run 1 saw tightening shrink the waveform about its offset"
+        " and low above high raise high to low plus the minimum amplitude."
+        " For an excluded offset assume minimum amplitude and clamp the offset"
+        " to the nearest feasible edge. Assume the reverse crossing lowers low,"
+        " refusing either crossing beyond +/-10 V open circuit. Not yet settled"
+        " on the bench."
     ),
     (
         "Frequency: the maximum is 20 MHz for sine, noise and DC, 10 MHz for"
@@ -151,11 +157,16 @@ SIM_ASSUMPTIONS: list[str] = [
         " burst and FM, burst and sweep, and the shape changes run 1 made."
     ),
     (
-        "Units: VRMS and DBM convert with the sine's factor and are refused with"
-        " -221 on any other shape, and a shape change away from sine puts the unit"
-        " back to VPP; dBm is the power into the load setting; DBM is refused at"
-        " High Z and becomes VPP when the load becomes High Z. Settled on the bench"
-        " (2026-12-13) for sine at 50 ohms and High Z."
+        "Units: run 1 read a 1 Vpp sine in Vrms and dBm at 50 ohms. High Z"
+        " refused dBm and replaced it with Vpp. Assume conversion from stored"
+        " amplitude before rounding, dBm into the selected load, and Vpp alone"
+        " on other shapes (switch to Vpp or refuse other units with -221)."
+        " Not yet settled on the bench."
+    ),
+    (
+        "Conversion overflow: treat unrepresentable numbers and dBm overflow"
+        " like run 1's out-of-range writes (-222, unchanged), and reject them"
+        " at the panel. Not yet settled on the bench."
     ),
     (
         "Phase: set in radians or degrees within +/-2 pi rad and read in radians"
@@ -585,7 +596,8 @@ class _Unit:
         if given in ("ON", "OFF"):
             return given == "ON"
         if NUMBER.fullmatch(given):
-            return round(float(given)) != 0
+            value, _ = self.number()
+            return round(value) != 0
         raise self.refuse(-141)
 
     def number(self, units: tuple[str, ...] = (), arg: str | None = None):
@@ -601,6 +613,8 @@ class _Unit:
         if m is None:
             raise self.refuse(-104)
         value, suffix = float(m[0]), upper[m.end() :].strip()
+        if not math.isfinite(value):
+            raise self.refuse(-222)
         if not suffix:
             return value, None
         for unit in units:
@@ -1443,7 +1457,10 @@ class SimTekAFG:
             return value
         if unit == "VRMS":
             return value * 2 * math.sqrt(2)
-        rms = math.sqrt(10 ** (value / 10) * 1e-3 * self.setup.load)
+        try:
+            rms = math.sqrt(10 ** (value / 10) * 1e-3 * self.setup.load)
+        except OverflowError:
+            return math.inf  # Both the panel and remote writes reject this in _fits.
         return rms * 2 * math.sqrt(2)
 
     def _s_amp(self, unit: _Unit) -> None:
@@ -1472,13 +1489,11 @@ class SimTekAFG:
 
     def _q_amp(self, unit: _Unit) -> str:
         word = self._limits_query(unit)
-        shown, _, _, _ = self._shown_levels()
+        amplitude = self.setup.amplitude
         if word is not None:
             amplitude = MIN_AMP_OC if word == "MIN" else self._max_amplitude()
-            shown = quantised(amplitude * self._k, 4, 1e-4)
-        if self.setup.unit == "DBM":
-            return fmt(self._in_unit(shown, "DBM"), 4, 1e-3)
-        return fmt(self._in_unit(shown, self.setup.unit), 4, 1e-4)
+        shown = self._in_unit(amplitude * self._k, self.setup.unit)
+        return fmt(shown, 4, 1e-3 if self.setup.unit == "DBM" else 1e-4)
 
     def _s_unit(self, unit: _Unit) -> None:
         chosen = unit.keyword("VPP", "VRMS", "DBM")
