@@ -1823,6 +1823,24 @@ async def test_the_probe_restores_the_previous_range(tmp_path):
         assert found.outcome == "inconclusive" and "putting back" in found.detail
 
 
+@pytest.mark.parametrize("jack", ["none", "mA"])
+async def test_refused_probe_without_a_10a_declaration(tmp_path, jack):
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack=jack)
+    ) as rig:
+        rig.sim.move_lead(jack)
+        rig.sim.turn("function", "ADC")
+        start = len(rig.lines)
+        with pytest.raises(ToolError, match="couldn't confirm the 10 A jack") as exc:
+            await rig.configure(function="VDC")
+        assert "mismatch" not in str(exc.value)
+        assert rig.requested(rig.since(start)) == ["RANGE 5"]
+        status = await rig.jack()
+        assert status.last_probe.outcome == "10A range refused"
+        assert status.mismatch.state == "none"
+        assert not jack_record.path_for(rig.state_dir, "meter").exists()
+
+
 async def test_a_mismatch_record_survives_a_restart_and_clears_on_a_corrected_bench_file(
     tmp_path, monkeypatch
 ):

@@ -1486,9 +1486,9 @@ class Fluke45Family(MeterDriver):
         the 10 A jack allows (2 A), read RANGE1? back, read FUNC1? again, then put
         back the range or autorange it had, reading it back. Confirmed 10 A:
         accepted, read back and put back, in the function it started in.
-        Confirmed mismatch: refused with a bare !> (the bench's answer in the mA
-        jack or with no lead), in that function, with nothing else on that could
-        refuse it; on a declared 10 A jack it is recorded. Anything else is
+        A bare !> in that function with nothing else blocking the range means
+        the lead is in the mA jack or in neither. Only a declared 10 A jack
+        makes that a mismatch, which is recorded. Anything else is
         inconclusive, saying what blocked it, and records nothing: an S key
         may recall a setup even in remote, so a function that changed during the
         probe makes its answer no proof.
@@ -1578,7 +1578,9 @@ class Fluke45Family(MeterDriver):
                 return self._probe_done(
                     ctx,
                     seen,
-                    "mismatch",
+                    "mismatch"
+                    if self.unit.current_jack == "10A"
+                    else "10A range refused",
                     f"{sent} was refused (!>) in {function}: the lead is in the mA"
                     " jack or in neither",
                 )
