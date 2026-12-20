@@ -284,10 +284,21 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Reply timing: run 1 measured about 0.82 s for a 262 kB waveform and"
-        " typically 9 ms for short replies. Assume 10 ms through 4096 bytes and"
+        " typically 9 ms for short replies. Assume 10 ms idle through 4096 bytes and"
         " a constant transfer rate above that. Run 1's 225 kB drain took 0.62 s."
         " Start each long transfer only once its request and the data are"
         " available and the preceding transfer has finished."
+        " Not yet settled on the bench."
+    ),
+    (
+        "Slow operations: run 1c saw 141 ms for *OPC? after defining 131072"
+        " points. Runs 2 and 2b saw up to 120 ms after ON, 58 ms after OFF,"
+        " 450 ms after reset and 392 ms after recall. Output readback took"
+        " 598 ms after PWM setup in run 4 and 977 ms after AM then FM in run 1."
+        " Assume line replies wait from each successful write for 150 ms on"
+        " any definition, 120/60 ms on ON/OFF, 450/400 ms on reset/recall,"
+        " 1 s on run modes, 350 ms on shapes and 170 ms on limits. Overlapping"
+        " waits end at the latest deadline. Blocks keep their own timing."
         " Not yet settled on the bench."
     ),
     (
@@ -340,6 +351,16 @@ MIN_FREQ = 1e-3
 USB_STARTUP_S = 13.0
 LONG_REPLY = 4096  # longer replies come at the bench's rate
 SHORT_REPLY_S = 0.010
+# Time from a successful write until a line reply can be ready (runs 1 to 4).
+LINE_DELAY_S = {
+    "s_define": 0.150,
+    "s_rst": 0.450,
+    "s_rcl": 0.400,
+    "s_mode": 1.0,
+    "s_frequency_mode": 1.0,
+    "s_shape": 0.350,
+    "s_limit": 0.170,
+}
 BENCH_RATE = 262153 / 0.82  # bytes per second: TRACe:DATA? of 131072 points
 ARB_MAX = 16382  # the largest 14-bit code
 ARB_POINTS = (2, 131072)
@@ -966,6 +987,7 @@ class SimTekAFG:
         self._requests: deque[tuple[int, int, float]] = deque()
         self._endpoint: deque[_Transfer] = deque()
         self._reply: _Reply | None = None
+        self._line_ready_at = self.clock()
         self._current = 0  # the read request the port is waiting on
         self._unanswered_query = False
         self._queue(-500)
@@ -1165,8 +1187,12 @@ class SimTekAFG:
             if response is not None:
                 data = (response + "\n").encode("latin-1")
                 rate = self.rate if len(data) > LONG_REPLY else None
-                delay = SHORT_REPLY_S if rate is None else 0.0
-                self._reply = _Reply(data, self.clock() + delay, rate)
+                ready_at = self.clock()
+                if rate is None:
+                    ready_at += SHORT_REPLY_S
+                    if not data.startswith(b"#"):
+                        ready_at = max(ready_at, self._line_ready_at)
+                self._reply = _Reply(data, ready_at, rate)
             self._pump()
 
     # --- Running units ----------------------------------------------------------
@@ -1183,7 +1209,14 @@ class SimTekAFG:
             method = command.query if unit.query else command.set
         if not method:
             raise unit.refuse(-113)
-        return getattr(self, "_" + method)(unit)
+        answer = getattr(self, "_" + method)(unit)
+        if method == "s_output":
+            delay = 0.120 if self.output_on else 0.060
+        else:
+            delay = LINE_DELAY_S.get(method, 0.0)
+        if delay:
+            self._line_ready_at = max(self._line_ready_at, self.clock() + delay)
+        return answer
 
     def _queue(self, code: int, text: str | None = None) -> None:
         if text is None:

@@ -1016,6 +1016,61 @@ def test_reply_latency_either_side_of_four_kib(afg, points, size):
         assert 0.012 < elapsed < 0.023
 
 
+@pytest.mark.parametrize(
+    "commands,deadline_ms,observed_s,reply",
+    [
+        # Run 1c, recovery. Run 2b, output switching, reset and recall.
+        (("TRAC:DEF EMEM,131072", "*OPC?"), 100, 0.1406, b"1\n"),
+        (("OUTP1 ON", "OUTP1?"), 100, 0.1193, b"1\n"),
+        (("OUTP1 ON", "*RST", "OUTP1?"), 400, 0.4499, b"0\n"),
+        (("*SAV 4", "*RCL 4", "OUTP1?"), 300, 0.3916, b"0\n"),
+        # Run 1's mode changes and run 4's PWM case.
+        (("AM:STAT ON", "FM:STAT ON", "OUTP1?"), 900, 0.9771, b"0\n"),
+        (
+            (
+                "FUNC PULS",
+                "FREQ 10000",
+                "PWM:INT:FREQ 500",
+                "PWM:DCYC 20",
+                "PWM:STAT ON",
+                "OUTP1?",
+            ),
+            500,
+            0.5976,
+            b"0\n",
+        ),
+    ],
+)
+def test_short_reply_waits_for_slow_operation(
+    afg, commands, deadline_ms, observed_s, reply
+):
+    afg.send(*commands)
+    afg.port.set_timeout(deadline_ms)
+    with pytest.raises(TimeoutError):
+        afg.port.read(64)
+    assert afg.sim.reply_pending()
+    afg.clock.sleep(observed_s - deadline_ms / 1000 - 0.001)
+    assert afg.sim.raw_transfer(64) is None
+    afg.clock.sleep(1)
+    assert afg.sim.raw_transfer(64) == (reply, True)
+    assert not afg.sim.errors
+
+
+def test_output_delay_expires_before_the_next_idle_query(afg):
+    # Run 2 saw both switches take longer than an idle identity query.
+    afg.send("OUTP ON")
+    afg.clock.sleep(1)
+    start = afg.clock.now
+    assert afg.ask("OUTP1?") == "1"
+    assert afg.clock.now - start == pytest.approx(0.010)
+    start = afg.clock.now
+    assert afg.ask("OUTP OFF;:OUTP?") == "0"
+    assert afg.clock.now - start >= 0.0576
+    start = afg.clock.now
+    assert afg.ask("*IDN?") == IDN
+    assert afg.clock.now - start == pytest.approx(0.010)
+
+
 @pytest.mark.parametrize("size", [8192, 65536, 300000])
 def test_first_read_timeout_keeps_the_waveform_open_until_drained(size):
     # Run 1c cut a long read short after 100 ms. Slow the link for an 8 KiB
