@@ -24,6 +24,7 @@ Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a
   - `uv run python tools/safety_mutants.py` (every mutant must be caught)
   - `uv run ruff check`
   - `uv run ruff format --check`
+- **Property depth.** While you work, and at a task's own gate, you may run `BEAMFIND_PROPERTY=light uv run pytest -W error`, which runs the property machines with a fifth of their examples. Before a merge or a release, run all the checks with `BEAMFIND_PROPERTY=full`, and check that pytest prints `property machines: full`. Never change `SETTINGS`: the mutation check builds its runs from it.
 - **Test hygiene.** Tests never touch the real state directory: every bench config they build sets `state_dir` under `tmp_path`. Build `UnitConfig`s with the `unit_config` fixture. Fake time with one fake clock passed to the `App`. Unix sockets go under `/tmp` (`short_socket_path`), because macOS limits socket paths to 104 bytes.
 
 ## Safety rules for code

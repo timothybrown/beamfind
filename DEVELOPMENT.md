@@ -16,6 +16,17 @@ uv run ruff format --check
 
 Those four are the checks for any change. Use uv for everything: dependencies are locked in `uv.lock`. The whole suite takes several minutes. No test touches real hardware.
 
+The property machines in `tests/test_safety_property.py` and `tests/test_scope_property.py` take the most time. `BEAMFIND_PROPERTY` sets how deep they go:
+
+```sh
+BEAMFIND_PROPERTY=light uv run pytest -W error   # while working: a fifth of each machine's examples
+BEAMFIND_PROPERTY=full uv run pytest -W error    # before a merge or a release (also the default)
+```
+
+- **While you work,** and at a task's own check, the light setting is enough. Every machine still runs, with the same 40 steps.
+- **Before a merge or a release,** run all four checks with `BEAMFIND_PROPERTY=full`, and check that pytest prints `property machines: full`. It prints the setting at the start of the run and again at the end, so `-q` still shows it. Any value other than `full` or `light` stops the run.
+- **Never change `SETTINGS`.** The mutation check builds its machine runs from it, so the setting never changes what the mutation check runs.
+
 Pytest uses pytest-xdist with up to four workers by default, one for each
 full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
 fewer or more workers. An explicit count such as `-n 2` overrides the variable.

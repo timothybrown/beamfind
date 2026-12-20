@@ -319,6 +319,7 @@ run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
 | Command | What it checks |
 |---|---|
 | `uv run pytest -W error` | Runs the suite, including simulator and end-to-end tests, with warnings treated as errors. |
+| `BEAMFIND_PROPERTY=light uv run pytest -W error` | The same with a fifth of the property machines' examples, while you work. Before a merge or a release, run the checks with `BEAMFIND_PROPERTY=full` and check that pytest prints `property machines: full`. |
 | `uv run python tools/safety_mutants.py` | Requires every mutant to be caught. |
 | `uv run ruff check` | Checks the code against the lint rules. |
 | `uv run ruff format --check` | Reports files that need formatting. |

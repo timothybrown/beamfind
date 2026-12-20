@@ -32,6 +32,45 @@ from beamfind.transports.discovery import DeviceNode, find_usbtmc
 from beamfind.transports.usbtmc import MAV
 from beamfind.workers import IDN_ENTRY, Health
 
+# How deep the property machines go, from BEAMFIND_PROPERTY: full (the default) for
+# merges and releases, light (a fifth of each machine's examples, the same steps)
+# while working. SETTINGS in test_safety_property.py never changes: the mutation
+# check builds its machine runs from it.
+PROPERTY_SETTINGS = ("full", "light")
+LIGHT_DIVISOR = 5
+
+
+def property_setting() -> str:
+    """The run's property setting: "light" only when BEAMFIND_PROPERTY says so, and
+    "full" otherwise. pytest_configure has refused any other value by then. It reads
+    the environment, not a stored value, so that every copy of this module agrees
+    (some tests import it as ``tests.conftest`` too)."""
+    return "light" if os.environ.get("BEAMFIND_PROPERTY") == "light" else "full"
+
+
+def property_line(setting: str | None = None) -> str:
+    """The line pytest prints at the start and end of a run, naming the setting."""
+    setting = setting or property_setting()
+    examples = 300 if setting == "full" else 300 // LIGHT_DIVISOR
+    return f"property machines: {setting} ({examples} examples, 40 steps)"
+
+
+def pytest_configure(config: pytest.Config) -> None:
+    value = os.environ.get("BEAMFIND_PROPERTY", "full")
+    if value not in PROPERTY_SETTINGS:
+        raise pytest.UsageError(
+            f"BEAMFIND_PROPERTY must be full or light (or unset, for full), not {value!r}"
+        )
+
+
+def pytest_report_header(config: pytest.Config) -> str:
+    return property_line()
+
+
+def pytest_terminal_summary(terminalreporter, exitstatus, config) -> None:
+    # Again at the end, since -q hides the header.
+    terminalreporter.write_line(property_line())
+
 
 @pytest.fixture
 def output_audit():
