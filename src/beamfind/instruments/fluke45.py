@@ -1612,6 +1612,8 @@ class Fluke45Family(MeterDriver):
                         break
                     state = expected
             after_read = self._read_back(ctx)
+            if stopped is None and sent:
+                stopped = _modifiers_as_asked(args, after_read)
         notes = _found_notes(unit, found)
         if stopped is not None:
             notes.append(f"{unit}_configure stopped: {stopped}; sent: {sent or 'none'}")
@@ -1835,6 +1837,33 @@ class Fluke45Family(MeterDriver):
                     _check_rate(args.rate),
                 )
             )
+        # Compare before Touch Hold: COMP turns Touch Hold on, and COMPCLR
+        # clears it (p. 4-24), so a hold asked for goes after them.
+        if args.compare_high is not None:
+            steps.append(
+                step(
+                    Neutral("COMPHI"),
+                    "compare.high",
+                    {"value": args.compare_high},
+                    None,
+                )
+            )
+        if args.compare_low is not None:
+            steps.append(
+                step(
+                    Neutral("COMPLO"), "compare.low", {"value": args.compare_low}, None
+                )
+            )
+        if args.compare is not None:
+            entry = "compare" if args.compare else "compare.clear"
+            steps.append(
+                step(
+                    Neutral(entry),
+                    entry,
+                    None,
+                    _check_bits(COMP, COMP if args.compare else 0),
+                )
+            )
         if args.hold_threshold is not None:
             steps.append(
                 step(
@@ -1895,31 +1924,6 @@ class Fluke45Family(MeterDriver):
                 "off": ("MMCLR", "modifier.mmclr", 0),
             }[args.minmax]
             steps.append(step(RangeOp(op), entry, None, _check_bits(MINMAX, bits)))
-        if args.compare_high is not None:
-            steps.append(
-                step(
-                    Neutral("COMPHI"),
-                    "compare.high",
-                    {"value": args.compare_high},
-                    None,
-                )
-            )
-        if args.compare_low is not None:
-            steps.append(
-                step(
-                    Neutral("COMPLO"), "compare.low", {"value": args.compare_low}, None
-                )
-            )
-        if args.compare is not None:
-            entry = "compare" if args.compare else "compare.clear"
-            steps.append(
-                step(
-                    Neutral(entry),
-                    entry,
-                    None,
-                    _check_bits(COMP, COMP if args.compare else 0),
-                )
-            )
         if args.trigger is not None:
             steps.append(self._trigger_step(args.trigger, profile))
         return steps
@@ -2370,6 +2374,37 @@ def _family_catalog(path) -> Catalog:
 
 def jack_condition(condition: str) -> str:
     return CONDITIONS.get(condition, condition)
+
+
+def _modifiers_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | None:
+    """None if the modifiers read back after a configure call are the ones it
+    asked for, else what differs (a later step can undo an earlier one)."""
+    mask = bits = 0
+
+    def want(field_mask: int, field_bits: int) -> None:
+        nonlocal mask, bits
+        mask = mask & ~field_mask | field_mask
+        bits = bits & ~field_mask | field_bits
+
+    if args.db is not None:
+        want(DB | DBPOWER, {"db": DB, "power": DBPOWER, "off": 0}[args.db])
+    if args.rel_base is not None or args.rel is not None:
+        want(REL, REL if args.rel_base is not None or args.rel else 0)
+    if args.minmax is not None:
+        want(MINMAX, {"min": MIN, "max": MAX, "both": MINMAX, "off": 0}[args.minmax])
+    if args.compare is not None:
+        want(COMP, COMP if args.compare else 0)
+    if args.hold is not None:
+        want(HOLD, HOLD if args.hold else 0)
+    if not mask:
+        return None
+    found = read.modifiers
+    if found is not None and found & mask == bits:
+        return None
+    return (
+        f"after the last step, MOD? read {found}, not the modifiers asked for"
+        f" ({bits} in the bits {mask})"
+    )
 
 
 def _joined(first: str | None, then: str) -> str:

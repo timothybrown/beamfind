@@ -1949,6 +1949,25 @@ async def test_a_reply_out_of_contract_in_the_probe_still_restores_the_range(tmp
         assert (await rig.query("AUTO?")).reply.strip() == "1"
 
 
+async def test_compare_and_touch_hold_end_as_asked(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        result = await rig.configure(hold=True, compare=False)
+        assert result.stopped is None, result.stopped
+        assert result.after.modifiers & (HOLD | COMP) == HOLD
+        result = await rig.configure(hold=False, compare=True)
+        assert result.stopped is None, result.stopped
+        assert result.after.modifiers & (HOLD | COMP) == COMP
+        # A later step that undoes an earlier one: the final read-back catches it.
+        actions = rig.sim._actions
+        holdclr = actions["HOLDCLR"]
+        actions["HOLDCLR"] = lambda t: rig.sim._leave(COMP | HOLD, t)
+        try:
+            result = await rig.configure(compare=True, hold=False)
+        finally:
+            actions["HOLDCLR"] = holdclr
+        assert result.stopped and "MOD?" in result.stopped, result.stopped
+
+
 async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_path):
     async with ten_amp_rig(tmp_path) as rig:
         rig.sim.move_lead("10A")
