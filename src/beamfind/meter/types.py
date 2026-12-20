@@ -121,9 +121,8 @@ class MeterConfiguration(_Record):
 
 # The current jack: what the bench file declares, the last probe and the record.
 
-# A probe's outcome: the 10 A jack confirmed; a confirmed mismatch (the 10 A-only
-# range refused, with nothing else on that could refuse it); or inconclusive.
-ProbeOutcome = Literal["10A", "mismatch", "inconclusive"]
+# A refusal of the 10 A range contradicts only a declared 10 A jack.
+ProbeOutcome = Literal["10A", "10A range refused", "mismatch", "inconclusive"]
 
 
 class ProbeRecord(_Record):

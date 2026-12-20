@@ -898,6 +898,7 @@ class SequenceContext:
         lost during its sequence (``_check_identity_kept``)."""
         self._identity_voided = reason
         self._worker._unidentify()
+        self._worker._reidentify_after = reason
         state = self.unit
         state.snapshot = None
         state.snapshot_at = None
@@ -1750,6 +1751,7 @@ class InstrumentWorker:
         # were queued (``_accepted``). The worker thread alone changes them.
         self._identified = False
         self._on_connect_done = False
+        self._reidentify_after: str | None = None
         self._notes_queued: int | None = None
         # How many times an identity was lost (``_unidentify``), on any connection.
         self._identity_losses = 0
@@ -3326,6 +3328,12 @@ class InstrumentWorker:
         accepted again on the same connection queues nothing."""
         notice = self._driver.untested(identity)
         self._stand_untested(notice)
+        # A power-on may have ended the previous item before it could recheck.
+        reason, self._reidentify_after = self._reidentify_after, None
+        if reason and self._on_connect_done:
+            with self._lock:
+                if self.state.health is Health.OK:
+                    self._apply_health(Health.OK, f"identified again after {reason}")
         generation = self.state.generation
         if self._notes_queued == generation:
             return
@@ -3358,6 +3366,7 @@ class InstrumentWorker:
     def _close(self) -> None:
         transport, self._transport = self._transport, None
         self._unidentify()
+        self._reidentify_after = None
         self._on_connect_done = False
         self.state.connected = False
         with self._lock:

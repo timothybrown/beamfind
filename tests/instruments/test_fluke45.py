@@ -23,7 +23,14 @@ import pytest
 import test_server as srv
 from conftest import FakeClock
 from mcp import Client
-from meter.conformance import CHECKS, Panel, meter_rig, meter_unit, run_conformance
+from meter.conformance import (
+    CHECKS,
+    MeterRig,
+    Panel,
+    meter_rig,
+    meter_unit,
+    run_conformance,
+)
 from meter_check import MeterLog, assert_meter_safe
 
 from beamfind.app import App
@@ -151,6 +158,76 @@ def test_models_map_to_profiles():
         identity = meter.check_identity(reply)
         assert identity.row.idn_model == model
         assert identity.serial == "1234567"
+
+
+@pytest.mark.parametrize("model", ["DMM4020", "8808A"])
+def test_dmm4020_profile_compares_the_label_serial(model):
+    meter = driver()
+    for suffix in ("0", "5", "extra"):
+        reply = IDN[model].replace("1234567", "1234567" + suffix)
+        identity = meter.check_identity(f"*IDN?\n{reply}\n+1E+9")
+        assert identity.serial == "1234567" and identity.firmware == "2.5 D2.0"
+        [notice] = meter.connection_notes(identity)
+        assert "*IDN?" in notice and "extra characters" in notice
+        assert "compared" in notice and "seven digits" in notice
+        assert "power cycle" in notice and "unit" not in notice
+        assert "1234567" + suffix not in notice
+    assert meter.connection_notes(meter.check_identity(IDN[model])) == []
+
+
+@pytest.mark.parametrize(
+    ("bench", "field"),
+    [("1234567", "12345605"), ("123456", "123456"), ("12345675", "12345675")],
+)
+def test_dmm4020_profile_refuses_a_wrong_label_serial(bench, field):
+    for model in ("DMM4020", "8808A"):
+        with pytest.raises(ToolError, match="seven digits.*label.*4-16"):
+            driver(instrument_serial=bench).check_identity(
+                IDN[model].replace("1234567", field)
+            )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "FLUKE, 45, 12345675, 1.0 D1.0",
+        "FLUKE, 45, 12345675, 2.5 D2.0",
+        "FLUKE, DMM4020, 12345675, 2.5 D2.0",
+        "TEKTRONIX, dmm4020, 12345675, 2.5 D2.0",
+        "TEKTRONIX, DMM4020, 12345675, ",
+        "TEKTRONIX, DMM4020, 12345675, 2.5, D2.0",
+    ],
+)
+def test_extra_serial_digit_does_not_excuse_other_identity_failures(reply):
+    with pytest.raises(ToolError):
+        driver().check_identity(reply)
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+async def test_extra_serial_digit_on_connection_and_after_bit_7(tmp_path, at_start):
+    # The independent meter check expects the whole wire field to match.
+    # Check the wire order here for the bench's longer field.
+    rig = MeterRig(FAMILY, make_sim, tmp_path)
+    rig.worker.start()
+    try:
+        if at_start:
+            rig.sim.set_extra_serial_digit(0)
+        await rig.initialize()
+        first = await rig.status()
+        assert first.serial == "1234567" and first.health is Health.OK
+        assert rig.lines[:4] == ["*IDN?", "*ESR?", "*IDN?", "PRINT 0"]
+        start = len(rig.lines)
+        rig.sim.power_cycle()
+        rig.sim.set_extra_serial_digit(5)
+        again = await rig.status()
+        assert rig.since(start)[:3] == ["*ESR?", "*IDN?", "PRINT 0"]
+        assert again.serial == "1234567" and again.health is Health.OK
+        for status, expected in ((first, at_start), (again, not at_start)):
+            notices = [n for n in status.notes if "extra characters" in n]
+            assert len(notices) == int(expected)
+        assert not any("extra characters" in n for n in (await rig.status()).notes)
+    finally:
+        await rig.stop()
 
 
 async def test_model_outside_table_refused_nothing_written(tmp_path):
@@ -895,6 +972,25 @@ async def test_the_hand_back_sends_locs(tmp_path):
         assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"]
 
 
+async def test_status_explains_the_expected_func2_bit_without_hiding_errors(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        status = await rig.status()
+        assert status.esr == 16
+        [note] = [n for n in status.notes if "FUNC2?" in n]
+        assert "16" in note and "expected" in note and "secondary display" in note
+
+        def error_during_status(n):
+            rig.sim.state.esr |= 32 if rig.sim.state.secondary is None else 16
+
+        rig.after_reply("function.query", error_during_status)
+        status = await rig.status()
+        assert status.esr == 48 and any("bit 5" in n for n in status.notes)
+        rig.sim.turn("secondary", "VAC")
+        status = await rig.status()
+        assert status.esr == 16 and any("execution error" in n for n in status.notes)
+        assert not any("FUNC2?" in n for n in status.notes)
+
+
 async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
     meter = driver()
 
@@ -1126,6 +1222,25 @@ async def test_a_recovery_stops_the_stream_again(tmp_path):
         await rig.query("FUNC1?")
         assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"], rig.since(count)
         assert stream_line((await rig.query("VAL?")).reply)
+
+
+@pytest.mark.parametrize("during_read", [False, True])
+async def test_health_reason_after_power_on(tmp_path, during_read):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        assert (await rig.status()).health_reason == "identified at start-up"
+        generation = rig.worker.state.generation
+        if during_read:
+            rig.after_reply(
+                "measure.display", lambda n: rig.sim.power_cycle() if n == 1 else None
+            )
+            assert (await rig.read()).partial
+            assert rig.worker.state.identity is None
+        else:
+            rig.sim.power_cycle()
+        status = await rig.status()
+        assert rig.worker.state.generation == generation and status.health is Health.OK
+        assert "identified again" in status.health_reason
+        assert "power-on" in status.health_reason
 
 
 async def test_a_power_cycle_inside_a_change_ends_it_quietly(tmp_path):
@@ -1416,6 +1531,74 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert reading.modifiers == 4 and reading.may_be_arbitrarily_old
 
 
+@pytest.mark.parametrize(
+    ("function", "rate", "counts"),
+    [
+        ("ADC", "S", [1e-7, 1e-6, 1e-5, 1e-4]),
+        ("ADC", "M", [None] * 4),
+        ("ADC", "F", [None] * 4),
+        ("AAC", "S", [None] * 4),
+        ("AAC", "M", [None] * 4),
+        ("AAC", "F", [None] * 4),
+    ],
+)
+async def test_emulation_current_resolution(tmp_path, function, rate, counts):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.emulation_switch()
+        rig.sim.turn("function", function)
+        rig.sim.turn("rate", rate)
+        for code, count in enumerate(counts, 1):
+            rig.sim.move_lead("mA" if code <= 2 else "10A")
+            rig.sim.turn("range", code)
+            [reading] = (await rig.read()).readings
+            assert reading.range_code == code and reading.validity == "ok"
+            assert reading.resolution == count
+
+
+async def test_emulation_settled_uses_ten_microamps_on_range_three(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.emulation_switch()
+        for code, count in ((2, 1e-5), (5, 0.01)):
+            rig.sim.turn("range", code)
+            [volts] = (await rig.read()).readings
+            assert volts.function == "VDC" and volts.resolution == count
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        rig.sim.turn("range", 3)
+        rig.sim.set_input("amps_dc", 0.1)
+
+        def vary(n):
+            if n == 2:
+                rig.sim.set_input("amps_dc", 0.10004)
+            if n == 3:
+                rig.sim.set_input("amps_dc", 0.10001)
+
+        rig.after_reply("common.esr", vary)
+        result = await rig.read(mode="settled")
+        # Four counts apart in the first window, exactly three in the next.
+        assert result.settled and result.samples == 4
+        assert result.tolerance == 3e-5
+        rig.sim.turn("rate", "M")
+        result = await rig.read(mode="settled", timeout_s=3)
+        assert result.partial and result.settled is None and result.tolerance is None
+        assert "resolution" in result.reason
+
+
+async def test_physical_fluke45_keeps_its_current_resolution(tmp_path):
+    # F45 pp. 3-6, 3-7 and 5-25.
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
+    ) as rig:
+        rig.sim.move_lead("10A")
+        for function in ("ADC", "AAC"):
+            rig.sim.turn("function", function)
+            rig.sim.turn("range", 3)
+            for rate, count in (("S", 1e-4), ("M", 1e-3), ("F", 1e-2)):
+                rig.sim.turn("rate", rate)
+                [reading] = (await rig.read()).readings
+                assert reading.range_code == 3 and reading.resolution == count
+
+
 async def test_the_fluke45_underload_spelling(tmp_path):
     # The top ohms range below its lower limit (F45 pp. 3-7, A-7).
     async with meter_rig(
@@ -1638,6 +1821,24 @@ async def test_the_probe_restores_the_previous_range(tmp_path):
         finally:
             actions["AUTO"] = original
         assert found.outcome == "inconclusive" and "putting back" in found.detail
+
+
+@pytest.mark.parametrize("jack", ["none", "mA"])
+async def test_refused_probe_without_a_10a_declaration(tmp_path, jack):
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack=jack)
+    ) as rig:
+        rig.sim.move_lead(jack)
+        rig.sim.turn("function", "ADC")
+        start = len(rig.lines)
+        with pytest.raises(ToolError, match="couldn't confirm the 10 A jack") as exc:
+            await rig.configure(function="VDC")
+        assert "mismatch" not in str(exc.value)
+        assert rig.requested(rig.since(start)) == ["RANGE 5"]
+        status = await rig.jack()
+        assert status.last_probe.outcome == "10A range refused"
+        assert status.mismatch.state == "none"
+        assert not jack_record.path_for(rig.state_dir, "meter").exists()
 
 
 async def test_a_mismatch_record_survives_a_restart_and_clears_on_a_corrected_bench_file(

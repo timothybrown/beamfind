@@ -349,6 +349,23 @@ def test_link_loss_discards_only_bytes_due_while_disconnected(unplug):
     assert lines(meter.waiting())
 
 
+def test_extra_serial_digit_lasts_until_power_or_mode_changes():
+    meter = Meter()
+    assert meter.ask("*IDN?") == IDENTITY
+    for digit in (0, 5):
+        meter.sim.set_extra_serial_digit(digit)
+        for _ in range(2):
+            assert meter.ask("*IDN?") == f"TEKTRONIX, DMM4020, 1234567{digit}, 2.5 D2.0"
+        assert meter.ask("SERIAL?") == "1234567"
+    meter.sim.power_cycle()
+    assert meter.ask("*IDN?") == IDENTITY
+    meter.sim.set_extra_serial_digit(3)
+    meter.sim.emulation_switch()
+    assert meter.ask("*IDN?") == "FLUKE, 45, 1234567, 2.5 D2.0"
+    meter.sim.emulation_switch()
+    assert meter.ask("*IDN?") == IDENTITY
+
+
 @pytest.mark.parametrize(
     ("model", "identity"),
     [
@@ -1391,6 +1408,25 @@ def test_menu_drops_lines_but_ctrl_c_answers():
     assert [d["text"] for d in dropped] == ["VAC", "OHMS"]
 
 
+@pytest.mark.parametrize(("jack", "offered"), [("mA", (1, 2)), ("10A", (3, 4))])
+def test_emulation_dc_current_ranges_at_s(jack, offered):
+    meter = Meter()
+    meter.sim.emulation_switch()
+    meter.sim.move_lead(jack)
+    meter.expect("ADC", "RATE S")
+    readings = ("+0.0000E-3", "+0.000E-3", "+0.00000E+0", "+0.0000E+0")
+    for code in range(1, 7):
+        if code in offered:
+            meter.expect(f"RANGE {code}")
+            assert meter.ask("RANGE1?") == str(code)
+            assert meter.ask("MEAS1?") == f"{readings[code - 1]} ADC"
+        else:
+            meter.expect(f"RANGE {code}", prompt="!>")
+    meter.expect("AUTO")
+    meter.clock.sleep(6.0)
+    assert int(meter.ask("RANGE1?")) in offered
+
+
 def test_emulation_switch_and_fluke45_range_codes():
     # Run 2. The emulated identity keeps its own firmware. Both directions
     # select manual range 5. A subsequent *RST restores autorange.
@@ -1716,6 +1752,7 @@ SETTLED_BY = {
     "Status byte:": None,
     "Power-on bit:": "2026-12-13 runs 1 and 2",
     "DMM4020 identity:": "2026-12-13 run 1",
+    "Extra serial digit:": "2026-12-20",
     "Other identities:": None,
     "A new sim:": "2026-12-13 run 1",
     "Secondary pairs:": None,
@@ -1751,6 +1788,7 @@ SETTLED_BY = {
     "Remote guesses:": None,
     "Panel menu:": "2026-12-13 run 2",
     "Emulation switch:": "2026-12-13 run 2",
+    "Emulated DC current at S:": "2026-12-20",
     "Emulation guesses:": None,
     "Current jacks:": "2026-12-13 run 3",
     "Current jack guesses:": None,
