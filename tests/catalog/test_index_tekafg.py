@@ -1,5 +1,6 @@
 """Synthetic pages in the layout of the AFG2021 Programmer Manual, 077-0587-01."""
 
+import json
 from pathlib import Path
 
 from beamfind.catalog.index import IndexEntry, load_index
@@ -41,3 +42,11 @@ CALibration[:ALL]
     ]
     assert group_table_headers(pages) == [entries[1].header]
     assert load_index(CATALOGS / "tek_afg.index.json")[:3] == entries
+
+
+def test_review_distinguishes_bare_and_qualified_waveform_queries():
+    # The manual shows the bare query (p. 2-89). The bench read a block
+    # with EMEMory, which the renderer would send in upper case.
+    review = json.loads((CATALOGS / "tek_afg.index-review.json").read_text())
+    assert "TRACe:DATA?" in review["unverified_queries"]
+    assert "TRACe:DATA? EMEMORY" in review["unverified_renderings"]
