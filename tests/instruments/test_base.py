@@ -23,7 +23,7 @@ from pydantic import BaseModel, RootModel, ValidationError
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
-from beamfind.config import ChannelLimit, ConfigError
+from beamfind.config import SERIAL_FIELDS, ChannelLimit, ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments import base, loader
 from beamfind.instruments.base import (
@@ -44,10 +44,17 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
 from beamfind.limits import FieldKind, LimitField, LimitsModel
+from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.discovery import find_usbtmc
+from beamfind.transports.serial import (
+    LineFraming,
+    LineSettings,
+    SerialTransport,
+    open_serial_port,
+)
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import Authority, Health, InstrumentWorker, UnitState
 
@@ -1964,3 +1971,189 @@ def test_write_sequence_frames_its_hooks(unit_config):
         ("source.voltage", False),
         ("system.local", True),
     ]
+
+
+# Serial drivers: a unit reached through a USB-serial cable
+
+
+SERIAL_ROW = ModelRow("TEKTRONIX", "DMM4020", None, False, frozenset())
+SERIAL_CATALOG = Path(__file__).parents[1] / "fixtures" / "serial_meter.json"
+# A serial unit's own fields, for ``unit_config``: an FTDI cable, the meter's RS-232
+# settings, its current jack and its three wiring keys.
+SERIAL_UNIT = {
+    "name": "meter",
+    "driver": "serialmeter",
+    "usb_vid": "0403",
+    "usb_pid": "6001",
+    "usb_serial": "A1B2C3D4",
+    "instrument_serial": "1234567",
+    "baud": 9600,
+    "data_bits": 8,
+    "parity": "none",
+    "stop_bits": 1,
+    "flow_control": "none",
+    "current_jack": "10A",
+    "limits": {},
+    "wiring": {
+        "volts": "across CH1 of the supply",
+        "current": "nothing",
+        "connector": "only the USB-serial cable",
+    },
+}
+
+
+def _simulated_meter(unit, state_file, kill_after, stall_after):
+    """The meter at the cable's far end, at the unit's line settings."""
+    return SimDMM4020(
+        serial=unit.instrument_serial,
+        line_settings=SerialMeter.line_settings_for(unit),
+    )
+
+
+class SerialMeter(Driver):
+    """A minimal serial driver for these tests: a meter on a USB-serial cable,
+    whose every line its prompt answers (``tests/fixtures/serial_meter.json``)."""
+
+    model = "serialmeter"
+    models = (SERIAL_ROW,)
+    vid = None
+    catalog_file = "serial_meter.json"
+    family_label = "test meter"
+    checked_text = None
+    untested_sentence = "It is only for tests."
+    transport_kind = "serial"
+    line_framing = LineFraming()
+    wiring_keys = frozenset({"volts", "current", "connector"})
+    simulator = _simulated_meter
+
+    @classmethod
+    def catalog_path(cls) -> Path:
+        return SERIAL_CATALOG
+
+    @classmethod
+    def open_transport(cls, unit):
+        assert unit.usb_vid is not None and unit.usb_pid is not None
+        node = discovery.find_serial(unit.usb_vid, unit.usb_pid, unit.usb_serial)
+        if node is None:
+            raise TransportError(
+                f"no cable {unit.usb_vid}:{unit.usb_pid} is plugged in"
+            )
+        settings = cls.line_settings_for(unit)
+        return SerialTransport(
+            lambda: open_serial_port(node, settings),
+            settings,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            node=str(node.path),
+            usb_path=node.usb_path,
+        )
+
+
+# SerialMeter as a drop-in driver file, for a bench file's checks and an App, and
+# SERIAL_UNIT's table as a bench file spells it.
+SERIAL_DROP_IN = '''\
+from tests.instruments.test_base import SerialMeter
+
+
+class DropInMeter(SerialMeter):
+    """The tests' serial driver, as a drop-in file."""
+
+    model = "serialmeter"
+'''
+SERIAL_UNIT_TABLE = """
+[units.meter]
+driver = "serialmeter"
+usb_vid = "0403"
+usb_pid = "6001"
+usb_serial = "A1B2C3D4"
+instrument_serial = "1234567"
+baud = 9600
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+current_jack = "10A"
+wiring_date = 2026-12-13
+
+[units.meter.wiring]
+volts = "across CH1 of the supply"
+current = "nothing"
+connector = "only the USB-serial cable"
+"""
+
+
+def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
+    meter = SerialMeter(unit_config(**SERIAL_UNIT))
+    assert SerialMeter.line_settings_for(meter.unit) == LineSettings(
+        baud=9600,
+        data_bits=8,
+        parity="none",
+        stop_bits=1,
+        flow_control="none",
+        framing=LineFraming(),
+    )
+    # Every line and cable field, and the cable's own serial.
+    for field in SERIAL_FIELDS:
+        unit = unit_config(**{**SERIAL_UNIT, field: None})
+        with pytest.raises(ConfigError, match=f"leaves out {field}"):
+            SerialMeter(unit)
+        with pytest.raises(ConfigError, match=field):
+            SerialMeter.line_settings_for(unit)
+    with pytest.raises(ConfigError, match="leaves out usb_serial"):
+        SerialMeter(unit_config(**{**SERIAL_UNIT, "usb_serial": " "}))
+    # Flow control the family's framing supports, and exactly its wiring keys.
+    with pytest.raises(ConfigError, match="flow_control 'none', not 'rtscts'"):
+        SerialMeter(unit_config(**{**SERIAL_UNIT, "flow_control": "rtscts"}))
+    wiring = {"volts": "nothing", "probe": "nothing"}
+    with pytest.raises(
+        ConfigError,
+        match="leaves out connector, current and has probe, which it doesn't take",
+    ):
+        SerialMeter(unit_config(**{**SERIAL_UNIT, "wiring": wiring}))
+    # A running unit keeps its cable, its line settings and its current jack.
+    for field, value in (("usb_pid", "6015"), ("baud", 19200), ("current_jack", "mA")):
+        with pytest.raises(ConfigError, match=f"can't change {field}"):
+            meter.replace_unit(unit_config(**{**SERIAL_UNIT, field: value}))
+    with pytest.raises(ConfigError, match="no line settings"):
+        Psu.line_settings_for(unit_config(**SERIAL_UNIT))
+
+    # The class: its own transport and framing, and no USB IDs or status byte.
+    check_driver(SerialMeter)
+    for attributes, wanted in (
+        ({"open_transport": vars(Driver)["open_transport"]}, "override open_transport"),
+        ({"line_framing": None}, "set line_framing"),
+        ({"vid": "0403"}, "have vid None"),
+        (
+            {"vid": "0403", "models": (replace(SERIAL_ROW, pid="6001"),)},
+            "have vid None.*; have no row with a pid",
+        ),
+        ({"stb_mode": StbMode.POLL}, "use StbMode.NONE"),
+    ):
+        bad = type("Bad", (SerialMeter,), {"model": "bad", **attributes})
+        with pytest.raises(TypeError, match=f"serial driver, so it must {wanted}"):
+            check_driver(bad)
+    for attribute, value in (
+        ("transport_kind", "rs232"),
+        ("line_framing", {"line_ending": b"\r\n"}),
+        ("wiring_keys", {"volts"}),
+        ("wiring_keys", frozenset({"Volts"})),
+    ):
+        bad = type("Bad", (SerialMeter,), {"model": "bad", attribute: value})
+        with pytest.raises(TypeError, match=attribute):
+            check_driver(bad)
+    with pytest.raises(TypeError, match="line_framing must be None"):
+        check_driver(
+            type("Bad", (Psu,), {"model": "bad", "line_framing": LineFraming()})
+        )
+
+
+@pytest.mark.parametrize("field", [*SERIAL_FIELDS, "current_jack"])
+def test_usbtmc_unit_refuses_serial_fields(field, unit_config):
+    value = SERIAL_UNIT[field]
+    unit = unit_config(driver="testpsu", **{field: value})
+    with pytest.raises(
+        ConfigError,
+        match=f"reaches its instrument by USBTMC, so the bench file can't give {field}",
+    ):
+        Psu(unit)
+    Psu(unit_config(driver="testpsu"))  # with none of them
