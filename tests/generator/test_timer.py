@@ -1,0 +1,646 @@
+"""The generator's service timer (``beamfind.generator.timer``), with one fake clock,
+a fake submit, fake stamps and a fake turn-off: the obligations, the retry rule
+and its notice, the end record, the replay, and the timer's worker item.
+"""
+
+import asyncio
+import json
+import math
+import threading
+import time
+
+import pytest
+from conftest import FakeClock
+
+from beamfind.effects import Effect
+from beamfind.generator import timer as t
+from beamfind.generator.timer import (
+    NOTICE_PREFIX,
+    RETRY_S,
+    TIMER_AUTHORITY,
+    TIMER_DETAIL,
+    TimerBook,
+    replay,
+    run_due,
+    suspend_counting_clock,
+    timer_item,
+)
+from beamfind.journal import Journal
+from beamfind.workers import Authority, Priority
+
+pytestmark = pytest.mark.anyio
+
+SERIAL = "1234567"
+OTHER_SERIAL = "7654321"
+
+
+def clock_text(wall: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(wall))
+
+
+class Log:
+    """One ordered record of what the fakes saw."""
+
+    def __init__(self) -> None:
+        self.events: list[tuple] = []
+
+    def add(self, *event) -> None:
+        self.events.append(event)
+
+    def kinds(self) -> list[str]:
+        return [e[0] for e in self.events]
+
+
+class FakeCtx:
+    """What the timer's item uses of a SequenceContext."""
+
+    def __init__(self, *, identity_delegated: bool = False) -> None:
+        self.identity_delegated = identity_delegated
+        self.notices: list[str] = ["an unrelated notice"]
+        self.notes: list[str] = []
+
+    def edit_notices(self, edit) -> None:
+        self.notices = edit(list(self.notices))
+
+    def note(self, text: str) -> None:
+        self.notes.append(text)
+
+
+class FakeStamps:
+    def __init__(self, log: Log) -> None:
+        self.log = log
+
+    def sessionless_started(self, unit: str, *, label: str) -> None:
+        self.log.add("started", unit, label)
+
+    def record_stimulus(
+        self, unit: str, *, label: str, stimulus_wall: float | None
+    ) -> None:
+        self.log.add("stimulus", unit, label, stimulus_wall)
+
+
+class FakeTurnOff:
+    """Sends OFF to one channel and reads it back: each call takes the next of
+    ``readings``; an exception there is raised after the OFF, as a lost reply."""
+
+    def __init__(self, log: Log, readings: list) -> None:
+        self.log = log
+        self.readings = list(readings)
+
+    def __call__(self, ctx, channel: str, *, emergency: bool) -> str:
+        self.log.add("OFF", channel, emergency)
+        reading = self.readings.pop(0)
+        if isinstance(reading, BaseException):
+            raise reading
+        self.log.add("read", channel, reading)
+        return reading
+
+
+class FakeSubmit:
+    """The worker's submit: runs the item at once on ``ctx``, recording its
+    arguments; ``refuse`` makes it raise before the item runs."""
+
+    def __init__(self, ctx: FakeCtx) -> None:
+        self.ctx = ctx
+        self.calls: list[dict] = []
+        self.refuse: Exception | None = None
+
+    async def __call__(self, fn, **kwargs):
+        self.calls.append(kwargs)
+        if self.refuse is not None:
+            raise self.refuse
+        return fn(self.ctx)
+
+
+def make_book(tmp_path, clock, *, serial=SERIAL, channels=("CH1",), log=None, **kw):
+    def write(path, value):
+        if log is not None:
+            log.add("end record", path.name, value)
+        t.write_json_atomic(path, value)
+
+    return TimerBook(
+        "afg",
+        serial,
+        channels,
+        tmp_path,
+        clock=clock.monotonic,
+        wall=clock.wall,
+        **({"write": write} if log is not None else {}) | kw,
+    )
+
+
+def turn_on(book: TimerBook, op_id: str, timer_s, status="done", channels=("CH1",)):
+    plan = book.plan(channels, timer_s)
+    book.begin(op_id, plan)
+    if status is not None:
+        book.settle(op_id, status)
+    return plan
+
+
+def standing(book: TimerBook, channel="CH1") -> list[str]:
+    return [o.op_id for o in book.obligations(channel)]
+
+
+def earliest(book: TimerBook, channel="CH1") -> str | None:
+    found = book.earliest(channel)
+    return None if found is None else found.op_id
+
+
+async def fire(book, ctx, log, readings):
+    turn_off = FakeTurnOff(log, readings)
+    submit = FakeSubmit(ctx)
+    attempts = await run_due(
+        book, submit=submit, stamps=FakeStamps(log), turn_off=turn_off
+    )
+    return attempts, submit
+
+
+async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
+    clock, log = FakeClock(), Log()
+    book = make_book(tmp_path, clock, log=log)
+    plan = turn_on(book, "op-1", 600)
+    assert plan.detail() == {
+        TIMER_DETAIL: {
+            "serial": SERIAL,
+            "channels": ["CH1"],
+            "timer_s": 600,
+            "deadline_wall": clock.wall() + 600,
+        }
+    }
+    found = book.earliest("CH1")
+    assert found is not None
+    assert (found.op_id, found.deadline, found.deadline_wall) == (
+        "op-1",
+        clock.monotonic() + 600,
+        clock.wall() + 600,
+    )
+    assert book.pending_op("CH1") == "op-1"
+    view = book.view("CH1")
+    assert view == {
+        "operation": "op-1",
+        "deadline": clock_text(clock.wall() + 600),
+        "seconds_left": 600,
+        "overdue": False,
+    }
+    assert book.busy_reasons() == [
+        (
+            f"afg CH1's timer is pending until {clock_text(clock.wall() + 600)};"
+            " afg_output_off ends it"
+        )
+    ]
+    assert book.next_wake() == clock.monotonic() + 600
+
+    # A reconnect, and a read of off with no Beamfind OFF before it (the owner
+    # turning it off at the panel), end nothing.
+    book.on_connection()
+    assert book.verified_off("CH1", None) is False
+    assert standing(book) == ["op-1"]
+    assert book.claim_due() == []
+
+    # Due: a turn-off that reads on (the owner turned it on again) ends nothing;
+    # only a Beamfind OFF followed by a read of off does.
+    clock.sleep(600)
+    ctx = FakeCtx()
+    attempts, _ = await fire(book, ctx, log, ["on"])
+    assert [a.result for a in attempts] == ["on"]
+    assert standing(book) == ["op-1"]
+    assert "end record" not in log.kinds()
+    book.on_connection()
+    attempts, _ = await fire(book, ctx, log, ["off"])
+    assert [(a.channel, a.op_id, a.result) for a in attempts] == [
+        ("CH1", "op-1", "off")
+    ]
+    assert standing(book) == []
+    assert book.view("CH1") is None
+    assert book.busy_reasons() == book.notices() == []
+    assert book.next_wake() is None
+    record = json.loads((tmp_path / "timer-ended-afg.json").read_text())
+    assert record["channels"] == {"CH1": {"serial": SERIAL, "op_id": "op-1"}}
+
+
+async def test_success_replaces_and_uncertainty_keeps_the_earliest(tmp_path):
+    clock = FakeClock()
+    book = make_book(tmp_path, clock)
+    turn_on(book, "A", 100)
+    clock.sleep(10)
+    # In flight (committed, no outcome yet) counts as uncertain.
+    turn_on(book, "B", 600, status=None)
+    assert (standing(book), earliest(book)) == (["A", "B"], "A")
+    book.settle("B", "unknown")
+    assert (standing(book), earliest(book)) == (["A", "B"], "A")
+    clock.sleep(10)
+    turn_on(book, "C", 50, status="unknown")  # its own is earlier: it is added
+    assert (standing(book), earliest(book)) == (["A", "B", "C"], "C")
+    turn_on(book, "D", 600)  # success replaces every earlier one
+    assert (standing(book), earliest(book)) == (["D"], "D")
+    turn_on(book, "E", 5, status="failed")  # a failed commit changes nothing
+    assert (standing(book), earliest(book)) == (["D"], "D")
+    turn_on(book, "F", "none", status="unknown")  # keeps the earliest, adds none
+    assert (standing(book), earliest(book)) == (["D"], "D")
+    turn_on(book, "G", 30, status=None)
+    turn_on(book, "H", "none", status=None)
+    book.settle("H", "unknown")
+    assert (standing(book), earliest(book)) == (["D", "G"], "G")
+    book.settle("G", "unknown")
+    # Every obligation is ended by one verified off, and only one taken before it.
+    mark = book.before_off("CH1")
+    turn_on(book, "I", 900, status=None)
+    assert book.verified_off("CH1", mark) is True
+    assert standing(book) == ["I"]
+    book.settle("I", "done")
+    assert standing(book) == ["I"]
+    assert book.settle("I", "done") is False  # settled once only
+
+
+async def test_the_deadline_counts_time_asleep(tmp_path, monkeypatch):
+    readings = {101: 5000.0}
+    monkeypatch.setattr(time, "CLOCK_BOOTTIME", 101, raising=False)
+    monkeypatch.setattr(time, "clock_gettime", lambda which: readings[which])
+    clock = suspend_counting_clock()
+    assert clock() == 5000.0
+    wall = FakeClock().wall
+    book = TimerBook("afg", SERIAL, ["CH1"], tmp_path, clock=clock, wall=wall)
+    plan = turn_on(book, "op-1", 600)
+    assert plan.deadline == 5600.0
+    readings[101] += 599  # asleep: the suspend-counting clock moves on
+    assert book.claim_due() == []
+    readings[101] += 1
+    assert [(c.channel, c.op_id) for c in book.claim_due()] == [("CH1", "op-1")]
+    # A book given no clock uses the same one.
+    assert TimerBook("afg", SERIAL, ["CH1"], tmp_path, wall=wall).clock() == 5600.0
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME")
+    assert suspend_counting_clock() is time.monotonic
+
+
+async def test_a_stale_operation_never_turns_off_a_newer_turn_on(tmp_path):
+    clock, log = FakeClock(), Log()
+    book = make_book(tmp_path, clock)
+    turn_on(book, "op-1", 60)
+    clock.sleep(60)
+    [claim] = book.claim_due()
+    assert claim.op_id == "op-1"
+    # Before the claimed item runs, a turn-off ends op-1 and a new turn-on commits.
+    assert book.verified_off("CH1", book.before_off("CH1")) is True
+    turn_on(book, "op-2", 60)
+    clock.sleep(60)  # op-2 is due too, but the item was op-1's
+    turn_off = FakeTurnOff(log, [])
+    item = timer_item(book, claim, stamps=FakeStamps(log), turn_off=turn_off)
+    attempt = item(FakeCtx())
+    assert (attempt.op_id, attempt.result) == ("op-1", "stale")
+    assert log.events == []  # no stamp, no OFF
+    book.release(claim.channel)
+    assert standing(book) == ["op-2"]
+
+    # A live change that succeeds replaces the claimed obligation: stale too.
+    [claim] = book.claim_due()
+    assert claim.op_id == "op-2"
+    turn_on(book, "op-3", 600)
+    attempt = timer_item(book, claim, stamps=FakeStamps(log), turn_off=turn_off)(
+        FakeCtx()
+    )
+    assert attempt.result == "stale" and log.events == []
+    book.release(claim.channel)
+    assert standing(book) == ["op-3"]
+    # One that isn't due yet isn't acted on either.
+    assert book.check("CH1", "op-3") is False
+
+
+async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_path):
+    clock, log = FakeClock(), Log()
+    book = make_book(tmp_path, clock, channels=("CH1", "CH2"), log=log)
+    turn_on(book, "op-1", 60)
+    turn_on(book, "op-2", 6000, channels=("CH2",))
+    due_wall = clock.wall() + 60
+    clock.sleep(60)
+    overdue = (
+        f"{NOTICE_PREFIX} afg CH1 was due to turn off at {clock_text(due_wall)} and"
+        " hasn't read off since; Beamfind tries again every 10 s and at each new"
+        " connection, and afg_output_off or bench_safe turns it off."
+    )
+    assert book.notices() == [overdue]  # standing as soon as it is due
+    assert book.busy_reasons()[0] == (
+        f"afg CH1's timer was due at {clock_text(due_wall)} and CH1 hasn't read off;"
+        " afg_output_off ends it"
+    )
+
+    ctx = FakeCtx(identity_delegated=True)
+    attempts, submit = await fire(book, ctx, log, ["unknown"])
+    assert [a.result for a in attempts] == ["unknown"]
+    assert submit.calls == [
+        {
+            "label": "service timer",
+            "authority": Authority(None, "timer", "safe"),
+            "writes": True,
+            "deadline_s": t.TIMER_ITEM_S,
+            "priority": Priority.SAFE,
+            "allow_unhealthy": True,
+        }
+    ]
+    assert submit.calls[0]["authority"] == TIMER_AUTHORITY
+    # Only its own channel, by the emergency route where identity was delegated,
+    # stamped around the OFF.
+    assert log.events == [
+        ("started", "afg", "service timer"),
+        ("OFF", "CH1", True),
+        ("read", "CH1", "unknown"),
+        ("stimulus", "afg", "service timer", clock.wall()),
+    ]
+    assert ctx.notices == ["an unrelated notice", overdue]
+    assert standing(book) == ["op-1"]
+
+    # Not again until 10 s have passed.
+    log.events.clear()
+    assert (await fire(book, ctx, log, []))[0] == []
+    assert book.next_wake() == clock.monotonic() + RETRY_S
+    clock.sleep(RETRY_S - 1)
+    assert (await fire(book, ctx, log, []))[0] == []
+    clock.sleep(1)
+    # A lost reply after the OFF: still stamped, still pending, notice standing.
+    ctx = FakeCtx()
+    [attempt] = (await fire(book, ctx, log, [TimeoutError("no reply")]))[0]
+    assert (attempt.result, attempt.detail) == ("failed", "no reply")
+    assert log.kinds() == ["started", "OFF", "stimulus"]
+    assert log.events[-1][3] == clock.wall()
+    assert ctx.notices == ["an unrelated notice", overdue]
+    assert book.claim_due() == []
+    # A unit that refuses the item is retried in 10 s too.
+    clock.sleep(RETRY_S)
+    submit = FakeSubmit(ctx)
+    submit.refuse = RuntimeError("the unit is restarting")
+    [attempt] = await run_due(
+        book, submit=submit, stamps=FakeStamps(log), turn_off=FakeTurnOff(log, [])
+    )
+    assert (attempt.result, attempt.detail) == ("failed", "the unit is restarting")
+    assert book.claim_due() == []
+
+    # A new connection retries at once; read off ends it and its notice.
+    log.events.clear()
+    book.on_connection()
+    attempts, _ = await fire(book, ctx, log, ["off"])
+    assert [a.result for a in attempts] == ["off"]
+    assert log.kinds() == ["started", "OFF", "read", "stimulus", "end record"]
+    assert ctx.notices == ["an unrelated notice"]
+    assert book.notices() == []
+    assert standing(book) == [] and standing(book, "CH2") == ["op-2"]
+    assert len(book.busy_reasons()) == 1
+
+    # Cancelled part way, every claim is still released: none is left never to
+    # fire.
+    clock.sleep(6000)
+    turn_on(book, "op-3", 60)
+    clock.sleep(60)
+    submit = FakeSubmit(ctx)
+    submit.refuse = asyncio.CancelledError()
+    with pytest.raises(asyncio.CancelledError):
+        await run_due(book, submit=submit, stamps=FakeStamps(log), turn_off=None)
+    assert len(submit.calls) == 1
+    assert [c.channel for c in book.claim_due()] == ["CH1", "CH2"]
+
+
+async def test_none_arms_no_timer(tmp_path):
+    clock = FakeClock()
+    book = make_book(tmp_path, clock)
+    plan = turn_on(book, "op-1", "none")
+    assert plan.deadline is None
+    assert plan.detail()[TIMER_DETAIL] == {
+        "serial": SERIAL,
+        "channels": ["CH1"],
+        "timer_s": "none",
+        "deadline_wall": None,
+    }
+    assert standing(book) == []
+    assert book.busy_reasons() == book.notices() == []
+    assert book.next_wake() is None
+    clock.sleep(100_000)
+    assert book.claim_due() == []
+    # Its success still replaces an earlier obligation.
+    turn_on(book, "op-2", 60)
+    turn_on(book, "op-3", "none")
+    assert standing(book) == []
+    for bad in (0, -1, math.nan, math.inf, True, "never", None):
+        with pytest.raises(ValueError):
+            book.plan(["CH1"], bad)
+    with pytest.raises(ValueError):
+        book.plan([], 60)
+
+
+def journal_op(journal, book, op_id, timer_s, status, *, serial=SERIAL):
+    """A generator commit in ``journal``, its detail as ``book``'s plan writes it;
+    ``status`` None leaves it with no outcome."""
+    plan = book.plan(["CH1"], timer_s)
+    detail = {"expect": "sine", "serial": serial} | plan.detail()
+    detail[TIMER_DETAIL] = detail[TIMER_DETAIL] | {"serial": serial}
+    journal.intent(
+        op_id,
+        session=None,
+        label="afg_output_on",
+        unit="afg",
+        generation=1,
+        effect=Effect.ENERGIZE,
+        route="prompt",
+        grant_id=None,
+        channels=["CH1"],
+        values={},
+        detail=detail,
+    )
+    if status is not None:
+        journal.outcome(op_id, status, {})
+
+
+# Each case: the commits (op, serial, timer_s, outcome or None for missing), the end
+# record's CH1 entry, and the obligations standing after the replay.
+CASES = {
+    "success": ([("A", SERIAL, 600, "done"), ("B", SERIAL, 900, "done")], None, ["B"]),
+    "uncertain": (
+        [
+            ("A", SERIAL, 600, "done"),
+            ("B", SERIAL, 100, "unknown"),
+            ("C", SERIAL, 50, None),
+        ],
+        None,
+        ["A", "B", "C"],
+    ),
+    "uncertain none": (
+        [("A", SERIAL, 600, "done"), ("B", SERIAL, "none", "unknown")],
+        None,
+        ["A"],
+    ),
+    "failed": ([("A", SERIAL, 600, "done"), ("B", SERIAL, 50, "failed")], None, ["A"]),
+    "ended": (
+        [
+            ("A", SERIAL, 600, "done"),
+            ("B", SERIAL, 100, None),
+            ("C", SERIAL, 900, None),
+        ],
+        (SERIAL, "B"),
+        ["C"],
+    ),
+    "another serial": (
+        [("A", SERIAL, 600, "done"), ("B", OTHER_SERIAL, 50, "done")],
+        (OTHER_SERIAL, "B"),
+        ["A"],
+    ),
+}
+
+
+@pytest.mark.parametrize("case", [*CASES, "unreadable"])
+async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
+    clock = FakeClock()
+    before = make_book(tmp_path, clock)
+    journal = Journal(tmp_path)
+    if case == "unreadable":
+        book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
+        book.restore(None, why="intents.jsonl: can't read it")
+        assert standing(book) == []
+        lines = [
+            f"{NOTICE_PREFIX} afg {channel} may have a timer Beamfind can't see (the"
+            " journal couldn't be read at start: intents.jsonl: can't read it);"
+            " afg_output_off turns it off and checks it, which ends it."
+            for channel in ("CH1", "CH2")
+        ]
+        assert book.notices() == lines
+        assert all("afg_output_off" in line for line in book.busy_reasons())
+        # A verified Beamfind off ends the notice.
+        assert book.verified_off("CH1", book.before_off("CH1")) is False
+        assert book.notices() == lines[1:]
+        # A timer detail that can't be read: the others replay, and every
+        # channel gets the notice.
+        journal_op(journal, before, "A", 600, "unknown")
+        journal_op(journal, before, "B", 600, "unknown")
+        broken = Journal(tmp_path / "broken")
+        (tmp_path / "broken").mkdir()
+        for operation in journal.operations():
+            detail = operation["detail"]
+            if operation["op_id"] == "B":
+                detail = detail | {TIMER_DETAIL: {"serial": SERIAL}}
+            broken.intent(
+                operation["op_id"],
+                session=None,
+                label="afg_output_on",
+                unit="afg",
+                generation=1,
+                effect=Effect.ENERGIZE,
+                route="prompt",
+                grant_id=None,
+                channels=["CH1"],
+                values={},
+                detail=detail,
+            )
+        book = make_book(tmp_path, clock)
+        [problem] = book.restore(broken.operations())
+        assert problem.startswith("operation B: its timer detail has no channel list")
+        assert standing(book) == ["A"]
+        assert book.notices() == [
+            (
+                f"{NOTICE_PREFIX} afg CH1 may have a timer Beamfind can't see (the"
+                f" journal couldn't be read at start: {problem}); afg_output_off"
+                " turns it off and checks it, which ends it."
+            )
+        ]
+        return
+    commits, ended, expected = CASES[case]
+    walls = {}
+    for op_id, serial, timer_s, status in commits:
+        journal_op(journal, before, op_id, timer_s, status, serial=serial)
+        if timer_s != "none":
+            walls[op_id] = clock.wall() + timer_s
+        clock.sleep(1)
+    if ended is not None:
+        serial, op_id = ended
+        (tmp_path / "timer-ended-afg.json").write_text(
+            json.dumps(
+                {"unit": "afg", "channels": {"CH1": {"serial": serial, "op_id": op_id}}}
+            )
+        )
+
+    clock.sleep(30)  # the restart
+    book = make_book(tmp_path, clock)
+    assert book.restore(journal.operations()) == []
+    assert standing(book) == expected
+    for found in book.obligations("CH1"):
+        assert found.deadline_wall == walls[found.op_id]
+        assert found.deadline == clock.monotonic() + (walls[found.op_id] - clock.wall())
+    assert book.notices() == []
+    # The pure replay keys every serial and channel apart.
+    keyed, problems = replay(
+        journal.operations(), {}, clock_now=clock.monotonic(), wall_now=clock.wall()
+    )
+    assert problems == []
+    serials = {serial for _, serial, _, _ in commits}
+    assert {serial for serial, _ in keyed} <= serials
+    # An overdue one fires at once; a later commit is ordered after the replayed.
+    if expected:
+        clock.sleep(1000)
+        assert [c.op_id for c in book.claim_due()] == [earliest(book)]
+        book.release("CH1")
+        turn_on(book, "new", 60)
+        assert standing(book) == ["new"]
+
+
+async def test_the_end_record_is_written_after_off_never_before(tmp_path):
+    clock, log = FakeClock(), Log()
+    book = make_book(tmp_path, clock, log=log)
+    turn_on(book, "op-1", 60)
+    clock.sleep(60)
+
+    # A read of on or unknown, or a lost reply: nothing is written.
+    for reading in ("on", "unknown", TimeoutError("no reply")):
+        [attempt] = (await fire(book, FakeCtx(), log, [reading]))[0]
+        assert attempt.result in ("on", "unknown", "failed")
+        assert "end record" not in log.kinds()
+        book.on_connection()
+
+    # Read off: the record comes after the OFF and the read, and is written with
+    # no lock held that a turn-off needs.
+    log.events.clear()
+    seen = []
+
+    def write(path, value):
+        probe = threading.Thread(target=lambda: seen.append(book.busy_reasons()))
+        probe.start()
+        probe.join(5)
+        assert not probe.is_alive()
+        log.add("end record", path.name, value)
+        t.write_json_atomic(path, value)
+
+    book._write = write
+    await fire(book, FakeCtx(), log, ["off"])
+    kinds = log.kinds()
+    assert kinds == ["started", "OFF", "read", "stimulus", "end record"]
+    assert seen == [[]]
+    restarted = make_book(tmp_path, clock)
+    journal = Journal(tmp_path)
+    journal_op(journal, make_book(tmp_path, clock), "op-1", 60, "done")
+    restarted.restore(journal.operations())
+    assert standing(restarted) == []
+
+    # A failed write leaves the timer ended in memory; a restart then re-arms it
+    # (one extra OFF, the safe way), and the next verified off writes it again.
+    clock2, log2 = FakeClock(), Log()
+    state = tmp_path / "second"
+    state.mkdir()
+    journal = Journal(state)
+    book = make_book(state, clock2)
+    journal_op(journal, book, "op-9", 60, "done")
+    turn_on(book, "op-9", 60)
+    clock2.sleep(60)
+
+    def broken(path, value):
+        log2.add("end record")
+        raise OSError(28, "No space left on device")
+
+    book._write = broken
+    ctx = FakeCtx()
+    [attempt] = (await fire(book, ctx, log2, ["off"]))[0]
+    assert attempt.result == "off" and "No space left" in attempt.detail
+    assert ctx.notes == [attempt.detail]
+    assert standing(book) == [] and book.claim_due() == []
+    assert not (state / "timer-ended-afg.json").exists()
+    again = make_book(state, clock2)
+    again.restore(journal.operations())
+    assert standing(again) == ["op-9"]
+    book._write = t.write_json_atomic
+    assert book.write_end_record() is None
+    again = make_book(state, clock2)
+    again.restore(journal.operations())
+    assert standing(again) == []

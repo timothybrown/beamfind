@@ -1,0 +1,831 @@
+"""The generator's service timer: what turns a generator channel off when nobody
+does, across reconnects and restarts.
+
+**Obligations.** Every turn-on and every live change commits with a timer: a
+deadline by which Beamfind turns the channel off itself. The class plans it before
+its commit (``TimerBook.plan``, whose ``detail()`` goes in the intent's detail),
+records it as soon as the commit returns, before anything energizing is sent
+(``begin``), and settles it with the operation's outcome (``settle``):
+
+- a commit that succeeded ("done") replaces every earlier obligation on its
+  channels, with its own, or with none for a timer of ``"none"``;
+- one whose outcome is unknown, or not yet known, keeps them all and adds its
+  own, unless its own is ``"none"``: uncertainty keeps the earliest deadline;
+- one that failed changes nothing: its own is dropped.
+
+The earliest deadline on a channel is the one that fires.
+
+**Only a Beamfind OFF read off ends one.** A turn-off route takes ``before_off``
+just before it sends OFF, and passes that mark to ``verified_off`` once the
+channel reads off. Every obligation recorded before the mark ends; nothing else
+ends one. A panel change, the owner turning the channel off and on, a reconnect
+or a restart doesn't.
+
+**When one is due** the App submits the timer's item (``run_due``), on the safe
+route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
+past a quarantine. It checks that its operation is still the channel's earliest
+due obligation, then turns off that channel only, by the emergency route where
+the worker delegated identity, stamped as a sessionless stimulus. Until the
+channel reads off it is tried again every ``RETRY_S`` and at each new connection
+(``on_connection``), and a standing notice names the channel and the deadline.
+
+**The end record** (``END_RECORD``), one small JSON file per generator unit in the
+state directory, holds per channel the instrument serial and the newest
+operation a verified Beamfind off ended. It is written after the verified read,
+never before the OFF, with no lock held that a turn-off needs. A write that fails
+leaves the timer ended in memory; a restart then re-arms it, and sends one extra
+OFF, the safe way.
+
+**After a restart** ``restore`` replays the journal's operations in order, per
+instrument serial and channel, by the same rules, then ends every obligation at
+or before the operation the end record names. An overdue one fires at once. A
+journal that can't be read gives every channel a standing notice naming the
+unit's output-off tool.
+
+**Time.** Deadlines are on a clock that counts time asleep
+(``suspend_counting_clock``: ``CLOCK_BOOTTIME`` where the system has it, the one
+fake clock in tests); the intent records the deadline's wall time, from which a
+restart puts it back on that clock. The wall clock's jumps aren't checked for.
+
+**Locks.** One in-memory lock, held briefly, never across I/O or the disk.
+
+The intent detail this module writes and the replay reads, under
+``TIMER_DETAIL``: ``serial`` (the instrument's), ``channels`` (a list),
+``timer_s`` (seconds, or ``"none"``) and ``deadline_wall`` (the deadline's wall
+time; None for ``"none"``).
+"""
+
+import json
+import logging
+import math
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal, Protocol
+
+from beamfind.arming import NO_TIMER
+from beamfind.stores import write_json_atomic
+from beamfind.workers import Authority, Priority
+
+if TYPE_CHECKING:
+    from beamfind.workers import SequenceContext
+
+log = logging.getLogger(__name__)
+
+# The key of the intent detail the replay reads (module docstring).
+TIMER_DETAIL = "service_timer"
+# How often a due turn-off is tried again until the channel reads off.
+RETRY_S = 10.0
+# The timer's item's deadline: bench_safe's own.
+TIMER_ITEM_S = 30.0
+# The item's label, and the label of its sessionless stamp.
+TIMER_LABEL = "service timer"
+# The authority the timer's item runs with: the safe route, as bench_safe's
+# turn-off, with no session.
+TIMER_AUTHORITY = Authority(None, "timer", "safe")
+# How every standing notice of the timer begins, so the item can replace them.
+NOTICE_PREFIX = "Service timer:"
+# The end record's file name in the state directory, per generator unit.
+END_RECORD = "timer-ended-{unit}.json"
+
+Reading = Literal["off", "on", "unknown"]
+Result = Literal["stale", "off", "on", "unknown", "failed"]
+
+
+def suspend_counting_clock() -> Callable[[], float]:
+    """A clock that counts time asleep: ``CLOCK_BOOTTIME`` where the system has
+    it, else ``time.monotonic``."""
+    boottime = getattr(time, "CLOCK_BOOTTIME", None)
+    if boottime is None:
+        return time.monotonic
+
+    def clock() -> float:
+        return time.clock_gettime(boottime)
+
+    return clock
+
+
+def _clock_text(wall: float) -> str:
+    return time.strftime("%H:%M:%S", time.localtime(wall))
+
+
+def _describe(error: BaseException) -> str:
+    return str(error) or type(error).__name__
+
+
+def _check_timer(timer_s: object) -> float | str:
+    if timer_s == NO_TIMER and isinstance(timer_s, str):
+        return NO_TIMER
+    if (
+        isinstance(timer_s, bool)
+        or not isinstance(timer_s, int | float)
+        or not math.isfinite(timer_s)
+        or timer_s <= 0
+    ):
+        raise ValueError(
+            f'a timer is a positive number of seconds or "none", not {timer_s!r}'
+        )
+    return timer_s
+
+
+def _check_channels(channels: Iterable[str]) -> tuple[str, ...]:
+    found = tuple(channels)
+    if not found or not all(isinstance(c, str) and c for c in found):
+        raise ValueError(f"a timer needs one or more channel names, not {found!r}")
+    return found
+
+
+@dataclass(frozen=True)
+class Obligation:
+    """A deadline by which Beamfind turns ``channel`` off. ``seq`` orders the
+    commits as the journal does; ``deadline`` is on the suspend-counting clock and
+    ``deadline_wall`` on the wall clock."""
+
+    op_id: str
+    serial: str
+    channel: str
+    seq: int
+    deadline: float
+    deadline_wall: float
+    timer_s: float
+
+
+@dataclass(frozen=True)
+class TimerPlan:
+    """A commit's timer, planned before its commit: its deadline counts from then.
+    ``deadline`` and ``deadline_wall`` are None for ``"none"``."""
+
+    serial: str
+    channels: tuple[str, ...]
+    timer_s: float | str
+    deadline: float | None
+    deadline_wall: float | None
+
+    def detail(self) -> dict:
+        """What goes in the commit's intent detail for the replay."""
+        return {
+            TIMER_DETAIL: {
+                "serial": self.serial,
+                "channels": list(self.channels),
+                "timer_s": self.timer_s,
+                "deadline_wall": self.deadline_wall,
+            }
+        }
+
+
+@dataclass(frozen=True)
+class EndEntry:
+    """A channel's line in the end record: the newest operation whose obligation a
+    verified Beamfind off ended, on the instrument with ``serial``."""
+
+    serial: str
+    op_id: str
+
+
+@dataclass(frozen=True)
+class OffMark:
+    """Taken just before a turn-off route sends OFF (``before_off``): the newest
+    obligation recorded then, None if there was none."""
+
+    channel: str
+    seq: int | None
+
+
+@dataclass(frozen=True)
+class Claim:
+    """A due obligation the App is about to submit the timer's item for."""
+
+    channel: str
+    op_id: str
+
+
+@dataclass(frozen=True)
+class TimerAttempt:
+    """How a timer's item went: ``stale`` (its operation was no longer the
+    channel's earliest due obligation, so nothing was sent), the channel's reading
+    after the OFF, or ``failed`` (the item raised, or never ran). ``detail`` says
+    why it failed, or what the end record's write met."""
+
+    channel: str
+    op_id: str
+    result: Result
+    detail: str | None = None
+
+
+@dataclass
+class _Channel:
+    obligations: list[Obligation] = field(default_factory=list)
+    # On the clock: not tried again before this, after an attempt that didn't
+    # read off; None to try at once.
+    next_attempt: float | None = None
+    in_flight: bool = False
+    # Why the journal couldn't be read at start, while no verified off has
+    # followed; None otherwise.
+    unreadable: str | None = None
+
+
+def _apply(
+    obligations: list[Obligation], own: Obligation | None, seq: int, status: str
+) -> list[Obligation]:
+    """A channel's obligations after the commit ``seq`` with ``status``: done
+    replaces every earlier one; failed changes nothing; anything else (unknown, or
+    no outcome yet) keeps them and adds its own. ``own`` is None for ``"none"``."""
+    if status == "failed":
+        return [o for o in obligations if o.seq != seq]
+    if status == "done":
+        kept = [o for o in obligations if o.seq >= seq]
+    else:
+        kept = list(obligations)
+    if own is not None and all(o.seq != seq for o in kept):
+        kept.append(own)
+    return kept
+
+
+class BadTimerDetail(ValueError):
+    """A journaled ``TIMER_DETAIL`` the replay can't read."""
+
+
+def _plan_from_detail(found: object) -> TimerPlan:
+    """A journaled ``TIMER_DETAIL``, checked; BadTimerDetail if it isn't one."""
+    if not isinstance(found, Mapping):
+        raise BadTimerDetail("its timer detail isn't an object")
+    serial = found.get("serial")
+    if not isinstance(serial, str) or not serial:
+        raise BadTimerDetail(f"its timer detail has no serial ({serial!r})")
+    channels = found.get("channels")
+    if not isinstance(channels, list):
+        raise BadTimerDetail(f"its timer detail has no channel list ({channels!r})")
+    channels = _check_channels(channels)
+    timer_s = _check_timer(found.get("timer_s"))
+    wall = found.get("deadline_wall")
+    if timer_s == NO_TIMER:
+        wall = None
+    elif (
+        isinstance(wall, bool)
+        or not isinstance(wall, int | float)
+        or not math.isfinite(wall)
+    ):
+        raise BadTimerDetail(f"its timer detail has no deadline ({wall!r})")
+    return TimerPlan(serial, channels, timer_s, None, wall)
+
+
+def replay(
+    operations: Sequence[Mapping[str, Any]],
+    ended: Mapping[str, EndEntry],
+    *,
+    clock_now: float,
+    wall_now: float,
+) -> tuple[dict[tuple[str, str], list[Obligation]], list[str]]:
+    """The obligations standing after ``operations`` (``Journal.operations()``,
+    oldest first), keyed by instrument serial and channel, and a line for each
+    timer detail that couldn't be read. Each operation's ``seq`` is its place in
+    ``operations``. ``ended`` is the end record: for each channel, every
+    obligation of its serial at or before the operation it names ends. Deadlines
+    are put back on the clock from their wall times, as of ``clock_now`` and
+    ``wall_now``."""
+    standing: dict[tuple[str, str], list[Obligation]] = {}
+    places: dict[str, int] = {}
+    problems: list[str] = []
+    for seq, operation in enumerate(operations):
+        detail = operation.get("detail")
+        if not isinstance(detail, Mapping) or TIMER_DETAIL not in detail:
+            continue
+        op_id = operation.get("op_id")
+        if not isinstance(op_id, str):
+            problems.append(f"an operation with a timer has no op ID ({op_id!r})")
+            continue
+        places[op_id] = seq
+        try:
+            plan = _plan_from_detail(detail[TIMER_DETAIL])
+        except ValueError as e:
+            problems.append(f"operation {op_id}: {e}")
+            continue
+        status = str(operation.get("status"))
+        for channel in plan.channels:
+            own = None
+            if plan.deadline_wall is not None:
+                assert not isinstance(plan.timer_s, str)
+                own = Obligation(
+                    op_id=op_id,
+                    serial=plan.serial,
+                    channel=channel,
+                    seq=seq,
+                    deadline=clock_now + (plan.deadline_wall - wall_now),
+                    deadline_wall=plan.deadline_wall,
+                    timer_s=plan.timer_s,
+                )
+            key = (plan.serial, channel)
+            standing[key] = _apply(standing.get(key, []), own, seq, status)
+    for (serial, channel), obligations in standing.items():
+        entry = ended.get(channel)
+        if entry is None or entry.serial != serial or entry.op_id not in places:
+            continue
+        through = places[entry.op_id]
+        standing[serial, channel] = [o for o in obligations if o.seq > through]
+    return standing, problems
+
+
+class Stamps(Protocol):
+    """The App's sessionless stamp (``App.sessionless_started`` and
+    ``App.record_stimulus``)."""
+
+    def sessionless_started(self, unit: str, *, label: str) -> None: ...
+
+    def record_stimulus(
+        self, unit: str, *, label: str, stimulus_wall: float | None
+    ) -> None: ...
+
+
+class ChannelTurnOff(Protocol):
+    """The class's turn-off of one channel, in the turn-off orders: OFF, then the
+    verifying read, which it returns. ``emergency`` asks for the route of a unit
+    whose identity the worker delegated (bench_safe's ``emergency_off``): clear,
+    identify, then OFF."""
+
+    def __call__(
+        self, ctx: SequenceContext, channel: str, *, emergency: bool
+    ) -> Reading: ...
+
+
+class Submit(Protocol):
+    """``InstrumentWorker.submit``."""
+
+    async def __call__(
+        self,
+        fn: Callable[[SequenceContext], TimerAttempt],
+        *,
+        label: str,
+        authority: Authority,
+        writes: bool,
+        deadline_s: float,
+        priority: Priority,
+        allow_unhealthy: bool,
+    ) -> TimerAttempt: ...
+
+
+class TimerBook:
+    """One generator unit's obligations, for the instrument ``serial`` and its
+    ``channels``. Any thread may call it: its one lock is held only in memory.
+
+    ``clock`` counts time asleep (``suspend_counting_clock`` by default; the one
+    fake clock in tests); ``wall`` is the App's wall clock, which dates the
+    deadlines in the journal and the stimulus stamp. ``write`` writes the end
+    record (``stores.write_json_atomic``)."""
+
+    def __init__(
+        self,
+        unit: str,
+        serial: str,
+        channels: Iterable[str],
+        state_dir: Path,
+        *,
+        clock: Callable[[], float] | None = None,
+        wall: Callable[[], float] = time.time,
+        write: Callable[[Path, Any], None] = write_json_atomic,
+    ) -> None:
+        if not isinstance(serial, str) or not serial:
+            raise ValueError(
+                f"a timer book needs the instrument's serial, not {serial!r}"
+            )
+        self.unit = unit
+        self.serial = serial
+        self.clock = clock if clock is not None else suspend_counting_clock()
+        self.wall = wall
+        self.path = Path(state_dir) / END_RECORD.format(unit=unit)
+        self._write = write
+        self._lock = threading.Lock()
+        self._channels = {name: _Channel() for name in _check_channels(channels)}
+        self._seq = 0
+        # Committed and not yet settled: op ID -> (plan, seq).
+        self._commits: dict[str, tuple[TimerPlan, int]] = {}
+        self._ended: dict[str, EndEntry] = {}
+        self._dirty = False  # the end record in memory hasn't been written yet
+        self._version = 0
+
+    # Commits
+
+    def plan(self, channels: Iterable[str], timer_s: float | str) -> TimerPlan:
+        """The timer of a commit about to be made on ``channels``; ValueError for a
+        timer that isn't a positive number of seconds or ``"none"``."""
+        channels = _check_channels(channels)
+        timer_s = _check_timer(timer_s)
+        if timer_s == NO_TIMER:
+            return TimerPlan(self.serial, channels, NO_TIMER, None, None)
+        assert not isinstance(timer_s, str)
+        return TimerPlan(
+            self.serial,
+            channels,
+            timer_s,
+            self.clock() + timer_s,
+            self.wall() + timer_s,
+        )
+
+    def begin(self, op_id: str, plan: TimerPlan) -> None:
+        """Record a commit's obligation as its commit returns, before anything it
+        energizes is sent: uncertain until ``settle``."""
+        if plan.serial != self.serial:
+            raise ValueError(
+                f"the plan is for serial {plan.serial}, not this unit's {self.serial}"
+            )
+        with self._lock:
+            if op_id in self._commits:
+                raise ValueError(f"operation {op_id} has already begun")
+            seq = self._seq
+            self._seq += 1
+            self._commits[op_id] = (plan, seq)
+            for name in plan.channels:
+                channel = self._channels.setdefault(name, _Channel())
+                own = None
+                if plan.deadline is not None and plan.deadline_wall is not None:
+                    assert not isinstance(plan.timer_s, str)
+                    own = Obligation(
+                        op_id=op_id,
+                        serial=plan.serial,
+                        channel=name,
+                        seq=seq,
+                        deadline=plan.deadline,
+                        deadline_wall=plan.deadline_wall,
+                        timer_s=plan.timer_s,
+                    )
+                channel.obligations = _apply(channel.obligations, own, seq, "pending")
+
+    def settle(self, op_id: str, status: str) -> bool:
+        """The commit's outcome, as journaled: done, failed or unknown. False if
+        ``op_id`` hadn't begun or has already settled; it then changes nothing."""
+        with self._lock:
+            found = self._commits.pop(op_id, None)
+            if found is None:
+                return False
+            plan, seq = found
+            for name in plan.channels:
+                channel = self._channels[name]
+                before = channel.obligations
+                channel.obligations = _apply(before, None, seq, status)
+                if self._earliest(channel.obligations) != self._earliest(before):
+                    channel.next_attempt = None
+            return True
+
+    # Reading
+
+    def obligations(self, channel: str) -> list[Obligation]:
+        """The channel's obligations, in commit order."""
+        with self._lock:
+            found = self._channels.get(channel)
+            return [] if found is None else list(found.obligations)
+
+    def earliest(self, channel: str) -> Obligation | None:
+        """The channel's obligation that fires first."""
+        with self._lock:
+            found = self._channels.get(channel)
+            return None if found is None else self._earliest(found.obligations)
+
+    def pending_op(self, channel: str) -> str | None:
+        """The newest operation whose obligation stands on the channel: a channel
+        read on while it does is Beamfind's."""
+        with self._lock:
+            found = self._channels.get(channel)
+            if found is None or not found.obligations:
+                return None
+            return max(found.obligations, key=lambda o: o.seq).op_id
+
+    def view(self, channel: str) -> dict | None:
+        """The channel's timer for status: the deadline as a clock time, the
+        seconds left, and whether it is overdue; None with no obligation."""
+        now = self.clock()
+        found = self.earliest(channel)
+        if found is None:
+            return None
+        return {
+            "operation": found.op_id,
+            "deadline": _clock_text(found.deadline_wall),
+            "seconds_left": max(0.0, found.deadline - now),
+            "overdue": found.deadline <= now,
+        }
+
+    def busy_reasons(self) -> list[str]:
+        """Why the unit isn't idle, for the timer: each channel with an
+        obligation, and each that may have one the journal couldn't show."""
+        now = self.clock()
+        lines = []
+        with self._lock:
+            for name, channel in sorted(self._channels.items()):
+                found = self._earliest(channel.obligations)
+                off = f"{self.unit}_output_off ends it"
+                if channel.unreadable is not None:
+                    lines.append(
+                        f"{self.unit} {name} may have a timer pending (the journal"
+                        f" couldn't be read at start); {off}"
+                    )
+                if found is None:
+                    continue
+                at = _clock_text(found.deadline_wall)
+                if found.deadline <= now:
+                    lines.append(
+                        f"{self.unit} {name}'s timer was due at {at} and {name}"
+                        f" hasn't read off; {off}"
+                    )
+                else:
+                    lines.append(
+                        f"{self.unit} {name}'s timer is pending until {at}; {off}"
+                    )
+        return lines
+
+    def notices(self) -> list[str]:
+        """The standing notices: each channel whose turn-off is due and hasn't read
+        off, and each that may have a timer the journal couldn't show."""
+        now = self.clock()
+        lines = []
+        with self._lock:
+            for name, channel in sorted(self._channels.items()):
+                if channel.unreadable is not None:
+                    lines.append(
+                        f"{NOTICE_PREFIX} {self.unit} {name} may have a timer"
+                        f" Beamfind can't see (the journal couldn't be read at"
+                        f" start: {channel.unreadable}); {self.unit}_output_off"
+                        " turns it off and checks it, which ends it."
+                    )
+                found = self._earliest(channel.obligations)
+                if found is not None and found.deadline <= now:
+                    lines.append(
+                        f"{NOTICE_PREFIX} {self.unit} {name} was due to turn off at"
+                        f" {_clock_text(found.deadline_wall)} and hasn't read off"
+                        f" since; Beamfind tries again every {RETRY_S:.0f} s and at"
+                        f" each new connection, and {self.unit}_output_off or"
+                        " bench_safe turns it off."
+                    )
+        return lines
+
+    # Turning off
+
+    def before_off(self, channel: str) -> OffMark:
+        """Taken by every Beamfind turn-off route just before it sends OFF."""
+        with self._lock:
+            found = self._channels.get(channel)
+            obligations = [] if found is None else found.obligations
+            newest = max((o.seq for o in obligations), default=None)
+            return OffMark(channel, newest)
+
+    def verified_off(self, channel: str, mark: OffMark | None) -> bool:
+        """``channel`` read off after the OFF ``mark`` was taken for: every
+        obligation recorded before the mark ends, and the end record names the
+        newest of them. A read of off with no OFF (``mark`` None) ends nothing.
+        True if an obligation ended; then call ``write_end_record``."""
+        if mark is None:
+            return False
+        if mark.channel != channel:
+            raise ValueError(f"the mark is {mark.channel}'s, not {channel}'s")
+        with self._lock:
+            found = self._channels.get(channel)
+            if found is None:
+                return False
+            found.unreadable = None
+            if mark.seq is None:
+                return False
+            ended = [o for o in found.obligations if o.seq <= mark.seq]
+            found.obligations = [o for o in found.obligations if o.seq > mark.seq]
+            found.next_attempt = None
+            if not ended:
+                return False
+            newest = max(ended, key=lambda o: o.seq)
+            self._ended[channel] = EndEntry(newest.serial, newest.op_id)
+            self._dirty = True
+            self._version += 1
+            return True
+
+    def write_end_record(self) -> str | None:
+        """Write the end record if it changed, after a verified off and outside
+        the lock; None, or what stopped the write. A failure leaves the timer
+        ended in memory, and the next call tries again."""
+        with self._lock:
+            if not self._dirty:
+                return None
+            version = self._version
+            record = {
+                "unit": self.unit,
+                "channels": {
+                    name: {"serial": entry.serial, "op_id": entry.op_id}
+                    for name, entry in sorted(self._ended.items())
+                },
+            }
+        try:
+            self._write(self.path, record)
+        except Exception as e:  # noqa: BLE001 - the timer has ended all the same
+            problem = (
+                f"the service timer's end record couldn't be written"
+                f" ({_describe(e)}): after a restart Beamfind turns {self.unit}"
+                " off once more"
+            )
+            log.error("%s: %s", self.unit, problem)
+            return problem
+        with self._lock:
+            if self._version == version:
+                self._dirty = False
+        return None
+
+    # The App's wake
+
+    def claim_due(self) -> list[Claim]:
+        """Each channel whose earliest obligation is due, not tried within
+        ``RETRY_S``, and not already claimed: claimed until ``release``."""
+        now = self.clock()
+        claims = []
+        with self._lock:
+            for name, channel in sorted(self._channels.items()):
+                found = self._earliest(channel.obligations)
+                if found is None or found.deadline > now or channel.in_flight:
+                    continue
+                if channel.next_attempt is not None and channel.next_attempt > now:
+                    continue
+                channel.in_flight = True
+                claims.append(Claim(name, found.op_id))
+        return claims
+
+    def release(self, channel: str) -> None:
+        with self._lock:
+            if channel in self._channels:
+                self._channels[channel].in_flight = False
+
+    def check(self, channel: str, op_id: str) -> bool:
+        """Whether ``op_id`` is still the channel's earliest obligation, and due."""
+        now = self.clock()
+        found = self.earliest(channel)
+        return found is not None and found.op_id == op_id and found.deadline <= now
+
+    def attempt_failed(self, channel: str) -> None:
+        """A due turn-off didn't read off: try again in ``RETRY_S``."""
+        with self._lock:
+            if channel in self._channels:
+                self._channels[channel].next_attempt = self.clock() + RETRY_S
+
+    def on_connection(self) -> None:
+        """A new connection: a due turn-off is tried again at once."""
+        with self._lock:
+            for channel in self._channels.values():
+                channel.next_attempt = None
+
+    def next_wake(self) -> float | None:
+        """When, on the clock, the next turn-off comes due; None with none."""
+        times = []
+        with self._lock:
+            for channel in self._channels.values():
+                found = self._earliest(channel.obligations)
+                if found is None or channel.in_flight:
+                    continue
+                times.append(
+                    max(found.deadline, channel.next_attempt or found.deadline)
+                )
+        return min(times, default=None)
+
+    # Start-up
+
+    def restore(
+        self, operations: Sequence[Mapping[str, Any]] | None, *, why: str | None = None
+    ) -> list[str]:
+        """At start-up, before the service serves: replay ``operations``
+        (``Journal.operations()``) and the end record for this unit's serial. None
+        means the journal couldn't be read (``why``): every channel then gets a
+        standing notice. Returns what couldn't be read. Reads the disk, so it runs
+        where start-up does its file I/O."""
+        problems: list[str] = []
+        ended, problem = self._read_end_record()
+        if problem is not None:
+            problems.append(problem)
+        if operations is None:
+            reason = why or "the journal couldn't be read"
+            with self._lock:
+                self._ended = ended
+                for channel in self._channels.values():
+                    channel.unreadable = reason
+            return problems
+        keyed, bad = replay(
+            operations, ended, clock_now=self.clock(), wall_now=self.wall()
+        )
+        problems.extend(bad)
+        with self._lock:
+            self._ended = ended
+            self._seq = max(self._seq, len(operations))
+            for (serial, name), obligations in keyed.items():
+                if serial == self.serial and obligations:
+                    channel = self._channels.setdefault(name, _Channel())
+                    channel.obligations = list(obligations)
+            if bad:
+                reason = "; ".join(bad)
+                for channel in self._channels.values():
+                    channel.unreadable = reason
+        return problems
+
+    def _read_end_record(self) -> tuple[dict[str, EndEntry], str | None]:
+        """The end record's entries; a missing file has none, and one that can't be
+        read is taken as empty, which errs toward one extra OFF."""
+        try:
+            data = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {}, None
+        except (OSError, ValueError) as e:
+            return {}, f"{self.path.name} couldn't be read ({_describe(e)})"
+        channels = data.get("channels") if isinstance(data, dict) else None
+        if not isinstance(channels, dict):
+            return {}, f"{self.path.name} isn't an end record"
+        entries = {}
+        for name, entry in channels.items():
+            if (
+                isinstance(entry, dict)
+                and isinstance(entry.get("serial"), str)
+                and isinstance(entry.get("op_id"), str)
+            ):
+                entries[name] = EndEntry(entry["serial"], entry["op_id"])
+        return entries, None
+
+    @staticmethod
+    def _earliest(obligations: list[Obligation]) -> Obligation | None:
+        return min(obligations, key=lambda o: (o.deadline, o.seq), default=None)
+
+
+def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
+    """Replace the unit's standing timer notices with the book's: the timer's
+    item does after each attempt, and every other turn-off route should after its
+    ``verified_off``."""
+    lines = book.notices()
+    ctx.edit_notices(
+        lambda notices: [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines
+    )
+
+
+def timer_item(
+    book: TimerBook, claim: Claim, *, stamps: Stamps, turn_off: ChannelTurnOff
+) -> Callable[[SequenceContext], TimerAttempt]:
+    """The timer's worker item for ``claim``: unless its operation is no longer
+    the channel's earliest due obligation, it turns that channel off, by the
+    emergency route where the worker delegated identity, stamped as a sessionless
+    stimulus whatever happens to the OFF. A read of off ends the obligations and
+    then writes the end record; anything else is tried again in ``RETRY_S``."""
+
+    def run(ctx: SequenceContext) -> TimerAttempt:
+        if not book.check(claim.channel, claim.op_id):
+            return TimerAttempt(claim.channel, claim.op_id, "stale")
+        stamps.sessionless_started(book.unit, label=TIMER_LABEL)
+        reading: Reading = "unknown"
+        try:
+            mark = book.before_off(claim.channel)
+            got = turn_off(ctx, claim.channel, emergency=ctx.identity_delegated)
+            reading = got if got in ("off", "on") else "unknown"
+            if reading == "off":
+                book.verified_off(claim.channel, mark)
+        finally:
+            if reading != "off":
+                book.attempt_failed(claim.channel)
+            # Dated as the turn-off ends: never before its OFF went out.
+            stamps.record_stimulus(
+                book.unit, label=TIMER_LABEL, stimulus_wall=book.wall()
+            )
+            sync_notices(ctx, book)
+        problem = book.write_end_record() if reading == "off" else None
+        if problem is not None:
+            ctx.note(problem)
+        return TimerAttempt(claim.channel, claim.op_id, reading, problem)
+
+    return run
+
+
+async def run_due(
+    book: TimerBook, *, submit: Submit, stamps: Stamps, turn_off: ChannelTurnOff
+) -> list[TimerAttempt]:
+    """Submit the timer's item for each due obligation of ``book``'s unit, one
+    after another, on the safe route (``TIMER_AUTHORITY``, ``Priority.SAFE``,
+    past a quarantine), and say how each went. One that fails or never runs is
+    tried again in ``RETRY_S``. Every claim is released, even if this is
+    cancelled part way, so none is left never to fire."""
+    attempts = []
+    claims = book.claim_due()
+    try:
+        for claim in claims:
+            try:
+                attempt = await submit(
+                    timer_item(book, claim, stamps=stamps, turn_off=turn_off),
+                    label=TIMER_LABEL,
+                    authority=TIMER_AUTHORITY,
+                    writes=True,
+                    deadline_s=TIMER_ITEM_S,
+                    priority=Priority.SAFE,
+                    allow_unhealthy=True,
+                )
+            except Exception as e:  # noqa: BLE001 - reported, and tried again
+                book.attempt_failed(claim.channel)
+                log.warning(
+                    "%s: the service timer's turn-off of %s failed: %s",
+                    book.unit,
+                    claim.channel,
+                    _describe(e),
+                )
+                attempt = TimerAttempt(
+                    claim.channel, claim.op_id, "failed", _describe(e)
+                )
+            finally:
+                book.release(claim.channel)
+            attempts.append(attempt)
+    finally:
+        for claim in claims:
+            book.release(claim.channel)
+    return attempts
