@@ -515,6 +515,21 @@ async def check_a_power_cycle_reidentifies_before_any_write(
         # The next call, not approved, goes on.
         await rig.set(panel.setting)
         assert panel.setting in rig.since(count)
+        # An approved call that opens the link again after the meter was switched
+        # off and on: its connect sequence reads the power-on bit, and it is
+        # refused all the same.
+        panel.switch_off(rig.sim)
+        with pytest.raises(Exception):  # noqa: B017 - it isn't there
+            await rig.query(panel.query)
+        assert rig.health is Health.ABSENT
+        panel.power_cycle(rig.sim)
+        panel.switch_on(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="approved call never goes on"):
+            await rig.set(panel.setting, authority=APPROVED)
+        lines = rig.since(count)
+        assert lines[:2] == [idn, esr], lines
+        assert panel.setting not in lines and rig.wire("remote") not in lines
     # Another meter answering after the power-up: nothing written.
     async with meter_rig(family, make_sim, tmp_path) as rig:
         rig.sim.serial = "7654321"
