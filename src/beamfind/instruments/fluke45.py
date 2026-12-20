@@ -53,6 +53,7 @@ from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
 from beamfind.transports.base import (
     AmbiguousIO,
+    ContractViolation,
     DeviceGone,
     InstrumentRefused,
     Transport,
@@ -335,17 +336,27 @@ class Fluke45Family(MeterDriver):
 
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
-        secondary the meter refuses to name with a bare ``!>`` (the bench's answer
-        with none on), or None when unknown. A ``!>`` after any line at all isn't
-        that answer, so it is unknown."""
+        secondary the meter refuses to name with ``!>`` (the bench's answer with
+        none on), or None when unknown.
+
+        "No secondary" is exactly the bench's answer: ``!>`` with no line before
+        it (with echo on, the transport has dropped the one echo of the line
+        sent; a second echo stays a line). Any line before it (blank, control
+        characters, a reading), a reply over its cap (the transport's
+        ContractViolation, as its cut lines can't be seen), or a ``!>`` while the
+        stream filter is on (it may have set a line of the reply aside) leaves the
+        secondary unknown, so the forms that depend on it refuse."""
         try:
             reply = ctx.query("function.query", {"n": display})
+        except ContractViolation:
+            return None
         except InstrumentRefused as refused:
-            # Only a bare !> means no secondary (the bench); it sets *ESR? bit 4,
-            # which the error read then doesn't report.
             if display == 2 and refused.prompt == "!>" and not refused.lines:
+                # The bench's answer sets *ESR? bit 4: the error read doesn't
+                # report it.
                 self._expected_bits |= EXECUTION_ERROR
-                return "off"
+                if self._stream_stopped:
+                    return "off"
             return None
         text = reply.strip()
         return text if text in FUNCTIONS else None

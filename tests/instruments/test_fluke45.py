@@ -37,7 +37,12 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
-from beamfind.transports.base import AmbiguousIO, InstrumentRefused, TransportError
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    InstrumentRefused,
+    TransportError,
+)
 from beamfind.transports.discovery import DeviceNode
 from beamfind.workers import TAKEN_BACK, Health
 
@@ -600,6 +605,7 @@ def fake_ctx(profile: str, replies: dict[str, object]):
 
 def test_a_refused_secondary_with_data_lines_is_unknown():
     meter = driver()
+    meter._stream_stopped = True  # as the connect sequence leaves it
     clr2 = parse(CATALOG, "CLR2")
     # A bare !> is the bench's answer with no secondary on: nothing current, so
     # CLR2 goes.
@@ -898,15 +904,29 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
 
         return SimpleNamespace(query=query)
 
-    # A bare !> is the bench's answer with no secondary; !> with a line before
-    # it, ?>, a lost prompt and a name the family doesn't know are unknown.
+    # A bare !> is the bench's answer with no secondary (with echo on, the
+    # transport has dropped the one echo of FUNC2? before it). Any line before it
+    # (another echo, a blank or control line, a reading), a reply over its cap,
+    # ?>, a lost prompt and a name the family doesn't know are unknown; so is a
+    # bare !> while the stream filter may have set a line of the reply aside.
+    meter._stream_stopped = True
     assert meter._function(answering(InstrumentRefused("FUNC2?", "!>")), 2) == "off"
     for outcome in (
         InstrumentRefused("FUNC2?", "!>", ("VAC",)),
+        InstrumentRefused("FUNC2?", "!>", ("FUNC2?",)),
+        InstrumentRefused("FUNC2?", "!>", ("",)),
+        InstrumentRefused("FUNC2?", "!>", ("  ",)),
+        InstrumentRefused("FUNC2?", "!>", ("\x00\x1b",)),
+        InstrumentRefused("FUNC2?", "!>", ("+1E+0 ERROR",)),
+        InstrumentRefused("FUNC2?", "!>", ("+1.234E-3 VDC",)),
+        ContractViolation("reply of 81 bytes is over its 64-byte cap"),
         InstrumentRefused("FUNC2?", "?>"),
         "PERIOD",
     ):
         assert meter._function(answering(outcome), 2) is None, outcome
+    meter._stream_stopped = False
+    assert meter._function(answering(InstrumentRefused("FUNC2?", "!>")), 2) is None
+    meter._stream_stopped = True
     with pytest.raises(AmbiguousIO):
         meter._function(answering(AmbiguousIO("read", "FUNC2?", "no prompt")), 2)
     # Through the worker, on the comparison's route: no secondary is "off", and
@@ -934,6 +954,7 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
 
         result = await rig.run(refused_wire)
         assert any("bit 4" in n for n in result.notes), result.notes
+
 
 async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
     # Held; a change the meter refuses (!>): the baseline stands, read back after
