@@ -1297,7 +1297,9 @@ async def check_configure_reports_before_and_after_read_back(
             rig.sim._queries[rate] = original
         assert result.sent == ["RATE S"], result.sent
         assert result.stopped and "RATE? read M" in result.stopped, result.stopped
-        assert any("sent: ['RATE S']" in note for note in result.notes), result.notes
+        assert any(
+            "requested settings accepted: ['RATE S']" in note for note in result.notes
+        ), result.notes
         # Everything is judged before anything is sent: a refused last step (trigger
         # type 4) stops the whole call.
         count = len(rig.lines)

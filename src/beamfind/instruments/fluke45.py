@@ -989,9 +989,9 @@ class Fluke45Family(MeterDriver):
                 else "S1 then SHIFT"
             )
             key = (
-                "Use bench_release to hand back the panel. For manual control"
-                f" after a call, press {keys}."
-                " S1 may recall setup 1. Keep current measurement out of slot 1."
+                "Prefer bench_release. S1 may recall setup 1. Before pressing S1,"
+                " check that setup against the wiring or make the circuit safe."
+                f" For manual control after a call, press {keys}."
             )
         return state, self._last_esr, key
 
@@ -1695,7 +1695,10 @@ class Fluke45Family(MeterDriver):
                 stopped = _settings_as_asked(args, after_read)
         notes = _found_notes(unit, found)
         if stopped is not None:
-            notes.append(f"{unit}_configure stopped: {stopped}; sent: {sent or 'none'}")
+            notes.append(
+                f"{unit}_configure stopped: {stopped}"
+                f" (requested settings accepted: {sent or 'none'})"
+            )
         return ConfigureResult(
             before=before,
             after=after_read,
@@ -2246,7 +2249,8 @@ class Fluke45Family(MeterDriver):
         notes = _found_notes(unit, found)
         if stopped is not None:
             notes.append(
-                f"{unit}_current_path stopped: {stopped}; sent: {sent or 'none'}"
+                f"{unit}_current_path stopped: {stopped}"
+                f" (requested settings accepted: {sent or 'none'})"
             )
         if tail:
             notes.append(tail.strip())

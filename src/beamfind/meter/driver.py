@@ -143,9 +143,9 @@ class ConfigureArgs(ToolInput):
 
 
 class ConfigureResult(MeterResult):
-    """The settings before the call and after it, each read back; every command
-    sent, in order; each probe of the current jack; and, if the call stopped before
-    its last step, why (``stopped``)."""
+    """The settings read back before and after the call. ``sent`` lists the requested
+    settings the meter accepted, in order. ``probes`` reports jack checks separately.
+    ``stopped`` explains why the call stopped."""
 
     before: MeterConfiguration = MeterConfiguration()
     after: MeterConfiguration = MeterConfiguration()
@@ -224,9 +224,10 @@ class CurrentPathArgs(ToolInput):
 
 
 class CurrentPathResult(MeterResult):
-    """The settings before and after, each read back; every command sent, in order;
-    what the call did to the current path; the probe after an entry, if one ran;
-    the commit's op ID; and, if it stopped before its last step, why."""
+    """The settings read back before and after the call, the change to the current
+    path and the commit's op ID. ``sent`` lists the requested settings the meter
+    accepted, in order. ``probe`` reports any jack check after entry separately.
+    ``stopped`` explains why the call stopped."""
 
     before: MeterConfiguration = MeterConfiguration()
     after: MeterConfiguration = MeterConfiguration()
@@ -427,7 +428,8 @@ class MeterDriver(Driver):
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
         """Read the meter's settings and show Beamfind's last saved reading.
         This takes no new measurement and does not put the meter in remote.
-        The time shows when Beamfind received the saved reading.
+        read_at records when Beamfind received the reply. For no_data, it
+        marks when the read attempt ended or Beamfind skipped the sample.
         Check the declared jack against the wiring. A past probe cannot tell
         where the lead is now. Wire mode is the last setting Beamfind sent.
         Null means unknown or unavailable."""
@@ -475,9 +477,11 @@ class MeterDriver(Driver):
         "fresh" requests a new measurement. "latest" returns the displayed value,
         which can be arbitrarily old in trigger types 2 to 5. Touch Hold and
         MIN MAX can return old values even with "fresh". Check may_be_arbitrarily_old.
-        Times say when Beamfind read the reply. "settled" looks for three primary
-        readings within three counts on one range. In "burst" mode, count sets
-        the number of fresh samples. Statistics are reported by display.
+        read_at records when Beamfind received the reply. For no_data, it
+        marks when the read attempt ended or Beamfind skipped the sample.
+        "settled" looks for three primary readings within three counts on one
+        range. In "burst" mode, count sets the number of fresh samples.
+        Statistics are reported by display.
         Both modes use timeout_s within a 60-second call.
         Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""

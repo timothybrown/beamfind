@@ -1381,9 +1381,13 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert result.statistics["secondary"].mean == 0.005
         status = await rig.status()
         assert status.last_secondary == result.readings[-1]
-        assert "bench_release" in status.local_key
+        assert "Prefer bench_release" in status.local_key
         assert "S1 may recall setup 1" in status.local_key
-        assert "slot 1" in status.local_key
+        assert (
+            "Before pressing S1, check that setup against the wiring"
+            in status.local_key
+        )
+        assert "or make the circuit safe" in status.local_key
         assert status.configuration.secondary.range_code == 1
         start = rig.clock.monotonic()
         result = await rig.read(mode="burst", count=100)
@@ -1917,6 +1921,22 @@ async def test_a_step_read_back_checks_the_displays_it_rests_on(tmp_path):
         assert "TRIGGER 2" not in rig.lines
 
 
+async def test_a_refused_setting_reports_the_probe_separately(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        rig.sim.turn("secondary", "AAC")
+        start = len(rig.lines)
+        result = await rig.configure(display="secondary", function="FREQ")
+        assert rig.requested(rig.since(start)) == ["RANGE 5", "AUTO", "FREQ2"]
+        assert result.stopped and "refused FREQ2" in result.stopped
+        assert result.sent == []
+        assert result.summary().startswith(
+            "Beamfind stopped changing the meter. Requested settings accepted: none."
+            " Jack probe: 10A"
+        )
+
+
 async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_path):
     for tool in ("configure", "current_path"):
         async with ten_amp_rig(tmp_path) as rig:
@@ -1945,7 +1965,7 @@ async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_p
             assert "No further settings were sent" in result.stopped
             assert "meter_status" in result.stopped
             assert result.summary().startswith(
-                "Beamfind stopped changing the meter. Settings already sent: ADC."
+                "Beamfind stopped changing the meter. Requested settings accepted: ADC."
             )
             assert probe is not None and probe.outcome == "mismatch", (tool, probe)
             assert "RANGE 5" in rig.lines and "RATE F" not in rig.lines, tool

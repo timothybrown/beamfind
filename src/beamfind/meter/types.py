@@ -46,8 +46,10 @@ class Reading(_Record):
     ``unit`` the unit the reply carried (format 2) or the function implies, and
     ``range_code`` the display's range as the family's table numbers it; each None
     when unknown. ``value`` is set exactly when ``validity`` is ``"ok"``. ``read_at``
-    is the wall time the reply was read; ``measured_at`` the wall time the meter took
-    the measurement, where the family can tell, else None."""
+    records the wall time when Beamfind received the reply. For ``no_data``, it
+    marks when the read attempt ended or Beamfind skipped the sample.
+    ``measured_at`` is the wall time the meter took the measurement, where the
+    family can tell, else None."""
 
     display: Display
     function: str | None
@@ -184,7 +186,7 @@ class MeterResult(ToolResult):
         self, sent: list[str], stopped: str | None, probes: list[ProbeRecord]
     ) -> str:
         message = (
-            "Beamfind stopped changing the meter. Settings already sent: "
+            "Beamfind stopped changing the meter. Requested settings accepted: "
             if stopped
             else "Meter settings checked. Requested settings sent: "
         )
@@ -234,7 +236,7 @@ class MeterStatus(MeterResult):
             message += _last_reading(self.last_reading)
             if self.last_secondary:
                 message += _last_reading(self.last_secondary)
-            message += f" Reply read at Unix time {self.last_reading.read_at}."
+            message += f" Sample recorded at Unix time {self.last_reading.read_at}."
         if self.notice and self.notice not in self.notes:
             message += f" {self.notice}"
         return self._summary(message)
