@@ -348,6 +348,97 @@ def test_phase_replies_in_radians(afg):
     assert afg.errors() == ["16", refused(-221, "SOURce1:PHASe 0")]
 
 
+@pytest.mark.parametrize(
+    "command,minimum,maximum",
+    [
+        ("FUNC:RAMP:SYMM", 0, 100),
+        ("AM:DEPT", 0, 120),
+        ("FM:DEV", 0, 1e7),
+        ("PM:DEV", 0, 3.14159),
+        ("PWM:DEV:DCYC", 0, 50),
+        ("PULS:DEL", 0, 1000),
+        ("PULS:PER", 528.8e-9, 1000),
+        ("PULS:TRAN:LEAD", 18e-9, 607e-9),
+        ("PULS:TRAN:TRA", 18e-9, 607e-9),
+        ("PULS:WIDT", 30e-9, 971.2e-9),
+        ("SWE:HTIM", 0, 300),
+        ("SWE:RTIM", 0, 300),
+        ("SWE:TIME", 1e-3, 300),
+        ("BURS:NCYC", 1, 1e6),
+        ("BURS:TDEL", 0, 85),
+        ("TRIG:TIM", 1e-6, 500),
+    ],
+)
+def test_numeric_setting_extrema(afg, command, minimum, maximum):
+    # Assume the keywords select the feasible endpoints. Pulse extrema
+    # account for run 1's 1 us period, 500 ns width and two 18 ns edges.
+    for word, expected in (("MINimum", minimum), ("MAXimum", maximum)):
+        afg.send(f"{command} {word}")
+        assert afg.errors() == ["0"]
+        assert float(afg.ask(f"{command}?")) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(
+    "shape,value",
+    [
+        ("SIN", "20000000.01"),
+        ("SIN", "20000000.000001"),
+        ("PULS", "10000000.001"),
+        ("RAMP", "200000.00001"),
+        ("SIN", "0.0009999999999999"),
+    ],
+)
+def test_frequency_bounds_do_not_grow_with_frequency(afg, shape, value):
+    # Run 1's sine, pulse and ramp limits. Reject even small excursions.
+    afg.send(f"FUNC {shape}", "FREQ MAX", "OUTP1 ON")
+    assert afg.errors() == ["0"]
+    before = afg.sim.real_output()
+    write = f"FREQ {value}"
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert afg.sim.real_output() == before
+
+
+def test_frequency_uses_the_readback_resolution(afg):
+    # Programmer manual p. 2-48. The physical frequency follows the readback.
+    afg.send("OUTP1 ON", "FREQ 1.2345678")
+    assert afg.sim.real_output().frequency == float(afg.ask("FREQ?")) == 1.234568
+    afg.send("FREQ 19999999.99986")
+    assert afg.sim.real_output().frequency == float(afg.ask("FREQ?")) == 19999999.9999
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "PULS:WIDT 2US",
+        "PULS:WIDT 980NS",
+        "PULS:PER 510NS",
+        "PULS:TRAN 610NS",
+        "PULS:TRAN:TRA 610NS",
+    ],
+)
+def test_invalid_pulse_timing_leaves_all_four_settings_unchanged(afg, write):
+    # Programmer manual pp. 2-61 to 2-65. No conflicting write was benched.
+    afg.send("FUNC PULS")
+    queries = ("PULS:PER?", "PULS:WIDT?", "PULS:TRAN?", "PULS:TRAN:TRA?")
+    before = [afg.ask(q) for q in queries]
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert [afg.ask(q) for q in queries] == before
+
+
+def test_both_transitions_constrain_both_ends_of_pulse_width(afg):
+    afg.send("PULS:TRAN 100NS", "PULS:TRAN:TRA 100NS")
+    for edge, outside in (("125NS", "124NS"), ("840NS", "841NS")):
+        afg.send(f"PULS:WIDT {edge}")
+        assert afg.errors() == ["0"]
+        before = afg.ask("PULS:WIDT?")
+        write = f"PULS:WIDT {outside}"
+        afg.send(write)
+        assert afg.errors() == ["16", refused(-222, write)]
+        assert afg.ask("PULS:WIDT?") == before
+
+
 def test_a_shape_change_lowers_frequency_and_drops_modes(afg):
     # Run 1, the side-effects steps.
     afg.send(*BASELINE, "SOURce1:FREQuency 20E6", "SOURce1:FUNCtion RAMP")

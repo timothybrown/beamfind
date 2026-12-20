@@ -142,12 +142,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " on the bench."
     ),
     (
-        "Frequency: the maximum is 20 MHz for sine, noise and DC, 10 MHz for"
-        " pulse, and 200 kHz for ramp (bench); square and the arbitrary"
-        " waveforms take 10 MHz and the other shapes 200 kHz, the lower of the"
-        " family's figures. The minimum is 1 mHz for every shape. A shape change"
-        " lowers the frequency to the new maximum and never raises it back. Settled"
-        " on the bench (2026-12-13) for sine, ramp, pulse, noise and DC."
+        "Frequency: run 1 accepted 20 MHz on sine and refused 25 MHz. Switching"
+        " from 20 MHz to ramp gave 200 kHz and back to sine kept it. Pulse gave"
+        " 10 MHz and refused 20 MHz. Noise accepted 20 MHz and DC kept it."
+        " Settled on the bench (2026-12-13)."
+    ),
+    (
+        "Frequency bounds: assume 1 mHz minimum throughout. Use 20 MHz for"
+        " sine, noise and DC, 10 MHz for pulse, square and arbitrary waveforms,"
+        " and 200 kHz otherwise. Assume strict bounds before rounding to 1 uHz"
+        " or 12 digits (manual p. 2-48), lowering to the cap on a shape change."
+        " Not yet settled on the bench."
     ),
     (
         "Run modes: AM, FM, PM, FSK, PWM, sweep and burst exclude each other, so"
@@ -205,9 +210,16 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other settings: the modulation, pulse, sweep, burst and trigger settings"
         " keep the bench's defaults and take values within the manual's ranges, or"
-        " a guessed range where it gives none; nothing else depends on them, and"
-        " the real output's bounds don't move with them. Not yet settled on the"
-        " bench."
+        " a guessed range where it gives none. MINimum and MAXimum select the"
+        " feasible endpoints. The real output's voltage bounds don't move with"
+        " them. Not yet settled on the bench."
+    ),
+    (
+        "Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges."
+        " Assume a write to any of these four that leaves too little time for"
+        " either edge is refused with -222, with no automatic adjustment"
+        " (manual pp. 2-61 to 2-65). Other pulse settings remain independent."
+        " Not yet settled on the bench."
     ),
     (
         "Framing: run 1 got only the first reply and -440 for *IDN?;*OPT?."
@@ -461,8 +473,7 @@ class _Setup:
 
 @dataclass(frozen=True)
 class _Setting:
-    """A setting the sim keeps but nothing else depends on: a number within a
-    range, written back by ``reply``, or a keyword."""
+    """A numeric setting with a range and reply format, or a keyword."""
 
     pattern: str
     default: object
@@ -526,6 +537,15 @@ SETTINGS = [
     _Setting("BURSt:NCYCles", 5, 1, 1e6, _sig(7, 1)),
     _Setting("BURSt:TDELay", 0.0, 0, 85, _sig(5), units=("S",)),
 ]
+PULSE_PERIOD = "PULSe:PERiod"
+PULSE_WIDTH = "PULSe:WIDTh"
+PULSE_LEAD = "PULSe:TRANsition[:LEADing]"
+PULSE_TRAIL = "PULSe:TRANsition:TRAiling"
+PULSE_DEFAULTS = {
+    s.pattern: s.default
+    for s in SETTINGS
+    if s.pattern in (PULSE_PERIOD, PULSE_WIDTH, PULSE_LEAD, PULSE_TRAIL)
+}
 # Settings outside [SOURce[1]], each its own root.
 ROOT_SETTINGS = [
     _Setting("TRIGger[:SEQuence]:SOURce", "TIM", choices=("TIMer", "EXTernal")),
@@ -625,6 +645,11 @@ class _Unit:
             prefix = suffix.removesuffix(unit)
             scalable = unit not in ("DBM", "DEG", "RAD", "PCT")
             if scalable and suffix.endswith(unit) and prefix in PREFIXES:
+                if unit == "S":
+                    # Keep equal pulse boundaries equal across SI prefixes.
+                    return float(
+                        Decimal(str(value)) * Decimal(str(PREFIXES[prefix]))
+                    ), unit
                 return value * PREFIXES[prefix], unit
         raise self.refuse(-131)
 
@@ -1295,9 +1320,12 @@ class SimTekAFG:
         if value == "MAX":
             return high
         assert isinstance(value, float)
-        if not low * (1 - EPS) <= value <= high * (1 + EPS):
+        if not low <= value <= high:
             raise unit.refuse(-222)
-        return value
+        # The coarser of 1 microhertz and 12 digits (manual p. 2-48).
+        exact = Decimal(str(value))
+        step = Decimal(1).scaleb(max(-6, exact.adjusted() - 11))
+        return float(exact.quantize(step, ROUND_HALF_UP))
 
     def _s_frequency(self, unit: _Unit) -> None:
         self.setup.frequency = self._frequency(unit, MIN_FREQ, self._max_frequency())
@@ -1361,7 +1389,7 @@ class SimTekAFG:
         else:
             centre = (start + stop) / 2
             start, stop = centre - value / 2, centre + value / 2
-        if min(start, stop) < MIN_FREQ * (1 - EPS) or max(start, stop) > 20e6:
+        if min(start, stop) < MIN_FREQ or max(start, stop) > 20e6:
             raise unit.refuse(-222)
         self.setup.sweep = [start, stop]
 
@@ -1598,6 +1626,28 @@ class SimTekAFG:
 
     # Generic settings
 
+    def _pulse_bounds(self, setting: _Setting) -> tuple[float, float]:
+        """Solve both width constraints for the setting being written, keeping
+        the other three fixed (manual pp. 2-61 to 2-65)."""
+
+        def seconds(name: str) -> Decimal:
+            return Decimal(str(self.setup.other.get(name, PULSE_DEFAULTS[name])))
+
+        period, width = seconds(PULSE_PERIOD), seconds(PULSE_WIDTH)
+        lead, trail = seconds(PULSE_LEAD), seconds(PULSE_TRAIL)
+        edges = lead + trail
+        width_factor, gap_factor = Decimal("0.625"), Decimal("0.8")
+        if setting.pattern == PULSE_WIDTH:
+            return (
+                max(setting.low, float(width_factor * edges)),
+                min(setting.high, float(period - gap_factor * edges)),
+            )
+        if setting.pattern == PULSE_PERIOD:
+            return max(setting.low, float(width + gap_factor * edges)), setting.high
+        other = trail if setting.pattern == PULSE_LEAD else lead
+        room = min(width / width_factor, (period - width) / gap_factor)
+        return setting.low, min(setting.high, float(room - other))
+
     def _s_other(self, unit: _Unit) -> None:
         setting = unit.command.setting  # type: ignore[union-attr]
         assert setting is not None
@@ -1609,10 +1659,15 @@ class SimTekAFG:
                 value = math.inf
             else:
                 number, _ = unit.number(setting.units)
+                low, high = setting.low, setting.high
+                tolerance = EPS
+                if setting.pattern in PULSE_DEFAULTS:
+                    low, high = self._pulse_bounds(setting)
+                    tolerance = 0.0
                 if number in ("MIN", "MAX"):
-                    number = setting.low if number == "MIN" else setting.high
+                    number = float(low if number == "MIN" else high)
                 assert isinstance(number, float)
-                if not setting.low - EPS <= number <= setting.high + EPS:
+                if not low - tolerance <= number <= high + tolerance:
                     raise unit.refuse(-222)
                 value = number
         self.setup.other[setting.pattern] = value
