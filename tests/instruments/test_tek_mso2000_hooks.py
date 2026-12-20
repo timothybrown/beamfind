@@ -526,6 +526,7 @@ def test_a_sentinel_is_never_a_reading(unit_config):
     channel = d.channel_get(FakeCtx(replies), "CH1")
     assert channel.volts_per_div is None and channel.offset_v is None
     assert channel.probe_ratio is None
+    assert channel.bandwidth_limit is None
     timebase = d.timebase_get(FakeCtx(replies))
     assert timebase.seconds_per_div is None and timebase.delay_s is None
     assert d.trigger_get(FakeCtx(replies)).holdoff_s is None
