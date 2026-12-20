@@ -1022,8 +1022,8 @@ class ScopeBench(RuleBasedStateMachine):
     def _meter_emulation(self, data):
         # The emulation switched at the panel, the new identity found by a status
         # call, then an approved entry to current (on the Fluke 45 profile, the
-        # only way in) and an unmarked change of its range or rate (which there
-        # only the panel makes).
+        # only way in) and an unmarked change of its range, rate or REL, which
+        # there only meter_current_path makes (REL only the panel).
         self._meter_local()
         self.meter_sim.emulation_switch()
         self._meter_call("meter_status")
