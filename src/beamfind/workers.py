@@ -504,6 +504,10 @@ class _Item:
     # gives up on it. Set once, so the outcome is journaled once.
     outcome_by: Literal["worker", "stop"] | None = None
 
+    @property
+    def turn_off(self) -> bool:
+        return self.priority is Priority.SAFE and not self.startup
+
 
 @dataclass(frozen=True)
 class TransportFault:
@@ -1759,6 +1763,7 @@ class InstrumentWorker:
         # (authority, unit, wrote, *, label, stimulus_wall)
         finished: Callable[..., None],
         on_generation: Callable[[str, int], None],
+        drain_turn_offs: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         kernel_log: Callable[[str, float], list[str]] = kernel_lines,
@@ -1791,6 +1796,7 @@ class InstrumentWorker:
         )
         self._finished = finished
         self._on_generation = on_generation
+        self._drain_turn_offs = drain_turn_offs
         self._bench_frozen = bench_frozen
         self._frozen_limit_units = frozen_limit_units
         self._frozen_notice = frozen_notice
@@ -2342,8 +2348,9 @@ class InstrumentWorker:
     def drain(self) -> None:
         """Refuse new calls and cancel queued ones; a running item's commit refuses.
         bench_safe's items (route ``"safe"``) are kept, and still taken, until
-        stop()'s marker leaves the queue (ruling R36). Background items' schedules
-        end."""
+        the worker stops (ruling R36). With ``drain_turn_offs``, keep every turn-off
+        already queued, with its original admission checks. Background items'
+        schedules end."""
         with self._lock:
             self.draining = True
             self._drop_background(RESTARTING)
@@ -2352,7 +2359,9 @@ class InstrumentWorker:
             pending = [
                 i
                 for i in self._pending
-                if i.authority.route != "safe" and i.authority is not HAND_BACK
+                if i.authority.route != "safe"
+                and i.authority is not HAND_BACK
+                and not (self._drain_turn_offs and i.turn_off)
             ]
         for item in pending:
             with item.lock:
@@ -2366,9 +2375,10 @@ class InstrumentWorker:
             )
 
     async def stop(self, drain_s: float) -> bool:
-        """Drain, then wait up to ``drain_s`` for the running item.
+        """Drain, then wait up to ``drain_s`` for the worker to exit.
 
         True if no committed sequence, and no bench_safe item, was left running.
+        With ``drain_turn_offs``, a queued or running turn-off also prevents success.
         Otherwise that sequence's outcome is journaled as unknown (a bench_safe
         item's outputs are unknown), its caller is told so, it is named in the
         service log, and it returns False; a later stop() returns False again (for a
@@ -2397,7 +2407,7 @@ class InstrumentWorker:
 
     def _run(self) -> None:
         try:
-            while True:
+            while not self._stopped:
                 self._report_drops()
                 timeout, background = self._wait()
                 try:
@@ -2411,10 +2421,9 @@ class InstrumentWorker:
                     self._maybe_hand_back(block=False)
                     continue
                 if item is None:
-                    if priority == _WAKE_PRIORITY:  # a new schedule: wait again
-                        continue
-                    self._end_of_queue()
-                    return
+                    if priority == _STOP_PRIORITY:
+                        self._end_of_queue()
+                    continue
                 try:
                     self._run_item(item, queued=True)
                 except BaseException as e:  # a bug in the worker: keep serving
@@ -2583,12 +2592,16 @@ class InstrumentWorker:
         )
 
     def _end_of_queue(self) -> None:
-        """stop()'s marker has left the queue: refuse what's left. Every item sorts
-        before the marker, so only a submit that raced it can have left one; under
-        the lock, a later submit sees ``_stopped`` and refuses itself."""
+        """Only a safe submission racing the stop marker can still be queued.
+        When draining turn-offs, put the marker back behind it. Check under the
+        submission lock so no accepted turn-off can slip past the last check."""
         self._report_drops()  # the drain's
         left: list[_Item] = []
         with self._lock:
+            if self._drain_turn_offs and not self._queue.empty():
+                self._seq += 1
+                self._queue.put((_STOP_PRIORITY, self._seq, None))
+                return
             self._stopped = True
             while True:
                 try:
@@ -4187,9 +4200,7 @@ class InstrumentWorker:
         """Whether a turn-off is queued behind the running item: bench_safe's
         item, or a unit's output-off tool (a SAFE item, not the startup's)."""
         with self._lock:
-            return any(
-                i.priority is Priority.SAFE and not i.startup for i in self._pending
-            )
+            return any(i.turn_off for i in self._pending)
 
     def _fault(
         self,
@@ -4910,8 +4921,45 @@ class InstrumentWorker:
                 if left <= 0:
                     break
                 self._sleep(min(STOP_POLL_S, left))
+        item, queued = self._stopping_items()
+        # A committed operation ahead of a turn-off still needs its outcome
+        # recorded and reported. Leave the turn-off for the worker to run.
+        finished = self._finish_current(item, end, drain_s)
+        return self._report_turn_offs(queued) and finished
+
+    def _stopping_items(self) -> tuple[_Item | None, list[str]]:
+        # _run_item moves a turn-off from pending to current under this same
+        # lock, even if it has already taken it out of the queue.
         with self._lock:
-            item = self._current
+            queued = []
+            if self._drain_turn_offs:
+                queued = [i.label for i in self._pending if i.turn_off]
+            return self._current, queued
+
+    def turn_offs_finished(self) -> bool:
+        """Check once more after the App stops submitting turn-offs. A worker
+        whose drain expired may still have accepted one since it reported."""
+        if not self._drain_turn_offs:
+            return True
+        item, queued = self._stopping_items()
+        if item is not None and item.turn_off:
+            queued.append(item.label)
+        return self._report_turn_offs(queued)
+
+    def _report_turn_offs(self, labels: list[str]) -> bool:
+        if not labels:
+            return True
+        message = (
+            f"Unfinished turn-off at the end of the drain ({', '.join(sorted(labels))})."
+            " Outputs are unknown. Call bench_safe once the service is back."
+        )
+        if self.unfinished is None:
+            self.unfinished = message
+        elif message not in self.unfinished:
+            self.unfinished += f" {message}"
+        return False
+
+    def _finish_current(self, item: _Item | None, end: float, drain_s: float) -> bool:
         if item is None:
             self.unfinished = None
             return True
@@ -4928,11 +4976,11 @@ class InstrumentWorker:
             self.unfinished = message
             return False
         try:
-            # bench_safe's items run during a drain (ruling R36) and never commit:
-            # one still turning the unit off hasn't finished.
+            # Turn-offs never commit, but one still running hasn't finished.
             turning_off = (
-                item.authority.route == "safe" and item.state is not _ItemState.FINISHED
-            )
+                item.authority.route == "safe"
+                or (self._drain_turn_offs and item.turn_off)
+            ) and item.state is not _ItemState.FINISHED
             if not turning_off and item.state is not _ItemState.COMMITTED:
                 # It never committed, and its commit refuses now: one COMMITTING
                 # (writing its intent, or a raise in its recheck) checks again

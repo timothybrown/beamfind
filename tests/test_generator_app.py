@@ -1,5 +1,6 @@
 """Generator connections, service timers and the scope's view of a turn-off."""
 
+import asyncio
 import json
 import threading
 
@@ -579,8 +580,9 @@ async def test_a_late_open_failure_does_not_delay_the_reconnected_timer(bench, c
         assert book.pending_op("CH1") is None
 
 
+@pytest.mark.parametrize("late", [False, True])
 async def test_a_queued_timer_stop_survives_the_end_of_the_drain(
-    bench, clock, monkeypatch
+    bench, clock, monkeypatch, late
 ):
     app = bench()
     sim = app.sims["afg"]
@@ -597,17 +599,128 @@ async def test_a_queued_timer_stop_survives_the_end_of_the_drain(
     monkeypatch.setattr(sim, "handle", receive)
     async with running(app):
         worker = app.workers["afg"]
+        book = app.drivers["afg"].timer
+        stop = worker.stop
+
+        async def stop_then_queue(drain_s):
+            # This worker's time ran out, but the App still takes timer submissions
+            # until all the workers have reported.
+            stopped = await stop(drain_s)
+            due(app, clock)
+            await wait_for(lambda: worker.state.queued == 1)
+            return stopped
+
         try:
             await wait_for(reading.is_set)
-            book = due(app, clock)
-            await wait_for(lambda: worker.state.queued == 1)
-            await app.stop(0)
+            with monkeypatch.context() as patch:
+                if late:
+                    patch.setattr(worker, "stop", stop_then_queue)
+                else:
+                    due(app, clock)
+                    await wait_for(lambda: worker.state.queued == 1)
+                assert await app.stop(0) is False
+            assert TIMER_LABEL in app.unfinished["afg"]
+            assert "turn-off" in app.unfinished["afg"]
+            assert sim.output_on
         finally:
             resume.set()
         await wait_for(worker._exited.is_set)
         assert not sim.output_on
         assert book.pending_op("CH1") is None
         assert book.path.exists()
+
+
+def allow_drain(worker, clock, monkeypatch, resume=None):
+    # Let the worker and timer run between polls of the fake shutdown clock.
+    def poll(seconds):
+        if resume is not None:
+            resume.set()
+        if not worker._exited.wait(seconds):
+            clock.sleep(seconds)
+
+    monkeypatch.setattr(worker, "_sleep", poll)
+
+
+async def test_a_timer_due_during_shutdown_runs_before_the_worker_exits(
+    bench, clock, monkeypatch
+):
+    app = bench()
+    sim = app.sims["afg"]
+    async with running(app):
+        await settle(app)
+        worker = app.workers["afg"]
+        book = app.drivers["afg"].timer
+        sim.panel_channel_on_off()
+        turn_on(book, "start", 1, status=None)
+        taken, resume = threading.Event(), threading.Event()
+        end = worker._end_of_queue
+
+        def take_marker():
+            # The stop marker has left the queue, but the worker still accepts OFF.
+            taken.set()
+            assert resume.wait(10)
+            end()
+
+        monkeypatch.setattr(worker, "_end_of_queue", take_marker)
+        allow_drain(worker, clock, monkeypatch)
+        stopping = asyncio.create_task(app.stop(5))
+        try:
+            await wait_for(taken.is_set)
+            clock.sleep(1)
+            book.settle("start", "done")
+            await wait_for(lambda: worker.state.queued == 1)
+        finally:
+            resume.set()
+        assert await stopping is True
+        assert not sim.output_on and worker.state.off_verified
+        assert book.pending_op("CH1") is None
+
+
+@pytest.mark.parametrize("label", [TIMER_LABEL, "bench_safe", "afg_output_off"])
+async def test_shutdown_runs_an_off_queued_just_before_the_drain(
+    bench, clock, monkeypatch, label
+):
+    app = bench()
+    sim = app.sims["afg"]
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        worker = app.workers["afg"]
+        sim.panel_channel_on_off()
+        taken, resume = threading.Event(), threading.Event()
+        run = worker._run_item
+
+        def before_run(item, *, queued=False):
+            # The worker has picked up the OFF but hasn't made it current yet.
+            taken.set()
+            assert resume.wait(10)
+            run(item, queued=queued)
+
+        monkeypatch.setattr(worker, "_run_item", before_run)
+        call = None
+        if label == TIMER_LABEL:
+            due(app, clock)
+        else:
+            call = asyncio.create_task(client.call_tool(label))
+        try:
+            await wait_for(taken.is_set)
+            assert worker.state.queued == 1 and worker.state.busy is None
+            if label != "afg_output_off":
+                # Even with nothing current, the worker must report the OFF.
+                assert await app.stop(0) is False
+                assert label in worker.unfinished
+                assert label in app.unfinished["afg"]
+            # Release only once stop is waiting. An ordinary output_off must
+            # survive the drain too, with its original authority.
+            allow_drain(worker, clock, monkeypatch, resume)
+            assert await app.stop(5) is True
+            assert worker._exited.is_set()
+            assert not sim.output_on and worker.state.off_verified
+            assert app.drivers["afg"].timer.pending_op("CH1") is None
+        finally:
+            resume.set()
+        if call is not None:
+            assert not (await call).is_error
 
 
 async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):

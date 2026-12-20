@@ -982,12 +982,10 @@ class App:
 
     async def stop(self, drain_s: float) -> bool:
         """Set ``draining``, drain every worker, then wait up to ``drain_s`` for them
-        all together. True only if none left a committed item or a bench_safe item
-        running. Each unit whose worker didn't finish is named in the service log and
-        in ``unfinished``, with the worker's own words for why (``unfinished`` on the
-        worker): a committed sequence still running, whose outcome is journaled as
-        unknown (or couldn't be); a bench_safe still running; an item it couldn't
-        check, for which nothing is journaled; or a failure stopping it."""
+        all together. A committed sequence or bench_safe still running, or a
+        generator turn-off queued or running, prevents a clean stop. The service
+        log and ``unfinished`` name each affected instrument and say what could be
+        checked and journaled, including any failure to stop its worker."""
         if (
             not isinstance(drain_s, (int, float))
             or isinstance(drain_s, bool)
@@ -1014,16 +1012,6 @@ class App:
                 self.unfinished[name] = (
                     "its worker couldn't be stopped (the service log has why)"
                 )
-                return
-            if not finished[name]:
-                why = worker.unfinished or "its worker didn't say why"
-                self.unfinished[name] = why
-                log.error(
-                    "%s: the worker didn't finish within the %s s drain: %s",
-                    name,
-                    drain_s,
-                    why,
-                )
 
         try:
             async with anyio.create_task_group() as tg:
@@ -1040,7 +1028,22 @@ class App:
                     await self._timer_supervisor
                 self._timer_supervisor = None
                 self._timer_tasks.clear()
-        return all(finished.get(worker.unit.name, False) for worker in workers)
+        # The timer loops could submit while another worker was still draining.
+        # Check without another wait, now that no timer can queue another OFF.
+        for worker in workers:
+            name = worker.unit.name
+            if name in self.unfinished:
+                continue
+            if not worker.turn_offs_finished() or not finished.get(name, False):
+                why = worker.unfinished or "its worker didn't say why"
+                self.unfinished[name] = why
+                log.error(
+                    "%s: the worker didn't finish within the %s s drain: %s",
+                    name,
+                    drain_s,
+                    why,
+                )
+        return not self.unfinished
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
@@ -1075,6 +1078,7 @@ class App:
             authorize_limits=self.authorize_limits,
             finished=self.finished,
             on_generation=self.on_generation,
+            drain_turn_offs=isinstance(driver, GeneratorDriver),
             clock=self.monotonic,
             sleep=self.sleep,
             hold=self.hold,
