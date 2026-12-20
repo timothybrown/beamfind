@@ -199,10 +199,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench."
     ),
     (
-        "Framing: chained units run in order and their replies join with"
-        " semicolons (manual p. 2-7); a query after *IDN? in the same message is"
-        " refused with -440 and ends the message, as *IDN?;*OPT? did on the bench."
-        " Not yet settled on the bench beyond *IDN?;*OPT?."
+        "Framing: run 1 got only the first reply and -440 for *IDN?;*OPT?."
+        " Stop at the second query with -440 for any first query, even one"
+        " without a reply. Not yet settled on the bench beyond that pair."
     ),
     (
         "Real output: noise add halves the signal while VOLTage? still reads the"
@@ -229,16 +228,24 @@ SIM_ASSUMPTIONS: list[str] = [
         " Not yet settled on the bench."
     ),
     (
-        "Open replies: a long reply that has started stays open until it is read"
-        " to its end, each read request taking its next piece; while it is open"
-        " every write times out, though the bench took two writes before timing"
-        " out; a USBTMC clear leaves it open. Settled on the bench (2026-12-13),"
-        " except the first two writes and the clear."
+        "Raw reads: collecting without a new request can drain a held reply."
+        " With nothing available the raw read times out after zero bytes"
+        " (afg-raw-drain.json, drain 1 and raw read 2). The device returns None"
+        " to the waiting kernel. Settled on the bench (2026-12-13)."
     ),
     (
-        "Reply timing: a reply longer than 4096 bytes comes at the bench's rate, a"
-        " 262 kB TRACe:DATA? reply taking 0.82 s; shorter replies are ready at"
-        " once, where the bench took about 9 ms. Not yet settled on the bench."
+        "Open replies: run 1c cut a waveform read at 100 ms. Two *IDN? writes"
+        " completed without a usable reply before writes including OFF timed"
+        " out. Completion alone cannot show that a command acted. From the first"
+        " request through collection of the final byte, assume every write times"
+        " out without delivery and clear leaves the reply open. Not yet settled"
+        " on the bench."
+    ),
+    (
+        "Reply timing: run 1 measured about 0.82 s for a 262 kB waveform and"
+        " typically 9 ms for short replies. Assume 10 ms through 4096 bytes and"
+        " a constant transfer rate above that. Individual command delays vary."
+        " Not yet settled on the bench."
     ),
     (
         "Status byte: READ_STB and *STB? read 0 when idle, as on the bench; MAV"
@@ -283,6 +290,7 @@ EPS = 1e-9  # tolerance for comparing levels written as decimals
 MIN_FREQ = 1e-3
 USB_STARTUP_S = 13.0
 LONG_REPLY = 4096  # longer replies come at the bench's rate
+SHORT_REPLY_S = 0.010
 BENCH_RATE = 262153 / 0.82  # bytes per second: TRACe:DATA? of 131072 points
 ARB_MAX = 16382  # the largest 14-bit code
 ARB_POINTS = (2, 131072)
@@ -790,12 +798,12 @@ class _Reply:
 
     data: bytes
     start: float
-    rate: float | None  # bytes per second, or None for at once
+    rate: float | None  # bytes per second, or None for a short reply
     sent: int = 0
 
     def ready_for(self, size: int, now: float) -> bool:
         if self.rate is None:
-            return True
+            return now >= self.start + SHORT_REPLY_S
         end = min(len(self.data), self.sent + size)
         return now >= self.start + end / self.rate
 
@@ -805,6 +813,7 @@ class _Transfer:
     data: bytes
     eom: bool
     request: int  # the read request it answers
+    long_reply: bool
 
 
 class SimTekAFG:
@@ -940,8 +949,14 @@ class SimTekAFG:
             return self._open()
 
     def _open(self) -> bool:
+        # The first request commits the transfer before any bytes are ready.
+        # Its last piece can still be at the endpoint after _pump clears _reply.
         reply = self._reply
-        return reply is not None and 0 < reply.sent < len(reply.data)
+        if reply is not None and (
+            reply.sent or (reply.rate is not None and self._requests)
+        ):
+            return True
+        return any(piece.long_reply for piece in self._endpoint)
 
     def _pump(self) -> None:
         """Answer held requests from the output queue, oldest first, with each piece
@@ -956,7 +971,9 @@ class SimTekAFG:
             piece = reply.data[reply.sent : reply.sent + size]
             reply.sent += len(piece)
             eom = reply.sent >= len(reply.data)
-            self._endpoint.append(_Transfer(piece, eom, request))
+            self._endpoint.append(
+                _Transfer(piece, eom, request, reply.rate is not None)
+            )
             if eom:
                 self._reply = None
 
@@ -979,8 +996,8 @@ class SimTekAFG:
 
     def raw_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         """A raw bulk-IN read: the next transfer at the endpoint, whatever request it
-        answers, with no new request; None when there is none (the kernel's read
-        then times out)."""
+        answers, with no new request. None means nothing is ready. If nothing
+        arrives by the deadline, the kernel read times out after zero bytes."""
         with self._lock:
             self._pump()
             if not self._endpoint:
@@ -1012,8 +1029,7 @@ class SimTekAFG:
     def clear(self) -> None:
         """USBTMC INITIATE_CLEAR: drops an unread reply, nothing else."""
         with self._lock:
-            reply = self._reply
-            if reply is not None and reply.sent == 0:
+            if self._reply is not None and not self._open():
                 self._reply = None
                 self._queue(-410)
 
@@ -1036,28 +1052,27 @@ class SimTekAFG:
             # Latin-1 keeps every byte of a block; the terminator, if any, is
             # whitespace the parser strips, outside any block.
             text = message.decode("latin-1")
-            replies: list[str] = []
-            queried = indefinite = False
+            response = None
+            queried = False
             for unit in _parse(text):
                 if unit.query:
-                    queried = True
-                    if indefinite:
+                    if queried:
                         self._queue(-440, f"{ERRORS[-440]} - {unit.text}")
                         break
+                    queried = True
                 try:
                     answer = self._run(unit)
                 except Refused as refused:
                     self._queue(refused.code, refused.text)
                     self._event("server", "refused", f"{refused.code} {unit.text}")
                     continue
-                if unit.query and answer is not None:
-                    replies.append(answer)
-                    indefinite = unit.header.upper().startswith("*IDN")
-                elif not unit.query:
+                if unit.query:
+                    response = answer
+                else:
                     self._event("server", "write", unit.text)
-            self._unanswered_query = queried and not replies
-            if replies:
-                data = (";".join(replies) + "\n").encode("latin-1")
+            self._unanswered_query = queried and response is None
+            if response is not None:
+                data = (response + "\n").encode("latin-1")
                 rate = self.rate if len(data) > LONG_REPLY else None
                 self._reply = _Reply(data, self.clock(), rate)
             self._pump()

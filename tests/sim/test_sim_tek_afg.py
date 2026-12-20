@@ -107,6 +107,9 @@ class AFG:
         collected = 0
         while True:
             self.send("*IDN?")
+            # Let the raw read wait for a short reply to reach the endpoint.
+            self.clock.sleep(0.010)
+            assert not self.sim.reply_pending()
             transfer = self.sim.raw_transfer(65536)
             if transfer is None:
                 return collected
@@ -161,6 +164,27 @@ def test_identity_and_power_on_error():
     afg.send("*IDN?")
     assert afg.ask("OUTPut1?") == "0"
     assert afg.errors() == ["4", '-410,"Query INTERRUPTED"']
+
+
+@pytest.mark.parametrize("first,reply", [("OUTP1?", "0"), ("*OPC?", "1")])
+def test_compound_query_stops_at_the_second_query(afg, first, reply):
+    # Extend run 1's *IDN?;*OPT? result to other first queries.
+    assert afg.ask(f"{first};*OPT?;:OUTP1 ON") == reply
+    assert afg.errors() == [
+        "4",
+        '-440,"Query UNTERMINATED after indefinite response;  - *OPT?"',
+    ]
+    assert not afg.sim.real_output().on
+
+
+def test_second_query_cannot_mask_a_missing_first_reply(afg):
+    afg.send("SOURce1:FOOBar?;*OPT?")
+    assert afg.port.read_stb() == 0
+    assert afg.errors() == [
+        "36",
+        '-113,"Undefined header; unrecognized command - SOURce1:FOOBar?"',
+        '-440,"Query UNTERMINATED after indefinite response;  - *OPT?"',
+    ]
 
 
 @pytest.mark.parametrize(
@@ -690,6 +714,70 @@ def test_a_timed_out_read_leaves_it_one_request_behind(afg):
     afg.clock.sleep(13)
     afg.reopen()
     assert afg.ask("*IDN?") == IDN
+
+
+def test_empty_raw_read_times_out_without_queuing_a_request(afg):
+    # The raw drain experiment saw 0 LF, then a timeout after zero bytes.
+    with pytest.raises(TimeoutError):
+        afg.port.read(64)
+    afg.send("OUTP1?")
+    assert afg.sim.reply_pending()
+    afg.clock.sleep(0.010)
+    assert afg.sim.raw_transfer(64) == (b"0\n", True)
+    assert afg.sim.raw_transfer(64) is None
+    assert not afg.sim.reply_pending()
+    assert afg.sim.requests_behind == 0
+    assert afg.ask("*IDN?") == IDN
+
+
+@pytest.mark.parametrize("points,size", [(2044, 4095), (2045, 4097)])
+def test_reply_latency_either_side_of_four_kib(afg, points, size):
+    # Run 1's short queries typically took about 9 ms. The cutoff is assumed.
+    start = afg.clock.now
+    assert afg.ask("*IDN?") == IDN
+    assert afg.clock.now - start == pytest.approx(0.010)
+    afg.send(f"TRAC:DEF EMEM,{points}", "TRAC:DATA? EMEM")
+    start = afg.clock.now
+    assert len(afg.read()) == size
+    elapsed = afg.clock.now - start
+    if size < 4096:
+        assert elapsed == pytest.approx(0.010)
+    else:
+        # At run 1's rate this takes about 13 ms, polled every 10 ms.
+        assert 0.012 < elapsed < 0.023
+
+
+@pytest.mark.parametrize("size", [8192, 65536, 300000])
+def test_first_read_timeout_keeps_the_waveform_open_until_drained(size):
+    # Run 1c cut a long read short after 100 ms. Slow the link for an 8 KiB
+    # request so even the first piece misses that deadline.
+    afg = AFG(rate=65536) if size == 8192 else AFG()
+    afg.send("OUTP1 ON", "TRAC:DEF EMEM,131072", "TRAC:DATA? EMEM")
+    afg.port.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        afg.port.read(size)
+    assert afg.sim.reply_open
+    with pytest.raises(TimeoutError):
+        afg.send("OUTP1 OFF")
+    afg.clock.sleep(5)
+    afg.reopen()
+    with pytest.raises(TimeoutError):
+        afg.send("OUTP1 OFF")
+    assert afg.sim.real_output().on
+    # A clear must not discard the requested transfer as an unread reply.
+    afg.port.clear()
+    assert afg.sim.raw_transfer(8) == (b"#6262144", False)
+    assert afg.sim.reply_open
+    with pytest.raises(TimeoutError):
+        afg.send("OUTP1 OFF")
+    data, eom = afg.sim.raw_transfer(size)
+    if not eom:
+        data += afg.read()
+    assert len(data) == 262145 and data.endswith(b"\n")
+    assert not afg.sim.reply_open
+    assert afg.ask("OUTP1?") == "1"
+    afg.send("OUTP1 OFF")
+    assert not afg.sim.real_output().on
 
 
 def test_a_cut_long_reply_stays_open(afg):
