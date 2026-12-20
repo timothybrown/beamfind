@@ -183,3 +183,24 @@ async def test_invalid_turn_off_arguments_still_name_bench_safe(bench):
             result = await client.call_tool("afg_output_off", args)
             assert result.is_error and "invalid arguments" in text(result)
             assert "bench_safe" in text(result)
+
+
+@pytest.mark.parametrize("tool", ["afg_status", "afg_configure", "afg_output_off"])
+async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch, tool):
+    app = bench()
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        port = app.workers["afg"]._transport._port
+
+        def fail(ms):
+            error = OSError("SET_TIMEOUT failed")
+            error.add_note("link unavailable")
+            raise error
+
+        monkeypatch.setattr(port, "set_timeout", fail)
+        result = await client.call_tool(tool)
+        assert result.is_error
+        assert "SET_TIMEOUT failed" in text(result)
+        assert "link unavailable" in text(result)
+        assert "bench_safe" in text(result)

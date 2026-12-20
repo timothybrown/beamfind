@@ -419,13 +419,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         To preview a limits raise, give after with high, low and load for every
         channel. Copy the returned change line exactly into the raise."""
         unit = self.unit.name
-        return await call.app.workers[unit].submit(
-            lambda ctx: self._status(ctx, args.after),
-            label=f"{unit}_status",
-            authority=call.authority,
-            writes=False,
-            deadline_s=30,
-        )
+        try:
+            return await call.app.workers[unit].submit(
+                lambda ctx: self._status(ctx, args.after),
+                label=f"{unit}_status",
+                authority=call.authority,
+                writes=False,
+                deadline_s=30,
+            )
+        except OSError as error:
+            raise self._link_error(error, "the status check") from error
 
     def require_off(self, channel: str, output: OutputState) -> None:
         if output == "off":
@@ -680,13 +683,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         for name, value in changes.items():
             changes[name] = self.check_setting(call.app.catalogs[unit], name, value)
-        return await call.app.workers[unit].submit(
-            lambda ctx: self._configure(ctx, channel, changes),
-            label=f"{unit}_configure",
-            authority=call.authority,
-            writes=True,
-            deadline_s=30 + 2 * len(changes),
-        )
+        try:
+            return await call.app.workers[unit].submit(
+                lambda ctx: self._configure(ctx, channel, changes),
+                label=f"{unit}_configure",
+                authority=call.authority,
+                writes=True,
+                deadline_s=30 + 2 * len(changes),
+            )
+        except OSError as error:
+            raise self._link_error(error, "configuration") from error
 
     # Turning off and verified off. Off is only ever an output read off. What
     # wasn't read is unknown, also after a reconnect: the worker drops the
@@ -1071,6 +1077,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 raise
             raise raised from error
 
+    def _link_error(self, error: OSError, action: str) -> ToolError:
+        unit = self.unit.name
+        notes = getattr(error, "__notes__", ())
+        raised = ToolError(
+            f"{unit}'s link failed during {action} ({_described(error)})",
+            unit=unit,
+            next_step=None if any("bench_safe" in n for n in notes) else STILL_OFF,
+        )
+        for note in notes:
+            raised.add_note(note)
+        return raised
+
     def _failed_stop(
         self, call: CallContext, error: Exception, lacking: list[str]
     ) -> Exception:
@@ -1081,12 +1099,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         stop = self.panel_stop()
         raised: Exception = error
         if isinstance(error, OSError):
-            raised = ToolError(
-                f"{unit}'s link failed during the turn-off: {_described(error)}",
-                unit=unit,
-            )
-            for note in getattr(error, "__notes__", ()):
-                raised.add_note(note)
+            raised = self._link_error(error, "the turn-off")
         for name in lacking:
             raised.add_note(
                 f"{name} isn't a channel of {unit}, which has only"
