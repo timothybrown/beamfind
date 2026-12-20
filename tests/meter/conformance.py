@@ -978,7 +978,7 @@ async def check_status_shows_unknown_for_what_it_could_not_read(
         assert result.local_key is None
         assert result.health == "ok" and result.remote == "local"
         assert result.profile == rig.worker.state.profile
-        assert result.jack["declared"] == rig.unit.current_jack
+        assert result.jack.declared == rig.unit.current_jack
         assert result.last_reading == last
         assert all(line.endswith("?") for line in rig.since(start))
         assert rig.since(start).count("MEAS1?") == 1 and "VAL?" not in rig.since(start)
