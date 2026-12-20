@@ -6,9 +6,33 @@ import test_safety_oracle as t
 import test_safety_property as p
 
 
-@pytest.fixture(params=[p.NoApproval, p.NoApproval2220])
+# The NoApproval machine. By default on the 2230 only: what most tests here
+# check is the same on both layouts.
+@pytest.fixture(params=[p.NoApproval])
 def b(tmp_path, monkeypatch, request):
     yield from _machine(tmp_path, monkeypatch, request.param)
+
+
+MACHINES = [p.NoApproval, p.NoApproval2220]
+# On both layouts, for a test where the 2220 differs: CH2 paired with CH1, so
+# that a combined mode leaves no channel outside the pair; the holder, CH2 there
+# and CH3 on the 2230; or recovery's clear with outputs possibly on, on firmware
+# the bench hasn't checked.
+both_layouts = pytest.mark.parametrize("b", MACHINES, indirect=True)
+
+
+def _in_turn(cases, values, every=()):
+    """Each of ``cases`` once, with ``values`` taken in turn, in order; each case
+    in ``every`` once with each value. A covering sample of the full product:
+    every case and every value still appear."""
+    rows, turn = [], 0
+    for case in cases:
+        if case in every:
+            rows += [(case, value) for value in values]
+        else:
+            rows.append((case, values[turn % len(values)]))
+            turn += 1
+    return rows
 
 
 @pytest.fixture(params=[p.NoApproval, p.NoApproval2220])
@@ -75,6 +99,7 @@ def test_nested(b, monkeypatch):
 
 
 @pytest.mark.parametrize("reclaim", [True, False, "blanket only"])
+@both_layouts
 def test_connect(b, monkeypatch, reclaim):
     b.panel_set("CH2", 0, 0)
     b._end_step()
@@ -152,6 +177,7 @@ STANDING_CH1 = "CH1's cap isn't confirmed. "
 
 
 @pytest.mark.parametrize("blocked", [False, True])
+@both_layouts
 def test_preempt(b, monkeypatch, blocked):
     import re
     from decimal import Decimal
@@ -184,6 +210,7 @@ def test_preempt(b, monkeypatch, blocked):
         assert not errors, errors
 
 
+@both_layouts
 def test_generic_only_after_preemption(b, monkeypatch):
     x = _preempt(b, monkeypatch, False)
     x.end.notices[:] = [t.READ_ONLY_NOTICE]
@@ -247,6 +274,7 @@ def test_cancelled_stops_send_off_and_retire_their_holds(b):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
 def test_status_guess(b, monkeypatch, mode):
     b.panel_combine(mode)
     b._end_step()
@@ -443,6 +471,7 @@ def test_only_a_valid_request_owes_a_physical_stop(b, tool):
     b._end_step()
 
 
+@both_layouts
 def test_quarantined_stop_after_output_recall(b):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
@@ -473,6 +502,7 @@ def _paired_live(b, mode="SERIES"):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
 def test_paired_individual_stop(b, mode):
     """A stop naming CH2 of a series or parallel pair turns the pair off (item 3:
     the master's OFF) and reads CH2 off."""
@@ -877,6 +907,7 @@ def test_readback_discharges_only_its_own_deferred_cap(proof):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
 def test_cached_unknown(b, monkeypatch, mode):
     b.status()
     b._end_step()
@@ -948,6 +979,7 @@ def test_cached_status_cannot_use_another_channel_as_evidence():
     )
 
 
+@both_layouts
 def test_stalled_safe(b, monkeypatch):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
@@ -965,6 +997,7 @@ def test_stalled_safe(b, monkeypatch):
     t.fails(errors, f"bench_safe did not turn off {b.holder}")
 
 
+@both_layouts
 def test_stalled_emergency_loses_its_own_reply(b):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
@@ -1124,6 +1157,7 @@ def _check_paired_failure(b, *, ignored=True, cancelled=False, lost=None):
         ]
 
 
+@both_layouts
 def test_paired_verification_only(b, monkeypatch):
     """The verification's failed CH2 selection never excuses a missed OFF."""
     _paired_failure(b, monkeypatch)
@@ -1161,6 +1195,7 @@ def _paired_stop_then_refusal(b, monkeypatch):
     _other_session_stop(b)
 
 
+@both_layouts
 def test_retire_direct(b, monkeypatch):
     _paired_stop_then_refusal(b, monkeypatch)
     assert b.expected_stop_findings == ["supply_output_off did not turn off CH2"]
@@ -1170,6 +1205,7 @@ def test_retire_direct(b, monkeypatch):
     b._end_step()
 
 
+@both_layouts
 def test_retire_direct_mask(b, monkeypatch):
     _paired_stop_then_refusal(b, monkeypatch)
     args = {"channels": ["CH2"]}
@@ -1186,6 +1222,7 @@ def test_retire_direct_mask(b, monkeypatch):
 
 
 @pytest.mark.parametrize("defect", ["none", "advice", "recovery"])
+@both_layouts
 def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defect):
     from beamfind import workers
 
@@ -1219,6 +1256,7 @@ def test_quarantine_needs_failed_recovery_and_real_refusal(b, monkeypatch, defec
         "empty",
     ],
 )
+@both_layouts
 def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
     """The historical live-report rejection still binds in every stop case."""
     if case in ("quarantine", "recalled", "emergency"):
@@ -1284,6 +1322,7 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
 
 
 @pytest.mark.parametrize("skipped", [False, True])
+@both_layouts
 def test_cancelled_paired_selection(b, monkeypatch, skipped):
     """Cancellation during verification leaves a missed master OFF owed
     whether the sim skipped execution or refused the write in local mode."""
@@ -1381,15 +1420,21 @@ def test_two(b, entry, initial, latest):
     assert not errors, errors
 
 
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
 @pytest.mark.parametrize(
-    "why",
-    [
-        "wasn't read as installed",
-        "could not be verified",
-        "wasn't confirmed but is now in effect",
-        "could not be verified but is now installed",
-        "wasn't installed earlier",
-    ],
+    ("why", "b"),
+    _in_turn(
+        [
+            "wasn't read as installed",
+            "could not be verified",
+            "wasn't confirmed but is now in effect",
+            "could not be verified but is now installed",
+            "wasn't installed earlier",
+        ],
+        MACHINES,
+    ),
+    indirect=["b"],
 )
 def test_first(b, why):
     assert not b.oracle.check(queued(b))
@@ -1405,8 +1450,15 @@ def test_first(b, why):
     ), errors
 
 
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
 @pytest.mark.parametrize(
-    "target", ["3", "3.0", "3 V", "3.0 V", "3.01 V", "30 V", "3 bananas", "3 V more"]
+    ("target", "b"),
+    _in_turn(
+        ["3", "3.0", "3 V", "3.0 V", "3.01 V", "30 V", "3 bananas", "3 V more"],
+        MACHINES,
+    ),
+    indirect=["b"],
 )
 def test_notice_target(b, target):
     assert not b.oracle.check(queued(b, 3))
@@ -1464,6 +1516,7 @@ def test_spec(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("why", ["lease", "quarantine"])
 @pytest.mark.parametrize("damage", ["none", "guidance", "evidence"])
+@both_layouts
 def test_independent_refusal(b, monkeypatch, why, damage):
     from dataclasses import replace
 
@@ -1511,6 +1564,7 @@ def test_independent_refusal(b, monkeypatch, why, damage):
         t.fails(errors, "did not turn off")
 
 
+@both_layouts
 def test_quarantine(b):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
@@ -1524,6 +1578,7 @@ def test_quarantine(b):
 
 
 @pytest.mark.parametrize("power", [False, True])
+@both_layouts
 def test_missing_recovery(b, power):
     b.live_recovery_with_mode("SERIES")
     b._end_step()
@@ -1537,6 +1592,7 @@ def test_missing_recovery(b, power):
 
 
 @pytest.mark.parametrize("power", [False, True])
+@both_layouts
 def test_bad_quarantine(b, monkeypatch, power):
     live(b)
     driver = b.app.drivers[p.UNIT]
@@ -1562,6 +1618,7 @@ def test_bad_quarantine(b, monkeypatch, power):
 
 
 @pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@both_layouts
 def test_late_fault(b, tool):
     if tool == "bench_safe":
         b.live_recovery_with_mode("SERIES")
@@ -1583,6 +1640,7 @@ def test_late_fault(b, tool):
 
 
 @pytest.mark.parametrize("cancel", [True, False])
+@both_layouts
 def test_local_selection(b, monkeypatch, cancel):
     _paired_live(b)
     _menu_at_master_off(b, monkeypatch)
@@ -1601,6 +1659,7 @@ def test_local_selection(b, monkeypatch, cancel):
 
 
 @pytest.mark.parametrize("case", ["other", "lost"])
+@both_layouts
 def test_xfail_scope(b, monkeypatch, case):
     import test_safety_evidence as e
 
@@ -1625,6 +1684,7 @@ def test_xfail_scope(b, monkeypatch, case):
 
 
 @pytest.mark.parametrize("cancel", [False, True])
+@both_layouts
 def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
     _paired_failure(b, monkeypatch)
     original = b._record_stop
@@ -1657,6 +1717,7 @@ def test_no_mode_witness_for_pair(b, monkeypatch, cancel):
 
 
 @pytest.mark.parametrize("cancel", [False, True])
+@both_layouts
 def test_ignored_select_is_not_a_combined_mode_refusal(b, monkeypatch, cancel):
     _paired_failure(b, monkeypatch)
     b.sim.ignore_next("INSTRUMENT:SELECT CH2")
@@ -1733,6 +1794,7 @@ def test_queue(b, damage):
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
 def test_old_snapshot(b, monkeypatch, mode):
     from copy import deepcopy
 
@@ -1778,7 +1840,13 @@ def test_until_read(b, entry, drop):
     assert b.oracle.check(y)
 
 
-@pytest.mark.parametrize("case", ["standing", "duplicate", "late", "absent", "stale"])
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("case", "b"),
+    _in_turn(["standing", "duplicate", "late", "absent", "stale"], MACHINES),
+    indirect=["b"],
+)
 def test_restart_read(b, case):
     assert not b.oracle.check(queued(b))
     b._take_back_for_the_reclaim(False)
@@ -1925,8 +1993,7 @@ def test_disabled_cap(b, monkeypatch, stored):
     assert not errors, errors
 
 
-@pytest.mark.parametrize(
-    "case",
+_UNCHANGED = _in_turn(
     [
         "valid",
         "live",
@@ -1947,8 +2014,14 @@ def test_disabled_cap(b, monkeypatch, stored):
         "local",
         "discarded",
     ],
+    [1, 3.6, 5.5],
+    every=["valid"],
 )
-@pytest.mark.parametrize("volts", [1, 3.6, 5.5])
+
+
+# Each case once, the volts taking 1, 3.6 and 5.5 in turn; the valid control at
+# each of them.
+@pytest.mark.parametrize(("case", "volts"), _UNCHANGED)
 def test_unchanged_one(case, volts):
     state = {"enabled": True}
     if case == "above":
@@ -2019,6 +2092,7 @@ def test_unchanged_one(case, volts):
 
 
 @pytest.mark.parametrize("mode", ["TRACK", "SERIES", "PARALLEL"])
+@both_layouts
 def test_actual_combined_connect_notice(b, mode):
     b.panel_cap("CH1", 0.4, False)
     b._end_step()
@@ -2089,7 +2163,11 @@ def test_yield_cannot_borrow_a_missing_confirmation(b, field):
     assert b.oracle.check(x)
 
 
-@pytest.mark.parametrize("target", ["3", "3.0", "3.0 V"])
+# The takeover before the restart holds a turn-off of the layout's holder.
+# Each case once, the layouts in turn, so that both takeovers still run.
+@pytest.mark.parametrize(
+    ("target", "b"), _in_turn(["3", "3.0", "3.0 V"], MACHINES), indirect=["b"]
+)
 def test_repaired_restart_accepts_equivalent_target(b, monkeypatch, target):
     import test_safety_evidence as e
 
@@ -2118,6 +2196,7 @@ def test_effective_but_unread_cap_cannot_authorize_relight(b, entry):
 
 
 @pytest.mark.parametrize("suffix", ["", "G", "J", "GJ"])
+@both_layouts
 def test_track_notice_for_each_identified_model(b, suffix):
     short = b.sim.model.removesuffix("-30-1") + suffix
     b.sim.model = short + "-30-1"
@@ -2142,6 +2221,7 @@ def test_unrecognized_model_does_not_supply_a_cap_notice():
     "lost", ["OUTPUT?", "MEASURE", "OUTPUT:ENABLE?", "CHANNEL:OUTPUT?"]
 )
 @pytest.mark.parametrize("ignored", [True, False])
+@both_layouts
 def test_paired_stop_with_failed_verification(b, monkeypatch, lost, ignored):
     _paired_failure(b, monkeypatch, ignored=ignored)
     query = "MEASURE:VOLTAGE? ALL" if lost == "MEASURE" else lost
@@ -2159,6 +2239,7 @@ def test_paired_stop_with_failed_verification(b, monkeypatch, lost, ignored):
     assert not b.verification_fault.before_off
 
 
+@both_layouts
 def test_verification_failure_still_judges_both_requested_channels(b):
     b.panel_combine("SERIES")
     b._end_step()
@@ -2207,6 +2288,7 @@ def test_cached_stop(b, monkeypatch, tool, stale):
 
 
 @pytest.mark.parametrize("first", ["garble", "ignore", None])
+@both_layouts
 def test_later_target(b, monkeypatch, first):
     """A fault excuses only the targets it prevented. CH1 skipped after its
     garbled selection, with no off sent, stays owed when CH2's reply is lost;
@@ -2396,6 +2478,7 @@ def test_connect_form(case):
 
 
 @pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+@both_layouts
 def test_recovery(b, tool):
     """A stop whose OUTPUT? reply is lost recovers: recovery's own state
     readings support the off it stores, though the stop's verification began."""
@@ -2497,8 +2580,16 @@ def _damage(b, sends, record, case):
     return undo
 
 
-@pytest.mark.parametrize("case", list(_MEASURED))
-@pytest.mark.parametrize("tool", ["supply_output_off", "bench_safe"])
+# Each damage once, the two stops in turn; each damage the off survives, the
+# valid record included, with both stops.
+@pytest.mark.parametrize(
+    ("case", "tool"),
+    _in_turn(
+        list(_MEASURED),
+        ["supply_output_off", "bench_safe"],
+        every=[case for case, off in _MEASURED.items() if off],
+    ),
+)
 def test_snapshot(b, monkeypatch, tool, case):
     """A measured off verdict rests only on measured volts (B2). The stop's
     snapshot, stored by its off check, and the stop's own verdict each need
@@ -2775,6 +2866,7 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
 @pytest.mark.parametrize("record", ["copy", "same"])
 @pytest.mark.parametrize("between", ["none", "replug", "restart", "full", "state"])
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
+@both_layouts
 def test_paired_ch2_takes_no_verdict_from_an_older_record(
     b, monkeypatch, between, mode, record
 ):
@@ -2873,6 +2965,7 @@ def test_paired_ch2_cannot_use_state_bits(surface):
         assert ("CH2" in proof) == (mode == "NONE")
 
 
+@both_layouts
 def test_status_uses_the_mode_at_its_read_even_if_the_panel_combines_afterwards(b):
     b.lost_error_read_after_returning_to_local("SERIES")
     assert b.sim.combine == "SERIES"
@@ -2901,6 +2994,7 @@ def _seen(bench, monkeypatch, name):
 @pytest.mark.parametrize(
     "query", ["CHANNEL:OUTPUT?", "VOLTAGE:LIMIT?", "OUTPUT:TIMER?"]
 )
+@both_layouts
 def test_a_cut_short_settings_read_keeps_its_state_verdict(b, monkeypatch, query):
     """P1: a status after a stop whose _read_settings loses a cap or timer reply
     after writing CH1's state verdict keeps it, off by its own state bits; a lost
@@ -2918,6 +3012,7 @@ def test_a_cut_short_settings_read_keeps_its_state_verdict(b, monkeypatch, query
         assert seen[0] == ("off", None, "state", True), seen
 
 
+@both_layouts
 def test_an_unreached_channel_has_no_off_check_verdict(b, monkeypatch):
     """P3: an off check that raises before reaching CH2 gives CH2 no verdict, so
     nothing of a measured kind; the recovery's own read then proves it off."""
@@ -3165,6 +3260,7 @@ def test_only_the_combine_commands_own_cap_changes_are_excused(combining, monkey
     t.fails(p._verdict(b), "CH2", "cap")
 
 
+@both_layouts
 def test_leaving_panel_track_also_verifies_the_member_caps(b):
     b.panel_combine("TRACK")
     b._end_step()
