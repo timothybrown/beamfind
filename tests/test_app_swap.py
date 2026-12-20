@@ -1549,6 +1549,60 @@ async def test_startup_records_an_added_unit_quietly(tmp_path, session):
         }
 
 
+# Drop-in serial drivers whose simulator builders differ only in how they take a
+# clock, each annotated with a name that exists only for a type checker: building
+# its signature must not evaluate the annotations, and the App passes its clock
+# only where a keyword can take it.
+HIDDEN_BUILDER = '''\
+import time
+from typing import TYPE_CHECKING
+
+from tests.instruments.test_base import SerialMeter, _simulated_meter
+
+if TYPE_CHECKING:
+    from beamfind.sim.fluke45 import SimDMM4020
+
+
+{builder}
+
+
+class DropInMeter(SerialMeter):
+    """The tests' serial driver, as a drop-in file."""
+
+    model = "serialmeter"
+    simulator = build
+'''
+CALL = "    return _simulated_meter(unit, state_file, kill_after, stall_after{})"
+# Each builder's signature after the four positionals, its body's extra arguments,
+# and whether the App gives it a clock.
+BUILDERS = {
+    "keyword": (", clock=time.monotonic", ", clock=clock", True),
+    "keyword_only": (", *, clock: Clock = time.monotonic", ", clock=clock", True),
+    "var_keyword": (", **options: Clock", ", **options", True),
+    "positional_only": (", clock=None, /", "", False),
+    "no_clock": ("", "", False),
+}
+
+
+@pytest.mark.parametrize("shape", list(BUILDERS))
+def test_app_gives_its_clock_to_a_simulator_that_takes_one(tmp_path, shape):
+    rest, passed, takes_clock = BUILDERS[shape]
+    builder = (
+        f"def build(unit, state_file, kill_after, stall_after{rest}) -> SimDMM4020:\n"
+        + CALL.format(passed)
+    )
+    path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "serialmeter.py").write_text(HIDDEN_BUILDER.format(builder=builder))
+    app = from_file(path)
+    meter = app.sims["meter"]
+    assert isinstance(meter, SimDMM4020)
+    meter.turn("rate", "M")
+    [when] = {event.t for event in meter.log if event.origin == "panel"}
+    assert (when == app.monotonic()) is takes_clock, (when, app.monotonic())
+
+
 @pytest.mark.parametrize("driver", ["serialmeter", "fluke45"])
 async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
     """A unit on a serial driver runs simulated: its driver's simulator builds the

@@ -131,6 +131,7 @@ import math
 import os
 import threading
 import time
+from annotationlib import Format
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -413,11 +414,7 @@ class App:
         )
         # A builder that takes a clock gets the App's, so the device keeps the
         # same time as the worker and the simulated port around it.
-        options = (
-            {"clock": self.monotonic}
-            if "clock" in inspect.signature(build).parameters
-            else {}
-        )
+        options = {"clock": self.monotonic} if _takes_clock(build) else {}
         return build(unit, state_file, kill_after, stall_after, **options)
 
     # Starting and stopping
@@ -1473,6 +1470,25 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _takes_clock(build: Callable[..., object]) -> bool:
+    """Whether a simulator builder takes ``clock`` by keyword: a ``clock`` that
+    isn't positional-only, or ``**`` keywords. Its annotations are left
+    unevaluated, so a name imported only for a type checker doesn't break it."""
+    parameters = inspect.signature(
+        build, annotation_format=Format.FORWARDREF
+    ).parameters
+    clock = parameters.get("clock")
+    if clock is not None:
+        return clock.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
 
 
 def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
