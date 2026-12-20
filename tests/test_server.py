@@ -34,6 +34,7 @@ import pytest
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
+from meter.conformance import meter_unit
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from beamfind import __version__, command_tools, daemon
@@ -51,6 +52,7 @@ from beamfind.instruments.base import (
     ToolSpec,
     tool,
 )
+from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.keithley2230 import (
     OUTPUT_RECALL_NOTE,
     ConfigureResult,
@@ -423,12 +425,12 @@ async def raising_app(example_config, session, clock):
 # The tool list
 
 
-@pytest.mark.parametrize("mode", MODES)
-async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session):
-    """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
-    DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
-    destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
-    command_search, Task 20)."""
+async def _listed_by_effect(app: App, mode: str) -> dict:
+    """The app's tools as the server lists them, each checked against its spec:
+    requiresUserInteraction on exactly the ENERGIZE and DESTRUCTIVE tools;
+    readOnlyHint true on exactly the PASSIVE ones; no destructiveHint or
+    idempotentHint; alwaysLoad only on bench_status and command_search; the schemas
+    and description its spec gives."""
     async with Client(server=build_server(app), mode=mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
     specs = {spec.name: spec for spec in app.registry.specs()}
@@ -447,6 +449,36 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
         assert listed.output_schema == spec.output_model.model_json_schema()
         assert listed.input_schema["type"] == listed.output_schema["type"] == "object"
         assert listed.description == spec.description
+    return tools
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_every_tool_is_marked_and_hinted_by_its_effect(
+    mode, app, session, tmp_path
+):
+    """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
+    DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
+    destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
+    command_search). Every shipped driver's tools too: a meter lists four
+    tools, with only the current path marked."""
+    tools = await _listed_by_effect(app, mode)
+    meter = App(
+        BenchConfig(units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path)
+    )
+    on_meter = await _listed_by_effect(meter, mode)
+    assert {n for n in on_meter if n.startswith("meter_")} == {
+        "meter_configure",
+        "meter_current_path",
+        "meter_read",
+        "meter_status",
+    }
+    assert {n for n, t in on_meter.items() if (t.meta or {}).get(REQUIRES)} == {
+        "bench_arm",
+        "bench_file_edit",
+        "bench_reclaim",
+        "command_live",
+        "meter_current_path",
+    }
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
@@ -457,6 +489,13 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
         "supply_set_live",
         "supply_setup_save",
     }
+    bench = load_bench(ROOT / "deploy" / "bench.example.toml")
+    mixed = App(bench.model_copy(update={"state_dir": tmp_path / "mixed"}))
+    async with Client(server=build_server(mixed), mode=mode) as client:
+        all_tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert {n for n, t in all_tools.items() if (t.meta or {}).get(REQUIRES)} == {
+        n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)
+    } | {"meter_current_path"}
     assert tools["bench_status"].meta == {ALWAYS: True}
     assert tools["command_search"].meta == {ALWAYS: True}
 
@@ -655,6 +694,11 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     # Every driver the package ships, together, within the budget.
     every = load_drivers(None).values()
     assert Keithley2230 in every
+    assert Fluke45Family in every
+    meter = Fluke45Family.instructions_paragraph.strip()
+    assert 0 < len(meter) <= INSTRUCTIONS_PARAGRAPH_LIMIT
+    assert "bench_safe" in meter and "current_path" in meter
+    assert instructions_for(every).count(meter) == 1
     assert len(instructions_for(every)) < 4096
 
 
@@ -856,6 +900,12 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert "bench_file_read" in unmarked
     assert "bench_restart" in unmarked
     assert "bench_scan" in unmarked
+    assert {n for n in unmarked if n.startswith("meter_")} == {
+        "meter_configure",
+        "meter_read",
+        "meter_status",
+    }
+    assert specs["meter_current_path"].marked
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
@@ -953,7 +1003,8 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     its result is validated on a test catalog in test_command_tools."""
     from tests.test_app_swap import from_file, write_bench
 
-    app = from_file(write_bench(tmp_path))
+    meter = FIXTURE.with_name("meter.toml").read_text()
+    app = from_file(write_bench(tmp_path, FIXTURE.read_text() + "\n" + meter))
     async with running(app, session), Client(server=build_server(app), mode=mode) as c:
         with app.capture_store.stage() as stage:
             stage.add_channel(
@@ -996,6 +1047,20 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "capture_window": await c.call_tool(
                 "capture_window",
                 {"capture_id": record.id, "channel": "CH1", "start_s": 0, "stop_s": 1},
+            ),
+            "meter_status": await c.call_tool("meter_status"),
+            "meter_read": await c.call_tool("meter_read"),
+            "meter_configure": await c.call_tool("meter_configure", {"rate": "M"}),
+            "meter_current_path": await c.call_tool(
+                "meter_current_path",
+                {
+                    "function": "ADC",
+                    "expect": {"primary": "VDC", "secondary": "off"},
+                    "current_path": "enters",
+                    "jack": "none",
+                    "wiring_mismatch": False,
+                    "profile": "dmm4020",
+                },
             ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
@@ -1116,6 +1181,10 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     for name, result in results.items():
         assert not result.is_error, (name, text(result))
         jsonschema.validate(result.structured_content, tools[name].output_schema)
+    for name in ("meter_status", "meter_read", "meter_configure", "meter_current_path"):
+        assert "meter" in text(results[name]).lower()
+        assert not re.search(r"\bunit\b", text(results[name]), re.IGNORECASE)
+    assert results["meter_current_path"].structured_content["sent"] == ["ADC"]
     # The search result carries effect names ("ENERGIZE"), which the schema allows.
     effects = {
         form["effect"]
@@ -2221,6 +2290,36 @@ def test_a_catalog_predicate_the_driver_lacks_fails_the_app(tmp_path, monkeypatc
         Keithley2230, "predicates", frozenset({"selected_channel_live"})
     )
     with pytest.raises(ConfigError, match="named_channel_live"):
+        App(example(tmp_path))
+
+
+def test_a_catalog_whose_framing_doesnt_fit_is_refused(tmp_path, monkeypatch):
+    """A catalog's replies must fit how its driver's transport frames them: on the
+    meter's serial line, where every line gets a prompt, a query read as a plain
+    line would wait for a reply that never ends; on a USBTMC link a reply read
+    through a prompt would wait for a prompt that never comes. Either is refused as
+    the App loads the catalog, naming the form. The shipped catalogs fit."""
+
+    def altered(driver: type[Driver], entry_id: str, reply: str) -> None:
+        data = json.loads(driver.catalog_path().read_text())
+        [entry] = [entry for entry in data["entries"] if entry["id"] == entry_id]
+        entry["query"]["reply"] = reply
+        path = tmp_path / driver.catalog_file
+        path.write_text(json.dumps(data))
+        monkeypatch.setattr(driver, "catalog_path", classmethod(lambda cls: path))
+
+    meter = BenchConfig(
+        units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path / "state"
+    )
+    App(meter)
+    App(example(tmp_path))
+    altered(Fluke45Family, "function.query", "line")
+    with pytest.raises(
+        ConfigError, match=r"read through its prompt.*function\.query's query form"
+    ):
+        App(meter)
+    altered(Keithley2230, "common.idn", "prompt")
+    with pytest.raises(ConfigError, match=r"no prompts to read.*common\.idn's query"):
         App(example(tmp_path))
 
 

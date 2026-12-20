@@ -584,3 +584,122 @@ def test_sysfs_usb_is_the_functions_on_its_root(scope_bench, writes):
     usb.reauthorize(SCOPE, sleep=pauses.append)
     assert pauses == [2.0]
     assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
+
+
+CABLE = {"vid": "0403", "pid": "6001", "usb_serial": "A1B2C3D4"}  # an FTDI cable
+HUB_IDS = {"hub": ("05e3", "0610"), "root hub": ("1d6b", "0002")}
+
+
+class FakeTtys(FakeSysfs):
+    """A fake sysfs with the tty class, laid out as the kernel lays it out.
+
+    A USB-serial converter's tty (``ttyUSBn``, from ftdi_sio or pl2303) sits below
+    a port device, which sits below the cable's interface (``3-2.1:1.0/ttyUSB0``).
+    A CDC ACM tty (``ttyACMn``) sits below the interface itself. Either way the USB
+    device with the cable's IDs and serial is further up, and the hubs above it have
+    IDs of their own. The tree also has a virtual console and an on-board port,
+    neither of them USB.
+    """
+
+    def __init__(self, root: Path) -> None:
+        super().__init__(root)
+        ttys = root / "class" / "tty"
+        ttys.mkdir()
+        console = root / "devices" / "virtual" / "tty" / "tty0"  # no device link
+        console.mkdir(parents=True)
+        (ttys / "tty0").symlink_to(os.path.relpath(console, ttys))
+        port = root / "devices" / "platform" / "serial8250" / "tty" / "ttyS0"
+        port.mkdir(parents=True)
+        (port / "device").symlink_to("../../../serial8250")
+        (ttys / "ttyS0").symlink_to(os.path.relpath(port, ttys))
+
+    def add_cable(
+        self,
+        name: str,
+        usb_path: str,
+        vid: str = CABLE["vid"],
+        pid: str = CABLE["pid"],
+        serial: str | None = CABLE["usb_serial"],
+    ) -> None:
+        usb_dev = self._usb_dir(usb_path)
+        usb_dev.mkdir(parents=True)
+        for attribute, value in (("idVendor", vid), ("idProduct", pid)):
+            (usb_dev / attribute).write_text(value + "\n")
+        if serial is not None:
+            (usb_dev / "serial").write_text(serial + "\n")
+        for hub in usb_dev.parents:  # up to and including the root hub, usbN
+            root_hub = hub.name.startswith("usb")
+            hub_vid, hub_pid = HUB_IDS["root hub" if root_hub else "hub"]
+            (hub / "idVendor").write_text(hub_vid + "\n")
+            (hub / "idProduct").write_text(hub_pid + "\n")
+            if root_hub:
+                break
+        interface = usb_dev / f"{usb_path}:1.0"
+        device = interface if name.startswith("ttyACM") else interface / name
+        class_device = device / "tty" / name
+        class_device.mkdir(parents=True)
+        (class_device / "device").symlink_to(os.path.relpath(device, class_device))
+        entry = self.root / "class" / "tty" / name
+        entry.symlink_to(os.path.relpath(class_device, entry.parent))
+
+    def find_cable(self, vid: str, pid: str, usb_serial: str) -> DeviceNode | None:
+        return discovery.find_serial(
+            vid, pid, usb_serial, sysfs_root=self.root, dev_root=self.dev
+        )
+
+
+@pytest.fixture
+def ttys(tmp_path):
+    return FakeTtys(tmp_path / "sys")
+
+
+@pytest.mark.parametrize(
+    ("tty", "usb_path", "vid", "pid", "serial"),
+    [
+        ("ttyUSB1", "3-2.3", "0403", "6001", CABLE["usb_serial"]),
+        ("ttyUSB1", "3-2.3", "067b", "23a3", "FT" + CABLE["usb_serial"]),
+        ("ttyACM0", "3-2.4", "2341", "0043", CABLE["usb_serial"]),
+    ],
+)
+def test_find_serial_matches_ids_and_serial(ttys, tty, usb_path, vid, pid, serial):
+    ttys.add_cable("ttyUSB0", "3-2.1", serial=serial[::-1])
+    ttys.add_cable(tty, usb_path, vid=vid, pid=pid, serial=serial)
+    # A node torn down mid-scan has no USB device.
+    (ttys.root / "class" / "tty" / "ttyUSB2").symlink_to("../../devices/gone")
+    assert ttys.find_cable(vid.upper(), pid.upper(), serial) == DeviceNode(
+        path=ttys.dev / tty, usb_path=usb_path, vid=vid, pid=pid, usb_serial=serial
+    )
+    if serial != serial.lower():  # USB IDs ignore case, the serial must match exactly.
+        assert ttys.find_cable(vid, pid, serial.lower()) is None
+
+
+def test_find_serial_two_matches_is_refused(ttys):
+    ttys.add_cable("ttyUSB1", "3-2.2")
+    ttys.add_cable("ttyUSB0", "3-2.1")  # a second cable with the same serial
+    with pytest.raises(DiscoveryError, match="ttyUSB0 at 3-2.1.*ttyUSB1 at 3-2.2"):
+        ttys.find_cable(**CABLE)
+
+
+def test_find_serial_no_match_is_none(ttys, tmp_path):
+    assert ttys.find_cable(**CABLE) is None  # nothing plugged in
+    ttys.add_cable("ttyUSB0", "3-2.1")
+    ttys.add_cable("ttyUSB1", "3-2.2", serial=None)
+    assert ttys.find_cable("0403", "6001", CABLE["usb_serial"][:-1]) is None
+    assert ttys.find_cable("0403", "6001", CABLE["usb_serial"][::-1]) is None
+    assert ttys.find_cable("0403", "6015", "1234567") is None
+    assert ttys.find_cable("067b", "6001", "1234567") is None
+    # A machine with no tty class at all.
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert discovery.find_serial(**CABLE, sysfs_root=empty) is None
+
+
+def test_find_serial_refuses_a_blank_serial(ttys):
+    ttys.add_cable("ttyUSB0", "3-2.1", serial=None)  # a cable with no serial
+    for blank in ("", "  "):
+        with pytest.raises(DiscoveryError) as raised:
+            ttys.find_cable("0403", "6001", blank)
+        assert str(raised.value) == (
+            "the cable reports no USB serial number; use one that does, "
+            "such as an FTDI cable"
+        )

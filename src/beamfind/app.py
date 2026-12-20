@@ -84,11 +84,14 @@ App is built once, before the first is accepted (Design 5.1).
   them.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
-  every open, as a replug would. Simulators are refused without simulate mode: a test
-  that forgot it must not open the real instruments. A simulated unit's kernel log
-  is the simulated one, which reads nothing, and a simulated unit that leaves a
-  quarantine by re-enumeration (a scope) gets its device's simulated USB link
-  (``SimUsb``) in place of the real ``/sys``, so its recovery runs simulated too.
+  every open, as a replug would: for a serial driver (``transport_kind``), a
+  ``SerialTransport`` over a simulated serial port at the unit's line settings,
+  with the instrument at the cable's far end. Simulators are refused without
+  simulate mode: a test that forgot it must not open the real instruments. A
+  simulated unit's kernel log is the simulated one, which reads nothing, and a
+  simulated unit that leaves a quarantine by re-enumeration (a scope) gets its
+  device's simulated USB link (``SimUsb``) in place of the real ``/sys``, so its
+  recovery runs simulated too.
 - **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
   lease as an item leaves the queue, ``authorize`` checks an energizing commit's
   final values, ``authorize_limits`` checks a raise of limits (approved in Claude
@@ -121,12 +124,14 @@ App is built once, before the first is accepted (Design 5.1).
 """
 
 import hashlib
+import inspect
 import json
 import logging
 import math
 import os
 import threading
 import time
+from annotationlib import Format
 from collections import Counter
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
@@ -164,14 +169,15 @@ from beamfind.setup_tools import (
     setup_tool_specs,
 )
 from beamfind.sim.kernel import SimDevice, SimKernelPort
+from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.transports.base import Transport
+from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
+from beamfind.transports.serial import SerialTransport
 from beamfind.transports.usbtmc import (
     ForeignTransport,
     NoClassRequests,
-    StbMode,
     UsbtmcTransport,
 )
 from beamfind.workers import (
@@ -234,7 +240,7 @@ class App:
         config: BenchConfig,
         *,
         simulate: bool = False,
-        sims: dict[str, SimDevice] | None = None,
+        sims: dict[str, SimDevice | SimLineDevice] | None = None,
         sim_state_dir: Path | None = None,
         sim_kill_after: str | None = None,
         sim_stall_after: str | None = None,
@@ -330,7 +336,7 @@ class App:
         # Each unit's catalog: the instance its worker uses, which direct commands
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
-        self.sims: dict[str, SimDevice] = {}
+        self.sims: dict[str, SimDevice | SimLineDevice] = {}
         # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
         # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
         # stamps kept, so that of two at one time the later one wins; and the label
@@ -359,6 +365,7 @@ class App:
             if catalog is None:
                 catalog = load_catalog(cls.catalog_path())
                 _check_predicates(cls, catalog)
+                _check_framing(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -390,9 +397,10 @@ class App:
         unit: UnitConfig,
         kill_after: str | None,
         stall_after: str | None,
-    ) -> SimDevice:
+    ) -> SimDevice | SimLineDevice:
         """The unit's simulated device, built once (it reads a state file that
-        exists, but writes nothing until it is used)."""
+        exists, but writes nothing until it is used), on the App's clock if its
+        builder takes one."""
         build = type(driver).simulator
         if build is None:
             raise ConfigError(
@@ -404,7 +412,10 @@ class App:
             if self._sim_state_dir is None
             else self._sim_state_dir / f"{unit.name}.json"
         )
-        return build(unit, state_file, kill_after, stall_after)
+        # A builder that takes a clock gets the App's, so the device keeps the
+        # same time as the worker and the simulated port around it.
+        options = {"clock": self.monotonic} if _takes_clock(build) else {}
+        return build(unit, state_file, kill_after, stall_after, **options)
 
     # Starting and stopping
 
@@ -930,7 +941,8 @@ class App:
             usb = _sim_usb(type(driver), unit, self.sims[name], self.monotonic)
             opener = _sim_opener(
                 self.sims[name],
-                type(driver).stb_mode,
+                type(driver),
+                unit,
                 self.monotonic,
                 self.sleep,
                 usb_path=None if usb is None else usb.usb_path,
@@ -1460,18 +1472,97 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
         )
 
 
+def _takes_clock(build: Callable[..., object]) -> bool:
+    """Whether a simulator builder takes ``clock`` by keyword: a ``clock`` that
+    isn't positional-only, or ``**`` keywords. Its annotations are left
+    unevaluated, so a name imported only for a type checker doesn't break it."""
+    parameters = inspect.signature(
+        build, annotation_format=Format.FORWARDREF
+    ).parameters
+    clock = parameters.get("clock")
+    if clock is not None:
+        return clock.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        )
+    return any(
+        parameter.kind is inspect.Parameter.VAR_KEYWORD
+        for parameter in parameters.values()
+    )
+
+
+def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
+    """A catalog's replies must fit how its driver's transport frames them. On a
+    serial line whose every line gets a prompt (``line_framing.prompts``), each
+    query is read through its prompt (reply ``prompt``), and a set reads its
+    prompt whatever it declares, so it declares none or ``prompt``. Anywhere else
+    no form is read through a prompt: a USBTMC reply, or a serial line without
+    prompts, has none to end it."""
+    framing = cls.line_framing
+    prompted = (
+        cls.transport_kind == "serial" and framing is not None and bool(framing.prompts)
+    )
+    misfits = []
+    for entry in catalog.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None:
+                continue
+            if prompted:
+                allowed = (
+                    {ReplyKind.PROMPT}
+                    if kind == "query"
+                    else {ReplyKind.NONE, ReplyKind.PROMPT}
+                )
+            else:
+                allowed = set(ReplyKind) - {ReplyKind.PROMPT}
+            if form.reply not in allowed:
+                misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
+    if misfits:
+        how = (
+            "a serial line whose lines each get a prompt: a query is read through its"
+            " prompt (reply prompt), and a set declares none or prompt"
+            if prompted
+            else "a link with no prompts to read: no form's reply is prompt"
+        )
+        raise ConfigError(
+            f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"
+            f" {how}; these don't fit: {'; '.join(misfits)}"
+        )
+
+
 def _sim_opener(
-    sim: SimDevice,
-    stb_mode: StbMode,
+    sim: SimDevice | SimLineDevice,
+    cls: type[Driver],
+    unit: UnitConfig,
     clock: Callable[[], float],
     sleep: Callable[[float], None],
     *,
     usb_path: str | None = None,
 ) -> Callable[[], Transport]:
     """A fresh transport and simulated port around the unit's one simulator on every
-    open, on ``usb_path`` (its simulated USB link's, or None without one). The
-    simulator is this function's argument, so each unit's opener keeps its own (no
-    loop variable for a lambda to capture late)."""
+    open, on ``usb_path`` (its simulated USB link's, or None without one): for a
+    serial driver, a SerialTransport over a SimSerialPort at the unit's line
+    settings (``line_settings_for``), with the family's stream test from its
+    framing, as its own ``open_transport`` passes it; otherwise a UsbtmcTransport
+    over a SimKernelPort with the driver's ``stb_mode``. The simulator is this
+    function's argument, so each unit's opener keeps its own (no loop variable for
+    a lambda to capture late)."""
+    if cls.transport_kind == "serial":
+        settings = cls.line_settings_for(unit)
+
+        def open_serial() -> Transport:
+            return SerialTransport(
+                lambda: SimSerialPort(sim, settings, clock=clock, sleep=sleep),
+                settings,
+                clock=clock,
+                sleep=sleep,
+                usb_path=usb_path,
+                stream_line=settings.framing.stream_line,
+            )
+
+        return open_serial
+    stb_mode = cls.stb_mode
 
     def open_transport() -> Transport:
         return UsbtmcTransport(

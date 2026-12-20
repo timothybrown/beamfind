@@ -427,6 +427,85 @@ def test_prompt_set_form_loads_as_an_ordinary_set():
     assert form.internal is None and form.verified_on_bench is None
 
 
+def per_profile_entry(id: str, pattern: str, wire: str, records: dict) -> dict:
+    """A query verified per profile: ``records`` is its verified_by_profile."""
+    return {
+        "id": id,
+        "header": wire,
+        "page": "test",
+        "group": "Measurement",
+        "description": "A test form: a meter query verified per profile.",
+        "pattern": pattern,
+        "infixes": {"n": [1, 2]} if "<n>" in pattern else {},
+        "query": {
+            "wire": wire,
+            "effect": "PASSIVE",
+            "reply": "prompt",
+            "verified_by_profile": records,
+        },
+    }
+
+
+RANGE_RECORDS = {
+    "a": {"RANGE1?": "run 1", "RANGE2?": "run 1"},
+    "b": {"RANGE1?": "run 2"},
+}
+
+
+def test_verification_per_profile_names_exact_rendered_texts():
+    """A form verified per profile lists, for each profile, the exact texts it
+    renders that the bench verified there, and nothing else verifies it: not a
+    plain record beside them, not a catalog that doesn't check verification, and
+    not a text in another case or that its wire can't render."""
+    ranges = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS)
+    cat = catalog_of(ranges, queries_require_verification=True)
+    form = cat.entry("range.reading").query
+    assert cat.unverified(form, "RANGE2?", "a") is None
+    assert cat.unverified(form, "RANGE1?", "b") is None
+    assert cat.unverified(form, "RANGE2?", "b") == (
+        "RANGE2? isn't verified on the bench for the b profile, and mini's catalog"
+        " sends only verified queries and forms that answer"
+    )
+    assert "profile isn't known" in cat.unverified(form, "RANGE1?")
+    assert cat.unverified(form, "RANGE2?", any_profile=True) is None
+    assert cat.unverified(form, None, "b") is None  # some text is verified on b
+    # A form without records serializes as it did before they existed.
+    assert "verified_by_profile" not in cat.entry("source.voltage").set.model_dump()
+    for bad, message in (
+        ({"a": {"range1?": "run"}}, "isn't a rendering of RANGE{n}?"),
+        ({"a": {"RANGE?": "run"}}, "isn't a rendering of RANGE{n}?"),
+        ({"A": {"RANGE1?": "run"}}, "isn't a profile name"),
+        ({"a": {"RANGE1?": " "}}, "a bench record can't be blank"),
+    ):
+        entry = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", bad)
+        with pytest.raises(ValidationError, match=re.escape(message)):
+            catalog_of(entry, queries_require_verification=True)
+    both = per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS)
+    both["query"]["verified_on_bench"] = "run 1"
+    with pytest.raises(ValidationError, match="not both"):
+        catalog_of(both, queries_require_verification=True)
+    with pytest.raises(ValidationError, match="set queries_require_verification"):
+        catalog_of(ranges)
+
+
+def test_coverage_lists_verification_per_profile():
+    """The coverage matrix shows, for a query verified per profile, each profile's
+    verified texts, and calls one verified on no profile unverified, as the meter's
+    COMP? will be (EXPECTED_UNVERIFIED)."""
+    from tools.coverage import coverage
+
+    cat = catalog_of(
+        per_profile_entry("range.reading", "RANGE<n>", "RANGE{n}?", RANGE_RECORDS),
+        per_profile_entry("compare", "COMP", "COMP?", {"a": {}, "b": {}}),
+        queries_require_verification=True,
+    )
+    rows = {row.split("`")[1]: row for row in coverage(cat).splitlines()[2:]}
+    assert rows["RANGE{n}?"].endswith(
+        "| - | executable (PASSIVE; verified on a: RANGE1?, RANGE2?; b: RANGE1?) |"
+    )
+    assert rows["COMP?"].endswith("| - | unverified |")
+
+
 def test_catalog_notes_are_optional_and_short():
     """Task 13b's fix round: a catalog may carry notes, which command_search shows
     once with any hit from it. They are optional, never blank, and at most
@@ -510,6 +589,12 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
     assert checked >= 2
 
 
+# The queries a shipped catalog leaves unverified on purpose, by model and header:
+# the meter's COMP? (its entry's header is COMP, with the set form), which the bench
+# hasn't verified on either profile (test_coverage_lists_verification_per_profile).
+EXPECTED_UNVERIFIED: dict[str, set[str]] = {"fluke45": {"COMP"}}
+
+
 @pytest.mark.parametrize(
     "driver", load_drivers(None).values(), ids=lambda driver: driver.model
 )
@@ -526,4 +611,5 @@ def test_coverage_lists_every_entry_once(driver, capsys):
     assert sorted(row.split("`")[1] for row in rows) == sorted(
         e.header for e in cat.entries
     )
-    assert not [row for row in rows if "unverified" in row]
+    unverified = {row.split("`")[1] for row in rows if "unverified" in row}
+    assert unverified == EXPECTED_UNVERIFIED.get(cat.model, set())

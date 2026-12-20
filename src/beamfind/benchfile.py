@@ -80,7 +80,7 @@ from tomlkit.container import Container, OutOfOrderTableProxy
 from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
-from beamfind.config import BenchConfig, ConfigError
+from beamfind.config import OPTIONAL_FIELDS, BenchConfig, ConfigError, UnitConfig
 
 log = logging.getLogger(__name__)
 
@@ -483,11 +483,18 @@ class BenchFile:
 
 
 def unit_tables(config: BenchConfig) -> dict[str, dict]:
-    """The file's units in order, with each name only as its table key."""
-    return {
-        name: unit.model_dump(mode="json", exclude={"name"})
-        for name, unit in config.units.items()
-    }
+    """The file's units in order, with each name only as its table key, and
+    without the optional fields a unit leaves out (``OPTIONAL_FIELDS``)."""
+    return {name: unit_table(unit) for name, unit in config.units.items()}
+
+
+def unit_table(unit: UnitConfig) -> dict:
+    """A unit's table as JSON, as ``unit_tables`` shows it."""
+    table = unit.model_dump(mode="json", exclude={"name"})
+    for name in OPTIONAL_FIELDS:
+        if table[name] is None:
+            del table[name]
+    return table
 
 
 def _scalar(key: str, value: object) -> object:
@@ -512,7 +519,9 @@ def _units_header(units: MutableMapping) -> Table:
 
 
 def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) -> None:
-    """Append the unit, its limits and its wiring in the example file's layout."""
+    """Append the unit, its limits and its wiring in the example file's layout. A
+    value of None is left out, and so is a limits table with no channels (a unit
+    without outputs has none)."""
     units = _table(doc, ("units",), "units table")
     if unit in units:
         raise BenchFileRefused(f"{unit} is already in the bench file")
@@ -520,13 +529,21 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
     added = tomlkit.table()
     for key in (
         "driver",
+        "usb_vid",
+        "usb_pid",
         "usb_serial",
         "instrument_serial",
+        "baud",
+        "data_bits",
+        "parity",
+        "stop_bits",
+        "flow_control",
+        "current_jack",
         "fixture_revision",
         "timer_default_s",
         "wiring_date",
     ):
-        if key in table:
+        if table.get(key) is not None:
             added[key] = _scalar(key, table[key])
     rows = table.get("limits", {})
     connections = table.get("wiring", {})
@@ -539,7 +556,8 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         row.update(values)
         row.append(None, tomlkit.ws(" "))
         limits[channel] = row
-    added["limits"] = limits
+    if rows:
+        added["limits"] = limits
     wiring = tomlkit.table()
     wiring.update(connections)
     added["wiring"] = wiring

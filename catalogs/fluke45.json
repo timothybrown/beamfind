@@ -1,0 +1,1563 @@
+{
+  "model": "fluke45",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "predicates": [
+    "on_fluke45_profile",
+    "on_dmm4020_profile",
+    "hold_threshold_beyond_profile",
+    "displays_unread",
+    "needs_probe",
+    "no_tool_route",
+    "changes_current_path"
+  ],
+  "notes": "One command per line. Anything that can switch the current path goes through <unit>_configure or <unit>_current_path. A query is sent only where the bench verified its exact text for the meter's profile (the DMM4020's commands, or the Fluke 45's).",
+  "entries": [
+    {
+      "id": "common.cls",
+      "header": "*CLS",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Clears the event registers the status byte sums up.",
+      "pattern": "*CLS",
+      "set": {
+        "wire": "*CLS",
+        "effect": "CONFIGURE",
+        "internal": "the server clears the status registers itself, reading *ESR? in one place after each call: use <unit>_status"
+      }
+    },
+    {
+      "id": "common.ese",
+      "header": "*ESE",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Sets the Event Status Enable register to a value from 0 to 255, or reads it. Its query is verified on the DMM4020 profile only.",
+      "pattern": "*ESE",
+      "set": {
+        "wire": "*ESE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 0,
+            "max": 255
+          }
+        ]
+      },
+      "query": {
+        "wire": "*ESE?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*ESE?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Reads the Event Status register, which clears it: a read that clears isn't passive. Query only.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*ESR?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "*ESR?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        },
+        "internal": "reading it clears it, and the server reads it in one place after each call: use <unit>_status"
+      }
+    },
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Reads the maker, model, serial number and firmware (Fluke 45 example, F45 p. C-3). Query only.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*IDN?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "*IDN?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Sets the Operation Complete bit once parsed, or reads 1 once parsed; neither waits for a function change to finish (the bench).",
+      "pattern": "*OPC",
+      "set": {
+        "wire": "*OPC",
+        "effect": "CONFIGURE"
+      },
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*OPC?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "*OPC?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "4-16",
+      "group": "Common Commands",
+      "description": "Resets the meter as at power-up. On a Fluke 45 it loads the stored power-up setup, which may select current measurement (F45 pp. 3-19, 5-20).",
+      "pattern": "*RST",
+      "set": {
+        "wire": "*RST",
+        "effect": "ENERGIZE",
+        "deadline_s": 5.0,
+        "internal": "a reset can leave a current function on, or load a stored setup that holds one: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "common.sre",
+      "header": "*SRE",
+      "page": "4-17",
+      "group": "Common Commands",
+      "description": "Sets the Service Request Enable register to a value from 0 to 255, or reads it (bit 6 reads 0). Its query is verified on the DMM4020 profile only.",
+      "pattern": "*SRE",
+      "set": {
+        "wire": "*SRE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "int",
+            "min": 0,
+            "max": 255
+          }
+        ]
+      },
+      "query": {
+        "wire": "*SRE?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*SRE?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.stb",
+      "header": "*STB?",
+      "page": "4-17",
+      "group": "Common Commands",
+      "description": "Reads the status byte, bit 6 the master summary. Query only.",
+      "pattern": "*STB",
+      "query": {
+        "wire": "*STB?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "*STB?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "*STB?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "4-17",
+      "group": "Common Commands",
+      "description": "Triggers a measurement once parsed, in trigger types 2 and 3. The first after a change of trigger type took 2.7 s on the bench, and one just after a function change waits for its first reading.",
+      "pattern": "*TRG",
+      "set": {
+        "wire": "*TRG",
+        "effect": "CONFIGURE",
+        "deadline_s": 10.0
+      }
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST",
+      "page": "4-17",
+      "group": "Common Commands",
+      "description": "The self-test query. The DMM4020 always answers 0; a Fluke 45 runs a real self-test of about 15 s and loads its stored setup (F45 p. 5-21).",
+      "pattern": "*TST",
+      "query": {
+        "wire": "*TST?",
+        "effect": "FORBIDDEN",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "refused": "on a Fluke 45 it loads the stored setup, which can hold a current function, so nobody sends it"
+      }
+    },
+    {
+      "id": "function.aac",
+      "header": "AAC",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC current on the primary display.",
+      "pattern": "AAC",
+      "set": {
+        "wire": "AAC",
+        "effect": "CONFIGURE",
+        "internal": "a current function can open or close the circuit the meter is wired into: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "secondary.aac",
+      "header": "AAC2",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC current on the secondary display.",
+      "pattern": "AAC<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "AAC{d}",
+        "effect": "CONFIGURE",
+        "internal": "a current function can open or close the circuit the meter is wired into: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "function.aacdc",
+      "header": "AACDC",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC plus DC rms current on the primary display; no secondary can be on with it.",
+      "pattern": "AACDC",
+      "set": {
+        "wire": "AACDC",
+        "effect": "CONFIGURE",
+        "internal": "a current function can open or close the circuit the meter is wired into: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "function.adc",
+      "header": "ADC",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects DC current on the primary display.",
+      "pattern": "ADC",
+      "set": {
+        "wire": "ADC",
+        "effect": "CONFIGURE",
+        "internal": "a current function can open or close the circuit the meter is wired into: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "secondary.adc",
+      "header": "ADC2",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects DC current on the secondary display.",
+      "pattern": "ADC<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "ADC{d}",
+        "effect": "CONFIGURE",
+        "internal": "a current function can open or close the circuit the meter is wired into: use <unit>_configure, or <unit>_current_path"
+      }
+    },
+    {
+      "id": "secondary.clear",
+      "header": "CLR2",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Turns the secondary display off.",
+      "pattern": "CLR<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "CLR{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.cont",
+      "header": "CONT",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects the continuity test, on a fixed range at the fast rate (the bench).",
+      "pattern": "CONT",
+      "set": {
+        "wire": "CONT",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.diode",
+      "header": "DIODE",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects the diode test, on a fixed range at the fast rate (the bench).",
+      "pattern": "DIODE",
+      "set": {
+        "wire": "DIODE",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "secondary.diode",
+      "header": "DIODE2",
+      "page": "F45 5-22",
+      "group": "Function Commands and Queries",
+      "description": "Selects the diode test on the secondary display: a Fluke 45 command the DMM4020 lacks.",
+      "pattern": "DIODE<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "DIODE{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "on_dmm4020_profile": "only a Fluke 45 has it; the meter speaks the DMM4020's commands",
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.freq",
+      "header": "FREQ",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects frequency on the primary display.",
+      "pattern": "FREQ",
+      "set": {
+        "wire": "FREQ",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "secondary.freq",
+      "header": "FREQ2",
+      "page": "4-17",
+      "group": "Function Commands and Queries",
+      "description": "Selects frequency on the secondary display.",
+      "pattern": "FREQ<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "FREQ{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.query",
+      "header": "FUNC<n>?",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Reads a display's function as its mnemonic: FUNC1? the primary, FUNC2? the secondary, which is refused when the secondary is off. Query only.",
+      "pattern": "FUNC<n>",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "query": {
+        "wire": "FUNC{n}?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "FUNC1?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0",
+            "FUNC2?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "FUNC1?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode",
+            "FUNC2?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "function.ohms",
+      "header": "OHMS",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects resistance on the primary display.",
+      "pattern": "OHMS",
+      "set": {
+        "wire": "OHMS",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "secondary.ohms",
+      "header": "OHMS2",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects resistance on the secondary display.",
+      "pattern": "OHMS<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "OHMS{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.wires",
+      "header": "WIRE<n>",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Switches resistance between 2-wire (WIRE2) and 4-wire (WIRE4) measurement; only in resistance. The Fluke 45 has no wire selection command (F45 pp. 5-22 to 5-29). FUNC1? can't tell them apart (the bench).",
+      "pattern": "WIRE<n>",
+      "infixes": {
+        "n": [
+          2,
+          4
+        ]
+      },
+      "set": {
+        "wire": "WIRE{n}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.vac",
+      "header": "VAC",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC volts on the primary display.",
+      "pattern": "VAC",
+      "set": {
+        "wire": "VAC",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "secondary.vac",
+      "header": "VAC2",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC volts on the secondary display.",
+      "pattern": "VAC<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "VAC{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.vacdc",
+      "header": "VACDC",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects AC plus DC rms volts on the primary display; no secondary can be on with it.",
+      "pattern": "VACDC",
+      "set": {
+        "wire": "VACDC",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "function.vdc",
+      "header": "VDC",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects DC volts on the primary display.",
+      "pattern": "VDC",
+      "set": {
+        "wire": "VDC",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "secondary.vdc",
+      "header": "VDC2",
+      "page": "4-18",
+      "group": "Function Commands and Queries",
+      "description": "Selects DC volts on the secondary display.",
+      "pattern": "VDC<d>",
+      "infixes": {
+        "d": [
+          2,
+          2
+        ]
+      },
+      "set": {
+        "wire": "VDC{d}",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.db",
+      "header": "DB",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Shows the primary reading in decibels; only in a volts function.",
+      "pattern": "DB",
+      "set": {
+        "wire": "DB",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.dbclr",
+      "header": "DBCLR",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Leaves decibels, and also clears dB power, REL and MIN MAX.",
+      "pattern": "DBCLR",
+      "set": {
+        "wire": "DBCLR",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.dbpower",
+      "header": "DBPOWER",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Shows the primary reading as power in watts; only in volts, with a reference impedance of 2, 4, 8 or 16 ohms (F45 p. 5-23).",
+      "pattern": "DBPOWER",
+      "set": {
+        "wire": "DBPOWER",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.dbref",
+      "header": "DBREF",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Sets the dB reference impedance by its code, 1 to 21 (2 to 8000 ohms, the DMM4020's table on p. 4-19), or reads the code.",
+      "pattern": "DBREF",
+      "set": {
+        "wire": "DBREF",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "code",
+            "type": "int",
+            "min": 1,
+            "max": 21
+          }
+        ]
+      },
+      "query": {
+        "wire": "DBREF?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "DBREF?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "DBREF?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "modifier.hold",
+      "header": "HOLD",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters Touch Hold, or forces a reading if already in it.",
+      "pattern": "HOLD",
+      "set": {
+        "wire": "HOLD",
+        "effect": "CONFIGURE"
+      }
+    },
+    {
+      "id": "modifier.holdclr",
+      "header": "HOLDCLR",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Leaves Touch Hold; in compare it leaves compare on (p. 4-24).",
+      "pattern": "HOLDCLR",
+      "set": {
+        "wire": "HOLDCLR",
+        "effect": "CONFIGURE"
+      }
+    },
+    {
+      "id": "modifier.holdthresh",
+      "header": "HOLDTHRESH",
+      "page": "4-19",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Sets the Touch Hold threshold, 1 to 4 (0.01 %, 0.1 %, 1 %, 10 %), or reads it (p. 4-20). A Fluke 45 takes 1 to 3 (F45 p. 5-23).",
+      "pattern": "HOLDTHRESH",
+      "set": {
+        "wire": "HOLDTHRESH",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "threshold",
+            "type": "int",
+            "min": 1,
+            "max": 4
+          }
+        ],
+        "refuse_when": {
+          "hold_threshold_beyond_profile": "the meter speaks the Fluke 45's commands, whose Touch Hold thresholds are 1 to 3"
+        }
+      },
+      "query": {
+        "wire": "HOLDTHRESH?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "HOLDTHRESH?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "HOLDTHRESH?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "modifier.max",
+      "header": "MAX",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MAX with the present reading, or shows the maximum if in MAX; autoranging stops.",
+      "pattern": "MAX",
+      "set": {
+        "wire": "MAX",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.maxset",
+      "header": "MAXSET",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MAX with the given maximum; autoranging stops. A value beyond the range is refused.",
+      "pattern": "MAXSET",
+      "set": {
+        "wire": "MAXSET",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "nr3": true
+          }
+        ],
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.min",
+      "header": "MIN",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MIN with the present reading, or shows the minimum if in MIN; autoranging stops.",
+      "pattern": "MIN",
+      "set": {
+        "wire": "MIN",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.minset",
+      "header": "MINSET",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MIN with the given minimum; autoranging stops. A value beyond the range is refused.",
+      "pattern": "MINSET",
+      "set": {
+        "wire": "MINSET",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "nr3": true
+          }
+        ],
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.mnmx",
+      "header": "MNMX",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MIN MAX with the present reading as both, or shows the latest if in it; autoranging stops. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
+      "pattern": "MNMX",
+      "set": {
+        "wire": "MNMX",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "The Fluke 45 profile lacks this command even after you leave current measurement. Use the meter's panel, or leave current measurement with <unit>_current_path and use the supported MIN and MAX commands.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.mnmxset",
+      "header": "MNMXSET",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters MIN MAX with the given maximum, then minimum; autoranging stops. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
+      "pattern": "MNMXSET",
+      "set": {
+        "wire": "MNMXSET",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "maximum",
+            "type": "number",
+            "nr3": true
+          },
+          {
+            "name": "minimum",
+            "type": "number",
+            "nr3": true
+          }
+        ],
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "The Fluke 45 profile lacks this command even after you leave current measurement. Use the meter's panel, or leave current measurement with <unit>_current_path and use the supported MIN and MAX commands.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.mmclr",
+      "header": "MMCLR",
+      "page": "4-20",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Leaves MIN MAX, losing the stored values, and goes back to the ranging it had before.",
+      "pattern": "MMCLR",
+      "set": {
+        "wire": "MMCLR",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.query",
+      "header": "MOD?",
+      "page": "4-21",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Reads the modifiers on, summed: 1 MIN, 2 MAX, 4 HOLD, 8 dB, 16 dB power, 32 REL, 64 COMP. Query only.",
+      "pattern": "MOD",
+      "query": {
+        "wire": "MOD?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "MOD?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "MOD?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "modifier.rel",
+      "header": "REL",
+      "page": "4-21",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters REL with the primary reading as the base; autoranging stops.",
+      "pattern": "REL",
+      "set": {
+        "wire": "REL",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.relclr",
+      "header": "RELCLR",
+      "page": "4-21",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Leaves REL and goes back to the ranging it had before.",
+      "pattern": "RELCLR",
+      "set": {
+        "wire": "RELCLR",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "modifier.relset",
+      "header": "RELSET",
+      "page": "4-21",
+      "group": "Function Modifier Commands and Queries",
+      "description": "Enters REL with the given base, autoranging stopped; or reads the base. The manual has the query refused outside REL, but the bench answered it with REL off. Its query is verified on the DMM4020 profile only.",
+      "pattern": "RELSET",
+      "set": {
+        "wire": "RELSET",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "base",
+            "type": "number",
+            "nr3": true
+          }
+        ],
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      },
+      "query": {
+        "wire": "RELSET?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "RELSET?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "range.auto",
+      "header": "AUTO",
+      "page": "4-21",
+      "group": "Range and Measurement Rate Commands and Queries",
+      "description": "Autoranges the primary display, or reads 1 if it autoranges and 0 if not. Refused in REL, MIN MAX, continuity and diode.",
+      "pattern": "AUTO",
+      "set": {
+        "wire": "AUTO",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      },
+      "query": {
+        "wire": "AUTO?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "AUTO?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "AUTO?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "range.fixed",
+      "header": "FIXED",
+      "page": "4-21",
+      "group": "Range and Measurement Rate Commands and Queries",
+      "description": "Stops autoranging the primary display, keeping the present range.",
+      "pattern": "FIXED",
+      "set": {
+        "wire": "FIXED",
+        "effect": "CONFIGURE",
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "range.set",
+      "header": "RANGE",
+      "page": "4-22",
+      "group": "Range and Measurement Rate Commands and Queries",
+      "description": "Sets the primary display's range by its code, 1 to 7, from the function's table (DMM4020 p. 4-22; some Fluke 45 codes depend on the rate, F45 p. 5-25).",
+      "pattern": "RANGE",
+      "set": {
+        "wire": "RANGE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "code",
+            "type": "int",
+            "min": 1,
+            "max": 7
+          }
+        ],
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      }
+    },
+    {
+      "id": "range.query",
+      "header": "RANGE<n>?",
+      "page": "4-22",
+      "group": "Range and Measurement Rate Commands and Queries",
+      "description": "Reads a display's range code: RANGE1? the primary, RANGE2? the secondary, refused when it is off. RANGE2? is verified on the DMM4020 profile only. Query only.",
+      "pattern": "RANGE<n>",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "query": {
+        "wire": "RANGE{n}?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "RANGE1?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0",
+            "RANGE2?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "RANGE1?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "rate",
+      "header": "RATE",
+      "page": "4-22",
+      "group": "Range and Measurement Rate Commands and Queries",
+      "description": "Sets the measurement rate, S, M or F (2.5, 20 or 100 readings a second on the DMM4020; 2.5, 5 or 20 on a Fluke 45, F45 p. 5-26), or reads it.",
+      "pattern": "RATE",
+      "set": {
+        "wire": "RATE",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "speed",
+            "type": "enum",
+            "values": [
+              "S",
+              "M",
+              "F"
+            ]
+          }
+        ],
+        "refuse_when": {
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
+        }
+      },
+      "query": {
+        "wire": "RATE?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "RATE?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "RATE?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "measure.both",
+      "header": "MEAS?",
+      "page": "4-23",
+      "group": "Measurement Queries",
+      "description": "Reads both displays after the next triggered measurement, or the primary alone if the secondary is off. Query only.",
+      "pattern": "MEAS",
+      "query": {
+        "wire": "MEAS?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 10.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "MEAS?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "MEAS?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        },
+        "internal": "it waits for the next triggered reading, forever in trigger types 2 to 5: use <unit>_read"
+      }
+    },
+    {
+      "id": "measure.display",
+      "header": "MEAS<n>?",
+      "page": "4-23",
+      "group": "Measurement Queries",
+      "description": "Reads one display after the next triggered measurement: MEAS1? the primary, MEAS2? the secondary, refused when it is off. Query only.",
+      "pattern": "MEAS<n>",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "query": {
+        "wire": "MEAS{n}?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 10.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "MEAS1?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0",
+            "MEAS2?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "MEAS1?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        },
+        "internal": "it waits for the next triggered reading, forever in trigger types 2 to 5: use <unit>_read"
+      }
+    },
+    {
+      "id": "value.both",
+      "header": "VAL?",
+      "page": "4-23",
+      "group": "Measurement Queries",
+      "description": "Reads the value on both displays, or the primary alone if the secondary is off; a blank display waits for its next reading. Query only.",
+      "pattern": "VAL",
+      "query": {
+        "wire": "VAL?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 10.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "VAL?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "VAL?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "value.display",
+      "header": "VAL<n>?",
+      "page": "4-23",
+      "group": "Measurement Queries",
+      "description": "Reads one display's value: VAL1? the primary, VAL2? the secondary, refused when it is off; a blank display waits for its next reading. VAL2? is verified on the DMM4020 profile only. Query only.",
+      "pattern": "VAL<n>",
+      "infixes": {
+        "n": [
+          1,
+          2
+        ]
+      },
+      "query": {
+        "wire": "VAL{n}?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 10.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "VAL1?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0",
+            "VAL2?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "VAL1?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "compare",
+      "header": "COMP",
+      "page": "4-24",
+      "group": "Compare Commands and Queries",
+      "description": "Enters compare, which turns Touch Hold on; or reads HI, LO, PASS or a dash. The query isn't verified on the bench (refused with compare off).",
+      "pattern": "COMP",
+      "set": {
+        "wire": "COMP",
+        "effect": "CONFIGURE"
+      },
+      "query": {
+        "wire": "COMP?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64
+      }
+    },
+    {
+      "id": "compare.clear",
+      "header": "COMPCLR",
+      "page": "4-24",
+      "group": "Compare Commands and Queries",
+      "description": "Leaves compare, and Touch Hold if it is on.",
+      "pattern": "COMPCLR",
+      "set": {
+        "wire": "COMPCLR",
+        "effect": "CONFIGURE"
+      }
+    },
+    {
+      "id": "compare.high",
+      "header": "COMPHI",
+      "page": "4-24",
+      "group": "Compare Commands and Queries",
+      "description": "Sets the compare range's upper value. No query (the bench).",
+      "pattern": "COMPHI",
+      "set": {
+        "wire": "COMPHI",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "nr3": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "compare.low",
+      "header": "COMPLO",
+      "page": "4-24",
+      "group": "Compare Commands and Queries",
+      "description": "Sets the compare range's lower value. No query (the bench).",
+      "pattern": "COMPLO",
+      "set": {
+        "wire": "COMPLO",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "value",
+            "type": "number",
+            "nr3": true
+          }
+        ]
+      }
+    },
+    {
+      "id": "trigger",
+      "header": "TRIGGER",
+      "page": "4-24",
+      "group": "Trigger Configuration Commands",
+      "description": "Sets the trigger type, or reads it. Types 1 to 3 only: 4 and 5 use the rear trigger input, which Beamfind doesn't drive.",
+      "pattern": "TRIGGER",
+      "set": {
+        "wire": "TRIGGER",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "type",
+            "type": "int",
+            "min": 1,
+            "max": 3
+          }
+        ]
+      },
+      "query": {
+        "wire": "TRIGGER?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "TRIGGER?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "TRIGGER?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "format",
+      "header": "FORMAT",
+      "page": "4-25",
+      "group": "Miscellaneous Commands and Queries",
+      "description": "Sets the reading format, 1 (values alone) or 2 (with units), or reads it.",
+      "pattern": "FORMAT",
+      "set": {
+        "wire": "FORMAT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "format",
+            "type": "int",
+            "min": 1,
+            "max": 2
+          }
+        ],
+        "internal": "the server reads every reading in the format it keeps: use <unit>_read, whose readings carry their units"
+      },
+      "query": {
+        "wire": "FORMAT?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "FORMAT?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "FORMAT?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "print",
+      "header": "PRINT",
+      "page": "4-25",
+      "group": "Miscellaneous Commands and Queries",
+      "description": "Sets the print-only mode's rate, one of Table 4-2's from 1 to 50000 (p. 4-5), which streams readings unasked; 0 stops it (the bench). The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
+      "pattern": "PRINT",
+      "set": {
+        "wire": "PRINT",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "rate",
+            "type": "int",
+            "min": 0,
+            "max": 50000
+          }
+        ],
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+        },
+        "internal": "streamed readings mix into replies, so the server keeps the stream off: use <unit>_read"
+      }
+    },
+    {
+      "id": "serial",
+      "header": "SERIAL?",
+      "page": "4-25",
+      "group": "Miscellaneous Commands and Queries",
+      "description": "Reads the meter's serial number. Query only.",
+      "pattern": "SERIAL",
+      "query": {
+        "wire": "SERIAL?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "dmm4020": {
+            "SERIAL?": "2026-12-13 bench, DMM4020 on firmware 2.5 D2.0"
+          },
+          "fluke45": {
+            "SERIAL?": "2026-12-13 bench, the DMM4020 in its Fluke 45 mode"
+          }
+        }
+      }
+    },
+    {
+      "id": "remote",
+      "header": "REMS",
+      "page": "4-26",
+      "group": "Remote/Local Configuration Commands",
+      "description": "Enters remote without locking the panel.",
+      "pattern": "REMS",
+      "set": {
+        "wire": "REMS",
+        "effect": "CONFIGURE",
+        "internal": "the server takes remote for a change and hands the panel back itself: use <unit>_configure"
+      }
+    },
+    {
+      "id": "remote.lockout",
+      "header": "RWLS",
+      "page": "4-26",
+      "group": "Remote/Local Configuration Commands",
+      "description": "Enters remote with every front-panel key locked.",
+      "pattern": "RWLS",
+      "set": {
+        "wire": "RWLS",
+        "effect": "FORBIDDEN",
+        "refused": "it locks every key, so the user couldn't take the meter back at the panel; nobody sends it"
+      }
+    },
+    {
+      "id": "local",
+      "header": "LOCS",
+      "page": "4-26",
+      "group": "Remote/Local Configuration Commands",
+      "description": "Returns to local with every key working.",
+      "pattern": "LOCS",
+      "set": {
+        "wire": "LOCS",
+        "effect": "CONFIGURE",
+        "internal": "the server hands the panel back itself once nobody holds the meter: use bench_release"
+      }
+    },
+    {
+      "id": "local.lockout",
+      "header": "LWLS",
+      "page": "4-26",
+      "group": "Remote/Local Configuration Commands",
+      "description": "Returns to local with every front-panel key locked.",
+      "pattern": "LWLS",
+      "set": {
+        "wire": "LWLS",
+        "effect": "FORBIDDEN",
+        "refused": "it locks every key, so the user couldn't use the panel; nobody sends it"
+      }
+    },
+    {
+      "id": "setup.save",
+      "header": "Save",
+      "page": "4-26",
+      "group": "Save / Call System Configuration Commands",
+      "description": "Saves the present settings in a slot, 1 to 6, over what it held. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
+      "pattern": "SAVE",
+      "set": {
+        "wire": "SAVE",
+        "effect": "DESTRUCTIVE",
+        "args": [
+          {
+            "name": "slot",
+            "type": "int",
+            "min": 1,
+            "max": 6
+          }
+        ],
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+        },
+        "internal": "it overwrites a stored setup, and no tool saves one yet: save at the panel"
+      }
+    },
+    {
+      "id": "setup.call",
+      "header": "Call",
+      "page": "4-26",
+      "group": "Save / Call System Configuration Commands",
+      "description": "Recalls the settings saved in a slot, 1 to 6, which can hold a current function and the link's settings. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
+      "pattern": "CALL",
+      "set": {
+        "wire": "CALL",
+        "effect": "ENERGIZE",
+        "args": [
+          {
+            "name": "slot",
+            "type": "int",
+            "min": 1,
+            "max": 6
+          }
+        ],
+        "refuse_when": {
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+        },
+        "internal": "a recalled setup can switch the current path and the link's settings, and no tool recalls one yet: set what you need with <unit>_configure or <unit>_current_path"
+      }
+    }
+  ]
+}

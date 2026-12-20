@@ -1689,15 +1689,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_safe",
             "Turn every output off",
-            "Turn every output on the bench off at once, without asking. It jumps"
-            " every queue, goes past any lease, reaches quarantined and wedged units"
-            " (clearing them first; a unit that stops answering partway is cleared and"
-            " tried once more in the same call), and ends every arming grant. Each"
-            " unit is turned off and checked on its own, so one failing doesn't stop"
-            " the others;"
-            " calls made before it are refused at their point of no return. Reports"
-            " each output as off, on or unknown, with the readings behind it: unknown"
-            " is never reported as off. Use it whenever something looks wrong.",
+            "Turn every output on the bench off at once, without asking. This skips"
+            " the meter, which has no output-off tool. For instruments with outputs,"
+            " it jumps every queue and goes past any lease. It tries to clear"
+            " quarantined or wedged instruments first. If an instrument stops"
+            " answering, Beamfind may retry once on the emergency route, only"
+            " if time remains and the call isn't already on that route."
+            " It checks each instrument separately so one failure doesn't stop"
+            " the others. It ends every arming grant. At its commit check, each"
+            " worker refuses instrument writes from calls received before the stop."
+            " Reports each output as off, on or unknown, with the readings behind"
+            " it. Unknown is never reported as off. Check every reported output."
+            " Use it whenever something looks wrong.",
             _bench_safe,
             NoArgs,
             BenchSafeResult,
@@ -1710,9 +1713,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " session's energizing calls through bench_armed_call need no prompt of"
             " their own, as long as every value they leave on an output is within"
             " envelope (unit -> channel -> the most volts and amps, each within the"
-            " bench file's limits), on the connection each unit has now, and each"
-            " call's output timer (timer_s) ends within the grant: at most the"
-            " seconds it has left. The user approves this call. A new bench_arm ends"
+            " bench file's limits), on the connection each unit has now. At commit,"
+            " the grant allows timer_s up to the number of seconds it has left."
+            " The user approves this call. A new bench_arm ends"
             " this session's grant first, even if it is refused; bench_safe, a"
             " covered unit reconnecting, the"
             " session ending and a restart end it too. Returns the grant's ID and"
@@ -1728,8 +1731,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             "Energize within the arming grant",
             "Run a unit's energizing tool (such as supply_output_on, or"
             " supply_set_live to change a live channel) inside this session's arming"
-            " grant, with no prompt of its own; arguments are that tool's own, and"
-            ' its timer_s must end within the grant ("none" is refused).'
+            " grant, with no prompt of its own. Use that tool's arguments. At commit,"
+            ' timer_s must fit the time left on the grant ("none" is refused).'
             " Refused without a grant in force, for a unit the grant doesn't cover,"
             " and for any other kind of tool. At its point of no return the tool"
             " checks every final value against the grant (the larger of the value"

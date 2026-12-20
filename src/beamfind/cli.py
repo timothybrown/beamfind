@@ -327,9 +327,10 @@ def _parser() -> argparse.ArgumentParser:
     safe = commands.add_parser(
         "safe",
         parents=[common],
-        help="turn every output off (bench_safe)",
+        help="turn every output off, skipping the meter (bench_safe)",
         description="Turn every output on the bench off at once (bench_safe) and"
-        " print each unit's report. Exits 0 only if every output read off.",
+        " print each report. This skips the meter, which has no output-off tool."
+        " Exits 0 only if every output read off.",
     )
     safe.add_argument("--json", action="store_true", help="print the whole result")
     safe.set_defaults(run=_safe)
@@ -473,10 +474,13 @@ def _safe(args: argparse.Namespace) -> int:
         if not args.json:
             _out("every output read off")
         return EXIT_OK
-    _error(
-        "not every output read off: an output on or unknown is shown above; check"
-        " the bench"
-    )
+    if result.get("units") == {}:
+        _error("no outputs were checked")
+    else:
+        _error(
+            "not every output read off: an output on or unknown is shown above; check"
+            " the bench"
+        )
     return EXIT_FAILED
 
 

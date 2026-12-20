@@ -87,6 +87,9 @@ from step 10 even if no model has been checked yet.
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.
 - `src/beamfind/instruments/tek_mso2000.py` defines `TekMSO2000Family(ScopeDriver)`, model
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
+- `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
+  The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
+  serial protocol and picks the command profile from the identified `MeterModelRow`.
 
 ### Fill the model table
 
@@ -105,6 +108,20 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
 
+### Find a serial instrument
+
+For `transport_kind = "serial"` the Fluke family leaves the driver `vid` and row `pid` unset
+(`None`). The cable has its own `usb_vid`, `usb_pid` and `usb_serial` in the bench file.
+On each open, `src/beamfind/transports/discovery.py` looks under `/sys/class/tty` for
+`ttyUSB*` and `ttyACM*`. It follows each `device` to the nearest USB parent with `idVendor`.
+Match the hex IDs ignoring case and the nonblank serial exactly after trimming. Refuse multiple
+matches, even two ports on one adapter. Never remember the node number between opens.
+
+`bench_scan` lists cables under `serial_ports` without opening them. It reports the node group
+and read/write access when it can check them. Only the instrument can supply its identity.
+Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport`. Provide a
+`SimLineDevice` for the same serial path in simulation (section 6).
+
 ### Implement the hooks
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
@@ -114,7 +131,9 @@ authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the sup
 waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
-   `identify(ctx)` reads `*IDN?`. `check_identity(reply)` checks the row, the configured
+   `identify(ctx)` reads `*IDN?`. The only exception is one audited Ctrl-C before `*IDN?` on a
+   Fluke 45-family meter, to get a fresh prompt (Fluke 45 *Users Manual*, p. 5-20).
+   `check_identity(reply)` checks the row, the configured
    `instrument_serial` and the firmware without I/O. The `parse_firmware(field)` classmethod
    accepts any nonempty fourth field by default. Tek extracts the version after `FV:`. Return a
    mismatch reason or `None` from the instance hook `row_problem(row)`. Keithley compares the
@@ -157,6 +176,11 @@ bypasses leases, drain and quarantine. Keep identity checks in place.
 - Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
+
+Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.
+Keep the meter's current path checks in `src/beamfind/meter/effects.py`. Resistance,
+continuity and diode measuring current is CONFIGURE. Use the marked current path tool for
+entering or leaving current except where the [10 A rules](README.md#using-the-meter) apply.
 
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
@@ -221,7 +245,7 @@ starts to energize a new name. Add the example bench's unmarked names to
 Write `catalogs/<model>.json` by hand. Compare `catalogs/keithley2230.json` and
 `catalogs/tek_mso2000.json` with `src/beamfind/catalog/model.py`. Set `model` to the driver's
 name, `dialect` to `"scpi"` and `queries_require_verification` to `true`. The schema defaults that
-flag to false. Both shipped catalogs turn it on.
+flag to false. All shipped catalogs turn it on.
 
 1. Start with `common.idn` for `*IDN?`. Give each entry a stable ID, the printed header, page,
    group, your description and the parser's `pattern`. Give each `set` and `query` form its own
@@ -233,6 +257,14 @@ flag to false. Both shipped catalogs turn it on.
    A set form that returns data must be internal and never ENERGIZE or DESTRUCTIVE; with
    verification on, it must also be verified.
    Simulator replies never count as bench evidence.
+
+   For a family with command profiles, use `verified_by_profile` in place of
+   `verified_on_bench` on a form. Map each profile to the exact rendered query strings and
+   each string to its bench record. For example, `RANGE1?` is verified on both meter profiles,
+   `RANGE2?` only on `dmm4020`. Leave `COMP?` unverified until it has evidence. Search can
+   show a form with just one verified spelling. Before identification a preflight can use
+   evidence from any profile. The worker checks the actual spelling against the identified
+   profile at send time. The identity query itself can use any profile's record.
 3. Use `ctx.query` for lines, `ctx.query_bytes` for blocks or binary replies, `ctx.send` for
    ordinary sets and `ctx.request` for sets returning data. Pass entry IDs and arguments. Let
    `src/beamfind/catalog/scpi.py` render the catalog wire. Never forward a direct command as
@@ -259,6 +291,13 @@ The default layout is `k2200`. Add a layout and page fixtures for a different ma
 the headers against the manual before updating `<model>.headers.sha256` by hand. Follow
 `tests/catalog/test_index.py` for the hash, count and `<model>.index-review.json` checks.
 
+If the manual has no extractable command index, build the index by hand from its command
+tables. Check every header, group and printed page against the rendered manual. Keep the
+header hash, pin the count and record the sources, joins and discrepancies in the review
+file. For example, `catalogs/fluke45.index-review.json` accounts for 72 headers from the
+DMM4020 *Users Manual* (pp. 4-16 to 4-26) and `DIODE2` from the Fluke 45 *Users Manual*
+(p. 5-22), 73 in all. Check `fluke45.headers.sha256` and the count in `tests/catalog/test_index.py`.
+
 ### Keep instructions and notes short
 
 - Put only what Claude needs before choosing a tool in `instructions_paragraph`.
@@ -273,10 +312,17 @@ the headers against the manual before updating `<model>.headers.sha256` by hand.
 
 ## 6. Build the simulator
 
-Implement `SimDevice` from `src/beamfind/sim/kernel.py`. Set the driver's `simulator` to a factory
+For USBTMC, implement `SimDevice` from `src/beamfind/sim/kernel.py`. Set the driver's `simulator` to a factory
 taking `(unit, state_file, kill_after, stall_after)`. The app uses it for `--simulate`. Give tests
 the same device and make its identity match the test unit. See `src/beamfind/sim/keithley2230.py`
 and `src/beamfind/sim/tek_mso2000.py`.
+
+For serial, implement `SimLineDevice` from `src/beamfind/sim/serial_port.py`. See
+`SimDMM4020` in `src/beamfind/sim/fluke45.py`. `App._simulator` calls the same factory
+signature and passes `clock=` when accepted. The worker's `_sim_opener` keeps one simulated
+meter and builds a fresh `SimSerialPort` and `SerialTransport` on each open. Both get the
+bench file's line settings. The transport uses the family's `stream_line` test to separate
+unsolicited readings from replies. Exercise the real framing, echoes and prompts this way.
 
 Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the
 stricter way. For example, the simulated supply can stop answering until cleared. List each
@@ -290,7 +336,13 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Where a class has a conformance suite, run it first. A new scope family gets the conformance
+- Run the equipment class's conformance suite first. For a meter, follow
+  `tests/instruments/test_fluke45.py`. Parametrize over `CHECKS` in `tests/meter/conformance.py`
+  and await `run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)`.
+  Its `make_sim` takes `clock=`, `serial=` and `line_settings=`. Supply the family's `Panel`
+  actions so the rig can move a lead, take back the panel and cycle power. It runs a real
+  worker and serial transport with the simulator on one fake clock.
+- A new scope family gets the conformance
   checks for free. Follow `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize your family's
   `test_conformance` over `CHECKS` and await
   `run_conformance(family, make_sim, tmp_path=..., only=check, channel_off=..., error_read=...,

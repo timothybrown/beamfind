@@ -17,7 +17,9 @@ from tests.test_benchfile import EXAMPLE, UNIT, anything, make_bench_file, write
 
 
 def example_path(tmp_path):
-    body = EXAMPLE.read_text()
+    # The edit tests start with just the two USBTMC instruments. Some add a
+    # serial meter themselves and others remove both to exercise an empty file.
+    body = EXAMPLE.read_text().partition("[units.meter]")[0]
     scope = tomllib.loads(body)["units"]["scope"]
     return write_bench(tmp_path, body.replace(scope["usb_serial"], "1234567"))
 

@@ -1,7 +1,7 @@
 # Set up the bench
 
 Guide the owner through setup one instrument at a time. Use plain words.
-Say “instrument”, “supply”, “scope” or the name the owner chose. Avoid “unit”.
+Say “instrument”, “supply”, “scope”, “meter” or the name the owner chose. Avoid “unit”.
 
 1. Call `bench_status` and `bench_file_read`. Compare what's running with what's
    in the file. An empty bench is a first setup. Tell the owner about pending
@@ -17,11 +17,33 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
    third field of its `*IDN?` reply. Use it for `instrument_serial`. Never
    assume the two match. Don't guess missing details.
 
+   - `bench_scan` lists USB-serial cables apart, under `serial_ports`.
+     The scan never opens a port. Ask the owner to trace the cable to
+     the meter. Use the cable's `vid`, `pid` and `usb_serial` for
+     `usb_vid`, `usb_pid` and `usb_serial`. Use a cable with a USB serial number
+     that identifies just one port.
+   - For `can_open: false`, explain that the service account needs read and
+     write access to the node. Use the group the scan reports (often `uucp`
+     on Arch or `dialout` on Debian, Ubuntu and Fedora). Have the owner reboot
+     after joining the group, then scan again. A null value means access is
+     unknown. Check the cable and node and repeat the scan.
+   - For a serial instrument, ask the owner to read its RS-232 settings from
+     its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
+     Match them exactly. For a DMM4020, 8808A or Fluke 45, use `fluke45` and
+     the meter's own serial for `instrument_serial`. Confirm flow control is
+     `none`. Ask the owner to turn off print-only mode and close the menu.
+
 3. Ask what's connected to each channel, one at a time. Record the connections
    in `wiring` in the owner's words. For a supply, suggest `limits` based on
    what's connected. Stay within the ratings and what the wiring and load can
    safely take.
 
+   - For a meter, ask the owner to check which current jack holds the lead.
+     Set `current_jack` to `10A`, `mA` or `none`. Never wire both current jacks.
+     A wrong `10A` declaration can switch the mA path before Beamfind probes.
+     Confirm the wiring date. Ask for three descriptions under `wiring`,
+     one each for `volts`, `current` and `connector`. Record unused inputs too.
+     Only the USB-serial cable should be connected to the DB-9.
    - A supply needs limits for every channel and for both combined rows. Give
      both the voltage (`volts`) and current (`amps`) in each. With `"none"` for
      either, Beamfind allows up to the rated maximum for that value.
@@ -39,13 +61,16 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
      the owner raises the limits. They can still be turned on at 0 V.
 
 4. Ask what to call the instrument, when the wiring was recorded (`wiring_date`,
-   YYYY-MM-DD), which version of the setup this is (`fixture_revision`) and
-   how many seconds to suggest for the output timer (`timer_default_s`).
+   YYYY-MM-DD) and which version of the setup this is (`fixture_revision`).
+   Only for an instrument with outputs, such as a supply, ask how many seconds
+   to suggest for the output timer (`timer_default_s`). An instrument without
+   outputs, such as a scope or meter, has no output timer and no limits.
    Tell the owner to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason. To add an
    instrument, put all its settings in `after` and omit `before`. Include the
    driver that controls the instrument (`driver`), both serial numbers, the
-   setup version, timer, wiring date, wiring and any required supply limits.
+   setup version, wiring date, wiring, and for a supply its timer and limits.
+   For a meter, include its cable's IDs, line settings and `current_jack`.
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
@@ -54,20 +79,29 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
    restart another way. After reconnecting, check `bench_status`. Ask the owner
    to run `/mcp` in Claude Code to see a new instrument's tools. Show the owner
    its status using its status tool. Offer the permission settings in
-   `allow_rules` for the instrument's unmarked tools. These tools never
-   energize an output, so the owner can let Claude Code use them without
-   asking each time.
+   `allow_rules` for the instrument's unmarked tools. Explain that meter
+   settings can pass measuring current or change a circuit under the 10 A
+   exceptions without a prompt. `bench_safe` skips the meter. It has no
+   output-off tool.
 
 6. For later changes, start with a fresh `bench_file_read`.
+   - If the meter doesn't answer, check its power, cable, menu and RS-232
+     settings with the owner. Correct a wrong line setting with an approved
+     `bench_file_edit`. Give the meter's name in `unit` and a short `reason`.
+     Copy only the fields to fix from `bench_file_read` into `before` and
+     give matching keys in `after`, for example `{"baud": 4800}` in `before`
+     and `{"baud": 9600}` in `after` if the meter is set to 9600. Restart as
+     in step 5, then recheck `bench_status` and the meter's status.
    - Use the instrument's limits tools for live changes, without a restart.
      Finish any pending restart first.
-   - To change `wiring`, `wiring_date`, `fixture_revision` or `timer_default_s`,
-     call `bench_file_edit` with the current values in `before` and the new
-     values for the same fields in `after`. Then call `bench_restart` as above.
+   - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
+     `timer_default_s`, call `bench_file_edit` with the current values in
+     `before` and the new values for the same fields in `after`. Then call
+     `bench_restart` as above.
    - To remove an instrument, verify every output is off. Unknown isn't off.
      Copy all its settings from `bench_file_read` into `before`. Leave out
      `after`. Call `bench_file_edit`, then restart as above. To change either
-     serial number or the driver, remove the instrument and add it again.
+     serial number, the cable IDs or the driver, remove the instrument and add it again.
 
 7. If Beamfind doesn't support an instrument, point the owner to
    [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).

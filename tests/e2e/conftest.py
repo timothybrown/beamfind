@@ -98,12 +98,13 @@ def write_bench(
     limits: Mapping[str, str] | None = None,
     *,
     scope: bool = False,
+    meter: bool = False,
 ) -> Path:
     """The tests' bench file, with its unit and wiring_date as they are and
     ``state_dir`` set, as ``directory/bench.toml``. ``limits``, if given, replaces
     the fixture's limits table: each channel's inline table as TOML text, such as
     ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel.
-    ``scope`` adds a scope unit (``SCOPE_UNIT``) after the supply."""
+    The scope and meter are independently optional."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
     bench = FIXTURE.read_text()
@@ -111,6 +112,8 @@ def write_bench(
         bench = _with_limits(bench, limits)
     if scope:
         bench = f"{bench.rstrip()}\n\n{SCOPE_UNIT}"
+    if meter:
+        bench += "\n" + FIXTURE.with_name("meter.toml").read_text()
     path.write_text(f"state_dir = {json.dumps(str(state_dir))}\n\n{bench}")
     return path
 
@@ -246,6 +249,7 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
     - ``kill_before_rename`` and ``kill_after_rename``: the daemon SIGKILLs itself
       just before, or just after, its bench-file writer's rename
       (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``).
+    - ``meter`` adds the simulated DMM4020, fresh on every start.
     - ``scope``: the bench has the simulated scope too (``write_bench``). The
       scope's simulator keeps no state across daemons: a new one finds it fresh."""
     started: list[Daemon] = []
@@ -264,14 +268,15 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         kill_before_rename: bool = False,
         kill_after_rename: bool = False,
         scope: bool = False,
+        meter: bool = False,
     ) -> Daemon:
         if keep_bench:
             assert limits is None, "a kept bench file keeps its limits"
-            assert not scope, "a kept bench file keeps its units"
+            assert not scope and not meter, "a kept bench file keeps its units"
             config = folder / "bench.toml"
             assert config.is_file(), f"no bench file to keep at {config}"
         else:
-            config = write_bench(folder, state_dir, limits, scope=scope)
+            config = write_bench(folder, state_dir, limits, scope=scope, meter=meter)
         environment = {
             key: value
             for key, value in os.environ.items()

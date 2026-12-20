@@ -19,10 +19,12 @@ from beamfind.config import BenchConfig, ChannelLimit, ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
+from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
-from beamfind.workers import Authority, Refused
+from beamfind.workers import Authority, Health, Refused
 from tests import test_command_tools as commands
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock
+from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT_TABLE
 from tests.test_benchfile import DROP_IN, anything
 from tests.test_benchfile import write_bench as write_test_bench
 from tests.test_server import connected, running, settle, sim_on, text, wait_for
@@ -1545,3 +1547,125 @@ async def test_startup_records_an_added_unit_quietly(tmp_path, session):
         assert saved["supply2"] == {
             ch: dict(second.drivers["supply2"].policy(ch)) for ch in LIMITS_2220
         }
+
+
+# Drop-in serial drivers whose simulator builders differ only in how they take a
+# clock, each annotated with a name that exists only for a type checker: building
+# its signature must not evaluate the annotations, and the App passes its clock
+# only where a keyword can take it.
+HIDDEN_BUILDER = '''\
+import time
+from typing import TYPE_CHECKING
+
+from tests.instruments.test_base import SerialMeter, _simulated_meter
+
+if TYPE_CHECKING:
+    from beamfind.sim.fluke45 import SimDMM4020
+
+
+{builder}
+
+
+class DropInMeter(SerialMeter):
+    """The tests' serial driver, as a drop-in file."""
+
+    model = "serialmeter"
+    simulator = build
+'''
+CALL = "    return _simulated_meter(unit, state_file, kill_after, stall_after{})"
+# Each builder's signature after the four positionals, its body's extra arguments,
+# and whether the App gives it a clock.
+BUILDERS = {
+    "keyword": (", clock=time.monotonic", ", clock=clock", True),
+    "keyword_only": (", *, clock: Clock = time.monotonic", ", clock=clock", True),
+    "var_keyword": (", **options: Clock", ", **options", True),
+    "positional_only": (", clock=None, /", "", False),
+    "no_clock": ("", "", False),
+}
+
+
+@pytest.mark.parametrize("shape", list(BUILDERS))
+def test_app_gives_its_clock_to_a_simulator_that_takes_one(tmp_path, shape):
+    rest, passed, takes_clock = BUILDERS[shape]
+    builder = (
+        f"def build(unit, state_file, kill_after, stall_after{rest}) -> SimDMM4020:\n"
+        + CALL.format(passed)
+    )
+    path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "serialmeter.py").write_text(HIDDEN_BUILDER.format(builder=builder))
+    app = from_file(path)
+    meter = app.sims["meter"]
+    assert isinstance(meter, SimDMM4020)
+    meter.turn("rate", "M")
+    [when] = {event.t for event in meter.log if event.origin == "panel"}
+    assert (when == app.monotonic()) is takes_clock, (when, app.monotonic())
+
+
+@pytest.mark.parametrize("driver", ["serialmeter", "fluke45"])
+async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
+    """A unit on a serial driver runs simulated: its driver's simulator builds the
+    instrument at the cable's far end, once, on the App's own clock, and each open
+    puts a SerialTransport and a simulated serial port at the unit's line settings
+    around it, with the family's stream test from its framing, as its own
+    open_transport passes it. With the tests' serial driver, a meter streaming PRINT
+    readings has them set aside as stream lines, never taken as a reply; the shipped
+    meter family's connect sequence stops the stream (PRINT 0) before anything
+    reads."""
+    table = SERIAL_UNIT_TABLE.replace('driver = "serialmeter"', f'driver = "{driver}"')
+    path = write_bench(tmp_path, EXAMPLE.read_text() + table)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "serialmeter.py").write_text(SERIAL_DROP_IN)
+    app = from_file(path)
+    built = app.sims["meter"]
+    assert isinstance(built, SimDMM4020)
+    unit = app.config.units["meter"]
+    assert built.state.serial == unit.instrument_serial
+    assert built.state.line_settings == app.drivers["meter"].line_settings_for(unit)
+    # The meter the App built streams every reading at rate M (one every 50 ms, from
+    # about 1.1 s after the rate changes), as PRINT 1 left it: on the App's fake
+    # clock, so the readings come as the App's time passes.
+    meter = built
+    meter.turn("rate", "M")
+    meter.turn("print_rate", 1)
+    panel = [event.t for event in meter.log if event.origin == "panel"]
+    assert panel and set(panel) == {app.monotonic()}  # the App's time, not the host's
+    async with running(app, session):
+        await settle(app)
+        worker = app.workers["meter"]
+        assert worker.state.health is Health.OK, worker.state.health_reason
+
+        def read_status(ctx) -> tuple[str, list]:
+            ctx.query("common.esr")
+            app.sleep(6.0)  # readings start, and stream meanwhile
+            return ctx.query("common.esr"), ctx.transport.take_unsolicited()
+
+        reply, aside = await worker.submit(
+            read_status,
+            label="read the event status",
+            authority=Authority(session.token, session.label, "none"),
+            writes=False,
+            deadline_s=30,
+        )
+        assert 0 <= int(reply) <= 255
+        if driver == "fluke45":
+            # The shipped family's connect sequence stops the stream (PRINT 0)
+            # before anything reads, so nothing streams to be set aside.
+            assert aside == [] and meter.state.print_rate == 0, aside
+        else:
+            assert aside and {kind for kind, _ in aside} == {"stream"}, aside
+    # The open's Ctrl-C came first, then the identity query, then the queries.
+    lines = [
+        event.detail.get("text") if event.kind == "line" else event.kind
+        for event in meter.log
+        if event.kind in ("clear", "line")
+    ]
+    if driver == "fluke45":
+        # (A meter just powered up reports bit 7, so it is identified again.)
+        assert lines[:3] == ["clear", "*IDN?", "*ESR?"], lines
+        assert lines.index("PRINT 0") < lines.index("LOCS") < len(lines) - 2, lines
+        assert lines[-2:] == ["*ESR?", "*ESR?"], lines
+    else:
+        assert lines == ["clear", "*IDN?", "*ESR?", "*ESR?"]

@@ -404,7 +404,12 @@ _SEND_REQUEST_GATE = (
     "            )\n"
 )
 _REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
-_REQUEST_VERIFIED = _REQUEST_IDENTITY + "        self._check_verified(form)\n"
+_REQUEST_RENDER = "        text = self._render(form, args)\n"
+_REQUEST_VERIFIED = (
+    _REQUEST_IDENTITY
+    + _REQUEST_RENDER
+    + "        self._check_verified(form, text, entry_id)\n"
+)
 
 # The worker's gates for background items and ctx.poison (Plan 2's arm watch): the
 # machines schedule none and poison nothing, so regressions judge them.
@@ -491,6 +496,38 @@ _BEGIN_SAFE = "    app.begin_safe()\n"
 _REVOKE_ALL = '        app.arming.revoke_all("bench_safe")\n'
 _OUTPUT_ON_NEVER_SENT = (
     'assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]'
+)
+
+# The meter's guards.
+_FLUKE45 = "src/beamfind/instruments/fluke45.py"
+_FLUKE45_TESTS = "tests/instruments/test_fluke45.py"
+_DIRECT_LEAVE = "test_a_direct_leave_with_no_current_primary_is_refused_end_to_end"
+_FLUKE45_RANGE = "test_a_fluke45_range_change_in_current_is_refused_end_to_end"
+_MISMATCH_ENTRY = (
+    "test_an_unmarked_entry_with_a_mismatch_recorded_is_refused_end_to_end"
+)
+_METER_EFFECTS = "src/beamfind/meter/effects.py"
+_NEVER = "                    if False:\n"
+_RANGE_IN_CURRENT = (
+    "        lambda c: isinstance(c.op, RangeOp) and c.before.primary in CURRENT,\n"
+    "        {DMM4020: C, FLUKE45: E},\n"
+)
+_PATH_COMMIT = (
+    "                texts = [step.text for step in steps]\n"
+    "                op_id = ctx.commit(\n"
+)
+_VERIFIED_AT_SEND = (
+    "            form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY\n"
+    "        )\n"
+    "        if reason is not None:\n"
+)
+_NEVER_AT_SEND = _VERIFIED_AT_SEND.replace("if reason is not None:", "if False:")
+_NO_PROMPT = (
+    '                raise self._ambiguous("read", "no prompt by the deadline")\n'
+)
+_HELD_TAKEOVER = (
+    '            ctx.report_takeover(detail, remote="unknown")\n'
+    '            if kind in ("setting", "approved"):\n'
 )
 
 MUTANTS = (
@@ -888,7 +925,7 @@ MUTANTS = (
         "request sends a form that answers without the bench's verification, where"
         " the catalog sends only verified forms",
         None,
-        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY),),
+        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY + _REQUEST_RENDER),),
         (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
         "assert unverified_sent == []",
     ),
@@ -2362,8 +2399,8 @@ MUTANTS = (
         (
             (
                 _WORKERS,
-                "if query is None and not (self._worker_io or self._framing):",
-                'if query is None and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
+                'if kind == "set" and not (self._worker_io or self._framing):',
+                'if kind == "set" and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
             ),
         ),
         tests=("tests/scope/test_setups.py::test_header_off_takes_no_lease",),
@@ -2485,6 +2522,128 @@ MUTANTS = (
             f"{_PROPERTY}::test_zero_limits_prevent_a_remote_reset[{{layout}}]"
         ),
         "assert problems == expected",
+    ),
+    # The meter's rules: each caught by the meter check, K1 to K6, which the
+    # scope machine runs with the meter beside the scope, or by a family test.
+    Mutant(
+        "METER_LEAVE_UNPROBED",
+        "meter_configure leaves current with no probe confirming the 10 A jack",
+        "ScopeNoTrouble",
+        ((_FLUKE45, '                    if "before" in judged.probe:\n', _NEVER),),
+    ),
+    Mutant(
+        "METER_ENTRY_MISMATCH",
+        "an unmarked entry to current goes on with a wiring mismatch recorded",
+        None,
+        (
+            (
+                _METER_EFFECTS,
+                "        return not bench.mismatch\n",
+                "        return True\n",
+            ),
+        ),
+        (f"{_FLUKE45_TESTS}::{_MISMATCH_ENTRY}",),
+        'assert failed and "ADC" not in sent, (said, sent)',
+    ),
+    Mutant(
+        "METER_FLUKE45_RANGE",
+        "a range change in current on the Fluke 45 profile goes unmarked",
+        None,
+        (
+            (
+                _METER_EFFECTS,
+                _RANGE_IN_CURRENT,
+                _RANGE_IN_CURRENT.replace("FLUKE45: E", "FLUKE45: C"),
+            ),
+        ),
+        (f"{_FLUKE45_TESTS}::{_FLUKE45_RANGE}",),
+        'assert failed and "RANGE 2" not in sent, (said, sent)',
+    ),
+    Mutant(
+        "METER_SEND_BEFORE_COMMIT",
+        "meter_current_path sends its change before ctx.commit journals the intent",
+        "ScopeNoTrouble",
+        (
+            (
+                _FLUKE45,
+                _PATH_COMMIT,
+                _PATH_COMMIT.replace(
+                    "                op_id",
+                    "                for step in steps:\n"
+                    "                    ctx.send(step.entry, step.args)\n"
+                    "                op_id",
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_DIRECT_PATH",
+        "a direct set that changes the current path passes",
+        None,
+        (
+            (
+                _FLUKE45,
+                "            CHANGES_CURRENT_PATH: changes,\n",
+                "            CHANGES_CURRENT_PATH: False,\n",
+            ),
+        ),
+        (f"{_FLUKE45_TESTS}::{_DIRECT_LEAVE}",),
+        'assert failed and "meter_current_path, which asks the user" in said, said',
+    ),
+    Mutant(
+        "METER_UNVERIFIED_QUERY",
+        "a rendered query the bench hasn't verified on the unit's profile is sent"
+        " (RANGE2? on the Fluke 45 profile)",
+        None,
+        (
+            ("src/beamfind/workers.py", _VERIFIED_AT_SEND, _NEVER_AT_SEND),
+            (
+                _FLUKE45,
+                "        if secondary.on and ctx.unit.profile == DMM4020_PROFILE:\n",
+                "        if secondary.on:\n",
+            ),
+        ),
+        (f"{_FLUKE45_TESTS}::test_the_fluke45_underload_spelling",),
+        "assert result.readings[1].range_code is None",
+    ),
+    Mutant(
+        "METER_SETTER_BEFORE_IDENTITY",
+        "the meter's power-on bit leaves the identity standing, so a setter goes"
+        " before *IDN? matches again",
+        None,
+        ((_FLUKE45, '        ctx.identity_stale(f"{unit} {POWERED_ON}")\n', ""),),
+        (f"{_FLUKE45_TESTS}::test_print_is_turned_off_at_connect_and_after_bit_7",),
+        'assert rig.since(count)[:3] == ["*ESR?", "*IDN?", "PRINT 0"]',
+    ),
+    Mutant(
+        "METER_TAKEOVER_SETTER",
+        "a change found taken over while held takes remote again before refusing",
+        None,
+        (
+            (
+                _FLUKE45,
+                _HELD_TAKEOVER,
+                _HELD_TAKEOVER
+                + "                with ctx.framing():\n"
+                + '                    ctx.send("remote")\n',
+            ),
+        ),
+        (f"{_FLUKE45_TESTS}::test_a_change_never_read_back_never_hides_a_takeover",),
+        'assert _setters(rig.since(count)) == ["LOCS"], rig.since(count)',
+    ),
+    Mutant(
+        "METER_SERIAL_POISON",
+        "a serial line's missing prompt leaves the transport usable before Ctrl-C",
+        "ScopeNoTrouble",
+        (
+            (
+                "src/beamfind/transports/serial.py",
+                _NO_PROMPT,
+                _NO_PROMPT.replace("raise self._ambiguous", "error = self._ambiguous")
+                + "                self._unpoison()\n"
+                + "                raise error\n",
+            ),
+        ),
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

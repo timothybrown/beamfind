@@ -327,3 +327,77 @@ def test_usb_serial_is_not_checked(tmp_path):
     text = SUPPLY.replace('usb_serial = "1234567"', 'usb_serial = "12 34,567"')
     unit = load_bench(write_bench(tmp_path, text)).units["supply"]
     assert unit.usb_serial == "12 34,567"
+
+
+# A serial unit: the cable's USB IDs and serial, and the line settings, as the meter's
+# panel sets them. The file alone is checked here; the unit's driver says which of
+# these it needs (tests/instruments/test_base.py).
+METER_FIELDS = {
+    "usb_vid": '"0403"',
+    "usb_pid": '"6001"',
+    "baud": "9600",
+    "data_bits": "8",
+    "parity": '"none"',
+    "stop_bits": "1",
+    "flow_control": '"none"',
+    "current_jack": '"10A"',
+}
+
+
+def meter_text(**fields: str | None) -> str:
+    """A serial unit's table, with ``fields`` replacing its values (None: left out)."""
+    values = METER_FIELDS | fields
+    lines = [f"{name} = {value}" for name, value in values.items() if value is not None]
+    return (
+        '[units.meter]\ndriver = "serialmeter"\nusb_serial = "A1B2C3D4"\n'
+        'instrument_serial = "1234567"\nwiring_date = 2026-12-13\n'
+        + "\n".join(lines)
+        + "\n"
+    )
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "accepted"),
+    [
+        *(("baud", str(rate), True) for rate in (300, 1200, 9600, 19200, 115200)),
+        *(("data_bits", "7", True), ("stop_bits", "2", True)),
+        *(("parity", '"even"', True), ("parity", '"odd"', True)),
+        *(("flow_control", f'"{flow}"', True) for flow in ("xonxoff", "rtscts")),
+        ("flow_control", '"dsrdtr"', True),
+        ("usb_pid", '"6015"', True),
+        ("current_jack", '"mA"', True),
+        ("usb_vid", '"0403 "', False),
+        ("usb_vid", '"0403A"', False),
+        ("usb_vid", '"04O3"', False),
+        ("usb_vid", '"040"', False),
+        ("usb_pid", '"6001F"', False),
+        ("usb_pid", "6001", False),
+        ("baud", "9601", False),
+        ("baud", "230400", False),
+        ("baud", "110", False),
+        ("baud", '"9600"', False),
+        ("baud", "9600.0", False),
+        ("data_bits", "6", False),
+        ("data_bits", "true", False),
+        ("stop_bits", "true", False),
+        ("stop_bits", "1.5", False),
+        ("parity", '"None"', False),
+        ("parity", '"mark"', False),
+        ("flow_control", '"hardware"', False),
+        ("current_jack", "10", False),
+    ],
+)
+def test_serial_unit_fields_validate(tmp_path, field, value, accepted):
+    # The state directory under tmp_path, never the real one (test hygiene).
+    state = f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n"
+    path = write_bench(tmp_path, state + meter_text(**{field: value}))
+    if not accepted:
+        with pytest.raises(ConfigError, match=rf"units\.meter\.{field}: "):
+            load_bench(path)
+        return
+    unit = load_bench(path).units["meter"]
+    assert getattr(unit, field) == json.loads(value)
+    assert (unit.usb_vid, unit.usb_serial) == ("0403", "A1B2C3D4")
+    # Each is optional to the file, and a unit that leaves them all out has None.
+    supply = load_bench(write_bench(tmp_path, state + SUPPLY)).units["supply"]
+    assert all(getattr(supply, name) is None for name in METER_FIELDS)

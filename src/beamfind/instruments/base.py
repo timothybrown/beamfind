@@ -57,7 +57,9 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
+    OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
+    SERIAL_FIELDS,
     UNIT_NAME,
     ChannelLimit,
     ConfigError,
@@ -66,8 +68,10 @@ from beamfind.config import (
 from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.limits import ChannelPolicy, LimitsError, LimitsModel
 from beamfind.sim.kernel import SimDevice
+from beamfind.sim.serial_port import SimLineDevice
 from beamfind.transports.base import AmbiguousIO, Transport
 from beamfind.transports.discovery import open_usbtmc
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
     IDN_ENTRY,
@@ -100,6 +104,8 @@ TOOL_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
 MAX_TOOL_NAME = 49
 # A driver's model: what a unit's ``driver`` names in the bench file.
 MODEL_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
+# A key of a unit's wiring table that a driver declares (``wiring_keys``).
+WIRING_KEY = re.compile(r"[a-z][a-z0-9_]*")
 USB_ID = re.compile(r"[0-9a-fA-F]{4}")
 CATALOG_FILE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*\.json")
 
@@ -144,10 +150,10 @@ class ToolError(Exception):
         self.errors: list[str] = list(errors)
         self.next_step = next_step
 
-    def lines(self) -> list[str]:
+    def lines(self, *, instrument: str = "unit") -> list[str]:
         lines = [self.what]
         for label, value in (
-            ("unit", self.unit),
+            (instrument, self.unit),
             ("command", self.command),
             ("tried", self.tried),
         ):
@@ -273,6 +279,7 @@ def untested_notice(
     identity: Identity,
     sentence: str,
     model_name: str | None = None,
+    instrument: str = "unit",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -282,13 +289,13 @@ def untested_notice(
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
     so_far = (
-        "hasn't been checked on any unit yet"
+        f"hasn't been checked on any {instrument} yet"
         if checked is None
         else f"has been checked only with {checked}"
     )
     model = identity.row.idn_model if model_name is None else model_name
     return (
-        f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is"
+        f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
@@ -605,8 +612,26 @@ class Driver:
     ``instructions_paragraph`` (the family's own rules, which the
     server's instructions join after their instrument-neutral text for a bench with
     a unit on the driver; empty for none), ``direct_sequence_s`` (the deadline of a
-    direct command's sequence, its snapshots included), ``simulator``, and how a
-    quarantine ends:
+    direct command's sequence, its snapshots included), ``simulator``, how the
+    instrument is reached, and how a quarantine ends.
+
+    How the instrument is reached:
+
+    - ``transport_kind``: ``"usbtmc"`` (the default), found by the table's USB IDs
+      and the unit's ``usb_serial``; or ``"serial"``, through a USB-serial cable
+      that the unit names by the cable's USB IDs and serial (``usb_vid``,
+      ``usb_pid``, ``usb_serial``), at the unit's line settings. A serial driver
+      opens its own transport (``open_transport``), sets ``line_framing``, has no
+      ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
+      ``StbMode.NONE``. A unit gives every one of the cable and line fields
+      (``config.SERIAL_FIELDS``) for a serial driver, and none of them, nor a
+      ``current_jack``, for a USBTMC one;
+    - ``line_framing``: a serial family's part of the line settings, which
+      ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
+    - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
+      for any keys.
+
+    How a quarantine ends:
 
     - ``quarantine_exit``: ``"safe"``, when bench_safe verifies every output off
       (a unit with outputs), or ``"reenumeration"``, when the unit, which has none,
@@ -618,8 +643,10 @@ class Driver:
       the worker's generic words (``"reenumeration"`` only).
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
-    simulated device; ``kill_after`` and ``stall_after`` are test-only (Task 14). A
-    function assigned to it is stored as a staticmethod.
+    simulated device (for a serial driver, the instrument at the cable's far end);
+    ``kill_after`` and ``stall_after`` are test-only (Task 14). A builder that also
+    takes a keyword ``clock`` gets the App's monotonic clock, so the device keeps the
+    App's time. A function assigned to it is stored as a staticmethod.
     """
 
     model: ClassVar[str]
@@ -628,6 +655,7 @@ class Driver:
     idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
+    instrument_label: ClassVar[str] = "unit"  # in notices and error reports
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]
@@ -644,8 +672,15 @@ class Driver:
     reauthorize_on_quarantine: ClassVar[bool] = False
     quarantine_next_step: ClassVar[str | None] = None
     limits_model: ClassVar[LimitsModel | None] = None
+    transport_kind: ClassVar[Literal["usbtmc", "serial"]] = "usbtmc"
+    line_framing: ClassVar[LineFraming | None] = None
+    wiring_keys: ClassVar[frozenset[str] | None] = None
     simulator: ClassVar[
-        Callable[[UnitConfig, Path | None, str | None, str | None], SimDevice] | None
+        Callable[
+            [UnitConfig, Path | None, str | None, str | None],
+            SimDevice | SimLineDevice,
+        ]
+        | None
     ] = None
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
@@ -675,6 +710,7 @@ class Driver:
             )
         if not callable(sleep):
             raise TypeError(f"sleep must be callable, not {sleep!r}")
+        _check_unit(type(self), unit)
         self.validate_unit(unit)
         self.unit = unit
         self.sleep = sleep
@@ -730,6 +766,34 @@ class Driver:
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
     @classmethod
+    def line_settings_for(cls, unit: UnitConfig) -> LineSettings:
+        """A serial unit's line settings: the bench file's, with the family's
+        framing. ConfigError for a driver that isn't serial, or a unit that leaves
+        one out. No I/O."""
+        if cls.transport_kind != "serial" or cls.line_framing is None:
+            raise ConfigError(
+                f"the {cls.model} driver doesn't reach its instrument over a serial"
+                " line, so it has no line settings"
+            )
+        missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
+        if missing:
+            raise ConfigError(
+                f"unit {unit.name}: the {cls.model} driver needs the line settings"
+                f" {', '.join(missing)}"
+            )
+        assert unit.baud is not None and unit.data_bits is not None
+        assert unit.parity is not None and unit.stop_bits is not None
+        assert unit.flow_control is not None
+        return LineSettings(
+            baud=unit.baud,
+            data_bits=unit.data_bits,
+            parity=unit.parity,
+            stop_bits=unit.stop_bits,
+            flow_control=unit.flow_control,
+            framing=cls.line_framing,
+        )
+
+    @classmethod
     def check_class(cls) -> None:
         """An equipment class's or family's own rules for a driver class, beyond
         ``check_driver``'s: raise TypeError naming what is wrong. ``check_driver``
@@ -767,8 +831,15 @@ class Driver:
                 raise ConfigError(
                     f"unit {old.name}: a running unit can't change {field}"
                 )
+        # The cable it was opened through, its line settings and its current input.
+        for field in OPTIONAL_FIELDS:
+            if getattr(unit, field) != getattr(old, field):
+                raise ConfigError(
+                    f"unit {old.name}: a running unit can't change {field}"
+                )
         if unit.limits.keys() != old.limits.keys():
             raise ConfigError(f"unit {old.name}: a running unit can't change channels")
+        _check_unit(type(self), unit)
         self.validate_unit(unit)
         if self.limits_model is not None:
             for channel in unit.limits:
@@ -942,6 +1013,7 @@ class Driver:
             checked=cls.checked_text,
             identity=identity,
             sentence=cls.untested_sentence,
+            instrument=cls.instrument_label,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -1178,6 +1250,7 @@ def _check_framework(cls: type[Driver]) -> None:
         if inspect.getattr_static(cls, method) is not vars(Driver)[method]:
             raise TypeError(_framework_override(name, method))
     _check_hooks(cls, name)
+    _check_transport(cls, name)
     if (
         cls.local_key is not None
         and inspect.getattr_static(cls, "hand_back") is vars(Driver)["hand_back"]
@@ -1218,6 +1291,113 @@ def _check_framework(cls: type[Driver]) -> None:
                 f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
                 " only the driver knows its channels' ratings"
             )
+
+
+def _check_transport(cls: type[Driver], name: str) -> None:
+    """How the instrument is reached: a serial driver opens its own transport over
+    its framing, with no USB IDs of its own (a unit's are its cable's) and no status
+    byte (RS-232 has none); a USBTMC driver has no line framing."""
+    if cls.transport_kind == "usbtmc":
+        if cls.line_framing is not None:
+            raise TypeError(
+                f"{name} reaches its instrument by USBTMC, so its line_framing must"
+                " be None"
+            )
+        return
+    problems = []
+    opener = inspect.getattr_static(cls, "open_transport")
+    if opener is vars(Driver)["open_transport"]:
+        problems.append("override open_transport, to open the unit's cable")
+    elif not _opens_a_unit(opener):
+        problems.append(
+            "make open_transport a classmethod taking (cls, unit), as the base's is:"
+            f" the worker opens each connection with it, not {opener!r}"
+        )
+    if cls.line_framing is None:
+        problems.append("set line_framing")
+    if cls.vid is not None:
+        problems.append(
+            f"have vid None, not {cls.vid!r}: the cable's IDs are the unit's"
+        )
+    pids = [row.pid for row in cls.models if row.pid is not None]
+    if pids:
+        problems.append(
+            f"have no row with a pid ({', '.join(pids)}): the cable's IDs are the"
+            " unit's"
+        )
+    if cls.stb_mode is not StbMode.NONE:
+        problems.append(
+            f"use StbMode.NONE, not {cls.stb_mode!r}: RS-232 has no status byte"
+        )
+    if problems:
+        raise TypeError(f"{name} is a serial driver, so it must {'; '.join(problems)}")
+
+
+def _opens_a_unit(opener: object) -> bool:
+    """Whether ``opener`` is ``open_transport`` as the worker calls it: a classmethod
+    whose plain function takes ``(cls, unit)`` and returns plainly."""
+    if not isinstance(opener, classmethod):
+        return False
+    function = opener.__func__
+    if not isinstance(function, FunctionType) or (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    ):
+        return False
+    try:
+        inspect.signature(function, annotation_format=Format.FORWARDREF).bind(
+            None, None
+        )
+    except TypeError:
+        return False
+    return True
+
+
+def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
+    """The framework's rules for a unit on ``cls``, which no driver overrides: the
+    cable and line fields its transport needs and no others, and the wiring keys
+    the driver declares. ConfigError naming each field."""
+    where = f"{cls.instrument_label} {unit.name}"
+    given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
+    if cls.transport_kind == "serial":
+        missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
+        if not unit.usb_serial.strip():
+            missing.insert(0, "usb_serial (the cable's, which can't be blank)")
+        if missing:
+            raise ConfigError(
+                f"{where}: the {cls.model} driver reaches its instrument through a"
+                " USB-serial cable, so the bench file must give the cable's usb_vid,"
+                " usb_pid and usb_serial, and the line settings baud, data_bits,"
+                f" parity, stop_bits and flow_control; it leaves out"
+                f" {', '.join(missing)}"
+            )
+        assert cls.line_framing is not None
+        supported = cls.line_framing.flow_controls
+        if unit.flow_control not in supported:
+            raise ConfigError(
+                f"{where}: the {cls.model} driver supports flow_control"
+                f" {', '.join(map(repr, sorted(supported)))}, not"
+                f" {unit.flow_control!r}"
+            )
+    elif given:
+        raise ConfigError(
+            f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
+            f" the bench file can't give {', '.join(given)}"
+        )
+    if cls.wiring_keys is not None and unit.wiring.keys() != cls.wiring_keys:
+        wanted = ", ".join(sorted(cls.wiring_keys))
+        extra = sorted(unit.wiring.keys() - cls.wiring_keys)
+        absent = sorted(cls.wiring_keys - unit.wiring.keys())
+        parts = []
+        if absent:
+            parts.append(f"leaves out {', '.join(absent)}")
+        if extra:
+            parts.append(f"has {', '.join(extra)}, which it doesn't take")
+        raise ConfigError(
+            f"{where}: the {cls.model} driver's wiring takes exactly the keys"
+            f" {wanted}; the bench file {' and '.join(parts)}"
+        )
 
 
 # The equipment classes (``equipment_class``), such as ScopeDriver.
@@ -1459,6 +1639,24 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "None or a LimitsModel",
         lambda v: v is None or isinstance(v, LimitsModel),
     ),
+    "transport_kind": ('"usbtmc" or "serial"', lambda v: v in ("usbtmc", "serial")),
+    "line_framing": (
+        "None or a LineFraming",
+        lambda v: v is None or isinstance(v, LineFraming),
+    ),
+    "wiring_keys": (
+        (
+            "None, or a frozenset of keys, each lower-case letters, digits and"
+            " underscores, starting with a letter"
+        ),
+        lambda v: (
+            v is None
+            or (
+                isinstance(v, frozenset)
+                and all(isinstance(k, str) and WIRING_KEY.fullmatch(k) for k in v)
+            )
+        ),
+    ),
 }
 _MISSING = object()
 
@@ -1594,11 +1792,14 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
     "outputs_not_off": (("ctx",), ()),
+    "line_settings_for": (("unit",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no
 # instance (the setup assistant builds the untested notice for a device that isn't a
 # unit yet; check_driver checks a class). Every other hook is a plain method.
-_CLASS_HOOKS = frozenset({"parse_firmware", "untested", "check_class"})
+_CLASS_HOOKS = frozenset(
+    {"parse_firmware", "untested", "check_class", "line_settings_for"}
+)
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
 _OUTPUT_HOOKS = (

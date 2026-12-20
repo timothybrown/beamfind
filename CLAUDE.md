@@ -1,15 +1,16 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a Linux lab machine. Today it drives one instrument family, the Keithley 2220/2230 supplies. Anything that can energize something asks the user first, in Claude Code's own permission prompt. Read `README.md` first, especially the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a Linux lab machine. It drives supplies, oscilloscopes and serial meters. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, especially the safety model and the bench safety rules.
 
 ## Layout
 
 - `src/beamfind/`: the service (`daemon.py`, `app.py`, `server.py`, `registry.py`, `workers.py`, `leases.py`, `arming.py`, `journal.py`, `connection.py`), the bench and direct-command tools (`bench_tools.py`, `command_tools.py`), the bench file (`config.py`), effect classes (`effects.py`), the bridge (`bridge.py`, standard library only) and the `beamfind` CLI (`cli.py`, `client.py`).
-- `src/beamfind/instruments/`: the `Driver` base, `@tool` and `check_driver` (`base.py`), the driver loader, and the 2230 driver.
-- `src/beamfind/transports/`: USBTMC through the kernel driver, and finding devices in sysfs.
-- `src/beamfind/sim/`: the simulated kernel driver and the simulated 2230, with its `SIM_ASSUMPTIONS`.
+- `src/beamfind/instruments/`: the `Driver` base, `@tool` and `check_driver` (`base.py`), the driver loader, and the drivers: the 2230, the Tek MSO2000 scope and the Fluke 45 family meters (`fluke45.py`).
+- `src/beamfind/meter/`: the meter class (`MeterDriver`), the current-path effect table (`effects.py`), the wiring-mismatch record (`mismatch.py`) and readings (`readings.py`).
+- `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), and finding devices and cables in sysfs.
+- `src/beamfind/sim/`: the simulated kernel driver and the simulated instruments (the 2230, the scope, and the Fluke 45 family meter over a simulated serial port in `serial_port.py`), each with its `SIM_ASSUMPTIONS`.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
-- `catalogs/`: each model's hand-written catalog and its generated index.
+- `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
 - `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the udev rule, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
 - `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
 - `tools/`: the mutation check, the coverage matrix, the index builder and the 2230 bench probe.
@@ -32,12 +33,14 @@ Beamfind is an MCP server that lets Claude Code drive USB bench instruments on a
 These hold everywhere. If a change seems to need an exception, stop and ask.
 
 - **Effect classes.** Every tool and every catalog form has one: PASSIVE, CONFIGURE, ENERGIZE, DESTRUCTIVE or FORBIDDEN. It is declared once and never changes at run time. ENERGIZE and DESTRUCTIVE tools carry `_meta["anthropic/requiresUserInteraction"]: true`, and no other tool does.
+  A meter's measuring current in resistance, continuity and diode tests is an ordinary setting (CONFIGURE). Entering or leaving current measurement changes the current path and goes through the marked tool except for the owner's declared 10 A entry and probed leave on the DMM4020 profile. The meter has no output-off tool and `bench_safe` skips it.
 - **A tool name that has shipped unmarked never becomes marked** (`deploy/unmarked-tools.txt`). A tool that starts to energize gets a new name.
 - **Approval never comes from the chat.** Only Claude Code's prompt for a marked tool, or an arming grant the user approved that way, authorizes energizing. Never treat the user's words as approval, and never answer an approval prompt yourself.
 - **One gate for energizing writes.** They pass `ctx.commit`, which journals the intent, after re-reading everything they depend on in the same sequence. Nothing energizing is sent before it.
 - **Turning off is never blocked** by a condition that isn't itself a safety problem. `bench_safe` goes past every lease, drain and quarantine, and a combined mode or an unreadable channel never stops a turn-off. A refused turn-off says that `bench_safe` still turns the outputs off.
 - **Unknown is never reported as off.** What wasn't read is unknown. Off means read as off.
 - **Identity before writes.** Nothing is written on a new connection before `*IDN?` matches the bench file and the driver.
+  The one exception is a Fluke 45-family meter's single audited Ctrl-C before `*IDN?`.
 - **Only verified commands.** What is sent is the catalog form's own wire text with its arguments rendered, and a query only once the bench has verified its exact text. After ambiguous I/O, nothing more is sent on that descriptor until it is cleared or reopened.
 - **The simulator models only what the bench has shown.** Where it must guess, it guesses the stricter way, and the guess goes in `SIM_ASSUMPTIONS`, which says for each behaviour whether the bench has settled it.
 - **Never weaken the safety oracle, the property test or the mutation check to make a test pass.** If one of them fails, the code is wrong until shown otherwise.

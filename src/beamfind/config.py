@@ -4,7 +4,7 @@ import re
 import tomllib
 from datetime import date
 from pathlib import Path
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -28,6 +28,24 @@ IDN_FIELD = re.compile(r"[\x21-\x2b\x2d-\x7e]{1,64}")
 # The words of the built-in tool prefixes bench_, capture_, command_ and job_.
 RESERVED_UNIT_NAMES = frozenset({"bench", "capture", "command", "job"})
 
+# The rates a serial unit's line can run at: the standard ones from 300 to 115200 baud.
+BAUD_RATES = (300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)
+# A serial unit's cable (its USB IDs) and line settings. A unit on a serial driver
+# gives every one of them, and its cable's usb_serial; a unit on a USBTMC driver gives
+# none of them, nor a current_jack (``Driver`` checks a unit against its driver).
+SERIAL_FIELDS = (
+    "usb_vid",
+    "usb_pid",
+    "baud",
+    "data_bits",
+    "parity",
+    "stop_bits",
+    "flow_control",
+)
+# The fields that are None unless the unit's driver uses them. None is never written
+# into a unit's table, nor shown as a value.
+OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack")
+
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
 Magnitude = Annotated[float, Field(ge=0, allow_inf_nan=False, strict=True)]
@@ -45,6 +63,25 @@ def _absolute(path: Path) -> Path:
 
 
 AbsolutePath = Annotated[Path, AfterValidator(_absolute)]
+
+
+def _one_of[T](allowed: tuple[T, ...]) -> AfterValidator:
+    def check(value: T) -> T:
+        if value not in allowed:
+            raise ValueError(f"{value!r} isn't one of {', '.join(map(str, allowed))}")
+        return value
+
+    return AfterValidator(check)
+
+
+# A USB vendor or product ID as sysfs shows it: four lower-case hex digits.
+UsbId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{4}$")]
+# Strict, so true or "9600" is refused; each a TOML integer.
+Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
+DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]
+StopBits = Annotated[int, Field(strict=True), _one_of((1, 2))]
+Parity = Literal["none", "even", "odd"]
+FlowControl = Literal["none", "xonxoff", "rtscts", "dsrdtr"]
 
 
 class ConfigError(Exception):
@@ -86,6 +123,19 @@ class UnitConfig(_Model):
     wiring_date: date
     # Proposed as timer_s by the preview, so it must be a value output_on accepts.
     timer_default_s: int = Field(3600, ge=1, le=60000, strict=True)
+    # A serial unit's cable and line settings (SERIAL_FIELDS); None for a USBTMC
+    # unit. The IDs are the cable's, as sysfs shows them, not the instrument's.
+    usb_vid: UsbId | None = None
+    usb_pid: UsbId | None = None
+    # These must match the instrument's own settings, which are set at its panel.
+    baud: Baud | None = None
+    data_bits: DataBits | None = None
+    parity: Parity | None = None
+    stop_bits: StopBits | None = None
+    flow_control: FlowControl | None = None
+    # Which current input is wired, in words the unit's driver checks; None for a
+    # unit whose driver doesn't use it.
+    current_jack: StrictStr | None = None
 
     @field_validator("name")
     @classmethod

@@ -1,7 +1,11 @@
 """Setup tools for the bench file.
 
 - **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
-  them to loaded drivers and the bench file.
+  them to loaded drivers and the bench file. It also lists USB-serial cables
+  (``ttyUSB*``, ``ttyACM*`` with a USB device above them) from sysfs, with each
+  node's group and whether the service's user can open it (``os.access``), and
+  never opens one: what is at a cable's far end can't be told without sending it
+  something, and nothing is sent to a port the bench file doesn't name.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -28,16 +32,26 @@
   to end.
 """
 
+import grp
 import json
 import logging
+import os
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio.to_thread
-from pydantic import AfterValidator, BeforeValidator, Field, StrictInt, field_validator
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from beamfind.bench_tools import NoArgs
 from beamfind.benchfile import (
@@ -53,12 +67,20 @@ from beamfind.benchfile import (
     unit_tables,
 )
 from beamfind.config import (
+    OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
+    SERIAL_FIELDS,
     UNIT_NAME,
+    Baud,
     BenchConfig,
     ConfigError,
+    DataBits,
+    FlowControl,
     LimitValue,
+    Parity,
+    StopBits,
     UnitConfig,
+    UsbId,
 )
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -72,7 +94,12 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import taken_back_cause
-from beamfind.transports.discovery import ScannedNode, list_usbtmc, serial_matches
+from beamfind.transports.discovery import (
+    ScannedNode,
+    _usb_device_above,
+    list_usbtmc,
+    serial_matches,
+)
 from beamfind.workers import Authority, Cancelled
 
 if TYPE_CHECKING:
@@ -99,6 +126,7 @@ PROMPT_ONLY = (
 SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove it and add it again"
 )
+CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
     " again: run beamfind restart on the lab machine"
@@ -114,8 +142,16 @@ EDIT_DEADLINE_S = 60.0
 # A unit's fields, in the order its table and the changes list them.
 _FIELDS = (
     "driver",
+    "usb_vid",
+    "usb_pid",
     "usb_serial",
     "instrument_serial",
+    "baud",
+    "data_bits",
+    "parity",
+    "stop_bits",
+    "flow_control",
+    "current_jack",
     "fixture_revision",
     "timer_default_s",
     "wiring_date",
@@ -124,6 +160,10 @@ _FIELDS = (
 )
 _TABLES = ("limits", "wiring")
 _IDENTITY = ("driver", "usb_serial", "instrument_serial")
+# A serial unit's cable, which changes only as its serials do (its usb_serial is in
+# _IDENTITY). Its line settings change by an ordinary edit, which waits for a
+# restart like any other: a running unit can't take them (Driver.replace_unit).
+_CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -156,18 +196,47 @@ class ScannedDevice(ScannedNode):
     unit: str | None
 
 
+@dataclass(frozen=True)
+class ScannedSerialPort:
+    """A USB-serial cable's node, from sysfs alone: nothing is sent to it, and it is
+    never opened, so what is at its far end is unknown."""
+
+    node: str
+    usb_path: str
+    vid: str
+    pid: str
+    usb_serial: str | None  # None when the cable reports none
+    group: str | None  # the node's group; None if the node can't be read
+    can_open: bool | None  # read and write access, unknown if stat failed
+    unit: str | None  # the bench file's unit with this cable, if any
+    notes: list[str]
+
+
 class ScanResult(ToolResult):
     devices: list[ScannedDevice]
+    serial_ports: list[ScannedSerialPort] = Field(default_factory=list)
 
     def summary(self) -> str:
         count = len(self.devices)
-        if not count:
+        ports = len(self.serial_ports)
+        if not count and not ports:
             return " ".join(self.notes)
-        found = f"Found {count} USB instrument{'s' if count != 1 else ''}."
-        matches = [device.unit for device in self.devices if device.unit is not None]
-        if matches:
-            return f"{found} Matched {', '.join(matches)} in the bench file."
-        return f"{found} No bench file entries matched."
+        parts = [f"Found {count} USB instrument{'s' if count != 1 else ''}."]
+        if ports == 1:
+            parts.append(
+                "Found 1 USB-serial port; Beamfind can't tell what's behind it."
+            )
+        elif ports:
+            parts.append(
+                f"Found {ports} USB-serial ports; Beamfind can't tell what's behind"
+                " them."
+            )
+        units = [d.unit for d in [*self.devices, *self.serial_ports] if d.unit]
+        if units:
+            parts.append(f"Matched {', '.join(units)} in the bench file.")
+        else:
+            parts.append("No bench file entries matched.")
+        return " ".join(parts)
 
 
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
@@ -195,6 +264,105 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     return ScannedDevice(**asdict(node), driver=driver, models=models, unit=unit)
 
 
+# Where the serial nodes the scan names are, beside /sys.
+DEV_ROOT = Path("/dev")
+SERIAL_PORT_NOTE = (
+    "Beamfind can't tell what's behind it. bench_scan sends it nothing. Ask"
+    " the owner which instrument the cable goes to. Its vid, pid and usb_serial are"
+    " the cable's, for usb_vid, usb_pid and usb_serial."
+)
+NO_CABLE_SERIAL = (
+    "This cable reports no USB serial number, so Beamfind can't tell it from another"
+    " cable and won't use it. Use a cable that has one, such as an FTDI cable."
+)
+
+
+def _scanned_serial_ports(
+    app: App, sysfs_root: Path, dev_root: Path
+) -> list[ScannedSerialPort]:
+    """The USB-serial nodes in sysfs, each with the USB device above it (the rule
+    ``find_serial`` follows), its node's group and access, and the bench file's
+    unit with that cable. Reads sysfs and stats each node; opens no node."""
+    ttys = sysfs_root / "class" / "tty"
+    ports = []
+    for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
+        try:
+            usb_device = _usb_device_above(entry / "device")
+        except OSError:
+            usb_device = None
+        if usb_device is None:
+            continue
+        vid, pid, serial = (
+            _sysfs_text(usb_device / name)
+            for name in ("idVendor", "idProduct", "serial")
+        )
+        if vid is None or pid is None:
+            continue
+        node = dev_root / entry.name
+        unit = next(
+            (
+                other.name
+                for other in app.file_config.units.values()
+                if other.usb_vid == vid.lower()
+                and other.usb_pid == pid.lower()
+                and serial_matches(serial or None, other.usb_serial)
+            ),
+            None,
+        )
+        group, can_open = _node_access(node)
+        notes = [SERIAL_PORT_NOTE]
+        if not serial:
+            notes.append(NO_CABLE_SERIAL)
+        if can_open is not True:
+            notes.append(_no_access(node, group))
+        ports.append(
+            ScannedSerialPort(
+                node=str(node),
+                usb_path=usb_device.name,
+                vid=vid,
+                pid=pid,
+                usb_serial=serial or None,
+                group=group,
+                can_open=can_open,
+                unit=unit,
+                notes=notes,
+            )
+        )
+    return ports
+
+
+def _sysfs_text(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError, UnicodeError:
+        return None
+
+
+def _node_access(node: Path) -> tuple[str | None, bool | None]:
+    """The node's group (its name, or its number if it has none) and whether this
+    process's user may read and write it, which ``os.access`` checks against the
+    user's groups, so the uucp of Arch and the dialout of Debian, Ubuntu and Fedora
+    both work. Neither opens it."""
+    try:
+        gid = os.stat(node).st_gid
+    except OSError:
+        return None, None
+    try:
+        group = grp.getgrgid(gid).gr_name
+    except KeyError:
+        group = str(gid)
+    return group, os.access(node, os.R_OK | os.W_OK)
+
+
+def _no_access(node: Path, group: str | None) -> str:
+    if group is None:
+        return f"Beamfind couldn't read {node}, so it can't tell who may open it."
+    return (
+        f"The service's user can't open {node}: it needs the port's group, {group}."
+        " Add the user to it, then reboot, or log out fully if lingering is off."
+    )
+
+
 def _scan(app: App) -> ScanResult:
     if app.scan_root is None:
         return ScanResult(
@@ -206,7 +374,10 @@ def _scan(app: App) -> ScanResult:
     notes = []
     nodes = list_usbtmc(app.scan_root, notes=notes)
     devices = [_scanned_device(app, node) for node in nodes]
-    result = ScanResult(devices=devices, notes=notes)
+    ports = _scanned_serial_ports(app, app.scan_root, DEV_ROOT)
+    result = ScanResult(devices=devices, serial_ports=ports, notes=notes)
+    # USB-serial cables say nothing about usbtmc, so they never stand in for a USB
+    # instrument here.
     if not devices:
         result.notes.append(
             "No USB instruments were found. Check that each instrument is on and"
@@ -288,6 +459,23 @@ class UnitFields(ToolInput):
     )
     instrument_serial: str | None = Field(
         None, description="The third field of the instrument's *IDN? reply"
+    )
+    usb_vid: UsbId | None = Field(
+        None, description="A serial instrument's cable's USB vendor ID, from bench_scan"
+    )
+    usb_pid: UsbId | None = Field(
+        None,
+        description="A serial instrument's cable's USB product ID, from bench_scan",
+    )
+    baud: Baud | None = Field(
+        None, description="A serial instrument's baud rate, as set at its panel"
+    )
+    data_bits: DataBits | None = None
+    parity: Parity | None = None
+    stop_bits: StopBits | None = None
+    flow_control: FlowControl | None = None
+    current_jack: StrictStr | None = Field(
+        None, description="Which current input is wired, for a meter"
     )
     fixture_revision: StrictInt | None = None
     timer_default_s: StrictInt | None = None
@@ -445,8 +633,17 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         needs_limits = driver is not None and driver.limits_model is not None
         if needs_limits and "limits" not in after:
             missing.append("limits")
+        if driver is not None and driver.transport_kind == "serial":
+            missing.extend(name for name in SERIAL_FIELDS if name not in after)
         if missing:
             raise ToolError(f"to add {unit}, after needs {', '.join(missing)}")
+        if driver is not None and driver.transport_kind != "serial":
+            extra = [name for name in OPTIONAL_FIELDS if name in after]
+            if extra:
+                raise ToolError(
+                    f"the {driver.model} driver reaches its instrument by USBTMC, so"
+                    f" after can't give {', '.join(extra)}"
+                )
         _no_absent(after, "after")
         return _Plan("add", unit, {}, after, *shown, driver)
     if action == "remove":
@@ -459,6 +656,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         )
     if named & set(_IDENTITY):
         raise ToolError(SERIALS_REFUSAL)
+    if named & set(_CABLE):
+        raise ToolError(CABLE_REFUSAL)
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -716,7 +915,7 @@ def _allowed(
 def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
     """Where ``before`` differs from ``old``, the unit as loaded. A removal's
     before is the whole table: every field, but limits or wiring the file leaves
-    empty."""
+    empty, and optional fields it leaves out (``OPTIONAL_FIELDS``)."""
     loaded = old.model_dump(exclude={"name"})
     given = plan.before
     problems = []
@@ -725,7 +924,9 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
             f"{name} is missing. To remove {plan.unit}, copy all its settings"
             " from bench_file_read into before"
             for name in _FIELDS
-            if name not in given and not (name in _TABLES and not loaded[name])
+            if name not in given
+            and not (name in _TABLES and not loaded[name])
+            and loaded[name] is not None
         )
     for name, value in given.items():
         if name == "wiring" and plan.action == "change":
@@ -802,13 +1003,20 @@ def _change_lines(old: UnitConfig | None, new: UnitConfig | None) -> list[str]:
                 for key in keys
             ]
         else:
-            pairs = [(name, was.get(name, _ABSENT), now.get(name, _ABSENT))]
+            # An optional field a unit leaves out is None: absent, as in its table.
+            pairs = [(name, _given(was, name), _given(now, name))]
         lines.extend(
             f"{path}: {_shown(a)} → {_shown(b)}"
             for path, a, b in pairs
-            if a is _ABSENT or b is _ABSENT or not _same(a, b)
+            if (a is _ABSENT) != (b is _ABSENT)
+            or (a is not _ABSENT and not _same(a, b))
         )
     return lines
+
+
+def _given(fields: dict[str, Any], name: str) -> object:
+    value = fields.get(name, _ABSENT)
+    return _ABSENT if value is None else value
 
 
 def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
@@ -946,6 +1154,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
+                " bench_scan lists USB-serial cables separately without opening"
+                " their ports. It can't identify the instrument at the other end."
             ),
             input_model=NoArgs,
             output_model=ScanResult,
@@ -983,11 +1193,13 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " instrument, put all its settings in after and omit before. To remove"
                 " it, confirm every output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
-                " wiring_date, fixture_revision or timer_default_s, copy the current"
-                " values from bench_file_read into before and put the new values for"
-                " the same fields in after. Change limits only with the instrument's"
-                " limits tools. To change serials or the driver, remove the instrument"
-                " and add it again. Settings stay in effect until bench_restart."
+                " wiring_date, fixture_revision, timer_default_s, current_jack or a"
+                " serial instrument's line settings, copy the current values from"
+                " bench_file_read into before and put the new values for the same"
+                " fields in after. Change limits only with the instrument's limits"
+                " tools. To change serials, the driver or a serial instrument's cable,"
+                " remove the instrument and add it again. Settings stay in effect"
+                " until bench_restart."
                 " Until then, a removed instrument allows only readings and turn-offs."
             ),
             input_model=EditArgs,

@@ -12,7 +12,8 @@ import logging
 import math
 import threading
 import time
-from dataclasses import dataclass, field
+from contextlib import contextmanager
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -20,23 +21,36 @@ from conftest import FakeClock, FakeDriver, FakeTransport, ScriptedDevice
 from pydantic import ValidationError
 
 from beamfind.catalog.model import Catalog
-from beamfind.catalog.scpi import ParsedCommand, parse
-from beamfind.command_tools import check_form
+from beamfind.catalog.scpi import ParsedCommand, parse, render
+from beamfind.command_tools import (
+    _query_sequence,
+    _set_sequence,
+    check_form,
+    classify,
+)
 from beamfind.config import ChannelLimit, UnitConfig, load_bench
 from beamfind.effects import Effect
-from beamfind.instruments.base import IDN_ENTRY, ToolError
+from beamfind.instruments.base import IDN_ENTRY, Identity, ModelRow, ToolError
 from beamfind.journal import INTENTS, Journal, JournalError, public_id
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeadlineExceeded,
+    InstrumentRefused,
     Transport,
     TransportError,
+)
+from beamfind.transports.serial import (
+    NO_ANSWER,
+    LineFraming,
+    LineSettings,
+    SerialTransport,
 )
 from beamfind.transports.usbtmc import MIN_TIMEOUT_MS, StbMode, UsbtmcTransport
 from beamfind.workers import (
     CLEANUP_S,
+    TAKEN_BACK,
     Authority,
     Cancelled,
     Health,
@@ -2600,3 +2614,677 @@ async def test_report_only_the_settings_sent_before_failure(make_bench, failure)
     notes = caught.value.__notes__
     assert "Settings sent before the failure: VOLTAGE 2, VOLTAGE 3" in notes
     assert ("Delivery uncertain: VOLTAGE 5" in notes) == (failure == "ambiguous")
+
+
+# A serial meter's link: every line answered with a prompt (the serial transport,
+# over a scripted port), and a catalog that verifies queries per profile. A fake
+# driver serves two models of one family on two profiles.
+
+
+@dataclass(frozen=True)
+class ProfileRow(ModelRow):
+    """A family's model row with the profile its catalog verifies queries by."""
+
+    profile: str = ""
+
+
+class MeterPort:
+    """A SerialPort for a meter, on fake time: a line in ``lines`` gets its reply
+    and prompt at once; any other line gets no answer, as a line an open panel menu
+    drops. Ctrl-C gets ``=>`` unless ``ctrl_c`` is off. ``written`` keeps each
+    write's bytes."""
+
+    def __init__(self, clock: FakeClock, lines: dict[str, str], *, ctrl_c=True):
+        self.clock = clock
+        self.lines = lines
+        self.ctrl_c = ctrl_c
+        self.timeout: float | None = 0
+        self.write_timeout: float | None = 0
+        self.written: list[bytes] = []
+        self._out = bytearray()
+
+    @property
+    def in_waiting(self) -> int:
+        return len(self._out)
+
+    def write(self, data: bytes) -> int:
+        data = bytes(data)
+        self.written.append(data)
+        if data == b"\x03":
+            if self.ctrl_c:
+                self._out += b"=>\r\n"
+        elif (reply := self.lines.get(data.decode().removesuffix("\r\n"))) is not None:
+            self._out += reply.encode()
+        return len(data)
+
+    def read(self, size: int) -> bytes:
+        if not self._out:
+            self.clock.sleep(self.timeout or 0)
+            return b""
+        data = bytes(self._out[:size])
+        del self._out[:size]
+        return data
+
+    def reset_input_buffer(self) -> None:
+        self._out.clear()
+
+    def close(self) -> None:
+        pass
+
+    def lines_sent(self) -> list[str]:
+        return [data.decode().removesuffix("\r\n") for data in self.written]
+
+
+METER_LINE = LineSettings(
+    baud=9600,
+    data_bits=8,
+    parity="none",
+    stop_bits=1,
+    flow_control="none",
+    framing=LineFraming(),
+)
+METER_LINES = {
+    "VDC": "=>\r\n",
+    "RANGE 1": "=>\r\n",
+    "RANGE 5": "!>\r\n",  # out of range on this input: an execution error
+    "FUNC?": "VDC\r\n=>\r\n",
+    "RANGE1?": "1\r\n=>\r\n",
+    "RANGE2?": "2\r\n=>\r\n",
+    "COMP?": "!>\r\n",
+}
+EVERY_PROFILE = {"a": {"*IDN?": "test"}, "b": {"*IDN?": "test"}}
+
+
+def _meter_entry(id: str, pattern: str, **forms) -> dict:
+    return {
+        "id": id,
+        "header": pattern,
+        "page": "test",
+        "group": "Meter",
+        "description": f"A test meter's {id}.",
+        "pattern": pattern,
+        **forms,
+    }
+
+
+def meter_catalog() -> Catalog:
+    """A meter's catalog: every form answered by a prompt; RANGE{n}? verified as
+    RANGE1? on both profiles and RANGE2? on profile a only; COMP? verified nowhere."""
+    prompt = {"reply": "prompt", "deadline_s": 0.5}
+    query = {"effect": "PASSIVE"} | prompt
+    entries = [
+        _meter_entry(
+            IDN_ENTRY,
+            "*IDN",
+            query={"wire": "*IDN?", "verified_by_profile": EVERY_PROFILE} | query,
+        ),
+        _meter_entry(
+            "function.vdc", "VDC", set={"wire": "VDC", "effect": "CONFIGURE"} | prompt
+        ),
+        _meter_entry(
+            "range",
+            "RANGE",
+            set={
+                "wire": "RANGE",
+                "effect": "CONFIGURE",
+                "args": [{"name": "code", "type": "int", "min": 1, "max": 7}],
+            }
+            | prompt,
+        ),
+        _meter_entry(
+            "function",
+            "FUNC",
+            query={"wire": "FUNC?", "verified_on_bench": "test"} | query,
+        ),
+        _meter_entry(
+            "range.reading",
+            "RANGE<n>",
+            infixes={"n": (1, 2)},
+            query={
+                "wire": "RANGE{n}?",
+                "verified_by_profile": {
+                    "a": {"RANGE1?": "test", "RANGE2?": "test"},
+                    "b": {"RANGE1?": "test"},
+                },
+            }
+            | query,
+        ),
+        _meter_entry(
+            "compare",
+            "COMP",
+            query={"wire": "COMP?", "verified_by_profile": {"a": {}, "b": {}}} | query,
+        ),
+    ]
+    return Catalog.model_validate(
+        {
+            "model": "meter",
+            "dialect": "scpi",
+            "queries_require_verification": True,
+            "entries": entries,
+        }
+    )
+
+
+class MeterDriver(FakeDriver):
+    """FakeDriver for two models of one meter family, METER on profile a and
+    METER45 on profile b. ``identify`` runs its hook, if any, then reads *IDN?.
+    The direct tools' hooks read and refuse nothing."""
+
+    output_bearing = False
+    models = (
+        ProfileRow("FAKE", "METER", None, True, frozenset({"1.0"}), profile="a"),
+        ProfileRow("FAKE", "METER45", None, True, frozenset({"1.0"}), profile="b"),
+    )
+
+    def identify(self, ctx) -> Identity:
+        self.calls.append("identify")
+        if "identify" in self.hooks:
+            self.hooks["identify"](ctx)
+        return self.check_identity(ctx.query(IDN_ENTRY))
+
+    def check_identity(self, reply: str) -> Identity:
+        maker, model, serial, firmware = (part.strip() for part in reply.split(","))
+        for row in self.models:
+            if (maker, model, serial) == (row.idn_maker, row.idn_model, self.serial):
+                return Identity(row, serial, firmware)
+        raise ToolError(f"the fake meter refuses the identity {reply!r}")
+
+    @contextmanager
+    def write_sequence(self, ctx, *, turning_off: bool = False):
+        yield []
+
+    def direct_snapshot(self, ctx, parsed) -> dict:
+        return {}
+
+    def live_predicates(self, ctx, parsed) -> dict:
+        return {}
+
+    def check_limits(self, ctx, parsed) -> None:
+        pass
+
+    def before_direct(self, ctx, parsed) -> None:
+        pass
+
+
+class SpiedSerial(SerialTransport):
+    """The serial transport, recording each send's, receive's and clear's deadline."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.deadlines: list[tuple[str, float]] = []
+
+    def send(self, command: str, deadline: float) -> None:
+        self.deadlines.append(("send", deadline))
+        super().send(command, deadline)
+
+    def clear(self, deadline: float) -> None:
+        self.deadlines.append(("clear", deadline))
+        super().clear(deadline)
+
+    def receive(self, contract, deadline: float) -> bytes:
+        self.deadlines.append(("receive", deadline))
+        return super().receive(contract, deadline)
+
+
+def meter_bench(
+    make_bench,
+    *,
+    model: str = "METER",
+    ctrl_c: bool = True,
+    catalog: Catalog | None = None,
+    framing: LineFraming | None = None,
+) -> tuple[Bench, MeterPort, FakeClock]:
+    """A bench whose worker drives the serial transport over a MeterPort, on one
+    fake clock, with a MeterDriver answering as ``model``, framed by ``framing``
+    (the meter's own by default)."""
+    clock = FakeClock()
+    lines = METER_LINES | {"*IDN?": f"FAKE, {model}, 1234567, 1.0\r\n=>\r\n"}
+    port = MeterPort(clock, lines, ctrl_c=ctrl_c)
+    settings = METER_LINE if framing is None else replace(METER_LINE, framing=framing)
+    transport = SpiedSerial(
+        lambda: port, settings, clock=clock.monotonic, sleep=clock.sleep
+    )
+    bench = make_bench(
+        catalog=catalog or meter_catalog(),
+        clock=clock,
+        transport=transport,
+        driver=MeterDriver(),
+    )
+    return bench, port, clock
+
+
+def direct_sequence(bench: Bench, command: str):
+    """command_set's or command_query's own sequence for ``command``."""
+    parsed = parse(bench.catalog, command)
+    sent = render(parsed.form, parsed.args)
+    if parsed.kind == "query":
+        return _query_sequence(bench.driver, "supply", parsed, sent)
+    return _set_sequence(bench.driver, "supply", parsed, sent, live=False)
+
+
+async def test_a_set_reads_its_prompt(make_bench):
+    """A set on a prompting link, typed or direct, reads its prompt before the
+    next line: one line deadline bounds its send and its read, and it counts as
+    the caller's write once the meter carried it out (``=>``)."""
+    bench, port, clock = meter_bench(make_bench)
+    transport = bench.transport
+    await bench.run(lambda ctx: None, writes=False)  # opened and identified
+    transport.deadlines.clear()
+
+    def typed(ctx):
+        started = clock.now
+        ctx.send("function.vdc")
+        return started
+
+    started = await bench.run(typed)
+    assert [kind for kind, _ in transport.deadlines] == ["send", "receive"]
+    [(_, sent_by), (_, read_by)] = transport.deadlines
+    assert sent_by == read_by == started + 0.5  # the form's, not the sequence's
+    result = await bench.run(direct_sequence(bench, "VDC"))
+    assert result.sent == "VDC" and result.reply is None
+    assert port.lines_sent()[-2:] == ["VDC", "VDC"]
+    # Each prompt was read: none was left to be found before the next line.
+    assert transport.take_unsolicited() == []
+    vdc = [c for c in bench.commands() if c["command"] == "VDC"]
+    assert [(c["reply"], c["errors"]) for c in vdc] == [("", []), ("", [])]
+    assert bench.calls_to("finished")[-2:] == [
+        ("finished", TOKEN_A, "supply", True),
+        ("finished", TOKEN_A, "supply", True),
+    ]
+
+
+async def test_an_instrument_refusal_leaves_the_link_usable_and_counts_no_write(
+    make_bench,
+):
+    """A line the meter refuses (``!>``) wasn't carried out: a typed or direct set
+    gets a plain refusal, nothing counts as written, and the connection stays
+    usable and identified, so the next line goes out on it."""
+    bench, port, _ = meter_bench(make_bench)
+    with pytest.raises(Refused, match=r"supply refused 'RANGE 5' \(!>, execution"):
+        await bench.run(lambda ctx: ctx.send("range", {"code": 5}))
+    with pytest.raises(ToolError, match=r"by supply \(!>, execution") as refused:
+        await bench.run(direct_sequence(bench, "RANGE 5"))
+    assert "the link is still usable" in refused.value.next_step
+    assert [c[3] for c in bench.calls_to("finished")] == [False, False]
+    worker = bench.worker
+    assert worker.state.health is Health.OK and not bench.transport.poisoned
+    assert worker._identified and bench.driver.recovered == []
+    await bench.run(lambda ctx: ctx.send("range", {"code": 1}))
+    assert port.lines_sent() == ["\x03", "*IDN?", "RANGE 5", "RANGE 5", "RANGE 1"]
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", True)
+    [audited, _] = [c for c in bench.commands() if c["command"] == "RANGE 5"]
+    assert audited["reply"] is None and "execution error" in audited["errors"][0]
+
+
+async def test_a_missing_prompt_counts_as_a_possible_write(make_bench):
+    """A set whose prompt never comes may have run: it counts as the caller's
+    write, dated just before its send, the report names its delivery uncertain,
+    and nothing more is sent before recovery clears the link."""
+    bench, port, clock = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    sent_at: list[float] = []
+
+    def lost(ctx):
+        with ctx.report_writes_on_error():
+            ctx.send("range", {"code": 1})
+            sent_at.append(clock.wall())
+            ctx.send("range", {"code": 3})  # the meter never answers this line
+
+    with pytest.raises(AmbiguousIO) as caught:
+        await bench.run(lost)
+    assert "Settings sent before the failure: RANGE 1" in caught.value.__notes__
+    assert "Delivery uncertain: RANGE 3" in caught.value.__notes__
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", True)
+    assert bench.stimuli[-1] == ("test call", sent_at[0])
+    # Recovery's Ctrl-C is the next thing sent, and it brought the link back.
+    assert port.lines_sent()[-3:] == ["RANGE 1", "RANGE 3", "\x03"]
+    assert bench.worker.state.health is Health.OK
+
+
+async def test_a_driver_detected_bad_reply_poisons_the_serial_link(make_bench):
+    """ctx.poison on a reply the driver can't make sense of poisons the serial
+    link itself: nothing more goes out on it until recovery's Ctrl-C."""
+    bench, port, _ = meter_bench(make_bench)
+    seen = {}
+
+    def garbled(ctx):
+        ctx.query("function")
+        try:
+            ctx.poison("FUNC? read a function this driver doesn't know")
+        finally:
+            seen["poisoned"] = bench.transport.poisoned
+            with pytest.raises(TransportError, match="needs recovery"):
+                bench.transport.send("VDC", ctx.deadline)
+
+    with pytest.raises(AmbiguousIO, match="doesn't know"):
+        await bench.run(garbled)
+    assert seen["poisoned"] is True
+    assert port.lines_sent() == ["\x03", "*IDN?", "FUNC?", "\x03"]
+
+
+async def test_clear_is_audited_even_when_it_fails(make_bench):
+    """ctx.clear sends the transport's own clear within its budget and audits it
+    under the transport's name for it: answered, or unanswered and raised. A
+    transport that doesn't describe a clear refuses it, with nothing sent."""
+    bench, port, clock = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    budgets = []
+
+    def clear(ctx):
+        budgets.append(clock.now + bench.transport.clear_budget_s)
+        mark = len(bench.transport.deadlines)
+        try:
+            ctx.clear()
+        finally:
+            budgets.append(bench.transport.deadlines[mark])
+
+    await bench.run(clear, writes=False)
+    port.ctrl_c = False
+    with pytest.raises(AmbiguousIO, match="no => by the deadline"):
+        await bench.run(clear, writes=False)
+    # Each clear went out bounded by its budget from when it began.
+    assert budgets[1::2] == [("clear", by) for by in budgets[::2]]
+    cleared = [c for c in bench.commands() if c["command"] == "<clear byte 0x03>"]
+    assert [c["errors"] for c in cleared[1:3]] == [
+        [],
+        ["AmbiguousIO: ambiguous read of '<clear byte 0x03>': no => by the deadline"],
+    ]
+    plain = make_bench()
+    with pytest.raises(Refused, match="doesn't describe a clear"):
+        await plain.run(lambda ctx: ctx.clear(), writes=False)
+    assert [call for call in plain.transport.calls if call[0] == "clear"] == []
+
+
+async def test_the_opening_clear_is_audited_from_the_open_path(make_bench):
+    """The Ctrl-C the serial transport's open sends first is audited as the
+    worker's own command, before *IDN?, answered or not, and the worker sends no
+    second one for it."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: ctx.query("function"), writes=False)
+    first, second = bench.commands()[:2]
+    assert (first["command"], first["errors"], first["session_id"]) == (
+        "<clear byte 0x03>",
+        [],
+        None,
+    )
+    assert second["command"] == "*IDN?"
+    silent, port, _ = meter_bench(make_bench, ctrl_c=False)
+    with pytest.raises(TransportError, match="no answer to Ctrl-C"):
+        await silent.run(lambda ctx: ctx.query("function"), writes=False)
+    assert port.lines_sent() == ["\x03"]
+    [audited] = silent.commands()
+    assert audited["command"] == "<clear byte 0x03>"
+    assert audited["errors"] == [f"TransportError: {NO_ANSWER}"]
+
+
+async def test_only_the_clear_goes_out_before_identity(make_bench):
+    """Before *IDN? matches, a set is refused unsent and the transport's clear is
+    the one thing that may go out: the open's Ctrl-C, and the driver's own."""
+    bench, port, _ = meter_bench(make_bench)
+    refusals = []
+
+    def before_identity(ctx):
+        with pytest.raises(Refused, match="identity hasn't been checked") as refused:
+            ctx.send("function.vdc")
+        refusals.append(refused.value)
+        ctx.clear()
+
+    bench.driver.hooks["identify"] = before_identity
+    await bench.run(lambda ctx: ctx.send("function.vdc"))
+    assert len(refusals) == 1
+    assert port.lines_sent() == ["\x03", "\x03", "*IDN?", "VDC"]
+
+
+async def test_invalidated_identity_refuses_writes_until_it_matches_again(make_bench):
+    """Once a driver marks the connection's identity stale (a meter's power-on
+    bit), the remembered snapshot goes and no set goes out until *IDN? matches
+    again through the worker's identity check: in the same item, or at the next.
+    (A call that may reopen, route none: an approved call never writes again in
+    that item, test_an_approved_call_never_writes_across_a_stale_identity.)"""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    worker = bench.worker
+    worker.state.snapshot = {"function": "VDC"}
+    outcomes = []
+
+    def power_cycled(ctx):
+        ctx.identity_stale("the meter was power-cycled")
+        outcomes.append((worker.state.snapshot, worker.state.identity))
+        with pytest.raises(Refused, match="identity hasn't been checked"):
+            ctx.send("function.vdc")
+        ctx.query(IDN_ENTRY)
+        ctx.send("function.vdc")
+        ctx.identity_stale("and again")
+
+    await bench.run(power_cycled, authority=READER)
+    assert outcomes == [(None, None)]
+    assert port.lines_sent()[-3:] == ["*IDN?", "*IDN?", "VDC"]
+    assert not worker._identified
+    await bench.run(lambda ctx: ctx.send("function.vdc"))
+    assert port.lines_sent()[-2:] == ["*IDN?", "VDC"]  # identify ran again first
+    port.lines["*IDN?"] = "FAKE, OTHER, 1234567, 1.0\r\n=>\r\n"
+
+    def other_meter(ctx):
+        ctx.identity_stale("power-on")
+        with pytest.raises(ToolError, match="refuses the identity"):
+            ctx.query(IDN_ENTRY)
+        ctx.send("function.vdc")
+
+    with pytest.raises(Refused, match="identity hasn't been checked"):
+        await bench.run(other_meter, authority=READER)
+    assert port.lines_sent()[-1] == "*IDN?"
+
+
+async def test_report_takeover_can_record_unknown(make_bench):
+    """A takeover records the remote mode the driver gives: local by default, as
+    a supply's does; unknown where the panel's lock can't be read. It never
+    records held. The remote mode as the item began stays readable."""
+    bench = make_bench()
+    worker = bench.worker
+
+    def take(**remote):
+        def fn(ctx):
+            start = ctx.remote_at_start
+            ctx.report_takeover("a setting changed", **remote)
+            return start, worker.state.remote
+
+        return fn
+
+    worker.state.remote = "held"  # as a session's write left it
+    assert await bench.run(take(remote="unknown"), writes=False) == ("held", "unknown")
+    assert any(n.startswith(TAKEN_BACK) for n in worker.state.notices)
+    assert (await bench.run(take(), writes=False))[1] == "local"
+    with pytest.raises(ValueError, match="never leaves the unit held"):
+        await bench.run(take(remote="held"), writes=False)
+
+
+async def test_unverified_is_judged_by_rendered_text_and_the_units_profile(
+    make_bench,
+):
+    """Two units of one driver share one catalog, on different profiles: each
+    query goes out only if its exact rendered text is verified on its own unit's
+    profile, typed or direct; before a profile is known only *IDN? goes. The
+    direct preflight and command_search judge it the same way."""
+    catalog = meter_catalog()
+    a, port_a, _ = meter_bench(make_bench, catalog=catalog)
+    b, port_b, _ = meter_bench(make_bench, model="METER45", catalog=catalog)
+    early = []
+
+    def before_identity(ctx):
+        with pytest.raises(Refused, match="identity hasn't been checked") as refused:
+            ctx.query("range.reading", {"n": 1})
+        early.append(refused.value)
+
+    a.driver.hooks["identify"] = before_identity
+    assert await a.run(lambda ctx: ctx.query("range.reading", {"n": 2})) == "2"
+    assert (await a.run(direct_sequence(a, "RANGE2?"), writes=False)).reply == "2"
+    assert await b.run(lambda ctx: ctx.query("range.reading", {"n": 1})) == "1"
+    assert (a.worker.state.profile, b.worker.state.profile) == ("a", "b")
+    for sequence in (
+        lambda ctx: ctx.query("range.reading", {"n": 2}),
+        direct_sequence(b, "RANGE2?"),
+    ):
+        with pytest.raises(Refused, match="RANGE2. isn't verified .* the b profile"):
+            await b.run(sequence)
+    for bench in (a, b):
+        with pytest.raises(Refused, match="COMP. isn't verified"):
+            await bench.run(lambda ctx: ctx.query("compare"))
+    assert len(early) == 1
+    assert port_a.lines_sent() == ["\x03", "*IDN?", "RANGE2?", "RANGE2?"]
+    assert port_b.lines_sent() == ["\x03", "*IDN?", "RANGE1?"]
+    two, one = parse(catalog, "RANGE2?"), parse(catalog, "RANGE1?")
+    check_form("command_query", catalog, two, "meter", profile="a")
+    check_form("command_query", catalog, one, "meter", profile="b")
+    check_form("command_query", catalog, two, "meter")  # the worker judges it later
+    with pytest.raises(ToolError, match="RANGE2. isn't verified .* the b profile"):
+        check_form("command_query", catalog, two, "meter", profile="b")
+    with pytest.raises(ToolError, match="COMP. isn't verified .* any profile"):
+        check_form("command_query", catalog, parse(catalog, "COMP?"), "meter")
+    entry = catalog.entry("compare")
+    assert classify(catalog, entry, "query", entry.query, "a")[0] == "unverified"
+    entry = catalog.entry("range.reading")
+    assert classify(catalog, entry, "query", entry.query, "b")[0] == "executable"
+
+
+@pytest.mark.parametrize(
+    "framing",
+    [LineFraming(clear_byte=None), LineFraming(prompts=())],
+    ids=["no clear byte", "no prompts"],
+)
+def test_a_link_without_a_confirmed_clear_describes_none(framing):
+    """A family with no clear byte, or no prompt to confirm one, describes no clear,
+    so ctx.clear refuses it unsent."""
+    clock = FakeClock()
+    transport = SerialTransport(
+        lambda: MeterPort(clock, {}),
+        replace(METER_LINE, framing=framing),
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    assert transport.clear_text is None
+
+
+async def test_ctx_clear_refuses_a_link_without_a_clear_byte(make_bench):
+    bench, port, _ = meter_bench(make_bench, framing=LineFraming(clear_byte=None))
+    await bench.run(lambda ctx: None, writes=False)
+    with pytest.raises(Refused, match="doesn't describe a clear"):
+        await bench.run(lambda ctx: ctx.clear(), writes=False)
+    assert port.lines_sent() == ["*IDN?"]
+    assert [c["command"] for c in bench.commands()] == ["*IDN?"]
+
+
+async def test_identity_is_checked_again_after_before_write(make_bench):
+    """The driver's before_write may find the identity void (a power-on bit in
+    what it read): a typed or direct set is refused then, with nothing sent."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    bench.driver.hooks["before_write"] = lambda ctx, form: ctx.identity_stale("on")
+    with pytest.raises(Refused, match="identity hasn't been checked"):
+        await bench.run(lambda ctx: ctx.send("function.vdc"))
+    with pytest.raises(Refused, match="identity hasn't been checked"):
+        await bench.run(direct_sequence(bench, "VDC"))
+    # The second item identified afresh first; no VDC went out in either.
+    assert port.lines_sent() == ["\x03", "*IDN?", "*IDN?"]
+    assert [c[3] for c in bench.calls_to("finished")[-2:]] == [False, False]
+
+
+async def test_a_prompt_link_sends_only_identity_before_it_matches(make_bench):
+    """On a link whose lines get prompts, nothing but *IDN? goes out before the
+    identity matches, even a PASSIVE query verified on the bench; the clear may."""
+    bench, port, _ = meter_bench(make_bench)
+
+    def before_identity(ctx):
+        with pytest.raises(Refused, match="identity hasn't been checked"):
+            ctx.query("function")
+        with pytest.raises(Refused, match="identity hasn't been checked"):
+            ctx.direct(parse(bench.catalog, "FUNC?"))
+        ctx.clear()
+
+    bench.driver.hooks["identify"] = before_identity
+    assert await bench.run(lambda ctx: ctx.query("function"), writes=False) == "VDC"
+    assert port.lines_sent() == ["\x03", "\x03", "*IDN?", "FUNC?"]
+
+
+async def test_a_refusal_keeps_the_writes_sent_before_it(make_bench):
+    """A refusal the worker turns into a plain one keeps the notes it carried,
+    such as the settings report_writes_on_error says were sent before it."""
+    bench, _, _ = meter_bench(make_bench)
+
+    def two(ctx):
+        with ctx.report_writes_on_error():
+            ctx.send("range", {"code": 1})
+            ctx.send("range", {"code": 5})
+
+    with pytest.raises(Refused, match=r"\(!>, execution") as refused:
+        await bench.run(two)
+    assert "Settings sent before the failure: RANGE 1" in refused.value.__notes__
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", True)
+
+
+async def test_a_refused_opening_identity_closes_the_link_and_says_so(make_bench):
+    """An *IDN? the meter refuses while the connection is identified isn't turned
+    into a "link still usable" refusal: the identity check failed, the transport
+    is closed, and the report says the next call opens it again."""
+    bench, port, _ = meter_bench(make_bench)
+    port.lines["*IDN?"] = "?>\r\n"
+    with pytest.raises(InstrumentRefused) as refused:
+        await bench.run(lambda ctx: ctx.query("function"), writes=False)
+    shown = "\n".join([str(refused.value), *getattr(refused.value, "__notes__", [])])
+    assert "still usable" not in shown
+    assert "closed the transport; the next call opens it again" in shown
+    assert bench.worker.state.identity is None and not bench.worker._identified
+    assert bench.worker.state.health is Health.ABSENT
+    assert port.lines_sent() == ["\x03", "*IDN?"]
+
+
+async def test_an_approved_call_never_writes_across_a_stale_identity(make_bench):
+    """Once an approved call (the prompt's or an arming grant's) finds the identity
+    void, it writes nothing more in that item, even after *IDN? matches again: as
+    such a call never reopens, it is never carried onto what is in effect a new
+    connection. Reads still go."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+
+    def power_cycled(ctx):
+        ctx.identity_stale("the meter was power-cycled")
+        ctx.query(IDN_ENTRY)
+        assert ctx.query("function") == "VDC"
+        ctx.send("function.vdc")
+
+    with pytest.raises(Refused, match="approved call"):
+        await bench.run(power_cycled)
+    assert port.lines_sent()[-2:] == ["*IDN?", "FUNC?"]
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", False)
+    # The next call may write: the identity matched again in the last one.
+    await bench.run(lambda ctx: ctx.send("function.vdc"))
+    assert port.lines_sent()[-2:] == ["FUNC?", "VDC"]
+
+
+@pytest.mark.parametrize("loss", ["mismatch", "refusal"])
+async def test_an_approved_call_never_writes_after_losing_identity_any_way(
+    make_bench, loss
+):
+    """However an approved call loses the identity mid-item (an *IDN? reply the
+    driver refuses, or one the meter refuses), it writes nothing more in that item,
+    even once *IDN? matches again."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    matching = port.lines["*IDN?"]
+
+    def lost(ctx):
+        if loss == "mismatch":
+            port.lines["*IDN?"] = "FAKE, OTHER, 1234567, 1.0\r\n=>\r\n"
+            with pytest.raises(ToolError, match="refuses the identity"):
+                ctx.query(IDN_ENTRY)
+        else:
+            port.lines["*IDN?"] = "!>\r\n"
+            with pytest.raises(InstrumentRefused):
+                ctx.query(IDN_ENTRY)
+        port.lines["*IDN?"] = matching
+        ctx.query(IDN_ENTRY)
+        ctx.send("function.vdc")
+
+    with pytest.raises(Refused, match="approved call"):
+        await bench.run(lost)
+    assert port.lines_sent()[-2:] == ["*IDN?", "*IDN?"]
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", False)

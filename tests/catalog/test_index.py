@@ -1,5 +1,6 @@
-"""The command indexes of the 2230 and the Tek MSO2000 scope: generated from each
-programmer manual, for command_search.
+"""Check the command indexes used by command_search. The supply and scope
+indexes come from their programmer manuals via build_index. The Fluke 45 family
+index was built by hand from command tables (DRIVERS.md, section 5).
 
 The fixtures are synthetic text in the layout of ``pdftotext -layout`` output of the
 programmer manuals. For the 2230's (Keithley 2220S-907-01 Rev B), ``k2230_page.txt`` has
@@ -31,7 +32,10 @@ REPO = Path(__file__).resolve().parents[2]  # never the working directory
 CATALOGS = REPO / "catalogs"
 K2230 = "keithley2230"
 TEK = "tek_mso2000"
-INDEXED = [K2230, TEK]  # every model with a command index
+# The meter's index is hand-built from its manual's command tables, which have no
+# alphabetical list (its review record says how).
+METER = "fluke45"
+INDEXED = [K2230, TEK, METER]  # every model with a command index
 FIXTURES = Path(__file__).with_name("fixtures")
 
 ENABLE7 = "STATus:QUEStionable:INSTrument:ISUMmary<x>:ENABle7"

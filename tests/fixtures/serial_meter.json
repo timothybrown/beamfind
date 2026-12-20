@@ -1,0 +1,38 @@
+{
+  "model": "serialmeter",
+  "dialect": "scpi",
+  "queries_require_verification": false,
+  "notes": "A test catalog for a minimal serial driver: every line is answered by the meter's prompt.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "test",
+      "group": "Status",
+      "description": "Reads the identification: maker, model, serial number and firmware version.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 256,
+        "deadline_s": 1.0
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "test",
+      "group": "Status",
+      "description": "Reads and clears the event status register.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "PASSIVE",
+        "reply": "prompt",
+        "max_bytes": 64,
+        "deadline_s": 1.0
+      }
+    }
+  ]
+}

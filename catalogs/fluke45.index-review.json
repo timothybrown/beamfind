@@ -1,0 +1,39 @@
+{
+  "alphabetical": 73,
+  "group_tables": 73,
+  "corrections": {
+    "*ESE?": "*ESE",
+    "*OPC?": "*OPC",
+    "*SRE?": "*SRE",
+    "AUTO?": "AUTO",
+    "COMP?": "COMP",
+    "DBREF?": "DBREF",
+    "FORMAT?": "FORMAT",
+    "FUNC1?": "FUNC<n>?",
+    "FUNC2?": "FUNC<n>?",
+    "HOLDTHRESH?": "HOLDTHRESH",
+    "MEAS1?": "MEAS<n>?",
+    "MEAS2?": "MEAS<n>?",
+    "RANGE1?": "RANGE<n>?",
+    "RANGE2?": "RANGE<n>?",
+    "RATE?": "RATE",
+    "RELSET?": "RELSET",
+    "TRIGGER?": "TRIGGER",
+    "VAL1?": "VAL<n>?",
+    "VAL2?": "VAL<n>?",
+    "WIRE2": "WIRE<n>",
+    "WIRE4": "WIRE<n>"
+  },
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-20",
+  "notes": {
+    "method": "Hand-built, the exception DRIVERS.md section 5 allows: the DMM4020 Users Manual (077-0364-02) has no alphabetical command index, only the command tables of chapter 4 (Tables 4-8 to 4-18, pp. 4-16 to 4-26), so there is no layout for tools/build_index.py to read. Every row of those tables was read in the pdftotext -layout text and checked against the rendered pages, for its header, its table (the group, named as the table's title prints it) and its page (the page the row is printed on).",
+    "count": "The tables print 88 headers (WIRE2 and WIRE4 share one row; HOLDCLR is printed twice, pp. 4-19 and 4-24, and counted once). 21 are joined into the header of the catalog entry that holds them (corrections), so command_search finds that entry: 11 queries printed on rows of their own join their set's header (*ESE? into *ESE), and the 10 numbered rows of five commands become five headers with <n> (FUNC1? and FUNC2? into FUNC<n>?). 88 - 11 - 10 + 5 = 72 headers from the DMM4020's tables.",
+    "DIODE2": "One more header, from the Fluke 45's command set: DIODE2, the diode test on the secondary display (the Fluke 45 manual, p. 5-22), which the DMM4020 lacks. Its page is written F45 5-22. 73 headers in all.",
+    "groups": "Ten names, the tables' titles as printed (Table 4-17's Remote/Local Configuration Commands and Table 4-18's Save / Call System Configuration Commands among them); DIODE2 takes the functions' table's.",
+    "group_tables": "The tables are the only list, so alphabetical and group_tables count the same 73 headers, and neither list has a header the other lacks."
+  }
+}

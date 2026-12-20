@@ -273,7 +273,7 @@ def build_server(app: App) -> Server:
         try:
             return await _call(ctx, params.name, params.arguments, attempt)
         except REPORTED as e:
-            return _error(_reported(e))
+            return _error(_reported(e, app))
         except Exception:
             log.exception("%s failed", params.name)
             return _error(_internal(attempt, app))
@@ -444,9 +444,12 @@ def _error(text: str) -> CallToolResult:
     return CallToolResult(content=[TextContent(text=text)], is_error=True)
 
 
-def _reported(error: BaseException) -> str:
+def _reported(error: BaseException, app: App) -> str:
     """The error's own text, then each of its notes on a line of its own."""
-    lines = [str(error) or type(error).__name__]
+    if isinstance(error, ToolError) and error.unit in app.drivers:
+        lines = error.lines(instrument=app.drivers[error.unit].instrument_label)
+    else:
+        lines = [str(error) or type(error).__name__]
     lines.extend(str(note) for note in getattr(error, "__notes__", ()))
     return "\n".join(lines)
 
