@@ -334,7 +334,8 @@ def test_clear_after_a_waveform_read_error(failure, accepted, monkeypatch):
 
 
 @pytest.mark.parametrize("accepted", [True, False])
-def test_retry_after_a_failed_raw_continuation(accepted, monkeypatch):
+@pytest.mark.parametrize("waited", [False, True])
+def test_retry_after_a_failed_raw_continuation(accepted, waited, monkeypatch):
     link = Link()
     t = link.transport
     t.open()
@@ -356,7 +357,29 @@ def test_retry_after_a_failed_raw_continuation(accepted, monkeypatch):
         with pytest.raises(TransportError, match="request failed"):
             t.clear(link.deadline)
     assert t.poisoned and link.device.reply_open
-    deadline = link.clock.now + 2
+    if waited:
+        link.clock.sleep(1)
+    deadline = link.clock.now + (0.8 if accepted and waited else 2)
+    t.clear(deadline)
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
+
+
+def test_retry_keeps_a_waveform_still_in_flight_after_a_short_clear():
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.rate = 65536
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    t.send(WAVEFORM, link.deadline)
+    with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+        t.receive(ReplyContract(ReplyKind.BLOCK, 262153, 0.1), link.deadline)
+    with pytest.raises(TransportError):
+        t.clear(link.clock.now + 1)
+    assert t.poisoned and link.device.reply_open
+    deadline = link.clock.now + 4
     t.clear(deadline)
     assert not link.device.reply_open and not link.device.requests_behind
     link.stop_and_verify(deadline)

@@ -79,6 +79,7 @@ class TekAFGTransport(UsbtmcTransport):
         # A previous descriptor may have consumed the header. Even a valid
         # block prefix can just be the next few bytes of waveform samples.
         self._partial = _PartialReply(from_start=False)
+        self._line_ready_by = 0.0
         self._last_was_probe = True
         try:
             self.clear(float("inf"))
@@ -138,20 +139,24 @@ class TekAFGTransport(UsbtmcTransport):
         port = self._require_open()
         super().poison("AFG resync did not finish")
         now = self._clock()
-        if self._partial is not None and not self._partial.from_start:
+        # Start one wait for the lost descriptor or header. A retry must
+        # still get credit for time spent in the previous clear.
+        if self._partial and not self._partial.from_start and not self._line_ready_by:
             self._line_ready_by = now + _SLOW_LINE_S
         end = min(deadline, now + self.clear_budget_s)
         if now >= end:
             raise DeadlineExceeded("deadline passed before the AFG resync")
         try:
             self._drain(port, end)
-            self._partial = None
             self._last_was_probe = True
             while True:
                 # Stay poisoned throughout. Only this fixed query bypasses
                 # _usable, and it never has an ordinary read after it.
                 self._remaining_ms(end)
                 super()._write(port, _PROBE, _IDN, end)
+                # A first transfer can outlast the drain and prevent the
+                # write. Only retire that request once the write succeeds.
+                self._partial = None
                 # Credit time already spent in the failed read and drain.
                 # A shorter caller deadline mustn't turn a late reply into
                 # evidence that the last probe found no request.
@@ -208,6 +213,7 @@ class TekAFGTransport(UsbtmcTransport):
         left = reply.remaining()
         if reply.state == "attributes":
             if port.transfer_attributes() & EOM:
+                self._partial = None
                 return
             reply.state = "idle"
         if reply.state == "idle":
@@ -248,6 +254,7 @@ class TekAFGTransport(UsbtmcTransport):
                 raise TransportError("AFG resync lacks the budget for READ_STB")
             port.set_timeout(MIN_TIMEOUT_MS)
             if not port.read_stb() & MAV:
+                self._partial = None
                 return
             # MAV cannot tell us whether the last request was sent. An
             # ordinary read could discard its reply on a tag mismatch.
