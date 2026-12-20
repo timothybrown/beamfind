@@ -38,6 +38,7 @@ ADAPTER = Adapter(
     transport=TekAFGTransport,
     lock=lambda sim: setattr(sim, "klock", True),
     turn_on=lambda sim: sim.panel_channel_on_off(),
+    turn_off=lambda sim: sim.panel_channel_on_off(),
     is_on=lambda sim: sim.output_on,
     jam_link=_jam,
     unjam_link=lambda rig: delattr(rig.tap, "raw_transfer"),

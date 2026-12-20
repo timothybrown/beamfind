@@ -25,7 +25,7 @@ from beamfind.generator.levels import (
     requested_peaks,
     resolve_limits,
 )
-from beamfind.generator.limit_changes import prepare_limits
+from beamfind.generator.limit_changes import FailedRaise, prepare_limits
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -40,6 +40,7 @@ from beamfind.generator.types import (
     LimitTables,
     LowerArgs,
     OutputOffArgs,
+    RaiseArgs,
     StatusArgs,
 )
 from beamfind.instruments.base import (
@@ -1245,12 +1246,86 @@ class GeneratorDriver(GeneratorHooks, Driver):
             deadline_s=30,
         )
 
+    def _check_load_change(self, ctx: SequenceContext) -> None:
+        outputs = self._read_outputs(ctx)
+        problems = [
+            f"{ch} is {state}" for ch, state in outputs.items() if state != "off"
+        ]
+        if problems:
+            raise ToolError(
+                "Every output must read off to change the load. " + ", ".join(problems),
+                next_step=f"Turn the outputs off with {self.unit.name}_output_off first.",
+            )
+
+    def _raise(
+        self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
+    ) -> LimitsResult | FailedRaise:
+        app, unit = call.app, self.unit.name
+        app.check_writable_bench()
+        before = self._complete_policies(args.before)
+        after = self._complete_policies(args.after)
+        # Refuse stale or unapproved requests before preparing a file. The
+        # commit gate runs the same checks on both sides of the synced intent.
+        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
+        change = format_change(self._configured_row(self.unit), unit, before, after)
+        if args.change != change:
+            raise ToolError(
+                f"Copy the change line exactly from {unit}_status. Expected {change}"
+            )
+        load_changed = any(before[ch]["load"] != after[ch]["load"] for ch in before)
+        if load_changed:
+            self._check_load_change(ctx)
+        pending = prepare_limits(call, unit, "limits_raise", before, after, change)
+
+        def recheck() -> str | None:
+            self.identify(ctx)
+            if before != {ch: self.policy(ch) for ch in self.unit.limits}:
+                return "The limits changed after the intent was written."
+            if load_changed:
+                self._check_load_change(ctx)
+            return None
+
+        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
+        outcome = {"file": "unchanged"}
+        try:
+            result = pending.publish(
+                ctx,
+                call,
+                op_id,
+                outcome,
+                revoke="load changed" if load_changed else None,
+            )
+        except ToolError as e:
+            outcome["reason"] = str(e)
+            ctx.set_outcome(
+                "failed" if outcome["file"] == "unchanged" else "unknown", outcome
+            )
+            return FailedRaise(e)
+        ctx.set_outcome("done", outcome)
+        return result
+
     @tool(
         name="limits_raise",
         title="Raise generator limits",
         effect=Effect.ENERGIZE,
         armable=False,
     )
-    async def limits_raise(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Loosen the generator's voltage limits or change its declared load."""
-        raise ToolError("Generator limit changes are unavailable.")
+    async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
+        """Loosen voltage limits or change the declared load in the bench file
+        and running service. Give high, low and load on every channel in before
+        and after. Copy change exactly from status with the proposed after.
+        A load change requires every output off and ends all grants covering
+        the unit. Tighten bounds separately. Each raise needs prompt approval."""
+        unit = self.unit.name
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._raise(ctx, call, args),
+            label=f"{unit}_limits_raise",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result

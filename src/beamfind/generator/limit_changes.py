@@ -1,6 +1,6 @@
 """Prepare and publish a generator's limits on its worker."""
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 
 from beamfind.benchfile import (
     BenchFileChanged,
@@ -14,6 +14,15 @@ from beamfind.generator.types import LimitsResult, LimitTables
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.journal import JournalError
 from beamfind.workers import SequenceContext
+
+
+@dataclass
+class FailedRaise:
+    """Return a known failure so the worker journals the outcome we set.
+    The tool reports the error with the worker's notes after the sequence."""
+
+    error: ToolError
+    notes: list[str] = field(default_factory=list)
 
 
 @dataclass(frozen=True)

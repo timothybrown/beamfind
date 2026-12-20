@@ -37,6 +37,12 @@ class LowerArgs(ToolInput):
     limits: LimitTables = Field(min_length=1)
 
 
+class RaiseArgs(ToolInput):
+    before: LimitTables = Field(min_length=1)
+    after: LimitTables = Field(min_length=1)
+    change: str = Field(description="Copy the proposed change line from status exactly")
+
+
 class LimitsResult(ToolResult):
     op_id: str
     change: str

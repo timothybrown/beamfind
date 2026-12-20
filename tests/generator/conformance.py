@@ -19,12 +19,14 @@ import pytest
 import tomlkit
 
 from beamfind.bench_tools import _turn_off
+from beamfind.benchfile import BenchFileChanged
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import CommandArgs, _command_query, _command_set
 from beamfind.config import ChannelLimit, load_bench
 from beamfind.daemon import build_app
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.levels import format_range, resolve_limits
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
@@ -49,6 +51,7 @@ class Adapter:
     transport: type
     lock: Callable
     turn_on: Callable
+    turn_off: Callable
     is_on: Callable
     jam_link: Callable
     unjam_link: Callable
@@ -926,10 +929,135 @@ async def limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_w
     assert r.app.arming.active(r.session.token) and not r.app.journal.operations()
 
 
+async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
+    events = _track_grants(r)
+    ch = r.channel
+    after = r.before | {ch: r.before[ch] | {"high": 2.0001}}
+    preview = await r.client.call_tool("wave_status", {"after": after})
+    assert not preview.is_error, text(preview)
+    change = preview.structured_content["change"]
+    assert change == f"wave {ch} −2 V to +2 V at High Z → −2 V to +2.0001 V at High Z"
+    args = {"before": r.before, "after": after, "change": change}
+    spec = r.app.registry.get("wave_limits_raise")
+    for route in ("none", "arming"):
+        call = SimpleNamespace(
+            app=r.app, authority=Authority(r.session.token, r.session.label, route)
+        )
+        with pytest.raises((ToolError, Refused), match="prompt"):
+            await spec.handler(call, spec.input_model(**args))
+    for wrong, why in (
+        ({"change": change + " "}, change),
+        ({"change": change.replace("−", "-")}, change),
+        ({"before": after}, "in force"),
+        ({"after": after | {ch: {"high": 3}}}, "required"),
+        ({"after": r.before | {ch: after[ch] | {"low": -1}}}, "split"),
+        (
+            {"after": r.before | {ch: after[ch] | {"high": r.row.open_peak_v + 1}}},
+            "rated window",
+        ),
+        ({"after": r.before}, "nothing to raise"),
+    ):
+        result = await r.client.call_tool("wave_limits_raise", args | wrong)
+        assert result.is_error and why in text(result), text(result)
+    assert not r.app.journal.operations() and not r.app.limits_revision["wave"]
+
+    # A known failure after commit still needs a failed journal outcome.
+    def changed(*args, **kwargs):
+        raise BenchFileChanged("changed while writing")
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(r.app.bench_file, "commit", changed)
+        refused = await r.client.call_tool("wave_limits_raise", args)
+    assert refused.is_error and "changed while writing" in text(refused)
+    [failure] = r.app.journal.operations()
+    assert (
+        failure["status"] == "failed"
+        and failure["outcome_detail"]["file"] == "unchanged"
+    )
+    assert (
+        not r.app.limits_revision["wave"]
+        and load_bench(r.path).units["wave"].limits == r.before
+    )
+    r.adapter.turn_on(r.sim)
+    result = await r.client.call_tool("wave_limits_raise", args)
+    assert not result.is_error, text(result)
+    assert result.structured_content["change"] == change
+    [_, op] = r.app.journal.operations()
+    assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
+    assert op["detail"]["change"] == change
+    assert op["op_id"] == result.structured_content["op_id"]
+    assert op["outcome_detail"]["file"] == "written"
+    assert op["detail"]["before"] == r.before and op["detail"]["after"] == after
+    assert r.app.arming.active(r.session.token) and not events
+    assert load_bench(r.path).units["wave"].limits == after
+
+
+async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r):
+    ch = r.channel
+    unbounded = {"low": "none", "high": "none", "load": "high_z"}
+    before = r.before | {ch: unbounded}
+    status = await r.client.call_tool("wave_status", {"after": before})
+    assert not status.is_error, text(status)
+    first = {
+        "before": r.before,
+        "after": before,
+        "change": status.structured_content["change"],
+    }
+    raised = await r.client.call_tool("wave_limits_raise", first)
+    assert not raised.is_error, text(raised)
+    events = _track_grants(r)
+    after = before | {ch: unbounded | {"load": r.adapter.panel_load}}
+    status = await r.client.call_tool("wave_status", {"after": after})
+    assert not status.is_error, text(status)
+    change = status.structured_content["change"]
+    old = status.structured_content["channels"][ch]["limits"]
+    bounds = resolve_limits(r.row, after[ch])
+    new = format_range(r.row, ch, bounds.limits, bounds.load, none=bounds.none)
+    assert change == f"wave {old} → {new.removeprefix(ch + ' ')}"
+    assert '"none"' in change and "0 A" not in change
+    args = {"before": before, "after": after, "change": change}
+    original = r.path.read_bytes()
+    # Change the verdict only after the intent has been synced.
+    intent = r.app.journal.intent
+    rechecked = []
+
+    def interrupt(*a, **kw):
+        intent(*a, **kw)
+        r.tap.before = rechecked.append
+        r.tap.rewrite = lambda m: (
+            (lambda _: b"unreadable\n") if m == r.adapter.output else None
+        )
+
+    r.app.journal.intent = interrupt
+    unknown = await r.client.call_tool("wave_limits_raise", args)
+    assert unknown.is_error and "unknown" in text(unknown)
+    assert rechecked.index(r.adapter.identify) < rechecked.index(r.adapter.output)
+    assert r.app.journal.operations()[-1]["status"] == "failed"
+    r.app.journal.intent = intent
+    r.tap.before = None
+    r.tap.rewrite = None
+    r.adapter.turn_on(r.sim)
+    live = await r.client.call_tool("wave_limits_raise", args)
+    assert live.is_error and "wave_output_off" in text(live)
+    assert r.path.read_bytes() == original and not events
+    assert r.app.arming.active(r.session.token)
+    r.adapter.turn_off(r.sim)
+    result = await r.client.call_tool("wave_limits_raise", args)
+    assert not result.is_error, text(result)
+    assert result.structured_content["change"] == change
+    assert events == [("wave", 2, r.app.workers["wave"]._thread)]
+    assert r.app.arming.active(r.session.token) is None
+    assert r.app.drivers["wave"].signed_limits(ch) == bounds
+    assert load_bench(r.path).units["wave"].limits == after
+    assert all("?" in msg for msg in r.tap.received)
+
+
 _LIMITS_CHECKS = (
     limits_lower_accepts_a_live_peak_at_the_displayed_limit,
     limits_lower_tightens_publishes_and_ends_the_units_grants,
     limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_way,
+    limits_raise_needs_the_prompt_its_change_line_and_the_gate,
+    a_load_change_needs_every_output_read_off_and_ends_the_units_grants,
 )
 
 

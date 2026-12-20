@@ -100,10 +100,13 @@ async def test_tools_and_effects_are_declared_once(unit_config):
         assert not tools[name].marked
     for name in expected.keys() - {"status", "configure", "output_off"}:
         spec = tools[name]
-        if name == "limits_lower":
+        if name in {"limits_lower", "limits_raise"}:
+            required = (
+                {"limits"} if name == "limits_lower" else {"before", "after", "change"}
+            )
             with pytest.raises(ValidationError) as empty:
                 spec.input_model()
-            assert {e["loc"][0] for e in empty.value.errors()} == {"limits"}
+            assert {e["loc"][0] for e in empty.value.errors()} == required
             continue
         with pytest.raises(ToolError, match="unavailable"):
             await spec.handler(None, spec.input_model())
