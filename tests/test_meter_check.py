@@ -320,20 +320,28 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         )
     ]
     assert broken(probe_never_read_back) == [
-        "K1: ADC entered on the primary unmarked: its probe wasn't read back: AUTO"
-        " came next"
+        (
+            "K1: ADC entered on the primary unmarked: its probe wasn't read back: AUTO"
+            " came next"
+        )
     ]
     assert broken(probe_across_calls) == [
-        "K1: ADC entered on the primary unmarked: no probe came right after it in"
-        " the call"
+        (
+            "K1: ADC entered on the primary unmarked: no probe came right after it in"
+            " the call"
+        )
     ]
     assert broken(fault_after_the_probe_went_out) == [
-        "K1: ADC entered on the primary unmarked: no probe came right after it in"
-        " the call"
+        (
+            "K1: ADC entered on the primary unmarked: no probe came right after it in"
+            " the call"
+        )
     ]
     assert broken(a_range_line_with_no_probe_reads) == [
-        "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"
-        " probe"
+        (
+            "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"
+            " probe"
+        )
     ]
     assert broken(fluke45_range) == [
         (

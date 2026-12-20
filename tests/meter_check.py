@@ -576,7 +576,9 @@ class _Checker:
             return
         entry, call.entry = call.entry, None
         if not entry["excused"]:
-            self.find("K1", f"{entry['what']}: no probe came right after it in the call")
+            self.find(
+                "K1", f"{entry['what']}: no probe came right after it in the call"
+            )
 
     def on_intent(self, detail: dict) -> None:
         if self.call is not None and detail["effect"] == "ENERGIZE":
