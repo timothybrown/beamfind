@@ -972,6 +972,25 @@ async def test_the_hand_back_sends_locs(tmp_path):
         assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"]
 
 
+async def test_status_explains_the_expected_func2_bit_without_hiding_errors(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        status = await rig.status()
+        assert status.esr == 16
+        [note] = [n for n in status.notes if "FUNC2?" in n]
+        assert "16" in note and "expected" in note and "secondary display" in note
+
+        def error_during_status(n):
+            rig.sim.state.esr |= 32 if rig.sim.state.secondary is None else 16
+
+        rig.after_reply("function.query", error_during_status)
+        status = await rig.status()
+        assert status.esr == 48 and any("bit 5" in n for n in status.notes)
+        rig.sim.turn("secondary", "VAC")
+        status = await rig.status()
+        assert status.esr == 16 and any("execution error" in n for n in status.notes)
+        assert not any("FUNC2?" in n for n in status.notes)
+
+
 async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
     meter = driver()
 

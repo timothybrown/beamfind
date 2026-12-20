@@ -1017,6 +1017,16 @@ class Fluke45Family(MeterDriver):
         if self._power_on_pending:
             # The comparison belongs to the old identity.
             return self.remembered, self._last_esr, None
+        if (
+            read is not None
+            and read.secondary.on is False
+            and self._last_esr is not None
+            and self._last_esr & EXECUTION_ERROR
+        ):
+            ctx.note(
+                "With the secondary display off, the meter's expected refusal of"
+                " Beamfind's FUNC2? sets ESR bit 4 (16)."
+            )
         if state.trigger in (4, 5):
             key = "Choose trigger type 2 or 3 at the panel (DMM4020 p. 4-10)."
         elif state.trigger not in TRIGGER_TYPES:
