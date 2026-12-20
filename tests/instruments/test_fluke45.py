@@ -1056,3 +1056,22 @@ async def test_a_reconnect_while_held_keeps_the_baseline(tmp_path):
             await rig.set("TRIGGER 2")
         assert "TRIGGER 2" not in rig.since(count), rig.since(count)
         assert rig.worker.takeovers() == 1
+
+
+async def test_a_direct_trg_never_takes_remote(tmp_path):
+    # *TRG changes no setting: in trigger type 2, local, it goes with no REMS or
+    # LOCS around it, and no read-back of the comparison after it.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("trigger", 2)
+        count = len(rig.lines)
+        await rig.set("*TRG")
+        lines = rig.since(count)
+        assert "*TRG" in lines, lines
+        assert "REMS" not in lines and "LOCS" not in lines, lines
+        assert lines.count("FUNC1?") == 1, lines  # the comparison's read alone
+        assert rig.sim.state.remote == "local"
+        # Any other change in trigger type 2 still takes remote for itself.
+        count = len(rig.lines)
+        await rig.set("RATE M")
+        lines = rig.since(count)
+        assert lines.index("REMS") < lines.index("RATE M") < lines.index("LOCS")

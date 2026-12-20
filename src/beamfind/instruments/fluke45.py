@@ -129,6 +129,7 @@ TRIGGER_TYPES = frozenset({1, 2, 3})
 RATES = frozenset({"S", "M", "F"})
 # The queries whose replies read like a streamed reading (``stream_line``).
 READING_QUERIES = frozenset({"VAL?", "VAL{n}?", "MEAS?", "MEAS{n}?", "RELSET?"})
+TRIGGER_WIRE = "*TRG"
 LISTEN_S = 1.0  # a stream at the slowest rate (2.5 a second) shows within this
 STREAM_STEPS = (
     "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
@@ -217,6 +218,8 @@ class Fluke45Family(MeterDriver):
         # The session's state, on the worker's thread (see ``_start``).
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
+        # The trigger type the comparison read, in that sequence.
+        self._trigger: tuple[SequenceContext, int | None] | None = None
         self._read_in: SequenceContext | None = None  # read ``remembered`` in it
         # Wrote in it, and ``remembered`` not read back since: until it is, a
         # difference can't be ruled out (``_compare`` fails closed).
@@ -613,24 +616,13 @@ class Fluke45Family(MeterDriver):
 
     def _compare(self, ctx: SequenceContext, kind: SequenceKind) -> None:
         """Read the comparison set (Design 8) and compare it with what Beamfind
-        last set or read. The trigger type first: for a change, REMS goes next,
-        before the rest is read, unless the meter is held in remote already (it
-        is never sent again then) or the trigger type is 4, 5 or unknown (the
-        panel's way out of remote in types 4 and 5 isn't its usual keys, and
-        setters work in local). A difference while a session held the meter in
+        last set or read, the trigger type first (``before_write`` takes remote
+        by it). A difference while a session held the meter in
         remote before this sequence is a takeover (``remote="unknown"``: the
         local key leaves no trace), and a change is then refused; otherwise it
         is reported and remembered."""
         trigger = self._number(ctx, "trigger")
-        if (
-            kind in ("setting", "approved")
-            and ctx.unit.remote != "held"
-            and trigger in TRIGGER_TYPES
-        ):
-            self._entered = ctx
-            ctx.record_remote("unknown")
-            with ctx.framing():
-                ctx.send("remote")
+        self._trigger = (ctx, trigger)
         fresh = self._configuration(ctx, trigger)
         changed = _differences(self.remembered, fresh)
         unread, self._unread = self._unread, None
@@ -745,9 +737,37 @@ class Fluke45Family(MeterDriver):
         taken for the panel's: the sequence's own read-back (``snapshot``) or
         ``end_write`` reads it. The baseline is kept until then: a write that is
         refused, never goes or fails leaves it standing, and one never read back
-        makes the next comparison fail closed."""
+        makes the next comparison fail closed. ``*TRG`` changes no setting: it
+        takes no remote and costs no read-back."""
+        if form.wire == TRIGGER_WIRE:
+            return  # it changes no setting: no remote, and nothing to read back
+        self._take_remote(ctx)
         self._read_in = None
         self._unread = ctx
+
+    def _take_remote(self, ctx: SequenceContext) -> None:
+        """REMS before a change's first write of the caller's, unless the meter is
+        held in remote already (it is never sent again then), the sequence only
+        reads, or the trigger type is 4, 5 or unknown (the panel's way out of
+        remote in types 4 and 5 isn't its usual keys, and setters work in local).
+        Not before the comparison: on a meter nobody holds, a panel change is
+        reported, never refused, so the panel isn't locked for the reads."""
+        frame, seen = self._frame, self._trigger
+        if (
+            self._entered is ctx
+            or frame is None
+            or frame[0] is not ctx
+            or frame[1] not in ("setting", "approved")
+            or ctx.unit.remote == "held"
+            or seen is None
+            or seen[0] is not ctx
+            or seen[1] not in TRIGGER_TYPES
+        ):
+            return
+        self._entered = ctx
+        ctx.record_remote("unknown")
+        with ctx.framing():
+            ctx.send("remote")
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The comparison set as read now (once per sequence, unless written since),
