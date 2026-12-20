@@ -441,6 +441,12 @@ async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
         (10.004, "SOURce1:VOLTage:OFFSet?", -0.003),
         # An offset error cannot explain a wider swing either.
         (2, ADAPTER.amplitude, 2.002),
+        # These endpoints still round correctly, but the signal cannot
+        # fit the instrument's own window or its minimum swing.
+        (2, "SOURce1:VOLTage:LIMit:HIGH?", 0.99),
+        (2, "SOURce1:VOLTage:LIMit:LOW?", -0.99),
+        (None, "SOURce1:VOLTage:LIMit:HIGH?", 6),
+        (0.020, ADAPTER.amplitude, 0.019),
     ],
 )
 async def test_impossible_display_levels_never_earn_a_write(

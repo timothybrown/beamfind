@@ -56,7 +56,9 @@ class GeneratorModelRow(ModelRow):
         return None
 
     def readback_errors(
-        self, signal: Mapping[str, Setting | None]
+        self,
+        signal: Mapping[str, Setting | None],
+        instrument_limits: Mapping[str, float | None] | None = None,
     ) -> tuple[Decimal, Decimal] | None:
         """Amplitude and offset rounding errors in volts, or None for conflicting readings."""
         return Decimal(0), Decimal(0)
@@ -96,6 +98,7 @@ def peaks(
     load: Load,
     *,
     readback: bool = True,
+    instrument_limits: Mapping[str, float | None] | None = None,
 ) -> Levels | None:
     """Bound every mode by the full swing, including when noise is added.
     Include the family's rounding uncertainty when bounding a readback.
@@ -122,7 +125,7 @@ def peaks(
     rating = Fraction(str(row.open_peak_v)) * display
     margin = 0
     if readback:
-        errors = row.readback_errors(signal)
+        errors = row.readback_errors(signal, instrument_limits)
         if errors is None:
             return None
         amp_error, offset_error = errors

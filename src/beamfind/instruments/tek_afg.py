@@ -17,7 +17,13 @@ from beamfind.catalog.model import Catalog, Form
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import GeneratorModelRow, Load, Setting, Settings
+from beamfind.generator.levels import (
+    GeneratorModelRow,
+    Load,
+    Setting,
+    Settings,
+    at_load,
+)
 from beamfind.generator.types import InstrumentError
 from beamfind.instruments.base import OutputState, ToolError
 from beamfind.sim.tek_afg import SimTekAFG
@@ -41,7 +47,9 @@ class _AFGRow(GeneratorModelRow):
         return None
 
     def readback_errors(
-        self, signal: Mapping[str, Setting | None]
+        self,
+        signal: Mapping[str, Setting | None],
+        instrument_limits: Mapping[str, float | None] | None = None,
     ) -> tuple[Decimal, Decimal] | None:
         # Run 1 showed four significant digits, down to 0.1 mVpp and 1 mV.
         amplitude, offset = signal["amplitude"], signal["offset"]
@@ -57,6 +65,35 @@ class _AFGRow(GeneratorModelRow):
                 error = _step(nominal, 4, 3) / 2
                 if abs(Decimal(str(endpoint)) - nominal) > error:
                     return None
+        # Run 1 saw a minimum swing of 10 mVpp into 50 ohms. Test the
+        # smallest possible swing against the widest possible limit pair,
+        # allowing one common offset. Never use a limit to narrow the peaks.
+        load = signal.get("load")
+        if load is None:
+            return None
+        minimum = Decimal(str(at_load(self, 0.020, "high_z", load)))
+        if 2 * half + amp_error < minimum:
+            return None
+        if instrument_limits:
+            rating = Decimal(str(at_load(self, self.open_peak_v, "high_z", load)))
+            low, high = -rating, rating
+            for key in ("high", "low"):
+                value = instrument_limits.get(key)
+                if value is None:
+                    continue
+                limit = Decimal(str(value))
+                error = _step(limit, 4, 3) / 2
+                if abs(limit) > rating + error:
+                    return None
+                if key == "high":
+                    high = min(high, limit + error)
+                else:
+                    low = max(low, limit - error)
+            smallest_half = max(minimum, 2 * half - amp_error) / 2
+            if max(low + smallest_half, center - offset_error) > min(
+                high - smallest_half, center + offset_error
+            ):
+                return None
         return amp_error, offset_error
 
 

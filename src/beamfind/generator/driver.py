@@ -183,7 +183,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         settings = self.read_settings(ctx, channel)
         limits = self.read_limits(ctx, channel)
         output = self.read_output(ctx, channel)
-        signal = peaks(row, settings, bounds.load)
+        signal = peaks(row, settings, bounds.load, instrument_limits=limits)
         return ChannelStatus(
             output=output,
             output_reason="The output state could not be read."
@@ -198,7 +198,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             peaks=signal,
             peaks_reason=None
             if signal
-            else "Need a known shape and consistent load, Vpp amplitude and offset.",
+            else "Need a known shape and consistent load, Vpp levels and instrument limits.",
             limits=format_range(
                 row, channel, bounds.limits, bounds.load, none=bounds.none
             ),
