@@ -1,4 +1,4 @@
-"""Stateful scope tests through MCP, on the two units of the example bench."""
+"""Stateful scope tests through MCP, on the example bench."""
 
 import itertools
 import re
@@ -141,14 +141,21 @@ class History(Observer):
         transact = SequenceContext._transact
 
         def observed(ctx, text, **transaction):
-            if ctx.unit.name == "supply":
+            # Only the scope's transactions belong to its command log. Other
+            # instruments can still supply a stimulus for a capture.
+            if ctx.unit.name in ("supply", "meter"):
                 if (
                     ctx.authority.session == session.token
                     and transaction["kind"] == "set"
                     and not (ctx._worker_io or ctx._framing)
                 ):
                     self.history.other_writes.append(
-                        (clock.wall(), "supply", session.public_id, ctx._item.label)
+                        (
+                            clock.wall(),
+                            ctx.unit.name,
+                            session.public_id,
+                            ctx._item.label,
+                        )
                     )
                 return transact(ctx, text, **transaction)
             name = self._owner(ctx)
