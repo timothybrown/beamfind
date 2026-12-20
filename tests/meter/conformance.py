@@ -991,8 +991,12 @@ async def check_status_shows_unknown_for_what_it_could_not_read(
         # direct command invalidates that information even if it was a rate.
         rig.driver.wire_mode_as_sent = 4
         assert (await rig.status()).wire_mode_as_sent == 4
+        [last] = (await rig.read()).readings
         await rig.set(panel.setting)
-        assert (await rig.status()).wire_mode_as_sent is None
+        after = await rig.status()
+        assert after.wire_mode_as_sent is None
+        # A reading is no setting: the direct set leaves the last one shown.
+        assert after.last_reading == last
         rig.driver.wire_mode_as_sent = 2
         panel.power_cycle(rig.sim)
         assert (await rig.status()).wire_mode_as_sent is None

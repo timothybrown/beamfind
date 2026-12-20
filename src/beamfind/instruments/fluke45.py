@@ -1321,15 +1321,16 @@ class Fluke45Family(MeterDriver):
     # The current path: direct sets, the probe, the record, and the two tools
 
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """A direct set may change anything: forget the remembered settings (the
+        """A direct set may change any setting: forget the remembered settings (the
         functions and range among them), the wire mode as last sent and the last
-        probe; never the mismatch record. The baseline is then owed a read-back
-        (``_unread``), so a comparison never rests on what was forgotten, even if
-        the set itself never goes. ``*TRG`` changes no setting: it forgets
-        nothing and owes nothing."""
+        probe; never the last readings, which are no setting, nor the mismatch
+        record. The baseline is then owed a read-back (``_unread``), so a
+        comparison never rests on what was forgotten, even if the set itself never
+        goes. ``*TRG`` changes no setting: it forgets nothing and owes nothing."""
         if parsed.form.wire == TRIGGER_WIRE:
             return
-        self.forget()
+        self.remembered = MeterConfiguration()
+        self.wire_mode_as_sent = None
         self.last_probe = None
         self._read_in = None
         self._unread = ctx
