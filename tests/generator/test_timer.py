@@ -596,14 +596,27 @@ CASES = {
         ["A"],
     ),
 }
+# A damaged record naming an operation that armed no timer ends nothing either.
+for _name, _timer_s, _status in [
+    ("end names a failed commit", 60, "failed"),
+    ("end names an uncertain none", "none", "unknown"),
+    ("end names an unsettled none", "none", None),
+]:
+    CASES[_name] = (
+        [("A", SERIAL, 600, "done"), ("B", SERIAL, _timer_s, _status)],
+        (SERIAL, "B"),
+        ["A"],
+    )
 # What the restore reports, where it reports anything.
 CASE_PROBLEMS = {
-    "mismatched end": [
+    name: [
         (
             f"the end record names operation B for {SERIAL} CH1, which isn't one"
             " of its timers: it ends nothing"
         )
-    ],
+    ]
+    for name in CASES
+    if name == "mismatched end" or name.startswith("end names")
 }
 
 

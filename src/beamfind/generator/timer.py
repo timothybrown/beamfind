@@ -316,13 +316,15 @@ def replay(
     oldest first), keyed by instrument serial and channel. Each operation's
     ``seq`` is its place in ``operations``. ``ended`` is the end record: for each
     serial and channel, every obligation at or before the operation it names
-    ends, if that operation is one of the timers of that serial and channel; one
-    that isn't ends nothing, and is reported. Deadlines are put back on the
+    ends, if that operation armed a timer on that serial and channel; one that
+    didn't ends nothing, and is reported. Deadlines are put back on the
     clock from their wall times, as of ``clock_now`` and ``wall_now``. A deadline
     later than its own timer from now can't be one a commit made, so it is brought
     in to that, the earlier, safer time."""
     standing: dict[tuple[str, str], list[Obligation]] = {}
-    # For each serial and channel, the place of each operation with its timer.
+    # For each serial and channel, the place of each operation that armed a
+    # timer there: one a verified off could have ended. A failed commit, or one
+    # of "none", armed none.
     places: dict[tuple[str, str], dict[str, int]] = {}
     problems: list[str] = []
     questionable: list[str] = []
@@ -341,7 +343,6 @@ def replay(
             continue
         status = str(operation.get("status"))
         for channel in plan.channels:
-            places.setdefault((plan.serial, channel), {})[op_id] = seq
             own = None
             if plan.deadline_wall is not None:
                 assert not isinstance(plan.timer_s, str)
@@ -356,12 +357,14 @@ def replay(
                     timer_s=plan.timer_s,
                 )
             key = (plan.serial, channel)
+            if own is not None and status != "failed":
+                places.setdefault(key, {})[op_id] = seq
             standing[key] = _apply(standing.get(key, []), own, seq, status)
     for (serial, channel), obligations in standing.items():
         op_id = ended.get((serial, channel))
         if op_id is None or not obligations:
             continue
-        through = places[serial, channel].get(op_id)
+        through = places.get((serial, channel), {}).get(op_id)
         if through is None:
             questionable.append(
                 f"the end record names operation {op_id} for {serial} {channel},"
