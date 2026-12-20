@@ -4,6 +4,7 @@ and its notice, the end record, the replay, and the timer's worker item.
 """
 
 import asyncio
+import contextlib
 import json
 import math
 import threading
@@ -29,6 +30,7 @@ from beamfind.generator.timer import (
     timer_item,
 )
 from beamfind.journal import Journal
+from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Priority
 
 pytestmark = pytest.mark.anyio
@@ -86,7 +88,8 @@ class FakeTurnOff:
     """Sends OFF to one channel and reads it back: each call takes the next of
     ``readings``. An exception there is raised after the OFF, as a lost reply;
     ``("before", error)`` raises before any OFF, as a link that can't be cleared;
-    ``("unsent", reading)`` returns a reading with no OFF sent; ``("slow",
+    ``("unsent", reading)`` returns a reading with no OFF sent; ``("refused",
+    error)`` raises it from the OFF's send, before anything went out; ``("slow",
     reading)`` takes 2 s on ``clock`` between the OFF and its read."""
 
     def __init__(self, log: Log, readings: list, clock=None) -> None:
@@ -103,9 +106,10 @@ class FakeTurnOff:
             raise reading
         if kind == "unsent":
             return reading
-        if sending is not None:
-            sending()
-        self.log.add("OFF", channel, emergency)
+        with sending() if sending is not None else contextlib.nullcontext():
+            if kind == "refused":
+                raise reading
+            self.log.add("OFF", channel, emergency)
         if isinstance(reading, BaseException):
             raise reading
         if kind == "slow":
@@ -491,7 +495,8 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
 
     def stuck_ch1(ctx, channel, *, emergency, sending):
         seen.append(channel)
-        sending()
+        with sending():
+            pass
         if channel == "CH1":
             raise TimeoutError("lost reply")
         return "off"
@@ -976,10 +981,14 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         reconnect(book)
 
     # The stamp closes with no stimulus when no OFF went out: a link that
-    # couldn't be cleared, or a route that read off without sending OFF, which
-    # ends nothing.
+    # couldn't be cleared, an OFF whose deadline passed before it was sent, or a
+    # route that read off without sending OFF, which ends nothing.
     started = ("started", "afg", "service timer")
-    for reading in (("before", ConnectionError("no link")), ("unsent", "off")):
+    for reading in (
+        ("before", ConnectionError("no link")),
+        ("refused", DeadlineExceeded("deadline passed before sending")),
+        ("unsent", "off"),
+    ):
         log.events.clear()
         [attempt] = (await fire(book, FakeCtx(), log, [reading]))[0]
         assert attempt.result in ("failed", "unknown")

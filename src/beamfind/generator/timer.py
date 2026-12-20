@@ -68,7 +68,8 @@ import logging
 import math
 import threading
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
@@ -78,6 +79,7 @@ import anyio
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal, JournalError
 from beamfind.stores import write_json_atomic
+from beamfind.transports.base import DeadlineExceeded
 from beamfind.workers import Authority, Priority
 
 if TYPE_CHECKING:
@@ -422,9 +424,11 @@ class ChannelTurnOff(Protocol):
     """The class's turn-off of one channel, in the turn-off orders: OFF, then the
     verifying read, which it returns. ``emergency`` asks for the route of a unit
     whose identity the worker delegated (bench_safe's ``emergency_off``): clear,
-    identify, then OFF. It calls ``sending()`` just before each send of OFF, so
-    the item knows that OFF may have gone out, ambiguously or not, and when its
-    send began; with no call, no OFF went out, and a read of off ends nothing."""
+    identify, then OFF. It sends each OFF inside ``with sending():``, and nothing
+    else there, so the item knows that OFF may have gone out, ambiguously or
+    not, and when its send began. A ``DeadlineExceeded`` out of that block (the
+    send refused before any I/O) withdraws it: that OFF never went out. With no
+    such block, no OFF went out, and a read of off ends nothing."""
 
     def __call__(
         self,
@@ -432,7 +436,7 @@ class ChannelTurnOff(Protocol):
         channel: str,
         *,
         emergency: bool,
-        sending: Callable[[], None],
+        sending: Callable[[], AbstractContextManager[None]],
     ) -> Reading: ...
 
 
@@ -1059,12 +1063,21 @@ class TimerItem:
                     started = True
                 marks: list[OffMark] = []
 
+                @contextmanager
                 def sending(
                     channel: str = claim.channel, marks: list[OffMark] = marks
-                ) -> None:
+                ) -> Iterator[None]:
                     nonlocal sent_wall
+                    before = sent_wall
                     marks.append(book.before_off(channel))
                     sent_wall = book.wall()
+                    try:
+                        yield
+                    except DeadlineExceeded:
+                        # Refused before any I/O: that OFF never went out.
+                        marks.pop()
+                        sent_wall = before
+                        raise
 
                 reading: Reading = "unknown"
                 detail = None
