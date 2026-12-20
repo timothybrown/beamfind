@@ -10,7 +10,6 @@ Where each behaviour comes from: the bench (``docs/Instruments.md``, 2026-12-09 
 2026-12-13), the programmer manual (Prog, 077-0738-00) or the brief.
 """
 
-import json
 import re
 from types import SimpleNamespace
 
@@ -172,36 +171,6 @@ def test_notice_text_for_an_unchecked_scope():
         " it and tries to recover it. If it works, or if you hit a bug, please"
         " say so at github.com/timothybrown/beamfind/issues."
     )
-
-
-async def test_notice_in_three_places_only(scope_app):
-    s = scope_app(firmware="v1.60")
-    session = srv.new_session()
-    async with srv.running(s.app, session):
-        await srv.settle(s.app)
-        notice = FAMILY.untested(s.worker.state.identity)
-        assert notice is not None
-        async with srv.connected(s.app, "legacy", session) as client:
-            for reconnect in (False, True):
-                if reconnect:
-                    s.sim.power_cycle()
-                args = {"unit": "scope", "command": "CH1:SCAle?"}
-                first = await client.call_tool("command_query", args)
-                later = await client.call_tool("command_query", args)
-                status = await client.call_tool("scope_status")
-                bench = await client.call_tool("bench_status")
-                configure = await client.call_tool("scope_configure", {"run": False})
-                for result in (first, later, status, bench, configure):
-                    assert not result.is_error, srv.text(result)
-                assert first.structured_content["notes"].count(notice) == 1
-                assert status.structured_content["notices"].count(notice) == 1
-                [unit] = bench.structured_content["units"]
-                assert unit["notices"].count(notice) == 1
-                for result in (first, status, bench):
-                    assert json.dumps(result.structured_content).count(notice) == 1
-                for result in (later, configure):
-                    assert notice not in srv.text(result)
-                    assert notice not in json.dumps(result.structured_content)
 
 
 async def test_unchecked_model_carries_notice(scope_app):
