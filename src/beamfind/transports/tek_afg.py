@@ -38,16 +38,20 @@ class _PartialReply:
 
     limit: int = _MAX_REPLY
     data: bytearray = field(default_factory=bytearray)
+    from_start: bool = True
     check_attributes: bool = False
     raw_only: bool = False
 
     def remaining(self) -> int:
         cap = min(self.limit, _MAX_REPLY)
-        if self.data.startswith(b"#") and len(self.data) >= 2:
+        if self.from_start and self.data.startswith(b"#") and len(self.data) >= 2:
             count = self.data[1:2]
             if not count.isdigit() or len(self.data) >= 2 + int(count):
                 start, length = _block_header(self.data)
-                cap = min(cap, start + length + 1)  # one optional LF
+                stop = start + length
+                if len(self.data) == stop + 1 and not self.data.endswith(b"\n"):
+                    raise TransportError("only LF may follow an AFG block")
+                cap = min(cap, stop + 1)
         return cap - len(self.data)
 
 
@@ -129,7 +133,10 @@ class TekAFGTransport(UsbtmcTransport):
 
     def _drain(self, port: KernelPort, end: float, opening: bool) -> None:
         """Finish an earlier reply before any probe can interrupt it."""
-        reply = self._partial or _PartialReply()
+        # A previous descriptor may have consumed the header. Even a valid
+        # block prefix can just be the next few bytes of waveform samples.
+        reply = self._partial or _PartialReply(from_start=not opening)
+        left = reply.remaining()
         # MSG_IN_ATTR itself may have failed after the last read.
         if reply.check_attributes and reply.data and port.transfer_attributes() & EOM:
             self._partial = None
@@ -137,7 +144,7 @@ class TekAFGTransport(UsbtmcTransport):
         reply.check_attributes = False
         # A transfer for a timed-out request may still be on its way.
         wait_ms = _WAVEFORM_MS if reply.limit > 4096 else MIN_TIMEOUT_MS
-        queued = self._raw(port, end, wait_ms, reply.remaining())
+        queued = self._raw(port, end, wait_ms, left)
         if queued is None and not reply.data and not reply.raw_only:
             if not opening:
                 return

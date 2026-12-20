@@ -182,6 +182,50 @@ def test_clear_drains_an_open_long_reply(monkeypatch):
     assert t.poisoned and link.port.write_calls == first
 
 
+@pytest.mark.parametrize("samples", [(9000,), (0x2331, 0x3300)])
+def test_reopen_drains_samples_that_look_like_a_block_header(samples):
+    # Both "#(" and "#13" can start a transfer of 14-bit samples.
+    link = Link()
+    link.device.edit = samples * (131072 // len(samples))
+    old = link.port_for_device()
+    old.write((WAVEFORM + "\n").encode("ascii"))
+    assert old.read(8192).startswith(b"#6262144")
+    old.close()
+    link.device.panel_channel_on_off()
+
+    t = link.transport
+    t.open()
+    assert not link.device.reply_open and link.port.writes == [PROBE]
+    assert link.ask("*IDN?") == IDN
+    t.send("OUTPut1 OFF", link.deadline)
+    assert link.ask("OUTPut1?") == b"0"
+
+
+def test_clear_rejects_an_excess_byte_in_place_of_a_block_lf(monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    link.device.edit = (1, 2)
+    t.send(WAVEFORM, link.deadline)
+    read = link.port.read
+
+    def interrupted_block(size):
+        data = read(min(5, size))
+        if data.startswith(b"#14"):
+            link.clock.sleep(0.2)
+            return data
+        assert data == b"\x00\x02\n"
+        return b"\x00\x02!"
+
+    monkeypatch.setattr(link.port, "read", interrupted_block)
+    with pytest.raises(AmbiguousIO, match="before EOM"):
+        t.receive(ReplyContract(ReplyKind.BLOCK, 16, 0.1), link.deadline)
+    writes = link.port.write_calls
+    with pytest.raises(TransportError, match="length|LF"):
+        t.clear(link.deadline)
+    assert t.poisoned and link.port.write_calls == writes
+
+
 def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeypatch):
     link = Link()
     t = link.transport
