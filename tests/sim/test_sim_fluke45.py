@@ -1716,6 +1716,7 @@ SETTLED_BY = {
     "Range codes:": None,
     "Wire mode:": None,
     "Modifiers:": None,
+    "DBCLR:": None,
     "RELCLR and MMCLR:": None,
     "Relative base:": None,
     "Compare:": None,
@@ -1773,6 +1774,11 @@ def test_sim_assumptions_name_what_settles_them():
         assert not INTERNAL.search(assumption), assumption
         assert keys[0] not in found, assumption  # each opening once
         found[keys[0]] = settled[0] if settled else None
+        if keys[0] == "Negative overload:":
+            assert "-1E+9" in assumption and "stricter guess" in assumption
+        if keys[0] == "DBCLR:":
+            for term in ("REL", "MIN/MAX", "autorange", "stricter guess"):
+                assert term in assumption
     assert found == SETTLED_BY
 
     [entry] = [a for a in SIM_ASSUMPTIONS if a.startswith("Query count:")]

@@ -40,7 +40,8 @@ What it models:
   and rate F.
 - **Readings:** ``VAL?``, ``MEAS?`` and their 1 and 2 forms read what ``set_input``
   puts on the inputs, in format 1 (a number) or 2 (a number and its unit), in the
-  digits of the range in use, with ``+1E+9`` for an overload. In trigger type 1 the
+  digits of the range in use. The bench showed ``+1E+9`` for overload. The sim
+  also gives ``-1E+9`` for a negative overload, a guess. In trigger type 1 the
   meter reads continuously at its rate. A function change, a rate change or a
   ``RANGE`` that changes the range holds the next reading back; a ``VAL?`` that has
   to wait for it sets bit 2, and ``MEAS?`` waits for a fresh reading, which the
@@ -358,17 +359,24 @@ SIM_ASSUMPTIONS: list[str] = [
         "Modifiers: the commands and their MOD? bits follow the manual (pp. 4-19 to"
         " 4-21 and 4-24). REL, RELSET, MIN, MAX, MNMX and their set forms fix the"
         " range in use. dB and dB power need a volts function, and dB power a"
-        " reference of 2, 4, 8 or 16 ohms. DBCLR also clears dB power, REL and MIN"
-        " MAX. COMP turns Touch Hold on, and COMPCLR turns both off. HOLDTHRESH takes"
-        " 1 to 4 and DBREF 1 to 21. The sim's own guesses: MIN, MAX and MNMX are one"
-        " modifier, which MOD? shows as 1, 2 or 3, and a value set beyond the"
-        " function's top range is refused. The bench read only MOD? 0, HOLDTHRESH? 1"
-        " and DBREF? 1. Not yet settled on the bench."
+        " reference of 2, 4, 8 or 16 ohms. COMP turns Touch Hold on, and COMPCLR"
+        " turns both off. HOLDTHRESH takes 1 to 4 and DBREF 1 to 21. The sim treats"
+        " MIN, MAX and MNMX as one modifier, which MOD? shows as 1, 2 or 3. It"
+        " refuses values beyond the function's top range. Both are guesses."
+        " The bench read only MOD? 0, HOLDTHRESH? 1 and DBREF? 1. Not yet settled"
+        " on the bench."
     ),
     (
-        "RELCLR and MMCLR: they restore autorange, as does anything else that clears"
-        " REL or MIN MAX (DBCLR, a function change), where the manual says they"
-        " return to the ranging mode set before (pp. 4-20, 4-21): the stricter guess."
+        "DBCLR: the sim clears dB and dB power. It also clears REL and MIN/MAX,"
+        " restoring autorange if either held the range fixed. This is the stricter"
+        " guess because the range can then change with the signal. Not yet settled"
+        " on the bench."
+    ),
+    (
+        "RELCLR and MMCLR: clearing the last modifier that fixed the range restores"
+        " autorange in the sim, including on a function change. The manual describes"
+        " a return to the previous ranging mode (pp. 4-20, 4-21). The sim makes the"
+        " stricter guess that the range can change again even if it was fixed before."
         " Not yet settled on the bench."
     ),
     (
@@ -443,8 +451,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " range's power of ten: +0.99762E+0 on the 2 V range at S and +0.9976E+0 at"
         " F, -0.003E-3 on 200 mV at S and +0.00E-3 at M, +1.00092E+3 ohms at S,"
         " -0.029E-6 on the 200 µA range, +0.13E+0 in continuity and +0.2034E+0 in"
-        " diode. Overload reads +1E+9 and the unit. Settled on the bench (2026-12-13"
-        " runs 1, 3 and 4)."
+        " diode. The bench saw +1E+9 and the unit on overload. Settled on the bench"
+        " (2026-12-13 runs 1, 3 and 4)."
     ),
     (
         "Reading format guesses: the digits of the ranges the bench didn't show"
@@ -456,9 +464,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " bench."
     ),
     (
-        "Negative overload: an input past its range on the negative side reads"
-        " -1E+9, where the manual writes overload as a signed 1.0E+9 (p. 4-9) and the"
-        " bench saw only +1E+9. Not yet settled on the bench."
+        "Negative overload: the bench saw only +1E+9. The manual gives a signed"
+        " 1.0E+9 (p. 4-9). The sim makes the stricter guess that a negative input"
+        " beyond the range reads -1E+9, so readers must recognize both signs."
+        " Not yet settled on the bench."
     ),
     (
         "Triggers: in trigger types 2 and 3, VAL? gave the last reading at once, and"
