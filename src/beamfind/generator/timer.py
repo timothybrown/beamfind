@@ -27,7 +27,7 @@ past a quarantine. It checks that its operation is still the channel's earliest
 due obligation, then turns off that channel only, by the emergency route where
 the worker delegated identity, stamped as a sessionless stimulus. Until the
 channel reads off it is tried again every ``RETRY_S`` and at each new connection
-(``on_connection``), and a standing notice names the channel and the deadline.
+(``on_generation``), and a standing notice names the channel and the deadline.
 
 **The end record** (``END_RECORD``), one small JSON file per generator unit in the
 state directory, holds for each instrument serial and channel the newest
@@ -233,12 +233,10 @@ class OffMark:
 
 @dataclass(frozen=True)
 class Claim:
-    """A due obligation the App is about to submit the timer's item for, and the
-    book's connection count when it was claimed."""
+    """A due obligation the App is about to submit the timer's item for."""
 
     channel: str
     op_id: str
-    connection: int = 0
 
 
 @dataclass(frozen=True)
@@ -493,7 +491,7 @@ class TimerBook:
         self._ended: Ended = {}
         self._dirty = False  # the end record in memory hasn't been written yet
         self._version = 0
-        self._connections = 0  # new connections counted (``on_connection``)
+        self._connections = 0  # the newest generation announced (``on_generation``)
 
     # Commits
 
@@ -764,7 +762,7 @@ class TimerBook:
                 if self._retry_at(channel, found) > now:
                     continue
                 channel.in_flight = True
-                claims.append(Claim(name, found.op_id, self._connections))
+                claims.append(Claim(name, found.op_id))
         self.publish()
         return claims
 
@@ -789,13 +787,13 @@ class TimerBook:
 
     @property
     def connections(self) -> int:
-        """How many new connections ``on_connection`` has counted."""
+        """The newest connection generation ``on_generation`` announced."""
         with self._lock:
             return self._connections
 
     def attempt_failed(self, channel: str, op_id: str, connection: int) -> None:
         """A due turn-off of ``op_id``'s obligation, made on the connection
-        ``connection`` counted (``connections``), didn't read off: that
+        ``connection`` (``connections`` as it ran), didn't read off: that
         operation is tried again in ``RETRY_S``. A failure from before a newer
         connection changes nothing: the new one retries at once."""
         with self._lock:
@@ -804,10 +802,15 @@ class TimerBook:
                 found.retry = (op_id, self.clock() + RETRY_S)
         self.publish()
 
-    def on_connection(self) -> None:
-        """A new connection: a due turn-off is tried again at once."""
+    def on_generation(self, generation: int) -> None:
+        """The worker opened connection ``generation`` to the unit (the App's
+        ``on_generation``, which every open announces, whatever route opened
+        it): a due turn-off is tried again at once. One no newer than the last
+        announced changes nothing."""
         with self._lock:
-            self._connections += 1
+            if generation <= self._connections:
+                return
+            self._connections = generation
             for channel in self._channels.values():
                 channel.retry = None
 
@@ -1118,8 +1121,13 @@ async def run_due(
         why = _describe(e)
         log.warning("%s: the service timer's turn-off failed: %s", book.unit, why)
         if not item.ran:  # one that ran recorded its own failures
+            # Against the newest connection: the worker may have opened one for
+            # this item that then failed to identify, and that one must not
+            # make the retry immediate, again and again. A reconnect by another
+            # route in the meantime waits RETRY_S at most.
+            connection = book.connections
             for claim in claims:
-                book.attempt_failed(claim.channel, claim.op_id, claim.connection)
+                book.attempt_failed(claim.channel, claim.op_id, connection)
         attempts = list(item.attempts)
         reached = {a.channel for a in attempts}
         return attempts + [

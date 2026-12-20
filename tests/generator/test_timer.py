@@ -127,6 +127,11 @@ class FakeSubmit:
         return fn(self.ctx)
 
 
+def reconnect(book):
+    """The worker opens a new connection to the unit: its next generation."""
+    book.on_generation(book.connections + 1)
+
+
 def make_book(
     tmp_path, clock, *, serial=SERIAL, channels=("CH1",), log=None, unit="afg", **kw
 ):
@@ -231,7 +236,7 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
 
     # A reconnect, and a read of off with no Beamfind OFF before it (the owner
     # turning it off at the panel), end nothing.
-    book.on_connection()
+    reconnect(book)
     assert book.verified_off("CH1", None) is False
     assert standing(book) == ["op-1"]
     assert book.claim_due() == []
@@ -244,7 +249,7 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     assert [a.result for a in attempts] == ["on"]
     assert standing(book) == ["op-1"]
     assert "end record" not in log.kinds()
-    book.on_connection()
+    reconnect(book)
     attempts, _ = await fire(book, ctx, log, ["off"])
     assert [(a.channel, a.op_id, a.result) for a in attempts] == [
         ("CH1", "op-1", "off")
@@ -411,6 +416,22 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     )
     assert (attempt.result, attempt.detail) == ("failed", "the unit is restarting")
     assert book.claim_due() == []
+    # So is one whose own open made a new connection that then failed to
+    # identify: it isn't retried at once, over and over.
+    clock.sleep(RETRY_S)
+
+    async def unidentified(fn, **kwargs):
+        reconnect(book)
+        raise RuntimeError("the unit didn't identify")
+
+    [attempt] = await run_due(
+        book, submit=unidentified, stamps=FakeStamps(log), turn_off=None
+    )
+    assert attempt.result == "failed"
+    assert book.claim_due() == []
+    # An old generation announced late is no new connection.
+    book.on_generation(book.connections - 1)
+    assert book.claim_due() == []
 
     # A failure is recorded once, by the item, for its own connection: a new
     # connection before the runner hears of it still retries at once.
@@ -420,7 +441,7 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
         try:
             return fn(ctx)
         finally:
-            book.on_connection()
+            reconnect(book)
 
     lost = FakeTurnOff(log, [TimeoutError("no reply")])
     [attempt] = await run_due(
@@ -448,7 +469,7 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
 
     # A new connection retries at once; read off ends it and its notice.
     log.events.clear()
-    book.on_connection()
+    reconnect(book)
     attempts, _ = await fire(book, ctx, log, ["off"])
     assert [a.result for a in attempts] == ["off"]
     assert log.kinds() == ["started", "OFF", "read", "stimulus", "end record"]
@@ -889,7 +910,7 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         [attempt] = (await fire(book, FakeCtx(), log, [reading]))[0]
         assert attempt.result in ("on", "unknown", "failed")
         assert "end record" not in log.kinds()
-        book.on_connection()
+        reconnect(book)
 
     # The stamp closes with no stimulus when no OFF went out: a link that
     # couldn't be cleared, or a route that read off without sending OFF, which
@@ -901,7 +922,7 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         assert attempt.result in ("failed", "unknown")
         assert log.events == [started, ("stimulus", "afg", "service timer", None)]
         assert standing(book) == ["op-1"]
-        book.on_connection()
+        reconnect(book)
 
     # Read off: the record comes after the OFF and the read, and is written with
     # no lock held that a turn-off needs. The stimulus is dated as the OFF's send
