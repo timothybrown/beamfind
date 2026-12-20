@@ -2135,3 +2135,25 @@ async def test_a_rate_goes_beside_a_secondary_current_entry(tmp_path):
         assert result.sent == ["ADC2", "RATE F"], result.sent
         assert result.stopped is None
 
+
+async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        await rig.configure(db="db")
+        result = await rig.configure(db="power")
+        assert result.stopped is None, result.stopped
+        assert result.sent == ["DBCLR", "DBPOWER"], result.sent
+        assert result.after.modifiers & (DB | DBPOWER) == DBPOWER
+        result = await rig.configure(db="db")
+        assert result.sent == ["DBCLR", "DB"], result.sent
+        assert result.after.modifiers & (DB | DBPOWER) == DB
+        # DBCLR also clears REL (p. 4-19): with REL on, the switch is refused
+        # with nothing sent, unless the call sets REL again itself.
+        await rig.configure(rel=True)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="REL"):
+            await rig.configure(db="power")
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+        result = await rig.configure(db="power", rel=True)
+        assert result.stopped is None, result.stopped
+        assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER | REL
+

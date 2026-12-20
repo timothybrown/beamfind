@@ -1585,7 +1585,15 @@ class Fluke45Family(MeterDriver):
             displays = _displays(before)
             profile = ctx.unit.profile
             try:
-                steps = self._configure_steps(ctx, args, displays, profile)
+                # A primary function change clears the modifiers before they apply.
+                modifiers = (
+                    0
+                    if args.function is not None
+                    and args.display == "primary"
+                    and args.function != displays.primary
+                    else before.modifiers
+                )
+                steps = self._configure_steps(ctx, args, displays, profile, modifiers)
             except ToolError as refused:
                 if profile == FLUKE45_PROFILE and (
                     displays.current or args.function in DC_AC_CURRENT | {"AACDC"}
@@ -1835,6 +1843,7 @@ class Fluke45Family(MeterDriver):
         args: ConfigureArgs,
         displays: Displays,
         profile: str | None,
+        modifiers: int | None,
     ) -> list[_Step]:
         """The call's steps, in the fixed order: the function change (left out,
         with a note, when the display already has it), the wire mode, range or
@@ -1937,6 +1946,41 @@ class Fluke45Family(MeterDriver):
                     _check_number("modifier.dbref", args.db_ref),
                 )
             )
+        if args.db in ("db", "power"):
+            # Neither turns the other off, and DBCLR is the one way out of either
+            # (p. 4-19): switching between them clears first. DBCLR also clears
+            # REL and MIN MAX, so a switch with either on goes only if the call
+            # sets it again itself.
+            other = DBPOWER if args.db == "db" else DB
+            if modifiers is not None and modifiers & other:
+                lost = [
+                    name
+                    for bit, name, asked in (
+                        (REL, "REL", args.rel is not None or args.rel_base is not None),
+                        (MINMAX, "MIN MAX", args.minmax is not None),
+                    )
+                    if modifiers & bit and not asked
+                ]
+                if lost:
+                    unit = self.unit.name
+                    raise ToolError(
+                        f"switching {unit} between dB and dB power needs DBCLR first"
+                        f" (p. 4-19), which also clears {' and '.join(lost)}, on"
+                        " now; nothing was sent",
+                        unit=unit,
+                        next_step=(
+                            f"ask for {' and '.join(lost)} in the same call to set it"
+                            " again after, or clear it first"
+                        ),
+                    )
+                steps.append(
+                    step(
+                        RangeOp("DBCLR"),
+                        "modifier.dbclr",
+                        None,
+                        _check_bits(DB | DBPOWER | FIXES_RANGE, 0),
+                    )
+                )
         if args.db is not None:
             op, entry, mask, bits = {
                 "db": ("DB", "modifier.db", DB, DB),
