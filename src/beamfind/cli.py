@@ -782,7 +782,8 @@ def render_status(status: dict) -> str:
     for grant in grants:
         lines.append(
             f"  {grant['id']}: {grant['label']} (session {grant['session_id']}),"
-            f" {grant['seconds_left']:.0f} s left, up to {_envelope(grant['envelope'])}"
+            f" {grant['seconds_left']:.0f} s left, up to"
+            f" {_envelope(grant['envelope'], grant.get('shown') or {})}"
         )
     incomplete = status.get("incomplete") or []
     if incomplete:
@@ -825,6 +826,8 @@ def _unit_lines(unit: dict) -> list[str]:
         lines.append(f"  outputs: {states} ({when})")
     for name in unit.get("no_timer") or []:
         lines.append(f"  {name} on, no timer: it stays on until it is turned off")
+    for line in unit.get("limit_lines") or []:
+        lines.append(f"  limits: {line}")
     if unit.get("found_on"):
         lines.append(
             "  found on, not turned on by this service: " + ", ".join(unit["found_on"])
@@ -849,12 +852,22 @@ def _lease(lease: dict) -> str:
     return text
 
 
-def _envelope(envelope: dict) -> str:
-    return "; ".join(
-        f"{unit} {channel} {limit['volts']:g} V {limit['amps']:g} A"
-        for unit, channels in envelope.items()
-        for channel, limit in channels.items()
-    )
+def _envelope(envelope: dict, shown: dict) -> str:
+    """A grant's envelope: a supply's channels as volts and amps, and an
+    instrument's signed range as the lines the server wrote (``shown``), never as
+    volts and amps."""
+    parts: list[str] = []
+    for unit, channels in envelope.items():
+        if unit in shown:
+            parts += shown[unit]
+            continue
+        parts += [
+            f"{unit} {channel} {limit['volts']:g} V {limit['amps']:g} A"
+            if "volts" in limit
+            else f"{unit} {channel} {limit.get('low')} V to {limit.get('high')} V"
+            for channel, limit in channels.items()
+        ]
+    return "; ".join(parts)
 
 
 def _operation(op: dict) -> str:

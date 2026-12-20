@@ -149,6 +149,7 @@ from enum import IntEnum, StrEnum, auto
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
+from beamfind.arming import LevelRange
 from beamfind.catalog.model import Catalog, Entry, Form, for_unit, is_request
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import ChannelLimit, UnitConfig
@@ -207,6 +208,8 @@ NOTHING_SENT = "nothing was sent"
 NOT_APPLIED = "the raise was never applied"
 AFTER_INTENT = f"refused after the intent was written; {NOTHING_SENT}"
 RAISE_NOT_APPLIED = f"refused after the intent was written; {NOT_APPLIED}"
+# Where an armed call's intent keeps its grant's lines for the unit's signed range.
+GRANT_RANGE = "grant_range"
 # What a raise's intent records as its kind (``commit_limits``), and the detail keys
 # the gate fills in itself.
 LIMITS_RAISE = "limits_raise"
@@ -340,6 +343,10 @@ class Authority:
     so a bench_safe that began while the call was still on its way to the worker
     refuses it at its commit. It says when the call was made, not who approved it,
     so it doesn't take part in comparing Authorities.
+
+    ``grant_shown`` is an armed call's grant's lines for this unit's signed range,
+    as the user approved them, which the intent keeps apart from the call's own
+    detail; empty for any other call, and for a grant with no range.
     """
 
     session: str | None = field(repr=False)
@@ -347,6 +354,7 @@ class Authority:
     route: Route
     grant_id: str | None = None
     safe_epochs: Mapping[str, int] | None = field(default=None, compare=False)
+    grant_shown: tuple[str, ...] = field(default=(), compare=False)
 
 
 STARTUP = Authority(None, "start-up", "none")
@@ -1356,15 +1364,17 @@ class SequenceContext:
         self,
         effect: Effect,
         detail: dict,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         *,
         timer_s: float | str | None = None,
     ) -> str:
         """The point of no return; returns the op ID. ``values`` are the final values
         per channel: per field, the larger of the stated value and what the instrument
-        will hold. ``timer_s`` is the output timer the call arms, if it has one: an
-        armed call's must end within its grant (ruling R76, D2(a)), and "none" (a
-        call that turns its timer off) no grant allows.
+        will hold. A generator's are its signed range (``LevelRange``), the low
+        and high every state it leaves lies within. ``timer_s`` is the output timer
+        the call arms, if it has one: an armed call's must end within its grant
+        (ruling R76, D2(a)), and "none" (a call that turns its timer off) no grant
+        allows.
 
         It runs ``authorize`` under the item's lock, which a cancelling caller on the
         event loop waits for: ``authorize`` must not wait on the event loop. The
@@ -4277,7 +4287,7 @@ class InstrumentWorker:
         ctx: SequenceContext,
         effect: Effect,
         detail: dict,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         timer_s: float | str | None = None,
     ) -> str:
         """The point of no return (``SequenceContext.commit``), in three steps (final
@@ -4296,10 +4306,13 @@ class InstrumentWorker:
         """
         item = ctx._item
         for channel, value in values.items():
-            if not isinstance(value, ChannelLimit):
+            if not isinstance(value, (ChannelLimit, LevelRange)):
                 raise TypeError(
-                    f"{channel}'s final values must be a ChannelLimit, not {value!r}"
+                    f"{channel}'s final values must be a ChannelLimit or a"
+                    f" LevelRange, not {value!r}"
                 )
+        if len({type(value) for value in values.values()}) > 1:
+            raise TypeError("one commit's final values are all of one kind")
         with item.lock:
             generation = self._commit_check(ctx, effect, values, timer_s)
             item.state = _ItemState.COMMITTING
@@ -4470,17 +4483,26 @@ class InstrumentWorker:
         generation: int,
         effect: Effect,
         channels: Iterable[str],
-        values: Mapping[str, ChannelLimit],
+        values: Mapping[str, ChannelLimit | LevelRange],
         detail: dict,
     ) -> str:
         """Journal and sync a committing item's intent; return its op ID. A failure,
         sorting the channels and formatting the values included, puts the item back
-        to running (``_uncommit``), and one the journal reports is a refusal."""
+        to running (``_uncommit``), and one the journal reports is a refusal.
+
+        Each kind of value is written by its own fields: a supply's volts and amps,
+        a generator's high and low. An armed call's grant's lines for this unit's
+        range (``Authority.grant_shown``) go in the detail under ``grant_range``,
+        apart from the call's own detail, which may not use that key."""
         authority = item.authority
         op_id: str | None = None
         try:
             # Inside the guarded step, so a failure here can't strand the item as
             # committing (backlog 2's M3).
+            if authority.route == "arming" and authority.grant_shown:
+                if GRANT_RANGE in detail:
+                    raise TypeError(f"a call's own detail can't use {GRANT_RANGE}")
+                detail = {**detail, GRANT_RANGE: list(authority.grant_shown)}
             op_id = self._journal.new_op_id()
             self._journal.intent(
                 op_id,
@@ -4493,7 +4515,11 @@ class InstrumentWorker:
                 grant_id=authority.grant_id,
                 channels=sorted(channels),
                 values={
-                    channel: {"volts": value.volts, "amps": value.amps}
+                    channel: (
+                        {"high": value.high, "low": value.low}
+                        if isinstance(value, LevelRange)
+                        else {"volts": value.volts, "amps": value.amps}
+                    )
                     for channel, value in values.items()
                 },
                 detail=detail,
@@ -4527,7 +4553,7 @@ class InstrumentWorker:
         self,
         ctx: SequenceContext,
         effect: Effect,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         timer_s: float | str | None,
         *,
         written: bool = False,

@@ -3,6 +3,7 @@
 import pytest
 from pydantic import ValidationError
 
+from beamfind.arming import LevelRange
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
@@ -137,8 +138,12 @@ def test_limits_model_parses_high_low_and_load(unit_config):
     [notice] = build(valid | {"low": "none"}).limit_notices()
     assert "CH1 −10 V to +1 V at High Z" in notice and "none" in notice
     assert driver.check_policy("CH2", driver.policy("CH1"))
-    with pytest.raises(NotImplementedError, match="signed"):
-        driver.ceilings("CH1")
+    # The shared gates take the signed limits as a range at the declared load, a
+    # "none" as the rated window.
+    assert driver.ceilings("CH1") == LevelRange(high=1, low=-0.5)
+    assert build(valid | {"low": "none"}).ceilings("CH1") == LevelRange(high=1, low=-10)
+    with pytest.raises(LimitsError, match="CH2"):
+        driver.resolve("CH2", driver.policy("CH1"))
     for key in valid:
         with pytest.raises(ConfigError, match=key):
             build({k: v for k, v in valid.items() if k != key})

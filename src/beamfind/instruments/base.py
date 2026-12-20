@@ -54,6 +54,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from mcp_types import ImageContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from beamfind.arming import LevelRange
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
@@ -870,16 +871,40 @@ class Driver:
         table = unit.limits[channel]
         return model.parse(channel, table)
 
-    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit | LevelRange:
         """The resolver: the bounds ``policy`` (the policy in force, or a proposed
-        one) sets on ``channel``, numbers only, each "none" the channel's rating. A
-        driver with a ``limits_model`` implements it (``check_driver``); the base
-        has nothing to resolve."""
+        one) sets on ``channel``, numbers only, each "none" the channel's rating:
+        the most volts and amps (``ChannelLimit``), or a signed range at the
+        declared load (``LevelRange``), one kind for every channel of the driver.
+        That kind is also the kind of its arming grants' entries and of its
+        commits' values. A driver with a ``limits_model`` implements it
+        (``check_driver``); the base has nothing to resolve."""
         raise NotImplementedError(self._no_limits())
 
-    def ceilings(self, channel: str) -> ChannelLimit:
+    def ceilings(self, channel: str) -> ChannelLimit | LevelRange:
         """The bounds in force on ``channel``: the resolver on its policy."""
         return self.resolve(channel, self.policy(channel))
+
+    def limit_lines(
+        self,
+        *,
+        policies: Mapping[str, ChannelPolicy] | None = None,
+        ranges: Mapping[str, LevelRange] | None = None,
+    ) -> list[str]:
+        """The lines a person is shown for this instrument's limits, one a channel,
+        without the instrument's name: with no argument, the limits in force; with
+        ``policies``, those candidate policies (already read by ``limits_model``);
+        with ``ranges``, a grant's signed ranges at the declared load. Empty when
+        the driver shows its limits no special way (the base, and a supply, whose
+        volts and amps show as they are). No I/O."""
+        return []
+
+    def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
+        """The lines ``bench_arm`` requires, word for word, for a grant of
+        ``ranges`` on this instrument: what the user must see, since an armed call
+        is never prompted. Empty when a grant needs none (the base, and a supply).
+        No I/O."""
+        return []
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         """Why ``policy``, already read by ``limits_model``, can't be ``channel``'s,
@@ -1766,6 +1791,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "ceilings": (("channel",), ()),
     "check_policy": (("channel", "policy"), ()),
     "limit_notices": ((), ()),
+    "limit_lines": ((), ("policies", "ranges")),
+    "grant_notes": (("ranges",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),

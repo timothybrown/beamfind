@@ -1,17 +1,254 @@
 """Arming a generator: a grant is a signed range at the declared load.
 
 A supply's grant entry is the most volts and amps; a generator's is high and low in
-volts at the load the bench file declares. A range grant covers only ranges inside
-it, bounds included, with the timer check a supply's grant has.
+volts at the load the bench file declares, shown as "afg CH1 −0.5 V to +1 V at
+High Z". Each kind is refused for the other. A range grant covers only ranges
+inside it and inside the signed limits in force, at bench_arm and again at every
+armed call; its time also counts while the computer sleeps; bench_arm needs its
+notes word for word; and wherever a person sees the generator's limits or grant,
+they are shown that one way.
+
+The generator's own turn-on comes later, so the armed calls here go through a test
+tool on the generator that commits a signed range exactly as a turn-on will.
 """
 
+import dataclasses
+import json
+import threading
+
+import anyio
 import pytest
-from conftest import FakeClock
+from conftest import FakeClock, make_unit_config
+from test_server import (
+    WAIT_S,
+    call_as,
+    connected,
+    new_session,
+    running,
+    settle,
+    sim_on,
+    text,
+    wait_for,
+)
 
-from beamfind.arming import NO_TIMER, Arming, LevelRange
-from beamfind.config import ChannelLimit
+import beamfind.app as app_module
+from beamfind.app import App
+from beamfind.arming import EXPIRED, NO_TIMER, Arming, LevelRange
+from beamfind.cli import render_status
+from beamfind.config import BenchConfig, ChannelLimit
+from beamfind.effects import Effect
+from beamfind.instruments.base import ToolInput, ToolResult, ToolSpec
+from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.journal import public_id
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.workers import AFTER_INTENT, GRANT_RANGE, Authority, Refused
 
+pytestmark = pytest.mark.anyio
+
+AFG_LIMITS = {"CH1": {"high": 1.0, "low": -0.5, "load": "high_z"}}
+AFG_WIRING = {"CH1": "scope CH1", "TRIGGER_OUT": "scope CH3"}
+# What the user is shown for the limits above, and for the grants below.
+LIMITS_LINE = "CH1 −0.5 V to +1 V at High Z"
 RANGE = {"high": 1.0, "low": -0.25}
+RANGE_LINE = "afg CH1 −0.25 V to +1 V at High Z"
+TRIGGER_NOTE = "afg: Trigger Out (to scope CH3) is always live"
+TIMER_NOTE = (
+    "afg: each armed turn-on's timer is due by the grant's end; turning off needs"
+    " Beamfind running, awake and connected"
+)
+NOTES = [RANGE_LINE, TRIGGER_NOTE, TIMER_NOTE]
+SUPPLY = {"CH1": {"volts": 5.0, "amps": 0.5}}
+
+
+class SleepingClock(FakeClock):
+    """The one fake clock, with a second reading that also counts time asleep: a
+    sleep of the computer moves ``boot`` alone, as Linux's monotonic clock stops
+    while CLOCK_BOOTTIME goes on."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.asleep = 0.0
+
+    def boot(self) -> float:
+        return self.now + self.asleep
+
+    def suspend(self, seconds: float) -> None:
+        self.asleep += seconds
+
+
+# The test tool: what the generator's turn-on will commit, a signed range.
+
+
+class RangeArgs(ToolInput):
+    high: float
+    low: float
+    timer_s: float | str = 60
+
+
+class Committed(ToolResult):
+    op_id: str
+
+
+def range_tool(held: threading.Event | None = None) -> ToolSpec:
+    """An armable ENERGIZE tool on the generator that commits ``CH1``'s signed
+    range and sends nothing."""
+
+    async def handler(call, args: RangeArgs) -> Committed:
+        def sequence(ctx) -> Committed:
+            op_id = ctx.commit(
+                Effect.ENERGIZE,
+                {"channels": ["CH1"], "envelope": {"CH1": [args.low, args.high]}},
+                {"CH1": LevelRange(high=args.high, low=args.low)},
+                timer_s=args.timer_s,
+            )
+            return Committed(op_id=op_id)
+
+        return await call.app.workers["afg"].submit(
+            sequence,
+            label="afg_commit_range",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
+
+    return ToolSpec(
+        name="afg_commit_range",
+        title="Commit a signed range",
+        description="Commit CH1's signed range, for the tests.",
+        input_model=RangeArgs,
+        output_model=Committed,
+        effect=Effect.ENERGIZE,
+        read_only=False,
+        always_load=False,
+        handler=handler,
+        unit="afg",
+        targets=lambda args: ["afg"],
+        armable=True,
+    )
+
+
+def afg_transport(monkeypatch) -> None:
+    """Open the simulated generator through its family's own transport, as the
+    service opens the real one."""
+    real = app_module._sim_opener
+
+    def opener(sim, cls, unit, clock, sleep, *, usb_path=None):
+        if not issubclass(cls, TekAFGFamily):
+            return real(sim, cls, unit, clock, sleep, usb_path=usb_path)
+        return lambda: TekAFGTransport(
+            lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
+            cls.stb_mode,
+            usb_path=usb_path,
+            clock=clock,
+            sleep=sleep,
+        )
+
+    monkeypatch.setattr(app_module, "_sim_opener", opener)
+
+
+@pytest.fixture
+def clock() -> SleepingClock:
+    return SleepingClock()
+
+
+@pytest.fixture
+async def bench(tmp_path, clock, monkeypatch):
+    """A supply and a generator, simulated on one sleeping clock, started, with
+    one session connected."""
+    afg_transport(monkeypatch)
+    afg = make_unit_config(
+        name="afg", driver="tek_afg", limits=AFG_LIMITS, wiring=AFG_WIRING
+    )
+    config = BenchConfig(
+        units={"supply": make_unit_config(), "afg": afg}, state_dir=tmp_path
+    )
+    built = App(
+        config,
+        simulate=True,
+        sims={"supply": sim_on(clock), "afg": SimTekAFG(clock=clock.monotonic)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        boot=clock.boot,
+    )
+    built.registry.add(range_tool())
+    session = new_session()
+    async with running(built, session):
+        await settle(built)
+        yield built, session
+
+
+async def call(app: App, session, name: str, arguments: dict):
+    results: dict = {}
+    async with connected(app, "legacy", session) as client:
+        await call_as(session, client, name, arguments, results, "result")
+    return results["result"]
+
+
+def arm_args(envelope: dict, notes: list[str] | None = None, minutes=10) -> dict:
+    arguments = {"envelope": envelope, "minutes": minutes, "label": "a sweep"}
+    if notes is not None:
+        arguments["notes"] = notes
+    return arguments
+
+
+async def armed_range(app, session, high, low, timer_s=60):
+    arguments = {"high": high, "low": low, "timer_s": timer_s}
+    return await call(
+        app,
+        session,
+        "bench_armed_call",
+        {"tool": "afg_commit_range", "arguments": arguments},
+    )
+
+
+# The tests
+
+
+async def test_bench_arm_takes_a_range_for_a_generator_and_volts_amps_for_a_supply(
+    bench,
+):
+    app, session = bench
+    for envelope, notes, wrong in (
+        ({"afg": {"CH1": {"volts": 1.0, "amps": 0.1}}}, None, "high and low"),
+        ({"supply": {"CH1": RANGE}}, None, "volts and amps"),
+    ):
+        refused = await call(app, session, "bench_arm", arm_args(envelope, notes))
+        assert refused.is_error
+        assert wrong in text(refused) and "Nothing was granted" in text(refused)
+        assert app.arming.active(session.token) is None
+    # One channel's entry is one kind: high with volts is neither.
+    mixed = {"afg": {"CH1": RANGE | {"volts": 1.0}}}
+    refused = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
+    assert refused.is_error and "invalid arguments" in text(refused)
+    # Each kind for its own instrument is granted.
+    supply = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}))
+    assert not supply.is_error, text(supply)
+    assert supply.structured_content["envelope"] == {"supply": SUPPLY}
+    generator = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert not generator.is_error, text(generator)
+    assert generator.structured_content["envelope"] == {"afg": {"CH1": RANGE}}
+    # The gates refuse the other kind too, whatever reaches them.
+    prompt = Authority(session.token, "l", "prompt")
+    with pytest.raises(Refused, match="signed range"):
+        app.authorize(
+            prompt, "supply", 1, Effect.ENERGIZE, {"CH1": LevelRange(**RANGE)}
+        )
+    with pytest.raises(Refused, match="signed range"):
+        app.authorize(
+            prompt, "afg", 1, Effect.ENERGIZE, {"CH1": ChannelLimit(volts=1, amps=0)}
+        )
+    with pytest.raises(ValueError, match="one kind"):
+        Arming().grant(
+            "t",
+            "l",
+            {"afg": {"CH1": LevelRange(**RANGE), "CH2": ChannelLimit(volts=1, amps=1)}},
+            10,
+            {"afg": 1},
+        )
 
 
 def test_a_range_grant_covers_only_values_inside_it():
@@ -69,3 +306,309 @@ def test_a_range_grant_covers_only_values_inside_it():
 
 def covers_values(arming, grant, value) -> str | None:
     return arming.covers(grant.id, "t", "afg", 1, {"CH1": value})
+
+
+async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
+    app, session = bench
+    for envelope, said in (
+        ({"high": 1.001, "low": 0.0}, "1.001 V is above the bench file's high limit"),
+        ({"high": 0.5, "low": -0.501}, "-0.501 V is below the bench file's low limit"),
+    ):
+        refused = await call(
+            app, session, "bench_arm", arm_args({"afg": {"CH1": envelope}}, NOTES)
+        )
+        assert refused.is_error and said in text(refused), text(refused)
+    # The limits themselves are inside them, copied as shown.
+    whole = {"high": 1, "low": -0.5}
+    notes = [f"afg {LIMITS_LINE}", TRIGGER_NOTE, TIMER_NOTE]
+    granted = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": whole}}, notes)
+    )
+    assert not granted.is_error, text(granted)
+    # At an armed call: inside the grant, but outside limits lowered since (the
+    # driver's resolver, which every gate reads), is refused all the same.
+    inside = await armed_range(app, session, 0.75, -0.5)
+    assert not inside.is_error, text(inside)
+    driver = app.drivers["afg"]
+    driver.ceilings = lambda channel: LevelRange(high=0.5, low=-0.5)
+    try:
+        refused = await armed_range(app, session, 0.75, -0.5)
+    finally:
+        del driver.ceilings
+    assert refused.is_error
+    assert "0.75 V is above the bench file's high limit of 0.5 V" in text(refused)
+    # And outside the grant but inside the limits is refused by the grant.
+    granted = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert not granted.is_error, text(granted)
+    refused = await armed_range(app, session, 1.0, -0.5)
+    assert refused.is_error
+    assert "-0.5 V is below the grant's low of -0.25 V" in text(refused)
+    # Both refusals came at the commit's first check, before any intent.
+    [op] = app.journal.operations()
+    assert (op["route"], op["status"]) == ("arming", "done")
+
+
+async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
+    bench, clock, monkeypatch
+):
+    app, session = bench
+    arming = app.arming
+    both = arm_args({"supply": SUPPLY, "afg": {"CH1": RANGE}}, NOTES, minutes=10)
+    granted = await call(app, session, "bench_arm", both)
+    assert not granted.is_error, text(granted)
+    # A partial sleep: 100 s awake and 400 s asleep leave 100 s, on every path.
+    clock.now += 100
+    clock.suspend(400)
+    [entry] = arming.snapshot()
+    assert entry["seconds_left"] == pytest.approx(100)
+    grant = arming.active(session.token)
+    assert grant.expires_monotonic - clock.monotonic() == pytest.approx(100)
+    refused = await armed_range(app, session, 1.0, 0.0, timer_s=101)
+    assert refused.is_error and "100 s left" in text(refused), text(refused)
+    allowed = await armed_range(app, session, 1.0, 0.0, timer_s=99)
+    assert not allowed.is_error, text(allowed)
+    # A grant with no range keeps counting on the monotonic clock alone.
+    plain = Arming(clock.monotonic, clock.boot)
+    supply = plain.grant(
+        "s", "l", {"supply": {"CH1": ChannelLimit(volts=1, amps=1)}}, 10, {"supply": 1}
+    )
+    clock.suspend(10_000)
+    assert plain.active("s") == supply
+    # Sleeping past the end ends it, though the monotonic clock says 500 s remain.
+    assert arming.active(session.token) is None
+    assert arming.snapshot() == []
+    assert (
+        arming.covers(
+            grant.id,
+            session.token,
+            "afg",
+            grant.generations["afg"],
+            {"CH1": LevelRange(**RANGE)},
+        )
+        == EXPIRED
+    )
+    # A sleep while the intent is written: the commit's second check refuses it.
+    granted = await call(app, session, "bench_arm", both)
+    assert not granted.is_error, text(granted)
+    writing, release = threading.Event(), threading.Event()
+    write_intent = app.journal.intent
+
+    def held(*args, **kwargs):
+        writing.set()
+        release.wait(WAIT_S)
+        return write_intent(*args, **kwargs)
+
+    monkeypatch.setattr(app.journal, "intent", held)
+    results: dict = {}
+    arguments = {"tool": "afg_commit_range", "arguments": {"high": 1.0, "low": 0.0}}
+    try:
+        async with (
+            connected(app, "legacy", session) as c,
+            anyio.create_task_group() as tg,
+        ):
+            tg.start_soon(
+                call_as, session, c, "bench_armed_call", arguments, results, "on"
+            )
+            await wait_for(writing.is_set)
+            clock.suspend(600)
+            release.set()
+    finally:
+        release.set()
+    on = results["on"]
+    assert on.is_error and "the grant expired" in text(on), text(on)
+    op = app.journal.operations()[-1]
+    assert (op["route"], op["status"]) == ("arming", "failed")
+    assert op["outcome_detail"]["reason"].startswith(AFTER_INTENT)
+
+
+async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
+    app, session = bench
+    envelope = {"afg": {"CH1": RANGE}}
+    for notes in (None, [], NOTES[:2], [NOTES[1], NOTES[0], NOTES[2]], [*NOTES, "x"]):
+        refused = await call(app, session, "bench_arm", arm_args(envelope, notes))
+        assert refused.is_error, notes
+        said = text(refused)
+        assert json.dumps(NOTES, ensure_ascii=False) in said, said
+        assert app.arming.active(session.token) is None
+    # Compared after NFKC with the minus sign read as a hyphen; shown as written.
+    copied = [line.replace("−", "-").replace("+", "＋") for line in NOTES]
+    granted = await call(app, session, "bench_arm", arm_args(envelope, copied))
+    assert not granted.is_error, text(granted)
+    assert granted.structured_content["shown"] == {"afg": [RANGE_LINE]}
+    changed = [NOTES[0].replace("−", "+"), *NOTES[1:]]
+    refused = await call(app, session, "bench_arm", arm_args(envelope, changed))
+    assert refused.is_error
+    # A grant naming only the supply needs none, and takes none.
+    supply = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}))
+    assert not supply.is_error, text(supply)
+    refused = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}, NOTES))
+    assert refused.is_error and "needs no notes" in text(refused)
+    # A mixed grant needs the generator's alone.
+    mixed = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
+    granted = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
+    assert not granted.is_error, text(granted)
+
+
+async def test_generator_limits_and_grants_are_shown_as_a_signed_range(bench):
+    app, session = bench
+    granted = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert not granted.is_error, text(granted)
+    status = await call(app, session, "bench_status", {})
+    assert not status.is_error, text(status)
+    shown = status.structured_content
+    units = {unit["name"]: unit for unit in shown["units"]}
+    assert units["afg"]["limit_lines"] == [LIMITS_LINE]
+    assert units["afg"]["limits"] == {"CH1": AFG_LIMITS["CH1"]}
+    assert "limit_lines" not in units["supply"]
+    [grant] = shown["grants"]
+    assert grant["shown"] == {"afg": [RANGE_LINE]}
+    rendered = render_status(shown)
+    assert f"  limits: {LIMITS_LINE}" in rendered.splitlines()
+    [line] = [line for line in rendered.splitlines() if grant["id"] in line]
+    assert line.endswith(f"up to {RANGE_LINE}"), line
+    for words in ("amps", " A", "volts", "0 V 0"):
+        assert words not in line, words
+    # The limits are the resolved window where the file says "none", quantized
+    # inward, and a range copied from them is granted.
+    driver = app.drivers["afg"]
+    candidate = {"CH1": {"high": "none", "low": -0.5, "load": 50}}
+    [line] = driver.limit_lines(policies=candidate)
+    assert line.startswith("CH1 −0.5 V to +5 V at 50 Ω (") and "none" in line
+    assert driver.limit_lines(ranges={"CH1": LevelRange(**RANGE)}) == [
+        RANGE_LINE.removeprefix("afg ")
+    ]
+    assert app.drivers["supply"].limit_lines() == []
+    assert app.drivers["supply"].grant_notes({}) == []
+
+
+async def test_a_range_grant_round_trips_through_result_status_cli_and_an_armed_call(
+    bench,
+):
+    app, session = bench
+    mixed = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
+    granted = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
+    assert not granted.is_error, text(granted)
+    result = granted.structured_content
+    assert result["envelope"] == mixed
+    assert result["shown"] == {"afg": [RANGE_LINE]}
+    assert RANGE_LINE in text(granted)
+    status = (await call(app, session, "bench_status", {})).structured_content
+    [grant] = status["grants"]
+    assert grant["id"] == result["grant_id"]
+    assert grant["session_id"] == session.public_id == public_id(session.token)
+    assert grant["envelope"] == mixed and grant["shown"] == result["shown"]
+    [line] = [
+        line for line in render_status(status).splitlines() if grant["id"] in line
+    ]
+    assert line.endswith(f"up to supply CH1 5 V 0.5 A; {RANGE_LINE}"), line
+    # The armed call runs inside it, on the generator and on the supply.
+    inside = await armed_range(app, session, 0.5, -0.25)
+    assert not inside.is_error, text(inside)
+    assert inside.structured_content["grant_id"] == result["grant_id"]
+    setpoints = {"CH1": {"volts": 5.0, "amps": 0.2}}
+    configured = await call(app, session, "supply_configure", {"channels": setpoints})
+    assert not configured.is_error, text(configured)
+    on = await call(
+        app,
+        session,
+        "bench_armed_call",
+        {
+            "tool": "supply_output_on",
+            "arguments": {"channels": ["CH1"], "expect": setpoints, "timer_s": 60},
+        },
+    )
+    assert not on.is_error, text(on)
+    assert on.structured_content["grant_id"] == result["grant_id"]
+    supply_op = app.journal.operations()[-1]
+    assert (supply_op["unit"], supply_op["route"]) == ("supply", "arming")
+    assert set(supply_op["values"]["CH1"]) == {"volts", "amps"}
+    assert GRANT_RANGE not in supply_op["detail"]
+    off = await call(app, session, "supply_output_off", {})
+    assert not off.is_error, text(off)
+    # A supply-only grant still shows as it always has.
+    plain = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}))
+    assert not plain.is_error, text(plain)
+    assert "shown" not in plain.structured_content
+    [entry] = app.arming.snapshot()
+    assert set(entry) == {"id", "session_id", "label", "envelope", "seconds_left"}
+
+
+async def test_the_commit_path_journals_a_range_and_the_grants_shown_text(bench):
+    app, session = bench
+    granted = await call(
+        app,
+        session,
+        "bench_arm",
+        arm_args({"supply": SUPPLY, "afg": {"CH1": RANGE}}, NOTES),
+    )
+    assert not granted.is_error, text(granted)
+    armed = await armed_range(app, session, 0.5, -0.25)
+    assert not armed.is_error, text(armed)
+    prompted = await call(app, session, "afg_commit_range", {"high": 0.5, "low": -0.5})
+    assert not prompted.is_error, text(prompted)
+    by_id = {op["op_id"]: op for op in app.journal.operations()}
+    op = by_id[armed.structured_content["result"]["op_id"]]
+    assert (op["route"], op["status"], op["unit"]) == ("arming", "done", "afg")
+    assert op["values"] == {"CH1": {"high": 0.5, "low": -0.25}}
+    # The call's own detail, and apart from it the grant's range as approved.
+    assert op["detail"] == {
+        "channels": ["CH1"],
+        "envelope": {"CH1": [-0.25, 0.5]},
+        GRANT_RANGE: [RANGE_LINE],
+    }
+    op = by_id[prompted.structured_content["op_id"]]
+    assert (op["route"], op["values"]) == (
+        "prompt",
+        {"CH1": {"high": 0.5, "low": -0.5}},
+    )
+    assert GRANT_RANGE not in op["detail"]
+    # The commit refuses a value of neither kind, or of both, before any intent.
+    worker = app.workers["afg"]
+
+    def commit(values):
+        def sequence(ctx):
+            return ctx.commit(Effect.ENERGIZE, {}, values, timer_s=60)
+
+        return worker.submit(
+            sequence,
+            label="afg_commit_range",
+            authority=Authority(session.token, "l", "prompt"),
+            writes=True,
+            deadline_s=30,
+        )
+
+    count = len(app.journal.operations())
+    for values in (
+        {"CH1": {"high": 0.5, "low": 0.0}},
+        {"CH1": LevelRange(high=0.5, low=0.0), "CH2": ChannelLimit(volts=1, amps=0)},
+    ):
+        with pytest.raises(TypeError):
+            await commit(values)
+    assert len(app.journal.operations()) == count
+    # An armed call's own detail can't pass itself off as the grant's.
+    authority = dataclasses.replace(
+        Authority(session.token, "l", "arming", granted.structured_content["grant_id"]),
+        grant_shown=(RANGE_LINE,),
+    )
+
+    def forged(ctx):
+        return ctx.commit(
+            Effect.ENERGIZE,
+            {GRANT_RANGE: ["afg CH1 −10 V to +10 V at High Z"]},
+            {"CH1": LevelRange(high=0.5, low=0.0)},
+            timer_s=60,
+        )
+
+    with pytest.raises(TypeError, match=GRANT_RANGE):
+        await worker.submit(
+            forged,
+            label="afg_commit_range",
+            authority=authority,
+            writes=True,
+            deadline_s=30,
+        )
+    assert len(app.journal.operations()) == count

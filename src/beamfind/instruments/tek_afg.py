@@ -442,6 +442,11 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             "TRIGGER_OUT": f"Trigger Out{to} is always live, 0 to 3.5 V even with the main output off. Pulses stop in DC mode."
         }
 
+    def always_live(self) -> list[str]:
+        wiring = self.unit.wiring.get("TRIGGER_OUT")
+        to = f" (to {wiring})" if wiring else ""
+        return [f"Trigger Out{to} is always live"]
+
     def read_errors(
         self, ctx: SequenceContext, connecting: bool
     ) -> list[InstrumentError]:

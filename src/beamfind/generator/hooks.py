@@ -103,6 +103,12 @@ class GeneratorHooks(ABC):
     def fixed_outputs(self) -> dict[str, str]:
         """Each fixed output's wiring key and description, including its wiring."""
 
+    def always_live(self) -> list[str]:
+        """Each fixed output in a few words, with its wiring and no full stop, for
+        a note the user approves, such as a grant's. A family whose descriptions
+        are already that short may keep this default."""
+        return list(self.fixed_outputs().values())
+
     @abstractmethod
     def panel_stop(self) -> str: ...
 

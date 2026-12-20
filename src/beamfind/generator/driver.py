@@ -5,8 +5,9 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
-from typing import ClassVar, Never
+from typing import ClassVar
 
+from beamfind.arming import LevelRange
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -14,6 +15,7 @@ from beamfind.generator.hooks import GeneratorHooks, WaveformHooks
 from beamfind.generator.levels import (
     GENERATOR_LIMITS,
     GeneratorModelRow,
+    Levels,
     Setting,
     SignedLimits,
     contains,
@@ -70,6 +72,12 @@ from beamfind.workers import Cancelled, Health, Priority, SequenceContext, UnitS
 STILL_OFF = "bench_safe still turns the outputs off"
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
+# The last of a grant's notes: what bounds an armed output's time on, and what its
+# turn-off depends on (the owner's short wording).
+GRANT_TIMER_NOTE = (
+    "each armed turn-on's timer is due by the grant's end; turning off needs"
+    " Beamfind running, awake and connected"
+)
 
 
 def _listed(names: Iterable[str]) -> str:
@@ -188,10 +196,58 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 )
         return notices
 
-    def resolve(self, channel: str, policy: ChannelPolicy) -> Never:
-        raise NotImplementedError(
-            f"{self.unit.name} needs signed ranges before it can be armed"
-        )
+    def resolve(self, channel: str, policy: ChannelPolicy) -> LevelRange:
+        """The signed limits ``policy`` sets on ``channel`` at its declared load, a
+        "none" the rated window quantized inward, so the shared gates, which
+        compare exactly, accept a range copied from the shown limits."""
+        row = self._configured_row(self.unit)
+        if channel not in row.channels:
+            raise LimitsError(f"{self.unit.name} has no channel {channel}")
+        bounds = resolve_limits(row, policy).limits
+        return LevelRange(high=bounds.high, low=bounds.low)
+
+    def limit_lines(
+        self,
+        *,
+        policies: Mapping[str, ChannelPolicy] | None = None,
+        ranges: Mapping[str, LevelRange] | None = None,
+    ) -> list[str]:
+        """Every signed range a person sees, through the one formatter, in the
+        model's channel order: the limits in force; candidate ``policies``, each at
+        its own load (LimitsError for one that doesn't resolve); or a grant's
+        ``ranges`` at the declared load in force."""
+        if policies is not None and ranges is not None:
+            raise TypeError("give candidate policies or a grant's ranges, not both")
+        row = self._configured_row(self.unit)
+        lines = []
+        for channel in row.channels:
+            if ranges is not None:
+                if channel in ranges:
+                    bounds = Levels(ranges[channel].low, ranges[channel].high)
+                    load = self.policy(channel)["load"]
+                    lines.append(format_range(row, channel, bounds, load))
+                continue
+            if policies is None:
+                signed = self.signed_limits(channel)
+            elif channel in policies:
+                signed = resolve_limits(row, policies[channel])
+            else:
+                continue
+            lines.append(
+                format_range(row, channel, signed.limits, signed.load, none=signed.none)
+            )
+        return lines
+
+    def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
+        """What a grant on this generator must show, word for word, since its armed
+        calls are never prompted: each range at the declared load, each output that
+        is always live, and who turns an armed output off."""
+        unit = self.unit.name
+        return [
+            *(f"{unit} {line}" for line in self.limit_lines(ranges=ranges)),
+            *(f"{unit}: {line}" for line in self.always_live()),
+            f"{unit}: {GRANT_TIMER_NOTE}",
+        ]
 
     def on_connect(self, ctx: SequenceContext) -> None:
         # The worker has already confirmed the identity on this connection.

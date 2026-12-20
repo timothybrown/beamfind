@@ -81,7 +81,9 @@ App is built once, before the first is accepted (Design 5.1).
   port. A test's fake clock is then the only clock (Global Constraints). Leases run
   on ``wall``, the wall clock, because they persist across restarts, and so do the
   stimulus stamps below: one wall clock for them and for whatever is compared with
-  them.
+  them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
+  well as on ``monotonic`` (``Arming``). Given only ``monotonic`` (a test), it is
+  that one clock.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a
@@ -144,7 +146,7 @@ import anyio
 import anyio.to_thread
 
 from beamfind import benchfile
-from beamfind.arming import Arming
+from beamfind.arming import Arming, LevelRange, outside_limits
 from beamfind.bench_tools import bench_tool_specs
 from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
 from beamfind.capture_tools import capture_tool_specs
@@ -152,6 +154,7 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
+from beamfind.generator.timer import suspend_counting_clock
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
@@ -250,6 +253,7 @@ class App:
         wall: Callable[[], float] = time.time,
         hand_back_poll_s: float | None = HAND_BACK_POLL_S,
         bench_file: BenchFile | None = None,
+        boot: Callable[[], float] | None = None,
     ) -> None:
         if not simulate and (
             sims is not None
@@ -264,6 +268,15 @@ class App:
         for name, value in (("sleep", sleep), ("monotonic", monotonic), ("wall", wall)):
             if not callable(value):
                 raise TypeError(f"{name} must be callable, not {value!r}")
+        if boot is None:
+            # The clock that counts time asleep, which a grant with a range and the
+            # generator's timer count on: the system's own with the real monotonic
+            # clock, and a test's one fake clock when it gives only that.
+            boot = (
+                suspend_counting_clock() if monotonic is time.monotonic else monotonic
+            )
+        elif not callable(boot):
+            raise TypeError(f"boot must be callable, not {boot!r}")
         given = dict(sims or {})
         unknown = sorted(given.keys() - config.units.keys())
         if unknown:
@@ -297,6 +310,7 @@ class App:
         self.scan_root: Path | None = None if simulate else Path("/sys")
         self.sleep = sleep
         self.monotonic = monotonic
+        self.boot = boot
         self.wall = wall
         # Set first by stop(), or by the daemon's drain_if_idle, so the server
         # refuses new calls (Task 22).
@@ -309,7 +323,7 @@ class App:
         self.calls: Counter[str] = Counter()
         self.unfinished: dict[str, str] = {}
         self.registry = Registry()
-        self.arming = Arming(monotonic)
+        self.arming = Arming(monotonic, boot)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
         # The units whose drivers attached their services (``Driver.attach``), and
@@ -1150,15 +1164,16 @@ class App:
         unit: str,
         generation: int,
         effect: Effect,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         *,
         timer_s: float | str | None = None,
     ) -> None:
         """At an energizing commit, under the item's lock: refuse (Refused) unless
         the call was approved (Claude Code's prompt or an arming grant), every final
         value is within the unit's bench limits, as its driver resolves them
-        (``ceilings``: a "none" is the channel's rating), and an armed call's grant
-        covers them on this connection generation, with its output timer
+        (``ceilings``: a "none" is the channel's rating; a generator's value is a
+        signed range, inside its signed limits, bounds included), and an armed
+        call's grant covers them on this connection generation, with its output timer
         (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
         route: never for a unit an edit removed from the bench file (``retiring``).
         In memory only."""
@@ -1191,6 +1206,16 @@ class App:
                     f"{unit} {channel}: the {driver.model} driver resolves no limits,"
                     " so nothing energizing is sent to it"
                 ) from None
+            if isinstance(limit, LevelRange):
+                problem = outside_limits(value, limit)
+                if problem is not None:
+                    raise Refused(f"{unit} {channel}: {problem}")
+                continue
+            if isinstance(value, LevelRange):
+                raise Refused(
+                    f"{unit} {channel}: its limits are volts and amps, so a signed"
+                    " range can't be checked against them"
+                )
             for name, symbol in _FIELDS:
                 stated = getattr(value, name, None)
                 most = getattr(limit, name)

@@ -71,8 +71,10 @@ import anyio
 import anyio.to_thread
 from pydantic import (
     BaseModel,
+    Discriminator,
     Field,
     StringConstraints,
+    Tag,
     ValidationError,
     field_validator,
 )
@@ -82,11 +84,14 @@ from beamfind.arming import (
     MIN_MINUTES,
     NO_TIMER,
     NO_TIMER_UNDER_GRANT,
+    LevelRange,
     Superseded,
+    outside_limits,
 )
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.levels import normalize_checked_text
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
@@ -178,6 +183,28 @@ Label = _text(LABEL_MAX, "Who or what it is, as other sessions see it")
 Purpose = _text(PURPOSE_MAX, "Why, as other sessions are told")
 
 
+def _bound_kind(value: object) -> str:
+    """Which kind a grant's entry is: a signed range names high or low; anything
+    else is read as volts and amps, as every entry was before ranges."""
+    if isinstance(value, LevelRange) or (
+        isinstance(value, dict) and ("high" in value or "low" in value)
+    ):
+        return "range"
+    return "volts_amps"
+
+
+# A grant's entry for one channel: a supply's most volts and amps, or a generator's
+# signed range at its declared load.
+GrantBound = Annotated[
+    Annotated[ChannelLimit, Tag("volts_amps")] | Annotated[LevelRange, Tag("range")],
+    Discriminator(_bound_kind),
+]
+
+
+def _empty(value: object) -> bool:
+    return not value
+
+
 def _shown(value: object) -> str:
     """A caller's text in a message: its repr, cut short."""
     text = repr(value)
@@ -262,8 +289,16 @@ class GrantInfo(BaseModel):
     id: str
     session_id: str = Field(description="The granted session's public ID")
     label: str
-    envelope: dict[str, dict[str, ChannelLimit]]
+    envelope: dict[str, dict[str, GrantBound]]
     seconds_left: float
+    shown: dict[str, list[str]] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description=(
+            "Each generator's signed range in the grant, as the user approved it;"
+            " left out when the grant names none"
+        ),
+    )
 
 
 class Operation(BaseModel):
@@ -338,6 +373,14 @@ class UnitStatus(BaseModel):
             ' them: a number, "none" where only the rating bounds it, and the'
             " instrument's own caps asked for"
         )
+    )
+    limit_lines: list[str] = Field(
+        default_factory=list,
+        exclude_if=_empty,
+        description=(
+            "A generator's limits as shown everywhere, each channel's signed range"
+            " at its declared load; left out for other instruments"
+        ),
     )
     lease: LeaseInfo | None
     remote: RemoteStatus = Field(
@@ -417,6 +460,7 @@ class BenchStatus(ToolResult):
             "incomplete": [op.op_id for op in self.incomplete],
             "grants": [
                 {"id": g.id, "session_id": g.session_id, "label": g.label}
+                | ({"shown": g.shown} if g.shown else {})
                 for g in self.grants
             ],
             "leases": [
@@ -554,10 +598,13 @@ class BenchSafeResult(ToolResult):
 
 
 class ArmArgs(ToolInput):
-    envelope: dict[str, dict[str, ChannelLimit]] = Field(
+    envelope: dict[str, dict[str, GrantBound]] = Field(
         description=(
             "What the grant covers: unit -> channel -> the most volts and amps an"
-            " energizing call may leave on it, each within the bench file's limits"
+            " energizing call may leave on it, each within the bench file's limits;"
+            " for a generator, high and low instead: the signed range in volts, at"
+            " its declared load, that every level a call leaves stays within, inside"
+            " the generator's limits"
         )
     )
     minutes: float = Field(
@@ -566,18 +613,35 @@ class ArmArgs(ToolInput):
         description=f"How long it lasts, {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes",
     )
     label: Label
+    notes: list[str] | None = Field(
+        default=None,
+        description=(
+            "Needed when the envelope names a generator: the grant's notes, word for"
+            " word and in order, as the generator's preview of a turn-on gives them"
+            " for this grant; a bench_arm refused for its notes names them too."
+            " Leave out otherwise"
+        ),
+    )
 
 
 class ArmResult(ToolResult):
     grant_id: str
     label: str
-    envelope: dict[str, dict[str, ChannelLimit]]
+    envelope: dict[str, dict[str, GrantBound]]
     generations: dict[str, int] = Field(
         description="The connection generation each unit was identified on"
     )
     minutes: float
     seconds_left: float
     expires_at: float = Field(description="Unix time")
+    shown: dict[str, list[str]] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description=(
+            "Each generator's signed range in the grant, as the user approved it;"
+            " left out when the grant names none"
+        ),
+    )
 
     def summary(self) -> str:
         """Its JSON if that fits; else the grant first and the notes last, so a cut
@@ -596,6 +660,7 @@ class ArmResult(ToolResult):
                     unit: {name: limit.model_dump() for name, limit in channels.items()}
                     for unit, channels in self.envelope.items()
                 },
+                **({"shown": self.shown} if self.shown else {}),
                 "notes": self.notes,
             },
         )
@@ -759,6 +824,7 @@ def _unit_status(
         ],
         notices=notices,
         limits=_limits(driver),
+        limit_lines=driver.limit_lines(),
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
@@ -1292,14 +1358,16 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
 
 def _envelope_problems(
     app: App,
-    envelope: dict[str, dict[str, ChannelLimit]],
+    envelope: dict[str, dict[str, ChannelLimit | LevelRange]],
     minutes: float,
     taken_back: dict[str, dict],
 ) -> list[str]:
     """Everything in the request the bench file doesn't allow, each channel's
     values bounded by its limits as the unit's driver resolves them (``ceilings``:
     a "none" is the channel's rating), and each unit in it the user took back
-    (``taken_back``, the lease manager's snapshot)."""
+    (``taken_back``, the lease manager's snapshot). Each channel's entry must be
+    the kind its driver resolves: volts and amps for a supply, a signed range for
+    a generator, inside its signed limits, bounds included."""
     problems = []
     if not (
         isinstance(minutes, (int, float))
@@ -1343,6 +1411,11 @@ def _envelope_problems(
                     f"{unit} {channel}: the {driver.model} driver resolves no limits"
                 )
                 continue
+            if isinstance(bench, LevelRange) or isinstance(limit, LevelRange):
+                problem = _range_entry_problem(limit, bench)
+                if problem is not None:
+                    problems.append(f"{unit} {channel}: {problem}")
+                continue
             for field, symbol in _FIELDS:
                 wanted, most = getattr(limit, field), getattr(bench, field)
                 if not wanted <= most:
@@ -1351,6 +1424,69 @@ def _envelope_problems(
                         f" file's limit of {most:g} {symbol}"
                     )
     return problems
+
+
+def _range_entry_problem(
+    limit: ChannelLimit | LevelRange, bench: ChannelLimit | LevelRange
+) -> str | None:
+    """Why a grant's entry for a channel doesn't fit the channel's limits in force
+    (``bench``) when either is a signed range: the wrong kind for the instrument,
+    or a range outside the signed limits."""
+    if not isinstance(bench, LevelRange):
+        return (
+            "its limits are volts and amps, so give the most volts and amps, not high"
+            " and low"
+        )
+    if not isinstance(limit, LevelRange):
+        return (
+            "a generator is armed with a signed range: give high and low in volts at"
+            " its declared load, not volts and amps"
+        )
+    return outside_limits(limit, bench)
+
+
+def _notes_problem(
+    app: App,
+    envelope: dict[str, dict[str, ChannelLimit | LevelRange]],
+    notes: list[str] | None,
+) -> str | None:
+    """Why ``notes`` aren't the grant's notes, or None. Each instrument's driver
+    gives its lines for its part of the envelope (``grant_notes``), in the order of
+    the instruments' names; the given notes must be exactly those, compared after
+    NFKC with a minus sign read as a hyphen. A grant whose drivers give none needs
+    none. Run once the envelope has no other problem."""
+    expected = [
+        line
+        for unit in sorted(envelope)
+        for line in app.drivers[unit].grant_notes(envelope[unit])
+    ]
+    given = notes or []
+    if [normalize_checked_text(line) for line in given] == [
+        normalize_checked_text(line) for line in expected
+    ]:
+        return None
+    if not expected:
+        return "this grant needs no notes: leave notes out"
+    return (
+        "notes must be these lines, word for word and in this order, which the"
+        f" user sees in the prompt: {json.dumps(expected, ensure_ascii=False)}"
+    )
+
+
+def _shown_ranges(
+    app: App, envelope: dict[str, dict[str, ChannelLimit | LevelRange]]
+) -> dict[str, list[str]]:
+    """Each instrument's lines for its signed range in the envelope, as shown
+    everywhere (``limit_lines``); none for an instrument armed with volts and
+    amps."""
+    shown = {}
+    for unit in sorted(envelope):
+        channels = envelope[unit]
+        if all(isinstance(limit, LevelRange) for limit in channels.values()):
+            lines = app.drivers[unit].limit_lines(ranges=channels)
+            if lines:
+                shown[unit] = [f"{unit} {line}" for line in lines]
+    return shown
 
 
 def _taken_back_problem(unit: str, record: dict) -> str:
@@ -1417,6 +1553,13 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     # or finds the new grant under the same arming lock and ends it.
     revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
+    if not problems:
+        # Armed calls are never prompted, so what a generator's grant means is in
+        # its notes, which the user sees in this call's prompt (the owner's).
+        problem = _notes_problem(app, args.envelope, args.notes)
+        if problem is not None:
+            problems.append(problem)
+    shown = {} if problems else _shown_ranges(app, args.envelope)
     if problems:
         raise Refused(
             f"bench_arm refused: {'; '.join(problems)}. Nothing was granted, and"
@@ -1453,6 +1596,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
                 app.limits_revision.get(unit) == revision
                 for unit, revision in revisions.items()
             ),
+            shown=shown,
         )
     except Superseded as e:
         if e.taken_back:
@@ -1482,6 +1626,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         minutes=args.minutes,
         seconds_left=left,
         expires_at=app.wall() + left,
+        shown=grant.shown,
     )
     result.notes[:0] = _connection_notes(app, generations)
     return result
@@ -1582,6 +1727,7 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
         label=session.label,
         route="arming",
         grant_id=grant.id,
+        grant_shown=tuple(grant.shown.get(spec.unit, ())),
     )
     result = await spec.handler(
         dataclasses.replace(call, authority=authority), inner_args
@@ -1738,7 +1884,10 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " session's energizing calls through bench_armed_call need no prompt of"
             " their own, as long as every value they leave on an output is within"
             " envelope (unit -> channel -> the most volts and amps, each within the"
-            " bench file's limits), on the connection each unit has now. At commit,"
+            " bench file's limits), on the connection each unit has now. A generator"
+            " is armed with a signed range instead, high and low at its declared"
+            " load, within its limits, and its notes, word for word; its grant's"
+            " time also counts while the computer sleeps. At commit,"
             " the grant allows timer_s up to the number of seconds it has left."
             " The user approves this call. A new bench_arm ends"
             " this session's grant first, even if it is refused; bench_safe, a"
