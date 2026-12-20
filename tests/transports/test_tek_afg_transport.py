@@ -576,6 +576,28 @@ def test_clear_drains_a_reply_past_its_contract_cap(query):
     link.stop_and_verify(deadline)
 
 
+def test_a_retry_waits_for_the_rest_of_a_waveform_past_its_cap():
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    t.send(WAVEFORM, link.deadline)
+    with pytest.raises(AmbiguousIO, match="no end of message"):
+        t.receive(ReplyContract(ReplyKind.BLOCK, 4096), link.deadline)
+    # The continuation's request asks for the rest of the block, which
+    # takes about 0.8 s. A short clear can't wait for all of it.
+    with pytest.raises(ResyncFailed):
+        t.clear(link.clock.now + 1)
+    assert t.poisoned and link.device.reply_open
+    # Its retry waits on that request, whatever the contract's cap was.
+    deadline = link.clock.now + 2
+    t.clear(deadline)
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
+
+
 def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeypatch):
     link = Link()
     t = link.transport

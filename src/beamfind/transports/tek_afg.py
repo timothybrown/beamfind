@@ -38,6 +38,9 @@ _IDN_MAX = 256
 # The largest reply seen on the bench, including its block header and LF.
 # On a new connection the original request and header may both be lost.
 _MAX_REPLY = 262153
+# Replies up to this length came within about 10 ms on the bench. Longer ones
+# come at the waveform's rate (0.82 s for the largest).
+_LONG_REPLY = 4096
 # The successful resync waited 0.5 s for each raw identity transfer
 # (usually there within 10 ms).
 _PROBE_MS = 500
@@ -64,7 +67,7 @@ class ResyncFailed(TransportError):
 class _PartialReply:
     """What a drain must still respect, even if the drain itself failed."""
 
-    limit: int = _MAX_REPLY  # the contract's cap: whether to expect a long reply
+    request: int = _MAX_REPLY  # what the last read request asked for
     data: bytearray = field(default_factory=bytearray)
     from_start: bool = True
     # A timeout can leave a transfer pending. Other I/O errors can also
@@ -140,7 +143,7 @@ class TekAFGTransport(UsbtmcTransport):
         super().poison(reason)
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
-        self._partial = _PartialReply(max_bytes)
+        self._partial = _PartialReply()
         reply = self._read_into(port, self._partial.data, max_bytes, end)
         self._partial = None
         self._line_ready_by = 0.0
@@ -153,6 +156,7 @@ class TekAFGTransport(UsbtmcTransport):
         if not before:
             self._line_ready_by = self._clock() + _SLOW_LINE_S
         reply.state = "uncertain"
+        reply.request = size
         try:
             eom = super()._read_transfer(port, data, size)
         except OSError as error:
@@ -272,7 +276,9 @@ class TekAFGTransport(UsbtmcTransport):
             # can supply it, just as on a reopened descriptor.
             queued = self._request_raw(port, end, reply)
         else:
-            wait_ms = self._drain_ms(end) if reply.limit > 4096 else MIN_TIMEOUT_MS
+            # Wait for the transfer the last request can still bring.
+            expected = min(reply.request, left)
+            wait_ms = self._drain_ms(end) if expected > _LONG_REPLY else MIN_TIMEOUT_MS
             queued = self._raw(port, end, wait_ms, left)
             if queued is None:
                 if reply.data or not reply.from_start:
@@ -337,7 +343,8 @@ class TekAFGTransport(UsbtmcTransport):
         left = reply.remaining()
         reply.state = "uncertain"
         port.set_timeout(wait_ms)
-        port.request_read(max(left, _IDN_MAX))
+        reply.request = max(left, _IDN_MAX)
+        port.request_read(reply.request)
         reply.state = "pending"
         queued = self._raw(port, end, wait_ms, left)
         if queued is not None:
@@ -357,7 +364,8 @@ class TekAFGTransport(UsbtmcTransport):
         port.set_timeout(self._drain_ms(end))
         # Even a request for the last few samples may end up answering
         # *IDN?. Give it room for that reply. Still cap the drain at left.
-        port.request_read(max(left, _IDN_MAX))
+        reply.request = max(left, _IDN_MAX)
+        port.request_read(reply.request)
         reply.state = "pending"
         transfer = self._raw(port, end, self._drain_ms(end), left)
         if transfer is None:
