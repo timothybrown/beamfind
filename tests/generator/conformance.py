@@ -709,6 +709,21 @@ async def a_confirmed_identity_keeps_the_output_readings(r):
     assert _live(r) == "off" and r.driver.busy_reasons(r.worker.state) == []
 
 
+async def a_configure_whose_link_is_lost_at_the_end_reports_no_off(r):
+    await r.tool("configure")
+    r.adapter.jam_link(r)
+    r.tap.after = lambda m: (
+        r.lose_next(r.adapter.errors) if m == r.adapter.output else None
+    )
+    try:
+        result = await r.tool("configure")
+    except TransportError:
+        result = None
+    assert r.worker.state.health is Health.QUARANTINED
+    assert _live(r) == "unknown"
+    assert result is None or result.after.output == "unknown"
+
+
 async def a_link_lost_after_the_stop_reads_off_leaves_it_unknown(r):
     r.adapter.turn_on(r.sim)
     await r.tool("status")
@@ -756,6 +771,7 @@ CHECKS = {
         a_link_lost_after_the_stop_reads_off_leaves_it_unknown,
         a_reading_from_a_connection_dropped_in_recovery_isnt_kept,
         a_confirmed_identity_keeps_the_output_readings,
+        a_configure_whose_link_is_lost_at_the_end_reports_no_off,
     )
 }
 

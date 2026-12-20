@@ -8,6 +8,7 @@ from pydantic import ValidationError
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse, render
 from beamfind.config import ConfigError
+from beamfind.generator.timer import run_due
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.tek_afg import SimTekAFG
@@ -15,6 +16,7 @@ from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Health, Refused
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
+from tests.generator.test_timer import FakeStamps, Log, make_book, turn_on
 
 
 def _jam(rig):
@@ -735,3 +737,28 @@ async def test_direct_sets_are_refused_while_an_output_is_on_or_unknown(tmp_path
         result = await r.direct("SOUR1:FREQ 1234")
         assert not result.errors and r.sim.setup.frequency == 1234
         assert r.sim.setup.unit == "VPP"
+
+
+@pytest.mark.anyio
+async def test_a_timer_stop_read_off_ends_its_obligation_despite_a_later_fault(
+    tmp_path,
+):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("status")
+        r.adapter.turn_on(r.sim)
+        book = make_book(tmp_path, r.clock, unit="wave")
+        turn_on(book, "op-1", 1)
+        r.clock.sleep(1)
+        # OFF is sent and read off; then the error queue's reply is lost on a
+        # link that can't be cleared.
+        r.adapter.jam_link(r)
+        r.lose_next(r.adapter.errors)
+        await run_due(
+            book,
+            submit=r.worker.submit,
+            stamps=FakeStamps(Log()),
+            turn_off=r.driver.turn_off_channel,
+        )
+        assert not r.adapter.is_on(r.sim)
+        assert book.pending_op(r.channel) is None
+        assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"

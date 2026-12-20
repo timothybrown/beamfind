@@ -218,6 +218,30 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def end_write(self, ctx: SequenceContext) -> None:
         self.leave_write(ctx)
+        # The error queue is read here, within the sequence, rather than by
+        # the worker after it: a link lost here never leaves a result's off
+        # reading beside the unknown its recovery records.
+        for text in self._final_errors(ctx):
+            ctx.note(text)
+        ctx.skip_error_collection()
+
+    def _final_errors(self, ctx: SequenceContext) -> list[str]:
+        """Drain the error queue at a sequence's end. A link lost here leaves
+        every output unknown; a reply that only fails to decode leaves the
+        link and the readings standing."""
+        try:
+            return [e.text for e in self._errors(ctx)]
+        except Exception as e:
+            transport = ctx.transport
+            lost = isinstance(e, (AmbiguousIO, DeviceGone))
+            if lost or transport is None or transport.poisoned:
+                self._record(ctx, {}, whole=True)
+                raise
+            ctx.note(f"the error queue couldn't be read at the end: {e}")
+            return []
+        except BaseException:
+            self._record(ctx, {}, whole=True)
+            raise
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         return [e.text for e in self._errors(ctx)]
@@ -760,6 +784,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if emergency:
             self.identify(ctx)
         readings: dict[str, OutputState] = {}
+        read = lost = False
         try:
             with self.write_sequence(ctx, turning_off=True) as found:
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
@@ -770,18 +795,27 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     # ``sending`` wraps the OFF alone.
                     with sending():
                         self.send_off(ctx, ch)
-                for ch in self.unit.limits:
-                    readings[ch] = self.output_now(ctx, ch)
-                    # Timer point, not on ``timer_item``: for a channel in
-                    # ``channels`` read off, book.verified_off(ch, mark[ch]).
-        finally:
-            self._record(ctx, readings, whole=True)
+                try:
+                    for ch in self.unit.limits:
+                        readings[ch] = self.output_now(ctx, ch)
+                        # Timer point, not on ``timer_item``: for a channel in
+                        # ``channels`` read off, book.verified_off(ch, mark[ch]).
+                finally:
+                    self._record(ctx, readings, whole=True)
+                read = True
+                # end_write reads the error queue next. A link lost there
+                # leaves every output unknown.
+        except Exception as error:
+            # The timer's item keeps the reading it saw after its OFF: the
+            # fault came after it, and recovery follows this item.
+            if not (timer_item and read):
+                raise
+            ctx.note(f"the link failed after the turn-off read: {_described(error)}")
+            lost = True
         # Timer point, not on ``timer_item``: book.write_end_record() once,
         # after every OFF and read, outside any lock; a problem it reports
         # becomes a note. ``timer_item`` matters only once the timer is wired.
-        errors = self._errors_after_off(ctx)
-        ctx.skip_error_collection()
-        if readings and all(live == "off" for live in readings.values()):
+        if not lost and readings and all(v == "off" for v in readings.values()):
             ctx.unit.off_verified = True
         return SafeReport(
             unit=unit,
@@ -795,26 +829,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 for ch, live in readings.items()
             },
             cannot_switch=list(self.fixed_outputs().values()),
-            errors=[*found, *errors],
+            errors=found,
         )
-
-    def _errors_after_off(self, ctx: SequenceContext) -> list[str]:
-        """Drain the error queue within the stop, so a link lost here never
-        leaves an off verdict beside the unknown its recovery records. A reply
-        that only fails to decode leaves the link and the readings standing."""
-        try:
-            return [e.text for e in self._errors(ctx)]
-        except Exception as e:
-            transport = ctx.transport
-            lost = isinstance(e, (AmbiguousIO, DeviceGone))
-            if lost or transport is None or transport.poisoned:
-                self._record(ctx, {}, whole=True)
-                raise
-            ctx.note(f"the error queue couldn't be read after the turn-off: {e}")
-            return []
-        except BaseException:
-            self._record(ctx, {}, whole=True)
-            raise
 
     def turn_off_channel(
         self,
