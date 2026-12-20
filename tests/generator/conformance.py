@@ -8,16 +8,21 @@ channel, a High Z load and an initially off output.
 
 import asyncio
 import errno
+import hashlib
+import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
+import tomlkit
 
 from beamfind.bench_tools import _turn_off
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import CommandArgs, _command_query, _command_set
+from beamfind.config import ChannelLimit, load_bench
+from beamfind.daemon import build_app
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import ToolError
@@ -33,6 +38,8 @@ from beamfind.workers import (
 )
 from tests.conftest import FakeClock, make_unit_config
 from tests.scope.conformance import DeviceTap
+from tests.test_benchfile import write_bench
+from tests.test_server import connected, new_session, running, settle, text
 
 
 @dataclass(frozen=True)
@@ -791,6 +798,141 @@ async def a_link_lost_after_the_stop_reads_off_leaves_it_unknown(r):
     assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"
 
 
+@asynccontextmanager
+async def _limits_rig(adapter, tmp_path):
+    """Exercise the running service's gate, journal and file writer together."""
+    row = adapter.family.models[0]
+    before = {ch: {"low": -2, "high": 2, "load": "high_z"} for ch in row.channels}
+    unit = make_unit_config(
+        name="wave", driver=adapter.family.model, limits=before, wiring=adapter.wiring
+    )
+    table = unit.model_dump(exclude={"name"}, exclude_none=True)
+    path = write_bench(tmp_path, tomlkit.dumps({"units": {"wave": table}}))
+    clock = FakeClock()
+    sim = adapter.make_sim(clock=clock.monotonic, serial=unit.instrument_serial)
+    tap = DeviceTap(sim)
+    app = build_app(
+        path,
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"wave": tap},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        yield SimpleNamespace(
+            adapter=adapter,
+            row=row,
+            channel=row.channels[0],
+            sim=sim,
+            tap=tap,
+            app=app,
+            path=path,
+            before=before,
+            session=session,
+            client=client,
+        )
+
+
+def _track_grants(r):
+    # Seed a grant directly in the store. The shared arm tool cannot yet
+    # authorize a signed range. Even a grant within the new limits must end.
+    worker = r.app.workers["wave"]
+    store = r.app.arming
+    store.grant(
+        r.session.token,
+        r.session.label,
+        {"wave": {r.channel: ChannelLimit(volts=0.1, amps=0)}},
+        5,
+        {"wave": worker.state.generation},
+    )
+    events = []
+    revoke = store.revoke_unit
+
+    def observe(unit, *args, **kwargs):
+        events.append((unit, r.app.limits_revision[unit], threading.current_thread()))
+        revoke(unit, *args, **kwargs)
+
+    store.revoke_unit = observe
+    return events
+
+
+async def limits_lower_tightens_publishes_and_ends_the_units_grants(r):
+    original = r.path.read_bytes()
+    events = _track_grants(r)
+    ch = r.channel
+    r.adapter.turn_on(r.sim)
+    changes = {ch: {"low": -1.5, "high": 1.25}}
+    result = await r.client.call_tool("wave_limits_lower", {"limits": changes})
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    expected = r.before | {ch: r.before[ch] | changes[ch]}
+    assert load_bench(r.path).units["wave"].limits == expected
+    assert r.app.config.units["wave"].limits == expected
+    assert r.app.drivers["wave"].policy(ch) == expected[ch]
+    assert (
+        data["change"]
+        == f"wave {ch} −2 V to +2 V at High Z → −1.5 V to +1.25 V at High Z"
+    )
+    assert events == [("wave", 1, r.app.workers["wave"]._thread)]
+    assert r.app.arming.active(r.session.token) is None
+    [op] = r.app.journal.operations()
+    assert (op["effect"], op["route"], op["status"]) == ("CONFIGURE", "none", "done")
+    assert op["op_id"] == data["op_id"]
+    assert op["detail"]["sha256_before"] == hashlib.sha256(original).hexdigest()
+    assert (
+        op["detail"]["sha256_after"] == hashlib.sha256(r.path.read_bytes()).hexdigest()
+    )
+    assert op["outcome_detail"]["file"] == "written"
+
+
+async def limits_lower_accepts_a_live_peak_at_the_displayed_limit(r):
+    configured = await r.client.call_tool(
+        "wave_configure", {"amplitude": 2, "offset": 0}
+    )
+    assert not configured.is_error, text(configured)
+    r.adapter.turn_on(r.sim)
+    result = await r.client.call_tool(
+        "wave_limits_lower", {"limits": {r.channel: {"low": -1, "high": 1}}}
+    )
+    assert not result.is_error, text(result)
+
+
+async def limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_way(r):
+    original = r.path.read_bytes()
+    events = _track_grants(r)
+    # The previous status said off. A lower must read the signal again.
+    await r.client.call_tool("wave_status")
+    r.adapter.turn_on(r.sim)
+    for garbled, fields in (
+        (None, {"high": 0.25}),
+        (None, {"low": -0.25}),
+        (r.adapter.output, {"low": -0.25}),
+        (r.adapter.amplitude, {"high": 1.5}),
+    ):
+        r.tap.rewrite = lambda m, query=garbled: (
+            (lambda _: b"unreadable\n") if m == query else None
+        )
+        result = await r.client.call_tool(
+            "wave_limits_lower", {"limits": {r.channel: fields}}
+        )
+        assert result.is_error and "wave_output_off" in text(result)
+        assert "wave_configure" in text(result)
+    assert r.path.read_bytes() == original and not events
+    assert r.app.arming.active(r.session.token) and not r.app.journal.operations()
+
+
+_LIMITS_CHECKS = (
+    limits_lower_accepts_a_live_peak_at_the_displayed_limit,
+    limits_lower_tightens_publishes_and_ends_the_units_grants,
+    limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_way,
+)
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -826,10 +968,12 @@ CHECKS = {
         a_confirmed_identity_keeps_the_output_readings,
         a_configure_whose_link_is_lost_at_the_end_reports_no_off,
         a_stop_that_meets_an_os_error_still_names_bench_safe,
+        *_LIMITS_CHECKS,
     )
 }
 
 
 async def run_conformance(adapter, *, tmp_path, only):
-    async with generator_rig(adapter, tmp_path) as rig:
+    make_rig = _limits_rig if CHECKS[only] in _LIMITS_CHECKS else generator_rig
+    async with make_rig(adapter, tmp_path) as rig:
         await CHECKS[only](rig)

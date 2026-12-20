@@ -33,6 +33,17 @@ class StatusArgs(ToolInput):
     )
 
 
+class LowerArgs(ToolInput):
+    limits: LimitTables = Field(min_length=1)
+
+
+class LimitsResult(ToolResult):
+    op_id: str
+    change: str
+    before: LimitTables
+    after: LimitTables
+
+
 class ConfigureArgs(ToolInput):
     """One channel. Frequencies in Hz, times in seconds and phases in radians."""
 

@@ -1,6 +1,7 @@
 """The equipment class owns the tool surface and the write sequences."""
 
 import pytest
+from pydantic import ValidationError
 
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
@@ -99,6 +100,11 @@ async def test_tools_and_effects_are_declared_once(unit_config):
         assert not tools[name].marked
     for name in expected.keys() - {"status", "configure", "output_off"}:
         spec = tools[name]
+        if name == "limits_lower":
+            with pytest.raises(ValidationError) as empty:
+                spec.input_model()
+            assert {e["loc"][0] for e in empty.value.errors()} == {"limits"}
+            continue
         with pytest.raises(ToolError, match="unavailable"):
             await spec.handler(None, spec.input_model())
     # Only a turn-off naming no channel of the model is refused, before any I/O.
@@ -167,3 +173,29 @@ def test_the_signed_resolver_gives_the_window_and_the_limits(unit_config):
     )
     with pytest.raises(NotImplementedError, match="signed"):
         driver.resolve("CH1", driver.policy("CH1"))
+
+
+def test_a_lower_that_loosens_or_changes_the_load_is_refused_naming_the_raise(
+    unit_config,
+):
+    policy = {"low": -1, "high": 1, "load": "high_z"}
+    driver = ExampleFamily(
+        unit_config(name="wave", driver="wave", limits={"CH1": policy}, wiring={})
+    )
+    for fields in (
+        {"high": 2},
+        {"low": -2},
+        {"low": "none"},
+        {"high": "none"},
+        {"load": 1000},
+        {"load": 1000, "high": 0.5},
+        {"high": 0.5, "low": -2},
+    ):
+        with pytest.raises(ToolError, match="wave_limits_raise"):
+            driver._lower_policies({"CH1": fields})
+    for fields in ({}, {"low": -1}, {"low": -1, "high": 0.5}, {"low": 2}):
+        with pytest.raises(ToolError, match="tighten|high must"):
+            driver._lower_policies({"CH1": fields})
+    with pytest.raises(ToolError, match="CH2"):
+        driver._lower_policies({"CH2": {"high": 0}})
+    assert driver.policy("CH1") == policy

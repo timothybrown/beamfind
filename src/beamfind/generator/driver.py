@@ -25,6 +25,7 @@ from beamfind.generator.levels import (
     requested_peaks,
     resolve_limits,
 )
+from beamfind.generator.limit_changes import prepare_limits
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -35,7 +36,9 @@ from beamfind.generator.types import (
     ConfigureResult,
     GeneratorStatus,
     InstrumentError,
+    LimitsResult,
     LimitTables,
+    LowerArgs,
     OutputOffArgs,
     StatusArgs,
 )
@@ -55,7 +58,7 @@ from beamfind.instruments.base import (
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.transports.base import AmbiguousIO, DeviceGone
-from beamfind.workers import Health, Priority, SequenceContext, UnitState
+from beamfind.workers import Cancelled, Health, Priority, SequenceContext, UnitState
 
 # What a turn-off that didn't read off says (the 2230's wording).
 STILL_OFF = "bench_safe still turns the outputs off"
@@ -238,12 +241,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
         return [e.text for e in self._errors(ctx)]
 
-    def _channel(self, ctx: SequenceContext, channel: str) -> ChannelStatus:
+    def _channel(
+        self, ctx: SequenceContext, channel: str, *, output: OutputState | None = None
+    ) -> ChannelStatus:
         row = self._configured_row(self.unit)
         bounds = self.signed_limits(channel)
         settings = self.read_settings(ctx, channel)
         limits = self.read_limits(ctx, channel)
-        output = self.output_now(ctx, channel)
+        if output is None:
+            output = self.output_now(ctx, channel)
         signal = peaks(row, settings, bounds.load, instrument_limits=limits)
         return ChannelStatus(
             output=output,
@@ -1148,12 +1154,96 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Change the generator's live signal and approve its new voltage range."""
         raise ToolError("Live signal changes are unavailable.")
 
+    def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
+        model = self.limits_model
+        if unknown := limits.keys() - self.unit.limits.keys():
+            raise ToolError(f"Unknown generator channels: {', '.join(sorted(unknown))}")
+        before = {ch: dict(self.policy(ch)) for ch in limits}
+        try:
+            partial = {ch: model.parse_partial(ch, t) for ch, t in limits.items()}
+            proposed = {ch: before[ch] | fields for ch, fields in partial.items()}
+            # Classify before checking the merged range. Even a mixed change
+            # must point to the marked tool for the fields that loosen.
+            direction = classify(model, before, proposed)
+        except LimitsError as e:
+            raise ToolError(
+                f"{e}. Use {self.unit.name}_limits_raise for a raise."
+            ) from e
+        if direction == "raise":
+            raise ToolError(
+                f"To loosen a bound or change the load, use {self.unit.name}_limits_raise."
+            )
+        if direction != "lower":
+            raise ToolError("A lower must tighten at least one bound.")
+        after = {}
+        for ch, fields in partial.items():
+            if not fields or any(before[ch][k] == v for k, v in fields.items()):
+                raise ToolError(f"Every field given for {ch} must tighten a bound.")
+            try:
+                policy = model.merge(ch, before[ch], fields)
+            except LimitsError as e:
+                raise ToolError(str(e)) from e
+            if problem := self.check_policy(ch, policy):
+                raise ToolError(f"{ch} {problem}")
+            after[ch] = dict(policy)
+        return before, after
+
+    def _lower(
+        self, ctx: SequenceContext, call: CallContext, args: LowerArgs
+    ) -> LimitsResult:
+        call.app.check_writable_bench()
+        unit = self.unit.name
+        row = self._configured_row(self.unit)
+        before, after = self._lower_policies(args.limits)
+        change = format_change(row, unit, before, after)
+        for ch, policy in after.items():
+            output = self.output_now(ctx, ch)
+            if output == "off":
+                continue
+            bounds = resolve_limits(row, policy)
+            current = self._channel(ctx, ch, output=output)
+            if not current.within(row, bounds.limits):
+                why = (
+                    "unknown" if current.peaks is None else "outside the proposed range"
+                )
+                raise ToolError(
+                    f"{ch} output is {output} and its peaks are {why}. {change}",
+                    next_step=f"Turn it off with {unit}_output_off or narrow its levels "
+                    f"first with {unit}_configure while off.",
+                )
+        pending = prepare_limits(call, unit, "limits_lower", before, after, change)
+        op_id = ctx.record_change("limits_lower", pending.record())
+        outcome = {"file": "unchanged"}
+        status = "unknown"
+        try:
+            ctx.check_cancelled()
+            result = pending.publish(ctx, call, op_id, outcome, revoke="limits lowered")
+            status = "done"
+            return result
+        except (Cancelled, ToolError) as e:
+            if outcome["file"] == "unchanged":
+                status = "failed"
+            outcome["reason"] = str(e)
+            raise
+        finally:
+            ctx.record_outcome(op_id, status, outcome)
+
     @tool(
         name="limits_lower", title="Tighten generator limits", effect=Effect.CONFIGURE
     )
-    async def limits_lower(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Tighten the generator's voltage limits."""
-        raise ToolError("Generator limit changes are unavailable.")
+    async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
+        """Tighten the generator's limits in the bench file and running service.
+        Give only the changed bounds per channel. Decrease high or increase low
+        in volts at the declared load. Unless the output reads off, its peaks
+        must fit. Ends all grants covering the unit."""
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._lower(ctx, call, args),
+            label=f"{unit}_limits_lower",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
 
     @tool(
         name="limits_raise",
