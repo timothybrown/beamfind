@@ -138,10 +138,23 @@ def _check_timer(timer_s: object, *, bounded: bool = True) -> float | str:
     return timer_s
 
 
-def _check_channels(channels: Iterable[str]) -> tuple[str, ...]:
+def _check_channels(
+    channels: Iterable[str], known: Iterable[str] | None = None
+) -> tuple[str, ...]:
+    """``channels`` as a tuple: one or more names, each once, each one of
+    ``known`` if given. A name given alone, as a string, is refused, so it can't
+    become a channel for each of its letters."""
+    if isinstance(channels, str | bytes):
+        raise ValueError(f"channels are a list of names, not the string {channels!r}")
     found = tuple(channels)
     if not found or not all(isinstance(c, str) and c for c in found):
         raise ValueError(f"a timer needs one or more channel names, not {found!r}")
+    if len(set(found)) != len(found):
+        raise ValueError(f"a channel is named twice in {found!r}")
+    if known is not None:
+        unknown = [c for c in found if c not in set(known)]
+        if unknown:
+            raise ValueError(f"no such channel: {', '.join(unknown)}")
     return found
 
 
@@ -417,7 +430,7 @@ class TimerBook:
     def plan(self, channels: Iterable[str], timer_s: float | str) -> TimerPlan:
         """The timer of a commit about to be made on ``channels``; ValueError for a
         timer that isn't 1 to 60,000 seconds or ``"none"``."""
-        channels = _check_channels(channels)
+        channels = _check_channels(channels, self._channels)
         timer_s = _check_timer(timer_s)
         if timer_s == NO_TIMER:
             return TimerPlan(self.serial, channels, NO_TIMER, None, None)
@@ -437,6 +450,7 @@ class TimerBook:
             raise ValueError(
                 f"the plan is for serial {plan.serial}, not this unit's {self.serial}"
             )
+        _check_channels(plan.channels, self._channels)
         with self._lock:
             if op_id in self._commits:
                 raise ValueError(f"operation {op_id} has already begun")
@@ -444,7 +458,7 @@ class TimerBook:
             self._seq += 1
             self._commits[op_id] = (plan, seq)
             for name in plan.channels:
-                channel = self._channels.setdefault(name, _Channel())
+                channel = self._channels[name]
                 own = None
                 if plan.deadline is not None and plan.deadline_wall is not None:
                     assert not isinstance(plan.timer_s, str)
@@ -710,14 +724,23 @@ class TimerBook:
         keyed, bad = replay(
             operations, ended, clock_now=self.clock(), wall_now=self.wall()
         )
-        problems.extend(bad)
         with self._lock:
             self._ended = ended
             self._seq = max(self._seq, len(operations))
             for (serial, name), obligations in keyed.items():
-                if serial == self.serial and obligations:
-                    channel = self._channels.setdefault(name, _Channel())
-                    channel.obligations = list(obligations)
+                if serial != self.serial or not obligations:
+                    continue
+                if name not in self._channels:
+                    # Never a timer for a channel that isn't real: the notice
+                    # stands instead.
+                    bad.extend(
+                        f"operation {o.op_id} names {name}, which {self.unit}"
+                        " doesn't have"
+                        for o in obligations
+                    )
+                    continue
+                self._channels[name].obligations = list(obligations)
+            problems.extend(bad)
             if bad:
                 reason = "; ".join(bad)
                 for channel in self._channels.values():

@@ -158,6 +158,15 @@ async def fire(book, ctx, log, readings):
 async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     clock, log = FakeClock(), Log()
     book = make_book(tmp_path, clock, log=log)
+    # A channel name given alone, one the unit doesn't have, or one named twice
+    # is refused before the commit: no timer goes to a channel that isn't real.
+    for bad in ("CH1", ["CH9"], ["CH1", "CH1"]):
+        with pytest.raises(ValueError):
+            book.plan(bad, 600)
+    stray = t.TimerPlan(SERIAL, ("CH9",), 600, clock.monotonic() + 600, 0.0)
+    with pytest.raises(ValueError, match="CH9"):
+        book.begin("op-0", stray)
+    assert book.obligations("CH9") == [] and book.claim_due() == []
     plan = turn_on(book, "op-1", 600)
     assert plan.detail() == {
         TIMER_DETAIL: {
@@ -519,6 +528,23 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
             detail = operation["detail"]
             if operation["op_id"] == "B":
                 detail = detail | {TIMER_DETAIL: {"serial": SERIAL}}
+                stray = detail | {
+                    TIMER_DETAIL: operation["detail"][TIMER_DETAIL]
+                    | {"channels": ["CH9"]}
+                }
+                broken.intent(
+                    "C",
+                    session=None,
+                    label="afg_output_on",
+                    unit="afg",
+                    generation=1,
+                    effect=Effect.ENERGIZE,
+                    route="prompt",
+                    grant_id=None,
+                    channels=["CH9"],
+                    values={},
+                    detail=stray,
+                )
             broken.intent(
                 operation["op_id"],
                 session=None,
@@ -533,9 +559,12 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
                 detail=detail,
             )
         book = make_book(tmp_path, clock)
-        [problem] = book.restore(broken.operations())
-        assert problem.startswith("operation B: its timer detail has no channel list")
-        assert standing(book) == ["A"]
+        problems = book.restore(broken.operations())
+        assert len(problems) == 2
+        assert problems[0].startswith("operation B: its timer detail has no channel")
+        assert problems[1] == "operation C names CH9, which afg doesn't have"
+        problem = "; ".join(problems)
+        assert standing(book) == ["A"] and book.obligations("CH9") == []
         assert book.notices() == [
             (
                 f"{NOTICE_PREFIX} afg CH1 may have a timer Beamfind can't see (the"
