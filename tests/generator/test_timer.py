@@ -182,6 +182,17 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     with pytest.raises(ValueError, match="CH9"):
         book.begin("op-0", stray)
     assert book.obligations("CH9") == [] and book.claim_due() == []
+    # The suspend-counting clock is read once, as the plan is made before the
+    # commit; begin takes the plan's deadline and never reads it again.
+    reads = []
+    book.clock = lambda: reads.append(1) or clock.monotonic()
+    early = book.plan(["CH1"], 600)
+    assert (len(reads), early.deadline) == (1, clock.monotonic() + 600)
+    clock.sleep(5)
+    book.begin("op-early", early)
+    assert len(reads) == 1 and book.earliest("CH1").deadline == early.deadline
+    book.settle("op-early", "failed")
+    book.clock = clock.monotonic
     plan = turn_on(book, "op-1", 600)
     assert plan.detail() == {
         TIMER_DETAIL: {
