@@ -1220,3 +1220,25 @@ async def test_a_refused_rems_never_records_the_meter_held(tmp_path):
             await rig.set("TRIGGER 1")
         assert "TRIGGER 1" not in rig.lines
         assert rig.worker.state.remote != "held"
+
+
+async def test_an_unreadable_trigger_type_refuses_the_change(tmp_path):
+    # TRIGGER? unreadable once: the panel can't be locked for the change, so a
+    # direct OHMS is refused before anything it is judged by is read, with no
+    # setter sent. The next try goes.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        trigger = rig.sim._queries["TRIGGER?"]
+
+        def unreadable(t):
+            raise sim_module._command_error()
+
+        rig.sim._queries["TRIGGER?"] = unreadable
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="trigger type couldn't be read"):
+            await rig.set("OHMS")
+        lines = rig.since(count)
+        rig.sim._queries["TRIGGER?"] = trigger
+        assert "OHMS" not in lines and "REMS" not in lines, lines
+        assert lines[lines.index("TRIGGER?") + 1 :] == ["*ESR?"], lines
+        await rig.set("OHMS")
+        assert rig.sim.state.function == "OHMS"

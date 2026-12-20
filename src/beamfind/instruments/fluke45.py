@@ -126,6 +126,7 @@ POWERED_ON = (
 # The trigger types in which REMS may be sent: in 4 and 5 the panel's way out of
 # remote is choosing type 2 or 3, not its usual keys (p. 4-10).
 TRIGGER_TYPES = frozenset({1, 2, 3})
+ALL_TRIGGER_TYPES = frozenset({1, 2, 3, 4, 5})
 RATES = frozenset({"S", "M", "F"})
 # The queries whose replies read like a streamed reading (``stream_line``).
 READING_QUERIES = frozenset({"VAL?", "VAL{n}?", "MEAS?", "MEAS{n}?", "RELSET?"})
@@ -657,6 +658,16 @@ class Fluke45Family(MeterDriver):
         is reported and remembered."""
         trigger = self._number(ctx, "trigger")
         self._trigger = (ctx, trigger)
+        if remote and trigger not in ALL_TRIGGER_TYPES:
+            # Whether REMS may go can't be told, and a change judged with the
+            # panel free could meet a function the user selects meanwhile.
+            unit = self.unit.name
+            raise ToolError(
+                f"{unit}'s trigger type couldn't be read (TRIGGER?), so the change"
+                " wasn't sent: the panel couldn't be locked for it",
+                unit=unit,
+                next_step="nothing was changed; try again",
+            )
         if remote:
             self._take_remote(ctx)
         fresh = self._configuration(ctx, trigger)
