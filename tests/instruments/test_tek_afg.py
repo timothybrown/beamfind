@@ -773,3 +773,39 @@ async def test_endpoints_at_the_minimum_swing_around_a_hidden_offset(tmp_path):
         result = await r.tool("configure", high=0.011, low=-0.009)
         assert result.after.settings["high"] == pytest.approx(0.011)
         assert result.after.settings["low"] == pytest.approx(-0.009)
+
+
+@pytest.mark.anyio
+async def test_a_refused_second_endpoint_is_reported_not_swapped(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, limit=1) as r:
+        # High goes first; low then leaves a swing below the minimum.
+        with pytest.raises(ToolError, match="-222.*Data out of range") as failure:
+            await r.tool("configure", high=0.6, low=0.59)
+        assert "LOW" in "".join(failure.value.errors)
+        assert r.writes.count("SOURce1:VOLTage:HIGH 0.6") == 1
+
+
+@pytest.mark.anyio
+async def test_a_refused_later_setting_is_reported_after_the_endpoints(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        refusing = []
+
+        def refuse(message):
+            # The generator refuses the polarity write, changing nothing.
+            if "POL" in message and "?" not in message:
+                refusing.append(message)
+                return True
+            return False
+
+        def rewrite(message):
+            # Its error check reads the refusal.
+            if message == r.adapter.errors and refusing:
+                refusing.clear()
+                return lambda _: b'-222,"Data out of range"\n'
+            return None
+
+        r.tap.drop, r.tap.rewrite = refuse, rewrite
+        with pytest.raises(ToolError, match="-222.*Data out of range"):
+            await r.tool("configure", high=0.2, low=-0.1, polarity="inverted")
+        assert r.writes.count("SOURce1:VOLTage:HIGH 0.2") == 1
+        assert r.writes.count("SOURce1:VOLTage:LOW -0.1") == 1

@@ -488,11 +488,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._forget(ctx, channel)
                 expected = self.write_setting(ctx, channel, name, value, previous)
                 errors = self.read_errors(ctx, False)
-                if swappable and errors and all(e.kind == "refusal" for e in errors):
+                other = {"high": "low", "low": "high"}.get(name)
+                # Only the first of the pair, before the other has gone out.
+                if (
+                    swappable
+                    and other is not None
+                    and order.index(other) >= index
+                    and errors
+                    and all(e.kind == "refusal" for e in errors)
+                ):
                     swappable = False
                     current = self._channel(ctx, channel)
                     if not moved_settings(row, previous, current.settings):
-                        other = "low" if name == "high" else "high"
                         order.remove(other)
                         order.insert(index - 1, other)
                         index -= 1
