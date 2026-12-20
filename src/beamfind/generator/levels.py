@@ -3,6 +3,7 @@
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
+from fractions import Fraction
 from math import isfinite
 from typing import Literal
 
@@ -50,6 +51,10 @@ class GeneratorModelRow(ModelRow):
         if self.load_range[0] > self.load_range[1]:
             raise TypeError("give the minimum and maximum load in order")
 
+    def load_problem(self, load: float) -> str | None:
+        """A family may restrict which in-range resistances the display retains."""
+        return None
+
 
 @dataclass(frozen=True)
 class Levels:
@@ -65,13 +70,16 @@ class SignedLimits:
     none: tuple[str, ...]
 
 
+def _scale(row: GeneratorModelRow, load: Load) -> Fraction:
+    if load == "high_z":
+        return Fraction(1)
+    resistance = Fraction(str(load))
+    return resistance / (resistance + Fraction(str(row.source_ohms)))
+
+
 def at_load(row: GeneratorModelRow, volts: float, source: Load, target: Load) -> float:
     """Undo the display scale, then apply the divider at the actual load."""
-
-    def scale(load: Load) -> float:
-        return 1.0 if load == "high_z" else load / (load + row.source_ohms)
-
-    return volts * (scale(target) / scale(source))
+    return float(Fraction(str(volts)) * _scale(row, target) / _scale(row, source))
 
 
 def peaks(
@@ -94,15 +102,18 @@ def peaks(
         or amplitude < 0
     ):
         return None
-    half = 0 if shape == "dc" else amplitude / 2
+    # Preserve decimal ties through both the offset and the divider.
+    center = Fraction(str(offset))
+    half = 0 if shape == "dc" else Fraction(str(amplitude)) / 2
+    scale = _scale(row, load) / _scale(row, panel)
     return Levels(
-        at_load(row, offset - half, panel, load),
-        at_load(row, offset + half, panel, load),
+        float((center - half) * scale),
+        float((center + half) * scale),
     )
 
 
 def level(row: GeneratorModelRow, volts: float) -> Decimal:
-    """One grid for comparisons and displayed ranges, including decimal ties."""
+    """One grid for signal comparisons, including decimal ties."""
     step = Decimal(str(row.resolution_v))
     ticks = (Decimal(str(volts)) / step).to_integral_value(rounding=ROUND_HALF_UP)
     return ticks * step if ticks else Decimal(0)
@@ -164,7 +175,12 @@ def resolve_limits(row: GeneratorModelRow, policy: ChannelPolicy) -> SignedLimit
     if not _valid_load(row, load):
         minimum, maximum = row.load_range
         raise LimitsError(f"load must be high_z or {minimum:g} to {maximum:g} Ω")
-    peak = at_load(row, row.open_peak_v, "high_z", load)
+    if load != "high_z" and (problem := row.load_problem(load)):
+        raise LimitsError(problem)
+    # A copied rating must pass even a gate comparing the exact numbers.
+    step = Fraction(str(row.resolution_v))
+    rating = Fraction(str(row.open_peak_v)) * _scale(row, load)
+    peak = float((rating // step) * step)
     window = Levels(-peak, peak)
     none = tuple(key for key in ("low", "high") if policy[key] == NONE)
     low = window.low if "low" in none else policy["low"]
@@ -172,7 +188,7 @@ def resolve_limits(row: GeneratorModelRow, policy: ChannelPolicy) -> SignedLimit
     if high < low:
         raise LimitsError("high must be at least low after resolving none")
     limits = Levels(low, high)
-    if not contains(row, window, limits):
+    if low < window.low or high > window.high:
         raise LimitsError("high and low must be within the rated window at this load")
     return SignedLimits(load, window, limits, none)
 
@@ -192,7 +208,7 @@ def format_range(
     """The same signed range for status, proposed limits and approvals."""
 
     def volts(value: float) -> str:
-        return f"{level(row, value).normalize():+f} V".replace("-", "−")
+        return f"{Decimal(str(value or 0)).normalize():+f} V".replace("-", "−")
 
     text = f"{channel} {volts(bounds.low)} to {volts(bounds.high)} at {load_text(load)}"
     if none:

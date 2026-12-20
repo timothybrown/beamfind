@@ -23,10 +23,20 @@ from beamfind.transports.discovery import open_usbtmc
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import SequenceContext
 
+
+class _AFGRow(GeneratorModelRow):
+    def load_problem(self, load: float) -> str | None:
+        # Programmer p. 2-33. Assume the coarser of whole ohms and three
+        # significant digits. Only 50 Ω, 1 kΩ and High Z were kept on the bench.
+        if load % (10 if load >= 1000 else 1):
+            return "load must be whole ohms with at most three significant digits"
+        return None
+
+
 # Quick Start pp. 1, 21 and 59 give the channel, swing and fixed source.
 # Programmer p. 2-33 gives the display loads. Compare levels in millivolts
 # as shown on Quick Start p. 12 and in the bench limit and offset replies.
-AFG2021 = GeneratorModelRow(
+AFG2021 = _AFGRow(
     idn_maker="TEKTRONIX",
     idn_model="AFG2021",
     pid="0349",

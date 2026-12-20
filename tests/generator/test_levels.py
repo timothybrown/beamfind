@@ -80,11 +80,12 @@ def test_levels_compare_at_the_rows_resolution():
     before = {"offset": -0.3, "high": 0.6, "frequency": 50, "phase": None}
     after = {"offset": -0.302, "high": 0.6008, "frequency": 50.0001, "phase": 0}
     assert moved_settings(row, before, after) == {"offset", "frequency"}
-    # The displayed window at a non-matching load is itself a valid limit.
-    shown = {"low": -9.524, "high": 9.524, "load": 1000}
-    assert resolve_limits(ROW, shown).limits == Levels(-9.524, 9.524)
-    with pytest.raises(LimitsError):
-        resolve_limits(ROW, shown | {"high": 9.525})
+    signal = dict(shape="sine", amplitude=1.001, unit="Vpp", load="high_z")
+    positive = peaks(ROW, signal | {"offset": -0.25}, "high_z")
+    negative = peaks(ROW, signal | {"offset": 0.25}, "high_z")
+    assert positive == Levels(-0.7505, 0.2505)
+    assert not contains(ROW, Levels(-1, 0.25), positive)
+    assert not contains(ROW, Levels(-0.25, 1), negative)
 
 
 def test_none_resolves_to_the_window_at_the_declared_load():
@@ -94,8 +95,16 @@ def test_none_resolves_to_the_window_at_the_declared_load():
     assert resolve("high_z").limits == Levels(-10, 10)
     assert resolve(50).limits == Levels(-5, 5)
     uneven = resolve(1000, -1)
-    assert uneven.window.high == pytest.approx(10 * 1000 / 1050)
-    assert uneven.limits == Levels(-1, uneven.window.high)
+    assert uneven.window == Levels(-9.523, 9.523)
+    assert uneven.limits == Levels(-1, 9.523)
+    assert resolve(1000).limits == uneven.window
+    shown = {"low": -9.523, "high": 9.523, "load": 1000}
+    assert resolve_limits(ROW, shown).limits == uneven.window
+    with pytest.raises(LimitsError):
+        resolve_limits(ROW, shown | {"high": 9.524})
+    coarser = replace(ROW, resolution_v=0.002)
+    policy = {"low": "none", "high": "none", "load": 1000}
+    assert resolve_limits(coarser, policy).limits == Levels(-9.522, 9.522)
 
 
 def test_a_range_is_shown_signed_at_the_load():
@@ -109,3 +118,5 @@ def test_a_range_is_shown_signed_at_the_load():
     assert full.startswith("CH1 −5 V to +5 V at 50 Ω")
     assert "none" in full and "window" in full
     assert "high" in shown(-1, "none", "high_z")
+    assert shown(-0.1236, 1.0009, 50) == "CH1 −0.1236 V to +1.0009 V at 50 Ω"
+    assert shown("none", "none", 1000).startswith("CH1 −9.523 V to +9.523 V at 1000 Ω")

@@ -3,6 +3,7 @@
 import pytest
 
 from beamfind.catalog.scpi import parse
+from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.tek_afg import SimTekAFG
@@ -74,6 +75,26 @@ def test_the_row():
     assert row.channels == ("CH1",)
     assert (row.source_ohms, row.open_peak_v, row.load_range) == (50, 10, (1, 10000))
     assert row.resolution_v == 0.001
+
+
+def test_load_must_be_retained_exactly(unit_config):
+    def build(policy):
+        return TekAFGFamily(
+            unit_config(driver="tek_afg", limits={"CH1": policy}, wiring={})
+        )
+
+    valid = {"low": -1, "high": 1, "load": 50}
+    driver = build(valid)
+    for load in (75.5, 1234):
+        policy = valid | {"load": load}
+        assert "load" in driver.check_policy("CH1", policy)
+        with pytest.raises(ConfigError, match="load"):
+            build(policy)
+    for load in (1, 76, 999, 1000, 1230, 10000, "high_z"):
+        assert (
+            driver.check_policy("CH1", dict(valid, load=load, high="none", low="none"))
+            is None
+        )
 
 
 @pytest.mark.anyio
