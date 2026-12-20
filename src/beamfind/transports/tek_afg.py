@@ -72,37 +72,44 @@ class TekAFGTransport(UsbtmcTransport):
     clear_budget_s = 6.0
     _partial: _PartialReply | None = None
     _line_ready_by = 0.0
-    _last_send: Literal["command", "failed set", "probe"] = "probe"
+    _last_was_probe = True
 
     def open(self) -> None:
         self._attach_port()
         # A previous descriptor may have consumed the header. Even a valid
         # block prefix can just be the next few bytes of waveform samples.
         self._partial = _PartialReply(from_start=False)
-        self._last_send = "probe"
+        self._last_was_probe = True
         try:
             self.clear(float("inf"))
         except BaseException:
             self.close()
             raise
 
-    def send(self, command: str, deadline: float) -> None:
+    def _write(
+        self, port: KernelPort, message: bytes, command: str, deadline: float
+    ) -> None:
         try:
-            super().send(command, deadline)
+            super()._write(port, message, command, deadline)
         except AmbiguousIO:
-            # A failed set on an aligned link queued no read. Keep the
-            # drain if an earlier query could still have a reply open.
-            if "?" not in command and self._partial is None:
-                self._last_send = "failed set"
+            # The write itself sent no read request. A previous query
+            # could have been partly collected outside receive().
+            self._partial = _PartialReply(from_start=self._partial is None)
             raise
-        self._last_send = "command"
-        if "?" in command:
-            # Until receive tracks the bytes itself we have no header.
+        self._last_was_probe = False
+        # A query alone leaves an unread reply. The next message can
+        # interrupt it safely until a read actually issues a request.
+        self._partial = _PartialReply() if "?" in command else None
+
+    def poison(self, reason: str) -> None:
+        # An external report of lost data can mean the header was already
+        # consumed. Preserve any more specific evidence from a failed read.
+        if not self.poisoned and not self._last_was_probe:
             self._partial = _PartialReply(from_start=False)
+        super().poison(reason)
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
         self._partial = _PartialReply(max_bytes)
-        self._line_ready_by = self._clock() + _SLOW_LINE_S
         reply = self._read_into(port, self._partial.data, max_bytes, end)
         self._partial = None
         self._line_ready_by = 0.0
@@ -112,6 +119,8 @@ class TekAFGTransport(UsbtmcTransport):
         reply = self._partial
         assert reply is not None and data is reply.data
         before = len(data)
+        if not before:
+            self._line_ready_by = self._clock() + _SLOW_LINE_S
         reply.state = "uncertain"
         try:
             eom = super()._read_transfer(port, data, size)
@@ -127,11 +136,7 @@ class TekAFGTransport(UsbtmcTransport):
     def clear(self, deadline: float) -> None:
         self._refuse_class_request("clear")
         port = self._require_open()
-        # A caller reporting lost data may have consumed the header. Never
-        # request a continuation for the unread probe left by a prior clear.
-        if self.poisoned and self._last_send == "command" and self._partial is None:
-            self._partial = _PartialReply(from_start=False)
-        self.poison("AFG resync did not finish")
+        super().poison("AFG resync did not finish")
         now = self._clock()
         if self._partial is not None and not self._partial.from_start:
             self._line_ready_by = now + _SLOW_LINE_S
@@ -139,15 +144,14 @@ class TekAFGTransport(UsbtmcTransport):
         if now >= end:
             raise DeadlineExceeded("deadline passed before the AFG resync")
         try:
-            if self._last_send != "failed set":
-                self._drain(port, end)
+            self._drain(port, end)
             self._partial = None
-            self._last_send = "probe"
+            self._last_was_probe = True
             while True:
                 # Stay poisoned throughout. Only this fixed query bypasses
                 # _usable, and it never has an ordinary read after it.
                 self._remaining_ms(end)
-                self._write(port, _PROBE, _IDN, end)
+                super()._write(port, _PROBE, _IDN, end)
                 # Credit time already spent in the failed read and drain.
                 # A shorter caller deadline mustn't turn a late reply into
                 # evidence that the last probe found no request.
@@ -198,9 +202,7 @@ class TekAFGTransport(UsbtmcTransport):
         if reply is None:
             queued = self._raw(port, end, MIN_TIMEOUT_MS)
             if queued is not None:
-                late = _PartialReply(
-                    state="probe" if self._last_send == "probe" else "idle"
-                )
+                late = _PartialReply(state="probe" if self._last_was_probe else "idle")
                 self._finish(port, end, late, queued)
             return
         left = reply.remaining()

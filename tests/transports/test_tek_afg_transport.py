@@ -204,6 +204,61 @@ def test_clear_after_a_short_off_write_leaves_time_to_retry():
     assert link.port.writes[first:] == [PROBE, b"OUTPut1 OFF\n", b"OUTPut1?\n"]
 
 
+@pytest.mark.parametrize("stop", ["deadline", "poll", "timeout", "unread"])
+@pytest.mark.parametrize("query", ["OUTPut1?", WAVEFORM])
+def test_clear_when_the_first_read_never_started(query, stop, monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    link.device.edit = (9000,) * 131072
+    t.send(query, link.deadline)
+    contract = LINE if query == "OUTPut1?" else ReplyContract(ReplyKind.BLOCK, 262153)
+    port = link.port
+    reads = port.read_calls
+    if stop == "deadline":
+        with pytest.raises(AmbiguousIO, match="deadline"):
+            t.receive(contract, link.clock.now)
+    elif stop != "unread":
+        with monkeypatch.context() as patch:
+            failure = Mock(side_effect=TimeoutError(errno.ETIMEDOUT, "before read"))
+            if stop == "poll":
+                t.stb_mode = StbMode.POLL
+                patch.setattr(port, "read_stb", failure)
+            else:
+                patch.setattr(port, "set_timeout", failure)
+            with pytest.raises(AmbiguousIO, match="before read"):
+                t.receive(contract, link.deadline)
+        t.stb_mode = StbMode.NONE
+    assert port.read_calls == reads and not link.device.reply_open
+    status = port.stb_calls
+    first = len(port.writes)
+    deadline = link.clock.now + (2 if stop == "deadline" else 0.8)
+    t.clear(deadline)
+    assert port.read_calls == reads and port.stb_calls == status
+    assert port.writes[first:] == [PROBE]
+    link.stop_and_verify(deadline)
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_failed_write_without_a_read_leaves_time_to_stop(binary):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    link.port.short_write_next = 0
+    with pytest.raises(AmbiguousIO, match="short write"):
+        if binary:
+            t.send_bytes(b"TRACe:DATA EMEMory,#14\x00\x00\x00\x01", link.deadline)
+        else:
+            t.send(WAVEFORM, link.deadline)
+    deadline = link.clock.now + 0.8
+    t.clear(deadline)
+    link.stop_and_verify(deadline)
+
+
 @pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("rate", [131072, 65536])
 def test_clear_drains_a_slow_waveform_transfer(rate, split, monkeypatch):
