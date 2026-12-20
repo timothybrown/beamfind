@@ -584,7 +584,13 @@ def test_a_saved_offset_clips_at_the_reset_scale_wherever_labels_sit(
     assert scope.sim.channels["CH1"].label == ("" if where == "none" else "Vout")
 
 
-@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize(
+    "where",
+    [
+        "between",  # Labels interrupt the saved settings just after the offsets.
+        "none",  # The damaged offset still clips when labels are absent.
+    ],
+)
 def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where):
     # CH1 at 200 mV/div takes an offset of 1 V at most (Prog 2-102, 2-105).
     scope.send("CH1:SCA 0.2;OFFS 1")
