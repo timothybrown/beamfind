@@ -222,14 +222,32 @@ async def test_configure_infinite_and_finite_triggered_bursts(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_narrow_sweep_before_moving_center_and_widen_afterwards(tmp_path):
+@pytest.mark.parametrize("descending", [False, True])
+async def test_narrow_sweep_before_moving_center_and_widen_afterwards(
+    tmp_path, descending
+):
     async with generator_rig(ADAPTER, tmp_path) as r:
+        if descending:
+            await r.tool("configure", sweep_start=1000000, sweep_stop=100000)
         narrow = await r.tool("configure", sweep_center=100000, sweep_span=100000)
         assert narrow.after.settings["sweep_start"] == 50000
         assert narrow.after.settings["sweep_stop"] == 150000
         wide = await r.tool("configure", sweep_center=550000, sweep_span=900000)
         assert wide.after.settings["sweep_start"] == 100000
         assert wide.after.settings["sweep_stop"] == 1000000
+
+
+@pytest.mark.anyio
+async def test_sweep_span_rounds_to_the_requested_width_at_the_lower_edge(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        old = await r.tool("configure", sweep_start=0.001, sweep_stop=1000000.0014)
+        assert old.after.settings["sweep_span"] == 1000000
+        result = await r.tool("configure", sweep_center=500000.001, sweep_span=1000000)
+        assert result.after.settings["sweep_start"] == 0.001
+        # The same rounded span can also hide a slightly narrower sweep.
+        await r.tool("configure", sweep_stop=1000000.0006)
+        result = await r.tool("configure", sweep_center=500001, sweep_span=1000000)
+        assert result.after.settings["sweep_start"] == 1
 
 
 @pytest.mark.anyio

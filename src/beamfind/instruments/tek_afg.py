@@ -514,11 +514,26 @@ class TekAFGFamily(GeneratorDriver):
             fits.get(current["pulse_hold"], False) and not fits[changes["pulse_hold"]]
         )
 
+    @staticmethod
+    def _span_first(changes: dict[str, Setting], current: Settings) -> bool:
+        """Narrow at the old centre, widen at the new one, in either direction."""
+        span, center = current["sweep_span"], current["sweep_center"]
+        if span is None or "sweep_center" not in changes or "sweep_span" not in changes:
+            return False
+        delta = Decimal(str(changes["sweep_span"])) - Decimal(str(abs(span)))
+        if center is None or abs(delta) > _step(span, *_PRECISION["sweep_span"]) / 2:
+            return delta < 0
+
+        # The span reply can hide which is wider. Use the centre with more
+        # room for both endpoints (Programmer pp. 2-47 and 2-50).
+        def room(hz: float) -> float:
+            return min(hz - 0.001, 20e6 - hz)
+
+        return room(center) >= room(changes["sweep_center"])
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
-        # A narrower span fits at the old centre. Move the centre first
-        # when widening, so neither intermediate endpoint crosses a limit.
         def shrinking(key: str) -> bool:
             return (
                 key in changes
@@ -527,7 +542,7 @@ class TekAFGFamily(GeneratorDriver):
             )
 
         first = []
-        if "sweep_center" in changes and shrinking("sweep_span"):
+        if self._span_first(changes, current):
             first.append("sweep_span")
         # Programmer pp. 2-61 to 2-65. Entering pulse or changing frequency
         # can shorten the period. Free up room and select what to hold first.
