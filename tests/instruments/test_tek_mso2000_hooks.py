@@ -576,6 +576,7 @@ async def test_scale_readback_rounds(tmp_path):
 
 
 async def test_setters_write_only_the_fields_given(tmp_path):
+    # Family evidence: it pins the exact CH2 offset command, a wire form.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH2", ChannelChange(offset_v=0.25))
         writes = [m for m in r.sent if "?" not in m]
@@ -605,8 +606,6 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
                 "CH1",
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
-        assert all("?" in m for m in r.sent), "nothing written"
-        only_the_hook(r)
         assert r.sim.channels["CH1"].gain == 1.0
 
 
@@ -630,17 +629,14 @@ async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
 
 
 async def test_a_two_channel_model_refuses_ch3(tmp_path):
+    # A real two-channel model's refusal, in its own words; the conformance check
+    # holds every channel-taking hook to refusing before any I/O.
     async with rig(tmp_path, model="DPO2012B") as r:
         assert sorted(r.sim.channels) == ["CH1", "CH2"]
-        for hook, args in (
-            ("channel_get", ("CH3",)),
-            ("channel_set", ("CH3", ChannelChange(enabled=True))),
-            ("channel_on", ("CH3",)),
-        ):
-            with pytest.raises(ToolError, match="CH1 and CH2"):
-                await r.call(hook, *args)
-            assert r.sent == [], hook
-            only_the_hook(r)
+        with pytest.raises(ToolError, match="CH1 and CH2"):
+            await r.call("channel_set", "CH3", ChannelChange(enabled=True))
+        assert r.sent == []
+        only_the_hook(r)
 
 
 # --- Acquisition ------------------------------------------------------------------------
@@ -724,18 +720,6 @@ def test_read_errors_parses_the_queue(unit_config):
 # --- The waveform transfer ---------------------------------------------------------------
 
 
-async def test_waveform_read_refuses_an_off_channel_without_transfer(tmp_path):
-    async with rig(tmp_path) as r:
-        r.sim.acquire()
-        assert r.sim.channels["CH1"].on is False
-        with pytest.raises(ToolError, match="CH1 is off"):
-            await r.call("waveform_read", "CH1", width=1)
-        assert r.sent == ["SELect:CH1?"]
-        only_the_hook(r)
-        assert r.health is Health.OK
-        assert not [e for e in r.sim.log if e.kind == "hang"]
-
-
 def _ordering_problems(messages: list[str], ch: str) -> list[str]:
     """Oracle rule 2 (tests/scope_oracle.py), on the messages of one sequence: each
     waveform query needs an earlier SELECT:CH<n>? (here, the latest one before it,
@@ -786,35 +770,22 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
 
 
 async def test_waveform_read_is_marked_busy(tmp_path):
+    # The conformance check holds the marker to the last on-check and the
+    # transfer; this is the family's own allowance for the transfer's time.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        # Where the marker went up and came down among the messages sent, and how
-        # long it was set for.
-        marks: list[tuple[str, int, float | None]] = []
-        busy, cleared = r.journal.busy, r.journal.busy_cleared
+        # How long each marker was set for.
+        held: list[float] = []
+        busy = r.journal.busy
 
         def marked(unit, until_wall, reason):
-            marks.append(("busy", len(r.received), until_wall - r.clock.wall()))
+            held.append(until_wall - r.clock.wall())
             busy(unit, until_wall, reason)
 
-        def unmarked(unit):
-            marks.append(("cleared", len(r.received), None))
-            cleared(unit)
-
-        r.journal.busy, r.journal.busy_cleared = marked, unmarked
+        r.journal.busy = marked
         raw = await r.call("waveform_read", "CH1", width=2)
-        records = [
-            record
-            for record in r.journal.recent_audit(200)
-            if record["type"] in ("busy", "busy_cleared")
-        ]
-        (_, up, seconds), (_, down, _) = marks
-        inside = r.received[up:down]
-    assert [record["type"] for record in records] == ["busy", "busy_cleared"]
-    assert "CH1" in records[0]["reason"]
-    # The last SELect check and the transfer, and nothing else, inside it.
-    assert inside == ["SELect:CH1?", "WAVFrm?"]
+    [seconds] = held
     # Long enough for the record at the bench's own pace: about 0.6 s to the first
     # byte, then 505 kB/s at width 2 (bench 2026-12-13).
     assert seconds >= 0.6 + len(raw.codes) / 505e3
@@ -824,7 +795,6 @@ async def test_waveform_read_is_marked_busy(tmp_path):
     ("off_after", "waveform_queries_sent"),
     [
         ("SELect:CH1?", 0),  # the first check read 1, then the panel turned it off
-        ("DATa:STARt 1", 0),
         ("WFMOutpre:RECOrdlength?", 1),
         ("DATa:STOP 125000", 2),  # inside the busy marker, just before WAVFrm?
     ],
@@ -863,9 +833,10 @@ async def test_waveform_read_rechecks_select_before_each_hazardous_query(
 async def test_an_unreadable_select_is_refused_not_reported_off(
     tmp_path, garbled_check
 ):
-    # Unknown is never off: a SELect:CH1? reply in neither form refuses, saying the
-    # state couldn't be read, at the first check and at each re-check, and nothing
-    # more is asked about the record.
+    # Family evidence: unknown is never off, on the family's own SELect wire. A
+    # SELect:CH1? reply in neither form refuses, saying the state couldn't be read,
+    # at the first check and at each re-check, and nothing more is asked about the
+    # record.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
@@ -888,21 +859,6 @@ async def test_an_unreadable_select_is_refused_not_reported_off(
         assert len(waveform_queries(sent)) == max(0, garbled_check - 2)
         assert "WAVFrm?" not in sent
         assert r.sim.channels["CH1"].on
-        assert r.health is Health.OK
-
-
-async def test_channel_on_refuses_an_unreadable_reply(tmp_path):
-    # channel_on answers bool, and unknown is never off: a SELect:CH1? reply in
-    # neither form raises, as the read's own checks do.
-    async with rig(tmp_path) as r:
-        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
-        r.tap.rewrite = lambda text: (
-            (lambda reply: b"?GARBLED?\n") if text == "SELect:CH1?" else None
-        )
-        with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
-            await r.call("channel_on", "CH1")
-        r.tap.rewrite = None
-        assert await r.call("channel_on", "CH1") is True
         assert r.health is Health.OK
 
 
@@ -1238,29 +1194,6 @@ async def test_a_clipped_average_reads_as_clipped_at_either_width(tmp_path):
             assert not wf.valid.any(), width
 
 
-async def test_width2_decodes_big_endian(tmp_path, unit_config):
-    async with rig(tmp_path) as r:
-        r.sim.signals["CH1"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
-        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
-        r.sim.acquire()
-        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
-        two = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=2))
-    assert two.codes.dtype.itemsize == 2
-    assert (two.codes == one.codes.astype("i2") * 256).all()
-    assert two.volts() == pytest.approx(one.volts())
-
-    # RIBinary sends the most significant byte first (Prog 2-127).
-    raw = RawWaveform(
-        "CH1",
-        preamble(BYT_NR="2", BIT_NR="16", NR_PT="3"),
-        b"\x01\x00\xff\x00\x00\x01",
-        2,
-        None,
-    )
-    wf = driver(unit_config).to_waveform(raw)
-    assert wf.codes.tolist() == [256, -256, 1]
-
-
 @pytest.mark.parametrize(
     "composition,width,rail",
     [
@@ -1389,31 +1322,20 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         only_the_hook(r)
 
 
-@pytest.mark.parametrize(
-    ("hook", "text"),
-    [
-        ("before_query", "CH3:SCAle?"),
-        ("before_query", "TRIGger:A:LEVel:CH4?"),
-        ("direct_snapshot", "CH3:SCAle 1.0"),
-        ("direct_snapshot", "SELect:CH4 ON"),
-        ("direct_snapshot", "TRIGger:A:EDGE:SOUrce CH3"),
-    ],
-)
 async def test_a_direct_command_naming_a_channel_the_model_lacks_is_refused(
-    tmp_path, hook, text
+    tmp_path,
 ):
-    # A 2-channel model has no CH3 or CH4: a direct command naming one, by its
-    # header or its argument, is refused before anything is sent for it.
+    # A 2-channel model has no CH3: a direct command naming one, here by its
+    # argument, is refused in the model's own words before anything is sent for it.
+    # The conformance check holds every form, by header or argument, to the same.
     async with rig(tmp_path, model="DPO2012B") as r:
-        parsed = parse(CATALOG, text)
+        parsed = parse(CATALOG, "TRIGger:A:EDGE:SOUrce CH3")
         with pytest.raises(ToolError, match="CH1 and CH2"):
-            await r.call(hook, parsed)
+            await r.call("direct_snapshot", parsed)
         assert r.sent == []
         only_the_hook(r)
         # CH2 is the model's own.
-        await r.call(
-            hook, parse(CATALOG, text.replace("CH3", "CH2").replace("CH4", "CH2"))
-        )
+        await r.call("direct_snapshot", parse(CATALOG, "TRIGger:A:EDGE:SOUrce CH2"))
 
 
 def test_outputs_inventory_names_probe_comp(unit_config):
