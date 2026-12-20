@@ -419,7 +419,15 @@ class TimerBook:
     ``clock`` counts time asleep (``suspend_counting_clock`` by default; the one
     fake clock in tests); ``wall`` is the App's wall clock, which dates the
     deadlines in the journal and the stimulus stamp. ``write`` writes the end
-    record (``stores.write_json_atomic``)."""
+    record (``stores.write_json_atomic``).
+
+    ``edit_notices`` publishes the standing notices: given an edit of the unit's
+    notices, it applies it (the worker's own notice edit). The book calls it,
+    with no lock of its own held, whenever its notices may have changed: at
+    ``restore``, ``settle``, ``verified_off``, a failed attempt and each
+    ``claim_due``, where a deadline passing shows. It must work in memory only,
+    and its caller must hold no lock that it takes. Without it, only the timer's
+    item publishes them, through its context (``sync_notices``)."""
 
     def __init__(
         self,
@@ -431,6 +439,8 @@ class TimerBook:
         clock: Callable[[], float] | None = None,
         wall: Callable[[], float] = time.time,
         write: Callable[[Path, Any], None] = write_json_atomic,
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None]
+        | None = None,
     ) -> None:
         if not isinstance(serial, str) or not serial:
             raise ValueError(
@@ -442,6 +452,7 @@ class TimerBook:
         self.wall = wall
         self.path = Path(state_dir) / END_RECORD.format(unit=unit)
         self._write = write
+        self._edit_notices = edit_notices
         self._lock = threading.Lock()
         self._channels = {name: _Channel() for name in _check_channels(channels)}
         self._seq = 0
@@ -503,6 +514,11 @@ class TimerBook:
     def settle(self, op_id: str, status: str) -> bool:
         """The commit's outcome, as journaled: done, failed or unknown. False if
         ``op_id`` hadn't begun or has already settled; it then changes nothing."""
+        settled = self._settle(op_id, status)
+        self.publish()
+        return settled
+
+    def _settle(self, op_id: str, status: str) -> bool:
         with self._lock:
             found = self._commits.pop(op_id, None)
             if found is None:
@@ -579,6 +595,17 @@ class TimerBook:
                     )
         return lines
 
+    def publish(self, ctx: SequenceContext | None = None) -> None:
+        """Replace the unit's standing timer notices with ``notices()``, through
+        ``edit_notices``, or else ``ctx``'s; with neither, nothing."""
+        edit = self._edit_notices
+        if edit is None and ctx is not None:
+            edit = ctx.edit_notices
+        if edit is None:
+            return
+        lines = self.notices()
+        edit(lambda notices: [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines)
+
     def notices(self) -> list[str]:
         """The standing notices: each channel whose turn-off is due and hasn't read
         off, and each that may have a timer the journal couldn't show."""
@@ -619,6 +646,11 @@ class TimerBook:
         obligation recorded before the mark ends, and the end record names the
         newest of them. A read of off with no OFF (``mark`` None) ends nothing.
         True if an obligation ended; then call ``write_end_record``."""
+        ended = self._verified_off(channel, mark)
+        self.publish()
+        return ended
+
+    def _verified_off(self, channel: str, mark: OffMark | None) -> bool:
         if mark is None:
             return False
         if mark.channel != channel:
@@ -686,6 +718,7 @@ class TimerBook:
                     continue
                 channel.in_flight = True
                 claims.append(Claim(name, found.op_id, self._connections))
+        self.publish()
         return claims
 
     def release(self, channel: str) -> None:
@@ -714,6 +747,7 @@ class TimerBook:
             found = self._channels.get(channel)
             if found is not None and connection == self._connections:
                 found.retry = (op_id, self.clock() + RETRY_S)
+        self.publish()
 
     def on_connection(self) -> None:
         """A new connection: a due turn-off is tried again at once."""
@@ -741,8 +775,15 @@ class TimerBook:
         """At start-up, before the service serves: replay ``operations``
         (``Journal.operations()``) and the end record for this unit's serial. None
         means the journal couldn't be read (``why``): every channel then gets a
-        standing notice. Returns what couldn't be read. Reads the disk, so it runs
-        where start-up does its file I/O."""
+        standing notice, published at once. Returns what couldn't be read. Reads
+        the disk, so it runs where start-up does its file I/O."""
+        problems = self._restore(operations, why)
+        self.publish()
+        return problems
+
+    def _restore(
+        self, operations: Sequence[Mapping[str, Any]] | None, why: str | None
+    ) -> list[str]:
         problems: list[str] = []
         ended, problem = self._read_end_record()
         if problem is not None:
@@ -815,13 +856,10 @@ class TimerBook:
 
 
 def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
-    """Replace the unit's standing timer notices with the book's: the timer's
-    item does after each attempt, and every other turn-off route should after its
-    ``verified_off``."""
-    lines = book.notices()
-    ctx.edit_notices(
-        lambda notices: [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines
-    )
+    """Replace the unit's standing timer notices with the book's
+    (``TimerBook.publish``), through the book's ``edit_notices`` or else
+    ``ctx``."""
+    book.publish(ctx)
 
 
 class TimerItem:

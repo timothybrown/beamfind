@@ -454,6 +454,37 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     assert len(submit.calls) == 1
     assert [c.channel for c in book.claim_due()] == ["CH1", "CH2"]
 
+    # The unit's published notices follow the book, with no item needed: from
+    # start-up, at the deadline, when the item never runs, on a replacement and
+    # on a verified off.
+    unit_notices = ["an unrelated notice"]
+
+    def edit_notices(edit):
+        unit_notices[:] = edit(list(unit_notices))
+
+    clock = FakeClock()
+    state = tmp_path / "published"
+    state.mkdir()
+    book = make_book(state, clock, edit_notices=edit_notices)
+    book.restore(None, why="intents.jsonl: can't read it")
+    assert unit_notices[1:] == book.notices() and len(unit_notices) == 2
+    assert book.verified_off("CH1", book.before_off("CH1")) is False
+    assert unit_notices == ["an unrelated notice"]
+    turn_on(book, "op-1", 60)
+    clock.sleep(60)
+    submit = FakeSubmit(FakeCtx())
+    submit.refuse = RuntimeError("the unit can't be opened")
+    await run_due(book, submit=submit, stamps=FakeStamps(log), turn_off=None)
+    assert unit_notices[1:] == book.notices() and len(unit_notices) == 2
+    turn_on(book, "op-2", "none")  # a successful live change with no timer
+    assert unit_notices == ["an unrelated notice"]
+    turn_on(book, "op-3", 60)
+    clock.sleep(60)
+    assert book.claim_due() and len(unit_notices) == 2
+    book.release("CH1")
+    assert book.verified_off("CH1", book.before_off("CH1")) is True
+    assert unit_notices == ["an unrelated notice"]
+
 
 async def test_none_arms_no_timer(tmp_path):
     clock = FakeClock()
