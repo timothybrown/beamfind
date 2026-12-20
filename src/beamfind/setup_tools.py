@@ -37,7 +37,14 @@ from functools import partial
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio.to_thread
-from pydantic import AfterValidator, BeforeValidator, Field, StrictInt, field_validator
+from pydantic import (
+    AfterValidator,
+    BeforeValidator,
+    Field,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from beamfind.bench_tools import NoArgs
 from beamfind.benchfile import (
@@ -53,12 +60,20 @@ from beamfind.benchfile import (
     unit_tables,
 )
 from beamfind.config import (
+    OPTIONAL_FIELDS,
     RESERVED_UNIT_NAMES,
+    SERIAL_FIELDS,
     UNIT_NAME,
+    Baud,
     BenchConfig,
     ConfigError,
+    DataBits,
+    FlowControl,
     LimitValue,
+    Parity,
+    StopBits,
     UnitConfig,
+    UsbId,
 )
 from beamfind.effects import Effect
 from beamfind.instruments.base import (
@@ -99,6 +114,10 @@ PROMPT_ONLY = (
 SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove it and add it again"
 )
+CABLE_REFUSAL = (
+    "to change an instrument's USB-serial cable or its line settings, remove it and"
+    " add it again"
+)
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
     " again: run beamfind restart on the lab machine"
@@ -114,8 +133,16 @@ EDIT_DEADLINE_S = 60.0
 # A unit's fields, in the order its table and the changes list them.
 _FIELDS = (
     "driver",
+    "usb_vid",
+    "usb_pid",
     "usb_serial",
     "instrument_serial",
+    "baud",
+    "data_bits",
+    "parity",
+    "stop_bits",
+    "flow_control",
+    "current_jack",
     "fixture_revision",
     "timer_default_s",
     "wiring_date",
@@ -124,6 +151,8 @@ _FIELDS = (
 )
 _TABLES = ("limits", "wiring")
 _IDENTITY = ("driver", "usb_serial", "instrument_serial")
+# A serial unit's cable (with its usb_serial, in _IDENTITY) and line settings.
+_CABLE = SERIAL_FIELDS
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -289,6 +318,23 @@ class UnitFields(ToolInput):
     instrument_serial: str | None = Field(
         None, description="The third field of the instrument's *IDN? reply"
     )
+    usb_vid: UsbId | None = Field(
+        None, description="A serial instrument's cable's USB vendor ID, from bench_scan"
+    )
+    usb_pid: UsbId | None = Field(
+        None,
+        description="A serial instrument's cable's USB product ID, from bench_scan",
+    )
+    baud: Baud | None = Field(
+        None, description="A serial instrument's baud rate, as set at its panel"
+    )
+    data_bits: DataBits | None = None
+    parity: Parity | None = None
+    stop_bits: StopBits | None = None
+    flow_control: FlowControl | None = None
+    current_jack: StrictStr | None = Field(
+        None, description="Which current input is wired, for a meter"
+    )
     fixture_revision: StrictInt | None = None
     timer_default_s: StrictInt | None = None
     wiring_date: Annotated[date, BeforeValidator(_iso_date)] | None = Field(
@@ -445,8 +491,17 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         needs_limits = driver is not None and driver.limits_model is not None
         if needs_limits and "limits" not in after:
             missing.append("limits")
+        if driver is not None and driver.transport_kind == "serial":
+            missing.extend(name for name in SERIAL_FIELDS if name not in after)
         if missing:
             raise ToolError(f"to add {unit}, after needs {', '.join(missing)}")
+        if driver is not None and driver.transport_kind != "serial":
+            extra = [name for name in OPTIONAL_FIELDS if name in after]
+            if extra:
+                raise ToolError(
+                    f"the {driver.model} driver reaches its instrument by USBTMC, so"
+                    f" after can't give {', '.join(extra)}"
+                )
         _no_absent(after, "after")
         return _Plan("add", unit, {}, after, *shown, driver)
     if action == "remove":
@@ -459,6 +514,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         )
     if named & set(_IDENTITY):
         raise ToolError(SERIALS_REFUSAL)
+    if named & set(_CABLE):
+        raise ToolError(CABLE_REFUSAL)
     if before.keys() != after.keys():
         raise ToolError(
             "before and after must name the same fields: before names"
@@ -992,11 +1049,12 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " instrument, put all its settings in after and omit before. To remove"
                 " it, confirm every output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
-                " wiring_date, fixture_revision or timer_default_s, copy the current"
-                " values from bench_file_read into before and put the new values for"
-                " the same fields in after. Change limits only with the instrument's"
-                " limits tools. To change serials or the driver, remove the instrument"
-                " and add it again. Settings stay in effect until bench_restart."
+                " wiring_date, fixture_revision, timer_default_s or current_jack, copy"
+                " the current values from bench_file_read into before and put the new"
+                " values for the same fields in after. Change limits only with the"
+                " instrument's limits tools. To change serials, the driver, a serial"
+                " instrument's cable or its line settings, remove the instrument and"
+                " add it again. Settings stay in effect until bench_restart."
                 " Until then, a removed instrument allows only readings and turn-offs."
             ),
             input_model=EditArgs,

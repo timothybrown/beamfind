@@ -520,7 +520,8 @@ def _units_header(units: MutableMapping) -> Table:
 
 def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) -> None:
     """Append the unit, its limits and its wiring in the example file's layout. A
-    value of None is left out."""
+    value of None is left out, and so is a limits table with no channels (a unit
+    without outputs has none)."""
     units = _table(doc, ("units",), "units table")
     if unit in units:
         raise BenchFileRefused(f"{unit} is already in the bench file")
@@ -555,7 +556,8 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         row.update(values)
         row.append(None, tomlkit.ws(" "))
         limits[channel] = row
-    added["limits"] = limits
+    if rows:
+        added["limits"] = limits
     wiring = tomlkit.table()
     wiring.update(connections)
     added["wiring"] = wiring

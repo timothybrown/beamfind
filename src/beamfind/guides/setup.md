@@ -39,13 +39,16 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
      the owner raises the limits. They can still be turned on at 0 V.
 
 4. Ask what to call the instrument, when the wiring was recorded (`wiring_date`,
-   YYYY-MM-DD), which version of the setup this is (`fixture_revision`) and
-   how many seconds to suggest for the output timer (`timer_default_s`).
+   YYYY-MM-DD) and which version of the setup this is (`fixture_revision`).
+   Only for an instrument with outputs, such as a supply, ask how many seconds
+   to suggest for the output timer (`timer_default_s`). An instrument without
+   outputs, such as a scope or meter, has no output timer and no limits.
    Tell the owner to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason. To add an
    instrument, put all its settings in `after` and omit `before`. Include the
    driver that controls the instrument (`driver`), both serial numbers, the
-   setup version, timer, wiring date, wiring and any required supply limits.
+   setup version, wiring date, wiring, and for a supply its timer and limits.
+   For a serial instrument, include its cable's IDs and its line settings.
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
