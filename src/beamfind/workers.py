@@ -1408,15 +1408,35 @@ class SequenceContext:
         worker's own identify, identify's return confirmed against it
         (``_confirm_identity``). That holds on every route: a bench_safe item whose
         identity is delegated goes to the driver's emergency_off, which identifies
-        the device before its first write."""
+        the device before its first write.
+
+        On a prompt link (``prompt_dialect``) only the identity query goes out
+        before then, since any other line may change a meter. The transport's own
+        clear isn't a form, and ``clear`` sends it."""
         if self._worker._identified and self.unit.identity is not None:
             return
-        if kind == "query" and form.effect is Effect.PASSIVE:
+        if (
+            kind == "query"
+            and form.effect is Effect.PASSIVE
+            and (not self._prompt_link() or self._identity_form(form))
+        ):
             return
         raise Refused(
             f"{form.wire} wasn't sent: {self.unit.name}'s identity hasn't been checked"
             " on this connection"
         )
+
+    def _prompt_link(self) -> bool:
+        """Whether every line on the link gets a prompt (``prompt_dialect``): a serial
+        meter's, where a line that isn't the identity query may change the meter."""
+        return getattr(self.transport, "prompt_dialect", False) is True
+
+    def _identity_form(self, form: Form) -> bool:
+        """Whether ``form`` is the catalog's identity query (``*IDN?``)."""
+        try:
+            return form is self._worker._catalog.entry(IDN_ENTRY).query
+        except KeyError:
+            return False
 
     def _check_verified(self, form: Form, text: str, entry_id: str) -> None:
         """A query, or a set form that answers, goes out only once the bench has

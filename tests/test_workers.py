@@ -3108,7 +3108,7 @@ async def test_unverified_is_judged_by_rendered_text_and_the_units_profile(
     early = []
 
     def before_identity(ctx):
-        with pytest.raises(Refused, match="profile isn't known") as refused:
+        with pytest.raises(Refused, match="identity hasn't been checked") as refused:
             ctx.query("range.reading", {"n": 1})
         early.append(refused.value)
 
@@ -3183,3 +3183,20 @@ async def test_identity_is_checked_again_after_before_write(make_bench):
     # The second item identified afresh first; no VDC went out in either.
     assert port.lines_sent() == ["\x03", "*IDN?", "*IDN?"]
     assert [c[3] for c in bench.calls_to("finished")[-2:]] == [False, False]
+
+
+async def test_a_prompt_link_sends_only_identity_before_it_matches(make_bench):
+    """On a link whose lines get prompts, nothing but *IDN? goes out before the
+    identity matches, even a PASSIVE query verified on the bench; the clear may."""
+    bench, port, _ = meter_bench(make_bench)
+
+    def before_identity(ctx):
+        with pytest.raises(Refused, match="identity hasn't been checked"):
+            ctx.query("function")
+        with pytest.raises(Refused, match="identity hasn't been checked"):
+            ctx.direct(parse(bench.catalog, "FUNC?"))
+        ctx.clear()
+
+    bench.driver.hooks["identify"] = before_identity
+    assert await bench.run(lambda ctx: ctx.query("function"), writes=False) == "VDC"
+    assert port.lines_sent() == ["\x03", "\x03", "*IDN?", "FUNC?"]
