@@ -44,7 +44,7 @@ _SLOW_LINE_S = 1.0
 class _PartialReply:
     """What a drain must still respect, even if the drain itself failed."""
 
-    limit: int = _MAX_REPLY
+    limit: int = _MAX_REPLY  # the contract's cap: whether to expect a long reply
     data: bytearray = field(default_factory=bytearray)
     from_start: bool = True
     # A timeout can leave a transfer pending. Other I/O errors can also
@@ -52,7 +52,9 @@ class _PartialReply:
     state: Literal["idle", "pending", "uncertain", "attributes", "probe"] = "idle"
 
     def remaining(self) -> int:
-        cap = min(self.limit, _MAX_REPLY)
+        # The contract's cap only ends the caller's read. The rest of the reply
+        # is still owed: drain to its block length, or else the family's bound.
+        cap = _MAX_REPLY
         if self.from_start and self.data.startswith(b"#") and len(self.data) >= 2:
             count = self.data[1:2]
             if not count.isdigit() or len(self.data) >= 2 + int(count):

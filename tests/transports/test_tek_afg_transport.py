@@ -540,6 +540,28 @@ def test_clear_rejects_an_excess_byte_in_place_of_a_block_lf(monkeypatch):
     assert t.poisoned and link.port.write_calls == writes
 
 
+@pytest.mark.parametrize("query", ["*IDN?", WAVEFORM])
+def test_clear_drains_a_reply_past_its_contract_cap(query):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    t.send(query, link.deadline)
+    # The contract's cap ends the read between transfers. The rest of the
+    # reply is still owed, whatever cap the caller chose.
+    with pytest.raises(AmbiguousIO, match="no end of message"):
+        t.receive(ReplyContract(ReplyKind.LINE, max_bytes=16), link.deadline)
+    assert link.device.reply_open
+    first = len(link.port.writes)
+    deadline = link.clock.now + 3
+    t.clear(deadline)
+    assert not link.device.reply_open and not link.device.requests_behind
+    assert link.port.writes[first:] == [PROBE]
+    link.stop_and_verify(deadline)
+
+
 def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeypatch):
     link = Link()
     t = link.transport
