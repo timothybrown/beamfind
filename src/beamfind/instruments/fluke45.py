@@ -533,9 +533,9 @@ class Fluke45Family(MeterDriver):
             self._reidentify(ctx)
         if kind == "approved":
             raise ToolError(
-                f"{self.unit.name} {POWERED_ON} after this call was approved, so"
-                " nothing it asked for was sent: an approved call never goes on"
-                " across a power cycle",
+                f"{self.unit.name} {POWERED_ON}, which may have come before this"
+                " call or while it waited, so nothing it asked for was sent: an"
+                " approved call never goes on across a power cycle",
                 unit=self.unit.name,
                 next_step=(
                     f"read {self.unit.name}'s settings again, then ask again if the"

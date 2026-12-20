@@ -1609,9 +1609,10 @@ async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
     instrument at the cable's far end, once, on the App's own clock, and each open
     puts a SerialTransport and a simulated serial port at the unit's line settings
     around it, with the family's stream test from its framing, as its own
-    open_transport passes it: a meter streaming PRINT readings has them set aside as
-    stream lines, never taken as a reply. The tests' serial driver and the shipped
-    meter family alike."""
+    open_transport passes it. With the tests' serial driver, a meter streaming PRINT
+    readings has them set aside as stream lines, never taken as a reply; the shipped
+    meter family's connect sequence stops the stream (PRINT 0) before anything
+    reads."""
     table = SERIAL_UNIT_TABLE.replace('driver = "serialmeter"', f'driver = "{driver}"')
     path = write_bench(tmp_path, EXAMPLE.read_text() + table)
     folder = path.parent / daemon.DRIVERS_FOLDER

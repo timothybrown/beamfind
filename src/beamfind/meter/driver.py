@@ -124,10 +124,12 @@ class MeterDriver(Driver):
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
     ) -> None:
         super().__init__(unit, sleep=sleep)
-        # The stable configuration Beamfind last set or read, which the start of
-        # every sequence compares with a fresh read; every field unknown (None)
-        # after a reconnect, a power cycle, a recovery or a write of the caller's,
-        # until read again. The worker's thread alone changes it.
+        # The stable configuration Beamfind last read (after its own changes, read
+        # back), which the start of every sequence compares with a fresh read.
+        # Every field is unknown (None) before the first read, and after a power
+        # cycle, a recovery, or a reconnect while no session held the meter in
+        # remote; a family keeps it across its own writes until they are read
+        # back. The worker's thread alone changes it.
         self.remembered = MeterConfiguration()
 
     def forget(self) -> None:
