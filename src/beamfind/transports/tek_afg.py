@@ -107,6 +107,7 @@ class TekAFGTransport(UsbtmcTransport):
     _partial: _PartialReply | None = None
     _line_ready_by = 0.0
     _last_was_probe = True
+    _request_held = False
 
     def open(self) -> None:
         self._attach_port()
@@ -181,6 +182,8 @@ class TekAFGTransport(UsbtmcTransport):
         end = min(deadline, now + self.clear_budget_s)
         if now >= end:
             raise DeadlineExceeded("deadline passed before the AFG resync")
+        # Set when the drain's own request found no reply: it is still held.
+        self._request_held = False
         try:
             self._drain(port, end)
             self._last_was_probe = True
@@ -197,6 +200,10 @@ class TekAFGTransport(UsbtmcTransport):
                 # evidence that the last probe found no request.
                 delay_ms = math.ceil((self._line_ready_by - self._clock()) * 1000)
                 transfer = self._raw(port, end, max(_PROBE_MS, delay_ms))
+                if transfer is None and self._request_held:
+                    # A silent probe: the AFG didn't answer the request the
+                    # drain left held, so this empty read proves nothing.
+                    continue
                 if transfer is None:
                     # The AFG now has one unread reply. The next command
                     # interrupts it (-410), including the worker's own *IDN?.
@@ -204,6 +211,7 @@ class TekAFGTransport(UsbtmcTransport):
                     self.poisoned = False
                     self._why = ""
                     return
+                self._request_held = False
                 self._finish(port, end, _PartialReply(state="probe"), transfer)
         except DeviceGone, ResyncFailed:
             raise
@@ -310,6 +318,7 @@ class TekAFGTransport(UsbtmcTransport):
                     raise ResyncFailed(
                         "AFG resync lacks the budget to show no reply is coming"
                     )
+                self._request_held = True
                 return  # the probes spend the request, still owed until then
         self._finish(port, end, reply, queued)
 

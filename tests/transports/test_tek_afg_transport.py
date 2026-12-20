@@ -18,7 +18,7 @@ from beamfind.transports.base import (
     ReplyKind,
     TransportError,
 )
-from beamfind.transports.tek_afg import ResyncFailed, TekAFGTransport
+from beamfind.transports.tek_afg import _SLOWEST_RATE, ResyncFailed, TekAFGTransport
 from beamfind.transports.usbtmc import RawReadTimeout, StbMode
 
 IDN = b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
@@ -881,6 +881,87 @@ def test_a_slow_read_request_leaves_the_whole_wait(monkeypatch):
             link.device.panel_channel_on_off()
         link.stop_and_verify(start + t.clear_budget_s + TURN_OFF_S)
         t.close()
+
+
+@pytest.mark.parametrize("silent", [False, True], ids=["answers", "silent_probe"])
+@pytest.mark.parametrize("delay", [0, 1], ids=["request_0s", "request_1s"])
+@pytest.mark.parametrize(
+    "rate", [BENCH_RATE, _SLOWEST_RATE], ids=["bench_rate", "slowest_rate"]
+)
+@pytest.mark.parametrize(
+    "state",
+    [
+        "idle",
+        "one_behind",
+        "two_behind",
+        "line",
+        "cut_start",
+        "cut_middle",
+        "cut_tail",
+    ],
+)
+def test_a_fresh_open_turns_off_or_fails_closed_then_recovers(
+    state, rate, delay, silent, monkeypatch
+):
+    # Every cell, a fresh transport per open as the worker makes them: OFF
+    # goes out and reads back within the budget and the turn-off, or the
+    # open fails closed and the next one recovers once the fault has ended.
+    # Only both faults at once, a slow request and a silent probe, may fail.
+    link = Link()
+    link.device.rate = rate
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    old = link.port_for_device()
+    old.set_timeout(20000)
+    for _ in range({"one_behind": 1, "two_behind": 2}.get(state, 0)):
+        with pytest.raises(TimeoutError):
+            old.read(256)
+    if state == "line":
+        old.write(b"OUTPut1?\n")
+    cut = {"cut_start": 8192, "cut_middle": 131072, "cut_tail": 262153 - 4096}
+    if state in cut:
+        old.write((WAVEFORM + "\n").encode("ascii"))
+        assert len(old.read(cut[state])) == cut[state]
+    old.close()
+
+    request = SimKernelPort.request_read
+    answer = link.device._q_idn
+    probes = []
+
+    def slow_request(port, size):
+        link.clock.sleep(delay)
+        request(port, size)
+
+    def first_probe_silent(unit):
+        probes.append(unit)
+        return None if len(probes) == 1 else answer(unit)
+
+    link.transport = t = link.new_transport()
+    start = link.clock.now
+    with monkeypatch.context() as fault:
+        fault.setattr(SimKernelPort, "request_read", slow_request)
+        if silent:
+            fault.setattr(link.device, "_q_idn", first_probe_silent)
+        try:
+            t.open()
+        except ResyncFailed:
+            failed = True
+        else:
+            failed = False
+    assert not failed or (delay and silent)
+    if failed:
+        # Closed: poisoned, the output as it was, and nothing more goes out.
+        assert t.poisoned and link.device.output_on
+        assert set(link.port.writes) <= {PROBE}
+        assert link.clock.now - start <= t.clear_budget_s + 0.1
+        with pytest.raises(TransportError, match="not open"):
+            t.send("OUTPut1 OFF", link.deadline)
+        link.transport = t = link.new_transport()
+        start = link.clock.now
+        t.open()
+    assert link.ask("*IDN?") == IDN
+    link.stop_and_verify(start + t.clear_budget_s + TURN_OFF_S)
+    assert not link.device.requests_behind
 
 
 def test_open_resyncs_before_returning(monkeypatch):
