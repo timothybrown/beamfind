@@ -117,6 +117,48 @@ class MeterConfiguration(_Record):
     read_at: float | None = None  # wall time of the read it comes from
 
 
+# The current jack: what the bench file declares, the last probe and the record.
+
+# A probe's outcome: the 10 A jack confirmed; a confirmed mismatch (the 10 A-only
+# range refused, with nothing else on that could refuse it); or inconclusive.
+ProbeOutcome = Literal["10A", "mismatch", "inconclusive"]
+
+
+class ProbeRecord(_Record):
+    """A probe of the current jack as it was when it ran: never what the jack is
+    now, since a lead can move with no trace. ``probed_at`` is the wall time it ran,
+    ``function`` the primary's current function then, and ``detail`` what it saw or
+    what blocked it."""
+
+    outcome: ProbeOutcome
+    function: str | None
+    probed_at: float
+    detail: str
+
+
+class JackMismatch(_Record):
+    """The wiring-mismatch record as last loaded: ``none``; ``recorded`` (with the
+    bench file's ``current_jack`` and ``wiring_date`` it was recorded against, when,
+    and whether it is saved on disk); ``unreadable`` (the file couldn't be read, so a
+    mismatch counts as recorded, and the record was replaced); or ``not loaded``."""
+
+    state: Literal["none", "recorded", "unreadable", "not loaded"]
+    current_jack: str | None = None
+    wiring_date: str | None = None
+    recorded_at: float | None = None
+    saved: bool | None = None
+    note: str | None = None
+
+
+class JackStatus(_Record):
+    """The current jack: as the bench file declares it, the last probe (None if
+    none since Beamfind started or since a direct set), and the mismatch record."""
+
+    declared: str | None
+    last_probe: ProbeRecord | None
+    mismatch: JackMismatch
+
+
 class StatusArgs(ToolInput):
     pass
 
@@ -134,7 +176,7 @@ class MeterStatus(ToolResult):
     remote_reason: str | None
     configuration: MeterConfiguration
     wire_mode_as_sent: WireMode | None
-    jack: dict
+    jack: JackStatus
     esr: int | None
     local_key: str | None
     last_reading: Reading | None
