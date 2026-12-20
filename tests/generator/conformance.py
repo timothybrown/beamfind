@@ -681,6 +681,34 @@ async def a_write_not_checked_after_leaves_the_output_unknown(r):
     assert _live(r) == "unknown"
 
 
+async def a_reading_from_a_connection_dropped_in_recovery_isnt_kept(r):
+    # The identity check's reply is lost; recovery reads the output off,
+    # then the worker closes the connection, since it was never identified.
+    lost = []
+
+    def lose_identity(message):
+        # The first *IDN? once open: the worker's check, not the resync's.
+        if message == r.adapter.identify and r.worker.state.connected and not lost:
+            lost.append(message)
+            return lambda _: b""
+        return None
+
+    r.tap.rewrite = lose_identity
+    with pytest.raises(TransportError):
+        await r.tool("status")
+    state = r.worker.state
+    assert not state.connected and state.identity is None
+    assert state.snapshot is None or _live(r) == "unknown"
+
+
+async def a_confirmed_identity_keeps_the_output_readings(r):
+    await r.tool("status")
+    assert r.driver.busy_reasons(r.worker.state) == []
+    await r.direct(r.adapter.identify)
+    assert r.worker.state.identity is not None
+    assert _live(r) == "off" and r.driver.busy_reasons(r.worker.state) == []
+
+
 async def a_link_lost_after_the_stop_reads_off_leaves_it_unknown(r):
     r.adapter.turn_on(r.sim)
     await r.tool("status")
@@ -726,6 +754,8 @@ CHECKS = {
         a_refused_identity_leaves_the_outputs_unknown,
         a_write_not_checked_after_leaves_the_output_unknown,
         a_link_lost_after_the_stop_reads_off_leaves_it_unknown,
+        a_reading_from_a_connection_dropped_in_recovery_isnt_kept,
+        a_confirmed_identity_keeps_the_output_readings,
     )
 }
 

@@ -92,6 +92,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     limits_model = GENERATOR_LIMITS
     # The connection whose error queue was drained since the link's last clear.
     _quiet_generation: int | None = None
+    # A direct identity query's call, with the readings from before it.
+    _held: tuple[SequenceContext, object, float | None] | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -590,6 +592,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self._record(ctx, {channel: "unknown"})
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == IDN_ENTRY:
+            # The worker accepted this identity, so the connection is the one
+            # read before this call's identity query, and its readings stand.
+            held, self._held = self._held, None
+            if held is not None and held[0] is ctx:
+                ctx.unit.snapshot, ctx.unit.snapshot_at = held[1], held[2]
+            return
         # Every output reading, the class's own and direct ones, is the latest.
         channel = self.output_entry(entry_id)
         if channel in self.unit.limits:
@@ -599,6 +608,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # A direct reading replaces the output's, even if it fails; an identity
         # check that fails leaves the connection unidentified.
         if parsed.entry.id == IDN_ENTRY:
+            self._held = (ctx, ctx.unit.snapshot, ctx.unit.snapshot_at)
             self._record(ctx, {}, whole=True)
         elif (channel := self.output_entry(parsed.entry.id)) in self.unit.limits:
             self._forget(ctx, channel)
@@ -608,6 +618,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def identify(self, ctx: SequenceContext) -> Identity:
         # Until this identity is accepted, nothing read before it stands.
+        self._held = None
         self._record(ctx, {}, whole=True)
         return super().identify(ctx)
 
@@ -697,6 +708,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.note(self._panel_notice(list(self.unit.limits)))
             self._stand_panel_notice(ctx)
             return Health.QUARANTINED
+        unidentified = ctx.unit.identity is None
         try:
             self.identify(ctx)
             self._read_outputs(ctx)
@@ -705,6 +717,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         except Exception as e:  # noqa: BLE001 - a failed recovery quarantines
             ctx.note(f"recovery failed after the link clear: {_described(e)}")
             return Health.QUARANTINED
+        if unidentified:
+            # The worker accepted no identity on this connection, and closes
+            # it if its own check met the fault: nothing read here stands.
+            self._record(ctx, {}, whole=True)
         return Health.OK
 
     def _turn_off(
