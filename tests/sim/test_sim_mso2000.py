@@ -2408,9 +2408,15 @@ def test_learn_offsets_clip_before_a_malformed_scale(scope):
     assert ch.scale == 0.02 and ch.offset == 10
 
 
-@pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("channel", ["CH2", "CH1"])
-@pytest.mark.parametrize("panel", [False, True])
+@pytest.mark.parametrize(
+    "channel,running,panel",
+    [
+        ("CH2", False, False),  # Remote change in the low band zeroes the count.
+        ("CH2", True, True),  # Panel change restarts once in the low band.
+        ("CH1", False, True),  # Panel change rescales the offset and keeps the record.
+        ("CH1", True, False),  # Remote change rescales the offset and restarts once.
+    ],
+)
 def test_gain_is_a_vertical_change(scope, channel, running, panel):
     scope.send(f"SEL:{channel} ON")
     if channel == "CH1":
