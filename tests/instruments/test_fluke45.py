@@ -23,6 +23,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     CURRENT_OR_UNKNOWN,
+    HOLD_BEYOND_PROFILE,
     ON_DMM4020,
     ON_FLUKE45,
     Fluke45Family,
@@ -241,7 +242,7 @@ SETS = {
     "DBREF": configure(),
     "HOLD": configure(),
     "HOLDCLR": configure(),
-    "HOLDTHRESH": configure(),
+    "HOLDTHRESH": configure(HOLD_BEYOND_PROFILE),
     "MAX": configure(CURRENT),
     "MAXSET": configure(CURRENT),
     "MIN": configure(CURRENT),
@@ -334,6 +335,7 @@ def test_classes():
             CURRENT: False,
             ON_FLUKE45: profile == "fluke45",
             ON_DMM4020: profile == "dmm4020",
+            HOLD_BEYOND_PROFILE: False,
         }
         for wire, form in forms("set").items():
             parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
@@ -606,3 +608,27 @@ async def test_a_trigger_waits_out_the_slowest_first_reading(tmp_path):
             await rig.run(triggered, writes=True)
             assert rig.health is Health.OK, rig.worker.state.health_reason
             assert rig.lines[-1] == "*TRG"
+
+
+@pytest.mark.parametrize("model, profile", [("DMM4020", "dmm4020"), ("45", "fluke45")])
+async def test_hold_threshold_four_only_on_the_dmm4020_profile(
+    tmp_path, model, profile
+):
+    def judged(text):
+        def sequence(ctx):
+            parsed = parse(CATALOG, text)
+            return refusal(parsed, rig.driver.live_predicates(ctx, parsed))
+
+        return sequence
+
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model=model, **o), tmp_path
+    ) as rig:
+        assert rig.worker.state.profile == profile
+        for value in (1, 3):
+            assert await rig.run(judged(f"HOLDTHRESH {value}")) is None
+        four = await rig.run(judged("HOLDTHRESH 4"))
+        if profile == "dmm4020":
+            assert four is None
+        else:
+            assert four is not None and "1 to 3" in four, four

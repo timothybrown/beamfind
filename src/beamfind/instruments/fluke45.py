@@ -68,6 +68,8 @@ ROWS: tuple[MeterModelRow, ...] = (
 CURRENT_OR_UNKNOWN = "current_or_unknown"
 ON_FLUKE45 = "on_fluke45_profile"
 ON_DMM4020 = "on_dmm4020_profile"
+HOLD_BEYOND_PROFILE = "hold_threshold_beyond_profile"
+FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold
 # The functions FUNC1? and FUNC2? name, and those that pass current through the
 # meter's current jacks.
 FUNCTIONS = frozenset(
@@ -132,7 +134,9 @@ class Fluke45Family(MeterDriver):
     # then SHIFT gives the panel back (the bench); a real Fluke 45's is SHIFT
     # (F45 p. 5-29).
     local_key = "S1, then SHIFT (on a real Fluke 45, SHIFT alone)"
-    predicates = frozenset({CURRENT_OR_UNKNOWN, ON_FLUKE45, ON_DMM4020})
+    predicates = frozenset(
+        {CURRENT_OR_UNKNOWN, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
+    )
     transport_kind = "serial"
     line_framing = LineFraming(stream_line=stream_line)
     wiring_keys = frozenset({"volts", "current", "connector"})
@@ -219,14 +223,24 @@ class Fluke45Family(MeterDriver):
     def live_predicates(
         self, ctx: SequenceContext, parsed: ParsedCommand
     ) -> dict[str, bool]:
-        """The profile, from the identity; and, for a form that depends on it,
-        whether a current function is on either display, read now with FUNC1?
-        and FUNC2? (a display whose function can't be read counts as current)."""
+        """The profile, from the identity; and, each for a form that depends on
+        it, whether a Touch Hold threshold is beyond the profile's, and whether a
+        current function is on either display, read now with FUNC1? and FUNC2? (a
+        display whose function can't be read counts as current)."""
         found: dict[str, bool] = {}
         profile = ctx.unit.profile
         if profile in PROFILES:
             found[ON_FLUKE45] = profile == FLUKE45_PROFILE
             found[ON_DMM4020] = profile == DMM4020_PROFILE
+            if HOLD_BEYOND_PROFILE in parsed.form.refuse_when:
+                # The catalog takes Touch Hold thresholds 1 to 4, the DMM4020's; a
+                # Fluke 45 takes 1 to 3.
+                threshold = parsed.args.get("threshold")
+                found[HOLD_BEYOND_PROFILE] = (
+                    profile == FLUKE45_PROFILE
+                    and isinstance(threshold, int)
+                    and threshold > FLUKE45_HOLD_MAX
+                )
         if CURRENT_OR_UNKNOWN in parsed.form.refuse_when:
             primary = self._function(ctx, 1)
             secondary = self._function(ctx, 2)

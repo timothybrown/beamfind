@@ -5,7 +5,8 @@
   "predicates": [
     "current_or_unknown",
     "on_fluke45_profile",
-    "on_dmm4020_profile"
+    "on_dmm4020_profile",
+    "hold_threshold_beyond_profile"
   ],
   "notes": "One command per line. Anything that can switch the current path goes through <unit>_configure or <unit>_current_path. A query is sent only where the bench verified its exact text for the meter's profile (the DMM4020's commands, or the Fluke 45's).",
   "entries": [
@@ -708,7 +709,10 @@
             "min": 1,
             "max": 4
           }
-        ]
+        ],
+        "refuse_when": {
+          "hold_threshold_beyond_profile": "the meter speaks the Fluke 45's commands, whose Touch Hold thresholds are 1 to 3"
+        }
       },
       "query": {
         "wire": "HOLDTHRESH?",
