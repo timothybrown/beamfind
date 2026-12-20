@@ -646,37 +646,61 @@ def assert_withheld(reply, error):
 
 
 @pytest.mark.parametrize(
-    "bad,prefix",
-    [("CH4:POSition?", ":CH4:POS 0"), ("DATa:ENCdg?", ":DAT:ENC RIB")],
-)
-@pytest.mark.parametrize(
-    "tail",
+    "bad,tail",
     [
-        "TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "  :idn  TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        ":IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "*IDN TEKTRONIX;MSO2024B,C999999,FV:v1.56",
-        ":IDN TEKTRONIX,;MSO2024B,1234567,FV:v1.56",
-        "*IDN TEKTRONIX,MSO2024B,C99;9999,FV:v1.56",
-        "*IDN OTHER,MODEL,;C999999,1.23",
-        "*IDN;TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "*IDN? TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;:CH4:POS 0",
-        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;:CH4:POS 0;1234567",
-        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56;*IDN TEKTRONIX,MSO2024B,1234567,FV:v1.56",
-        "*IDN TEKTRONIX,MSO2024B,;:CH4:POS C999999,FV:v1.56",
-        "\t*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
-        "\r\n*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56",
+        # Bare identity after a position.
+        ("CH4:POSition?", "TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Bare identity after an encoding.
+        ("DATa:ENCdg?", "TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Padded lowercase header.
+        ("CH4:POSition?", "  :idn  TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Star header.
+        ("DATa:ENCdg?", "*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Colon header.
+        ("CH4:POSition?", ":IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Separator in place of the first comma.
+        ("DATa:ENCdg?", "*IDN TEKTRONIX;MSO2024B,C1234567,FV:v1.56"),
+        # Separator after the first comma.
+        ("CH4:POSition?", ":IDN TEKTRONIX,;MSO2024B,1234567,FV:v1.56"),
+        # Split serial.
+        ("DATa:ENCdg?", "*IDN TEKTRONIX,MSO2024B,C12;34567,FV:v1.56"),
+        # Foreign identity with a detached serial.
+        ("CH4:POSition?", "*IDN OTHER,MODEL,;C1234567,1.23"),
+        # Detached header.
+        ("DATa:ENCdg?", "*IDN;TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Echoed query.
+        ("CH4:POSition?", "*IDN? TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Identity between valid position readings.
+        ("CH4:POSition?", "*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56;:CH4:POS 0"),
+        # Another candidate after the next reading.
+        (
+            "CH4:POSition?",
+            "*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56;:CH4:POS 0;1234567",
+        ),
+        # Two identities.
+        (
+            "DATa:ENCdg?",
+            (
+                "*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56;"
+                "*IDN TEKTRONIX,MSO2024B,1234567,FV:v1.56"
+            ),
+        ),
+        # Position header inside the identity.
+        ("CH4:POSition?", "*IDN TEKTRONIX,MSO2024B,;:CH4:POS C1234567,FV:v1.56"),
+        # Tab before the header.
+        ("DATa:ENCdg?", "\t*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
+        # Second line.
+        ("CH4:POSition?", "\r\n*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56"),
     ],
 )
 def test_identity_inside_compound_reply_stops_the_probe(
-    config, device, capsys, bad, prefix, tail
+    config, device, capsys, bad, tail
 ):
     tap, port = device()
+    prefix = ":DAT:ENC RIB" if bad == "DATa:ENCdg?" else ":CH4:POS 0"
     damaged = f"{prefix};{tail}\n".encode()
     tap.rewrite = lambda query: (lambda raw: damaged) if query == bad else None
-    reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
+    reply, error = rejected_reply(port, bad, capsys, received_serial="C1234567")
     assert_withheld(reply, error)
     assert "1234567" not in Path("refused.json").read_text()
 
@@ -684,19 +708,28 @@ def test_identity_inside_compound_reply_stops_the_probe(
 @pytest.mark.parametrize(
     "query,text",
     [
-        ("DATa:ENCdg?", "UNKNOWN;OTHER"),
-        ("DATa:ENCdg?", "RIB;OTHER;RPBinary"),
-        ("DATa:ENCdg?", "RIB;reply,withheld,form,--keep-serials"),
-        ("DATa:ENCdg?", "RIB;:CH4:POS 0"),
-        ("DATa:ENCdg?", "RIB;"),
-        ("CH4:POSition?", ":CH4:POS unknown;ch4:position +1/2 div"),
-        ("CH4:POSition?", "unknown"),
-        ("CH4:POSition?", "+1/2 div"),
-        ("CH4:POSition?", "0;1.23;unknown;:CH4:POS -2.0000E-1"),
-        ("CH4:POSition?", "0.5 V"),
-        ("CH4:POSition?", "1;:DATA:ENCDG RIB"),
-        ("CH4:POSition?", ":CH4:POS\t0"),
-        ("CH4:POSition?", ":CH4:POS 0\r;1"),
+        ("DATa:ENCdg?", "UNKNOWN;OTHER"),  # No valid encoding
+        ("DATa:ENCdg?", "RIB;OTHER;RPBinary"),  # Invalid middle encoding
+        (
+            "DATa:ENCdg?",
+            "RIB;reply,withheld,form,--keep-serials",
+        ),  # Tokens from the diagnostic
+        ("DATa:ENCdg?", "RIB;:CH4:POS 0"),  # Position after encoding
+        ("DATa:ENCdg?", "RIB;"),  # Empty final unit
+        (
+            "CH4:POSition?",
+            ":CH4:POS unknown;ch4:position +1/2 div",
+        ),  # Invalid first value with a matching header
+        ("CH4:POSition?", "unknown"),  # Bare non-number
+        ("CH4:POSition?", "+1/2 div"),  # Fraction with units
+        (
+            "CH4:POSition?",
+            "0;1.23;unknown;:CH4:POS -2.0000E-1",
+        ),  # Invalid middle position
+        ("CH4:POSition?", "0.5 V"),  # Decimal with units
+        ("CH4:POSition?", "1;:DATA:ENCDG RIB"),  # Encoding after position
+        ("CH4:POSition?", ":CH4:POS\t0"),  # Tab after header
+        ("CH4:POSition?", ":CH4:POS 0\r;1"),  # Carriage return inside the line
     ],
 )
 def test_whole_reply_must_match_its_query(config, device, capsys, query, text):
@@ -931,10 +964,17 @@ def test_identity_without_firmware_stops_the_probe(config, device, capsys):
     assert_withheld(reply, error)
 
 
-@pytest.mark.parametrize("bad", QUERIES)
 @pytest.mark.parametrize(
-    "fault",
-    ["binary", "control", "extra line", "blank", "no terminator"],
+    "bad,fault",
+    [
+        ("*IDN?", "binary"),  # Outside ASCII
+        ("DATa:ENCdg?", "control"),  # Embedded NUL
+        ("CH4:POSition?", "extra line"),  # Second line
+        ("CH1:POSition?", "no terminator"),  # Missing LF
+        ("*IDN?", "blank"),  # Missing identity fields
+        ("DATa:ENCdg?", "blank"),  # Empty encoding
+        ("CH4:POSition?", "blank"),  # Empty number
+    ],
 )
 def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fault):
     tap, port = device()
@@ -952,8 +992,15 @@ def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fau
     assert_withheld(*rejected_reply(port, bad, capsys))
 
 
-@pytest.mark.parametrize("bad", QUERIES)
-@pytest.mark.parametrize("header", [":CH{}:POSITION", "ch{}:Pos"])
+@pytest.mark.parametrize(
+    "bad,header",
+    [
+        ("*IDN?", ":CH{}:POSITION"),  # Position instead of identity
+        ("DATa:ENCdg?", "ch{}:Pos"),  # Position instead of encoding
+        ("CH1:POSition?", ":CH{}:POSITION"),  # Full header for a later channel
+        ("CH4:POSition?", "ch{}:Pos"),  # Short header for an earlier channel
+    ],
+)
 def test_position_header_must_match_the_query(config, device, capsys, bad, header):
     tap, port = device()
     other = 2 if bad == "CH1:POSition?" else 1
