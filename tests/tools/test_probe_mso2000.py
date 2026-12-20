@@ -16,7 +16,9 @@ from beamfind.sim.tek_mso2000 import SimMSO2000
 from beamfind.transports.usbtmc import ClassRequestRefused, StbMode, UsbtmcTransport
 from tools import probe_mso2000 as probe
 
-SERIAL = "C000000"
+# Tek patterns require a letter before the digits. Vary only that prefix
+# when the configured and received candidates need to differ.
+SERIAL = "1234567"
 QUERIES = [
     "*IDN?",
     "DATa:ENCdg?",
@@ -508,118 +510,84 @@ def test_ambiguous_units_require_a_named_scope(config, device, capsys):
     wire(port, QUERIES)
 
 
-def test_validation_error_masks_serials_in_unit_and_limit_names(
-    config, monkeypatch, capsys
+@pytest.mark.parametrize(
+    "failure,args",
+    [
+        ("argument", ["--usb-serial", SERIAL]),
+        ("argument", [f"--usb-serial={SERIAL}"]),
+        ("argument", [f"--keep-serials={SERIAL}"]),
+        ("argument", ["--unit", "scope", SERIAL]),
+        ("report path", []),
+        ("validation", ["--report", "invalid.json"]),
+        (OSError, []),
+        (probe.InvalidPath, []),
+    ],
+)
+def test_serials_are_masked_in_errors(
+    config, device, monkeypatch, capsys, failure, args
 ):
-    # The driver quotes both names when refusing output limits on a scope.
-    name = f"usb{SERIAL.lower()}"
-    config.write_text(
-        config.read_text()
-        .replace("units.scope", f"units.{name}")
-        .replace(f"usb-{SERIAL}", name)
-        + f"\n[units.{name}.limits.{SERIAL}]\nvolts = 1.0\n"
-    )
+    if failure == "argument":
+        with pytest.raises(SystemExit) as error:
+            probe.main(args)
+        assert error.value.code == 2
+        stdout, stderr = capsys.readouterr()
+        assert not stdout and SERIAL not in stderr and "<serial>" in stderr
+        if len(args) < 3:
+            assert args[0].split("=")[0] in stderr.split("error:")[-1]
+        return
+
+    if failure in (OSError, probe.InvalidPath):
+        tap, port = device()
+        received = f"C{SERIAL}"
+        tap.rewrite = lambda query: (
+            lambda raw: raw.replace(SERIAL.encode(), received.encode())
+        )
+
+        def fail_write(path, text):
+            message = f"could not save usb-{SERIAL} or {received}"
+            if failure is OSError:
+                raise OSError(errno.EIO, message)
+            raise failure(message)
+
+        monkeypatch.setattr(probe, "write_report", fail_write)
+        assert probe.main([]) != 0
+        wire(port, ["*IDN?"])
+        stdout, stderr = capsys.readouterr()
+        assert SERIAL not in stdout + stderr and received not in stdout + stderr
+        assert ",<serial>," in json.loads(stdout)["queries"][0]["reply"]
+        assert "could not save <serial> or <serial>" in stderr
+        return
+
     monkeypatch.setattr(
         probe, "open_usbtmc", lambda *args: pytest.fail("device lookup")
     )
-    path = Path("invalid.json")
-    assert probe.main(["--report", str(path)]) != 0
+    if failure == "report path":
+        # Only the Tek letter-and-digits pattern is known before config load.
+        def fail_check(path):
+            raise probe.InvalidPath(f"unavailable report for C{SERIAL}")
+
+        monkeypatch.setattr(probe, "check_report_path", fail_check)
+    else:
+        # The driver quotes both names when refusing output limits on a scope.
+        name = f"usb{SERIAL}"
+        config.write_text(
+            config.read_text()
+            .replace("units.scope", f"units.{name}")
+            .replace(f"usb-{SERIAL}", name)
+            + f"\n[units.{name}.limits.{SERIAL}]\nvolts = 1.0\n"
+        )
+
+    assert probe.main(args) != 0
     stdout, stderr = capsys.readouterr()
-    assert stdout == path.read_text() and SERIAL not in (stdout + stderr).upper()
+    assert SERIAL not in (stdout + stderr).upper()
     report = json.loads(stdout)
     assert not report["complete"] and report["queries"] == []
-    assert "unit <serial>" in report["error"]
-    assert "limits" in report["error"] and report["error"].count("<serial>") == 2
-
-
-def test_lowercase_unit_masks_configured_instrument_serial_before_match(
-    config, device, capsys
-):
-    # Neither the USB serial nor the actual identity supplies this serial.
-    config.write_text(
-        config.read_text()
-        .replace("units.scope", "units.c999999")
-        .replace(f'instrument_serial = "{SERIAL}"', 'instrument_serial = "C999999"')
-    )
-    _, port = device()
-    rejected_reply(port, "*IDN?", capsys, received_serial="c999999")
-    assert json.loads(Path("refused.json").read_text())["unit"] == "<serial>"
-
-
-def test_report_path_error_masks_serial_text_before_config_load(monkeypatch, capsys):
-    def fail_check(path):
-        raise probe.InvalidPath(f"unavailable report for {SERIAL}")
-
-    monkeypatch.setattr(probe, "check_report_path", fail_check)
-    assert probe.main([]) != 0
-    stdout, stderr = capsys.readouterr()
-    assert SERIAL not in stdout + stderr
-    assert (
-        json.loads(stdout)["error"]
-        == stderr.strip()
-        == "unavailable report for <serial>"
-    )
-
-
-def test_argument_error_masks_serial_text_before_config_load(capsys):
-    with pytest.raises(SystemExit) as error:
-        probe.main([f"--unexpected={SERIAL}"])
-    assert error.value.code != 0
-    stderr = capsys.readouterr().err
-    assert SERIAL not in stderr and "<serial>" in stderr
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        ["--usb-serial", "1234567"],
-        ["--usb-serial=1234567"],
-        ["--keep-serials=1234567"],
-        ["--unit", "scope", "1234567"],
-    ],
-)
-def test_parser_never_echoes_an_argument_value(args, capsys):
-    with pytest.raises(SystemExit) as error:
-        probe.main(args)
-    assert error.value.code == 2
-    stdout, stderr = capsys.readouterr()
-    assert not stdout and "1234567" not in stderr
-    if len(args) < 3:
-        assert args[0].split("=")[0] in stderr.split("error:")[-1]
-
-
-@pytest.mark.parametrize("error_type", [OSError, probe.InvalidPath])
-def test_report_write_errors_mask_configured_and_received_serials(
-    config, device, monkeypatch, capsys, error_type
-):
-    tap, port = device()
-    tap.rewrite = lambda query: lambda raw: raw.replace(SERIAL.encode(), b"C999999")
-
-    def fail_write(path, text):
-        message = f"could not save usb-{SERIAL} or C999999"
-        if error_type is OSError:
-            raise OSError(errno.EIO, message)
-        raise error_type(message)
-
-    monkeypatch.setattr(probe, "write_report", fail_write)
-    assert probe.main([]) != 0
-    wire(port, ["*IDN?"])
-    stdout, stderr = capsys.readouterr()
-    assert SERIAL not in stdout + stderr and "C999999" not in stdout + stderr
-    assert "could not save <serial> or <serial>" in stderr
-
-
-def test_default_report_masks_serials_echoed_outside_the_idn_field(
-    config, device, capsys
-):
-    tap, port = device()
-    tap.rewrite = lambda query: (
-        (lambda raw: f"usb-{SERIAL} {SERIAL}\n".encode() + raw)
-        if query == "DATa:ENCdg?"
-        else None
-    )
-    reply, error = rejected_reply(port, "DATa:ENCdg?", capsys)
-    assert_withheld(reply, error)
+    if failure == "report path":
+        assert report["error"] == stderr.strip() == "unavailable report for <serial>"
+    else:
+        assert stdout == Path("invalid.json").read_text()
+        assert "unit <serial>" in report["error"]
+        assert "limits" in report["error"] and report["error"].count("<serial>") == 2
 
 
 def rejected_reply(port, query, capsys, *, received_serial=None):
@@ -783,9 +751,9 @@ def test_bench_forms_preserve_the_whole_masked_reply(
 @pytest.mark.parametrize(
     "identity",
     [
-        "TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
-        "OTHER,MODEL,C999999,1.23\r\n",
-        "TEKTRONIX,MSO2024B,extra,C999999,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56\n",
+        "OTHER,MODEL,C1234567,1.23\r\n",
+        "TEKTRONIX,MSO2024B,extra,C1234567,FV:v1.56\n",
     ],
 )
 def test_unexpected_identity_stops_the_probe(config, device, capsys, bad, identity):
@@ -801,63 +769,52 @@ def test_unexpected_identity_stops_the_probe(config, device, capsys, bad, identi
         return None
 
     tap.rewrite = rewrite
-    reply, error = rejected_reply(port, bad, capsys, received_serial="C999999")
+    reply, error = rejected_reply(port, bad, capsys, received_serial="C1234567")
     assert_withheld(reply, error)
 
 
 @pytest.mark.parametrize(
     "identity",
     [
+        # Repeated or truncated mismatch and line breaks around the serial.
         "TEKTRONIX,MSO2024B, mismatch ,CF:91.1CT FV:v1.56 mismatch\r\n",
         "TEKTRONIX,MSO2024B,mismatch,FV:v1.56\nJUNK mismatch\n",
         "TEKTRONIX,MSO2024B,mismatch\n",
-    ],
-)
-def test_mismatched_serial_is_masked_everywhere_in_the_identity(
-    config, device, capsys, identity
-):
-    tap, port = device()
-    tap.rewrite = lambda query: lambda raw: identity.encode()
-    assert_withheld(*rejected_reply(port, "*IDN?", capsys, received_serial="mismatch"))
-
-
-@pytest.mark.parametrize("field,echo", [("\nC999999", ""), ("C99\r\n9999", " C999999")])
-def test_received_identity_is_withheld_across_line_breaks(
-    config, device, capsys, field, echo
-):
-    tap, port = device()
-    identity = f"TEKTRONIX,MSO2024B,{field},FV:v1.56{echo}\n"
-    tap.rewrite = lambda query: lambda raw: identity.encode()
-    reply, error = rejected_reply(port, "*IDN?", capsys, received_serial="C999999")
-    assert_withheld(reply, error)
-
-
-@pytest.mark.parametrize(
-    "identity",
-    [
-        "*IDN TEKTRONIX,MSO2024B,C999999,FV:v1.56\n",
-        "TEKTRONIX,MSO2024B,C999999,FV:v1.56,extra\n",
-        "C999999\n",
-        "TEKTRONIX,C999999,FV:v1.56\n",
-        "TEKTRONIX,MSO2024B, ,FV:v1.56 C999999\n",
-        "TEKTRONIX,MSO2024B,extra,C999999,FV:v1.56\n",
-        "TEKTRONIX,MSO2024B,C999999\nJUNK,FV:v1.56 C999999\n",
-        "TEKTRONIX,C999999,MSO2024B,FV:v1.56\n",
-        "TEKTRONIX,MSO2024B,FV:v1.56,C999999\n",
+        "TEKTRONIX,MSO2024B,\nC1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C12\r\n34567,FV:v1.56 C1234567\n",
+        # Unexpected header, field count, order or competing candidates.
+        "*IDN TEKTRONIX,MSO2024B,C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56,extra\n",
+        "C1234567\n",
+        "TEKTRONIX,C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B, ,FV:v1.56 C1234567\n",
+        "TEKTRONIX,MSO2024B,extra,C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567\nJUNK,FV:v1.56 C1234567\n",
+        "TEKTRONIX,C1234567,MSO2024B,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,FV:v1.56,C1234567\n",
         "TEKTRONIX,MSO2024B,FV:v1.56,1234567\n",
         "TEKTRONIX,otherSerial,MSO2024B,FV:v1.56\n",
         "TEKTRONIX,MSO2024B,extra,otherSerial\n",
-        "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C999999\n",
-        "TEKTRONIX,MSO2024B,C999999,FV:v1.56 C888888\n",
-        "TEKTRONIX,MSO2024B,C999999/C999999,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56 C1234567\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56 D1234567\n",
+        "TEKTRONIX,MSO2024B,C1234567/C1234567,FV:v1.56\n",
+        # Compound separators can break fields or hide more candidates.
+        "TEKTRONIX,MSO2024B,;C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56;:CH4:POS 0\n",
+        "TEKTRONIX,MSO2024B,;:CH4:POS C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,FV:v1.56;1234567\n",
+        "TEKTRONIX,MSO2024B;C1234567,FV:v1.56\n",
+        "TEKTRONIX,MSO2024B,C1234567,FV:v1.56;D1234567\n",
     ],
 )
-def test_ambiguous_identity_is_only_shown_with_keep_serials(
+def test_only_keep_serials_reveals_an_ambiguous_identity(
     config, device, capsys, identity
 ):
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
-    assert_withheld(*rejected_reply(port, "*IDN?", capsys, received_serial="C999999"))
+    # rejected_reply already excludes the digits in every Tek candidate.
+    token = "otherSerial" if "otherSerial" in identity else "mismatch"
+    assert_withheld(*rejected_reply(port, "*IDN?", capsys, received_serial=token))
 
     tap, port = device()
     tap.rewrite = lambda query: lambda raw: identity.encode()
@@ -870,74 +827,58 @@ def test_ambiguous_identity_is_only_shown_with_keep_serials(
 
 
 @pytest.mark.parametrize(
-    "tail,serial",
+    "query,tail,echo",
     [
-        (",;C999999,FV:v1.56", "C999999"),
-        (",C999999,FV:v1.56;:CH4:POS 0", "C999999"),
-        (",;:CH4:POS C999999,FV:v1.56", "C999999"),
-        (",FV:v1.56;1234567", "1234567"),
-        (";C999999,FV:v1.56", "C999999"),
-        (",C999999,FV:v1.56;C888888", "C888888"),
+        ("*IDN?", None, "T1234567"),
+        ("DATa:ENCdg?", None, "1234567"),
+        ("CH4:POSition?", "1234567,FV:v1.56", "1234567"),
+        ("CH4:POSition?", "C12\r\n34567,FV:v1.56", "C1234567"),
+        ("CH4:POSition?", "C12;34567,FV:v1.56", "C1234567"),
+        ("CH4:POSition?", "123;4567,FV:v1.56", "1234567"),
+        ("CH4:POSition?", "FV:v1.56,1234567", "1234567"),
+        ("CH4:POSition?", ";C1234567,FV:v1.56", "C1234567"),
+        ("CH4:POSition?", "FV:v1.56;1234567", "1234567"),
+        ("CH4:POSition?", "D1234567,C1234567,FV:v1.56", "d1234567 C1234567"),
+        ("CH4:POSition?", "D1234567/C1234567,FV:v1.56", "d1234567 C1234567"),
+        ("CH4:POSition?", "extra,1234567,FV:v1.56", "1234567"),
     ],
 )
-def test_broken_identity_is_withheld_as_a_whole(config, device, capsys, tail, serial):
-    tap, port = device()
-    identity = f"TEKTRONIX,MSO2024B{tail}\n"
-    tap.rewrite = lambda query: lambda raw: identity.encode()
-    reply, error = rejected_reply(port, "*IDN?", capsys, received_serial=serial)
-    assert_withheld(reply, error)
-
-
-def test_late_identity_masks_its_serial_in_earlier_readings(config, device, capsys):
-    tap, port = device()
-    replies = {
-        "CH1:POSition?": b"1234567\n",
-        "CH4:POSition?": b"TEKTRONIX,MSO2024B,1234567,FV:v1.56\n",
-    }
-    tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
-    assert_withheld(
-        *rejected_reply(port, "CH4:POSition?", capsys, received_serial="1234567")
-    )
-    report = json.loads(Path("refused.json").read_text())
-    assert report["queries"][0]["reply"].startswith("TEKTRONIX,MSO2024B,<serial>,")
-    assert report["queries"][2]["reply"] == "<serial>\n"
-
-
-@pytest.mark.parametrize(
-    "tail,echo",
-    [
-        ("C99\r\n9999,FV:v1.56", "C999999"),
-        ("C99;9999,FV:v1.56", "C999999"),
-        ("123;4567,FV:v1.56", "1234567"),
-        ("FV:v1.56,1234567", "1234567"),
-        (";C999999,FV:v1.56", "C999999"),
-        ("FV:v1.56;1234567", "1234567"),
-        ("C888888,C999999,FV:v1.56", "c888888 C999999"),
-        ("C888888/C999999,FV:v1.56", "c888888 C999999"),
-        ("extra,1234567,FV:v1.56", "1234567"),
-    ],
-)
-def test_withheld_identity_masks_all_earlier_candidates(
-    config, device, capsys, tail, echo
+def test_serials_are_masked_in_earlier_report_fields(
+    config, device, capsys, query, tail, echo
 ):
-    # The unit name can echo a Tek serial. Only a number can also occur as
-    # a valid position, so use that for the earlier wire echo.
+    # Prefix the configured identity so the bare numeric position cannot be
+    # masked until the late identity arrives. Unit names echo letters in lowercase.
     unit = "scope" if echo.isdigit() else echo.replace(" ", "").lower()
-    config.write_text(config.read_text().replace("units.scope", "units." + unit))
-    tap, port = device()
-    replies = {
-        "CH1:POSition?": b"1234567\n" if echo.isdigit() else b"0\n",
-        "CH4:POSition?": f"TEKTRONIX,MSO2024B,{tail}\n".encode(),
-    }
-    tap.rewrite = lambda query: lambda raw: replies.get(query, raw)
-    assert_withheld(
-        *rejected_reply(port, "CH4:POSition?", capsys, received_serial=echo)
+    config.write_text(
+        config.read_text()
+        .replace("units.scope", "units." + unit)
+        .replace(f'instrument_serial = "{SERIAL}"', f'instrument_serial = "T{SERIAL}"')
     )
+    tap, port = device()
+
+    def rewrite(command):
+        if command == "*IDN?" and query != "*IDN?":
+            return lambda raw: raw.replace(SERIAL.encode(), f"T{SERIAL}".encode())
+        if command == query == "DATa:ENCdg?":
+            return lambda raw: f"usb-{SERIAL} T{SERIAL}\n".encode() + raw
+        if command == "CH1:POSition?":
+            return lambda raw: b"1234567\n" if echo.isdigit() else b"0\n"
+        if command == "CH4:POSition?":
+            return lambda raw: f"TEKTRONIX,MSO2024B,{tail}\n".encode()
+        return None
+
+    tap.rewrite = rewrite
+    reply, error = rejected_reply(port, query, capsys, received_serial=echo)
     report = json.loads(Path("refused.json").read_text())
-    if echo.isdigit():
-        assert report["queries"][2]["reply"] == "<serial>\n"
+    if query == "*IDN?":
+        assert ",<serial>," in reply
     else:
+        assert_withheld(reply, error)
+        assert report["queries"][0]["reply"].startswith("TEKTRONIX,MSO2024B,<serial>,")
+    if not echo.isdigit():
         assert report["unit"] == "<serial>" * len(echo.split())
+    elif query == "CH4:POSition?":
+        assert report["queries"][2]["reply"] == "<serial>\n"
 
 
 @pytest.mark.parametrize("late", QUERIES)
