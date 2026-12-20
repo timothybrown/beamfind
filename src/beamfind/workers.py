@@ -1022,6 +1022,10 @@ class SequenceContext:
         """Send a set with a final binary argument, framing the bytes here."""
         if not isinstance(payload, bytes):
             raise TypeError("send_block takes bytes")
+        if not self._item.writes:
+            raise Refused(
+                "this call was submitted as read-only, so it can't send a block"
+            )
         self._send(entry_id, args, payload)
 
     def _send(self, entry_id: str, args: dict | None, block: bytes | None) -> None:

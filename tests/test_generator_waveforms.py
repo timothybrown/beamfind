@@ -44,6 +44,13 @@ def upload(ctx):
     ctx.send_block("upload", DATA, ARGS)
 
 
+async def test_send_block_refuses_a_read_only_sequence(make_bench):
+    bench, device, _ = block_bench(make_bench)
+    with pytest.raises(Refused, match="read-only"):
+        await bench.run(upload, writes=False)
+    assert not device.received
+
+
 @pytest.mark.parametrize("short", [False, True])
 async def test_send_block_counts_as_a_write_even_when_ambiguous(make_bench, short):
     bench, device, clock = block_bench(make_bench)
