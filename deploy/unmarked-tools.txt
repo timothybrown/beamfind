@@ -1,3 +1,11 @@
+afg_arb_load
+afg_configure
+afg_limits_lower
+afg_output_off
+afg_preview_output_on
+afg_preview_set_live
+afg_status
+afg_trigger
 bench_armed_call
 bench_file_read
 bench_log

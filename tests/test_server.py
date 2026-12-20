@@ -59,6 +59,7 @@ from beamfind.instruments.keithley2230 import (
     Keithley2230,
 )
 from beamfind.instruments.loader import DROP_IN_PREFIX, load_drivers
+from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
@@ -490,12 +491,25 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
         "supply_setup_save",
     }
     bench = load_bench(ROOT / "deploy" / "bench.example.toml")
+    generator = App(
+        BenchConfig(units={"afg": bench.units["afg"]}, state_dir=tmp_path / "afg")
+    )
+    on_generator = await _listed_by_effect(generator, mode)
     mixed = App(bench.model_copy(update={"state_dir": tmp_path / "mixed"}))
     async with Client(server=build_server(mixed), mode=mode) as client:
         all_tools = {t.name: t for t in (await client.list_tools()).tools}
+    for name, listed in on_generator.items():
+        if name.startswith("afg_"):
+            assert all_tools[name] == listed
     assert {n for n, t in all_tools.items() if (t.meta or {}).get(REQUIRES)} == {
         n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)
-    } | {"meter_current_path"}
+    } | {
+        "meter_current_path",
+        "afg_arb_save",
+        "afg_limits_raise",
+        "afg_output_on",
+        "afg_set_live",
+    }
     assert tools["bench_status"].meta == {ALWAYS: True}
     assert tools["command_search"].meta == {ALWAYS: True}
 
@@ -699,6 +713,11 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert 0 < len(meter) <= INSTRUCTIONS_PARAGRAPH_LIMIT
     assert "bench_safe" in meter and "current_path" in meter
     assert instructions_for(every).count(meter) == 1
+    assert TekAFGFamily in every
+    generator = TekAFGFamily.instructions_paragraph.strip()
+    assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
+    assert "output_off" in generator and "Trigger Out" in generator
+    assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096
 
 
@@ -906,6 +925,16 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
         "meter_status",
     }
     assert specs["meter_current_path"].marked
+    assert {n for n in unmarked if n.startswith("afg_")} == {
+        "afg_arb_load",
+        "afg_configure",
+        "afg_limits_lower",
+        "afg_output_off",
+        "afg_preview_output_on",
+        "afg_preview_set_live",
+        "afg_status",
+        "afg_trigger",
+    }
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
