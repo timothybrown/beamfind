@@ -1325,13 +1325,13 @@
       "header": "[SOURce[1]]:PM[:DEViation]:DCYCle",
       "page": "2-57",
       "group": "Source",
-      "description": "Controls peak phase deviation in radians. The bench answered PM:DEViation? and rejected the printed suffix DCYCle.",
+      "description": "Peak phase deviation is limited to π radians (p. 2-57). The largest six-decimal setting is 3.141592 rad. The bench answered PM:DEViation? and rejected the printed suffix DCYCle.",
       "pattern": "SOURce<x>:PM[:DEViation]",
       "infixes": {"x": [1, 1]},
       "set": {
         "wire": "SOURce{x}:PM:DEViation",
         "effect": "CONFIGURE",
-        "args": [{"name": "deviation", "type": "number", "unit": "rad", "min": 0, "max": 3.141592653589793}],
+        "args": [{"name": "deviation", "type": "number", "unit": "rad", "min": 0, "max": 3.141592}],
         "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
       },
       "query": {
@@ -2608,7 +2608,7 @@
       "set": {
         "wire": "TRIGger:SEQuence:TIMer",
         "effect": "CONFIGURE",
-        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1e-06, "max": 500}],
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1e-06, "max": 500, "nr3": true}],
         "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
       },
       "query": {

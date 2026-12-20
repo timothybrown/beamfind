@@ -1,5 +1,6 @@
 """AFG2021 Programmer Manual 077-0587-01, pp. 2-17 to 2-97, and the bench check."""
 
+import math
 from collections import Counter
 from pathlib import Path
 
@@ -232,6 +233,26 @@ def test_classes(catalog):
     for text in ("OUTP1:IMP 0", "OUTP1:IMP 10001", "SOUR1:PHAS 90DEG", "SOUR1:VOLT 5V"):
         with pytest.raises(CommandRefused):
             parse(catalog, text)
+
+
+def test_pm_maximum_round_trips(catalog):
+    # The physical limit is pi radians (p. 2-57). Use the last six-place
+    # decimal inside it, since the renderer rounds before checking bounds.
+    form = catalog.entry("pm.deviation").set
+    maximum = form.args[0].max
+    wire = render(form, {"x": 1, "deviation": maximum})
+    assert wire == "SOURce1:PM:DEViation 3.141592"
+    assert parse(catalog, wire).args["deviation"] == maximum
+    assert maximum <= math.pi < maximum + 0.000001
+    with pytest.raises(CommandRefused, match="above the maximum, 3.141592 rad"):
+        parse(catalog, "SOUR1:PM:DEV 3.141593")
+
+
+def test_trigger_timer_preserves_fractional_microseconds(catalog):
+    parsed = parse(catalog, "TRIG:TIM 0.00000125")
+    wire = render(parsed.form, parsed.args)
+    assert float(wire.split()[1]) == 1.25e-6
+    assert parse(catalog, wire).args == {"seconds": 1.25e-6}
 
 
 def test_refused_and_internal_forms_carry_their_reasons(catalog):
