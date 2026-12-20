@@ -1649,7 +1649,8 @@ class Fluke45Family(MeterDriver):
                     if stopped is not None:
                         break
                     state = expected
-            after_read = self._read_back(ctx)
+                # The read-back too: a failure in it still says what was sent.
+                after_read = self._read_back(ctx)
             if stopped is None and sent:
                 stopped = _modifiers_as_asked(args, after_read)
         notes = _found_notes(unit, found)
@@ -2070,56 +2071,56 @@ class Fluke45Family(MeterDriver):
                     _add_range_table(refused)
                 raise
             final = displays
-            with ctx.report_writes_on_error():
-                for step in steps:
-                    final = after(step.op, final)
-                path = reckon_path(displays, final, [step.op for step in steps])
-                if path is None:
-                    raise ToolError(
-                        f"{unit}_current_path wasn't sent: by the server's reckoning it"
-                        f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
-                        unit=unit,
-                        next_step=f"use {unit}_configure, which needs no approval",
-                    )
-                recorded = self._mismatch_state(ctx).recorded(self.unit)
-                wrong = []
-                if args.current_path != path:
-                    wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
-                if args.jack != self.unit.current_jack:
-                    wrong.append(
-                        f"jack is {self.unit.current_jack!r} (the bench file's"
-                        f" current_jack), not {args.jack!r}"
-                    )
-                if args.wiring_mismatch != recorded:
-                    wrong.append(
-                        f"wiring_mismatch is {str(recorded).lower()}, not"
-                        f" {str(args.wiring_mismatch).lower()}"
-                    )
-                if args.profile != profile:
-                    wrong.append(f"profile is {profile!r}, not {args.profile!r}")
-                if wrong:
-                    raise ToolError(
-                        f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
-                        f" was sent.{tail}",
-                        unit=unit,
-                        next_step="call again with the right values, if the change is still wanted",
-                    )
-                texts = [step.text for step in steps]
-                op_id = ctx.commit(
-                    Effect.ENERGIZE,
-                    {
-                        "sends": texts,
-                        "current_path": path,
-                        "displays": {
-                            "primary": displays.primary,
-                            "secondary": displays.secondary,
-                        },
-                        "jack": self.unit.current_jack,
-                        "wiring_mismatch": recorded,
-                        "profile": profile,
-                    },
-                    values={},
+            for step in steps:
+                final = after(step.op, final)
+            path = reckon_path(displays, final, [step.op for step in steps])
+            if path is None:
+                raise ToolError(
+                    f"{unit}_current_path wasn't sent: by the server's reckoning it"
+                    f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
+                    unit=unit,
+                    next_step=f"use {unit}_configure, which needs no approval",
                 )
+            recorded = self._mismatch_state(ctx).recorded(self.unit)
+            wrong = []
+            if args.current_path != path:
+                wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
+            if args.jack != self.unit.current_jack:
+                wrong.append(
+                    f"jack is {self.unit.current_jack!r} (the bench file's"
+                    f" current_jack), not {args.jack!r}"
+                )
+            if args.wiring_mismatch != recorded:
+                wrong.append(
+                    f"wiring_mismatch is {str(recorded).lower()}, not"
+                    f" {str(args.wiring_mismatch).lower()}"
+                )
+            if args.profile != profile:
+                wrong.append(f"profile is {profile!r}, not {args.profile!r}")
+            if wrong:
+                raise ToolError(
+                    f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
+                    f" was sent.{tail}",
+                    unit=unit,
+                    next_step="call again with the right values, if the change is still wanted",
+                )
+            texts = [step.text for step in steps]
+            op_id = ctx.commit(
+                Effect.ENERGIZE,
+                {
+                    "sends": texts,
+                    "current_path": path,
+                    "displays": {
+                        "primary": displays.primary,
+                        "secondary": displays.secondary,
+                    },
+                    "jack": self.unit.current_jack,
+                    "wiring_mismatch": recorded,
+                    "profile": profile,
+                },
+                values={},
+            )
+            with ctx.report_writes_on_error():
                 sent: list[str] = []
                 stopped = None
                 probe = None
@@ -2159,11 +2160,13 @@ class Fluke45Family(MeterDriver):
                             )
                     if stopped is not None:
                         break
-            if stopped is not None:
-                ctx.set_outcome(
-                    "unknown" if sent else "failed", {"stopped": stopped, "sent": sent}
-                )
-            after_read = self._read_back(ctx)
+                if stopped is not None:
+                    ctx.set_outcome(
+                        "unknown" if sent else "failed",
+                        {"stopped": stopped, "sent": sent},
+                    )
+                # The read-back too: a failure in it still says what was sent.
+                after_read = self._read_back(ctx)
         notes = _found_notes(unit, found)
         if stopped is not None:
             notes.append(

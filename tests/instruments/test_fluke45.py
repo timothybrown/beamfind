@@ -2157,3 +2157,60 @@ async def test_switching_between_db_and_db_power_ends_as_asked(tmp_path):
         assert result.stopped is None, result.stopped
         assert result.after.modifiers & (DB | DBPOWER | REL) == DBPOWER | REL
 
+
+async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):
+    for tool in ("configure", "current_path"):
+        async with ten_amp_rig(tmp_path) as rig:
+
+            def lose(ctx):
+                raise AmbiguousIO("read", "FUNC1?", "the answer was lost")
+
+            rig.driver._read_back = lose
+            with pytest.raises(AmbiguousIO) as caught:
+                if tool == "configure":
+                    await rig.configure(rate="F")
+                else:
+                    rig.sim.turn("function", "ADC")
+                    await rig.current_path(
+                        expect={"primary": "ADC", "secondary": "off"},
+                        rate="F",
+                        current_path="changes rate",
+                        jack="10A",
+                        wiring_mismatch=False,
+                        profile="dmm4020",
+                    )
+            notes = getattr(caught.value, "__notes__", [])
+            assert "Settings sent before the failure: RATE F" in notes, (tool, notes)
+
+
+async def test_fluke45_refusals_with_no_tool_route_point_to_the_panel(tmp_path):
+    fluke45 = lambda **o: make_sim(model="45", **o)
+    async with meter_rig(FAMILY, fluke45, tmp_path) as rig:
+        rig.sim.turn("function", "ADC")
+        for text in ("REL", "FIXED", "MAX", "DB"):
+            with pytest.raises(ToolError) as caught:
+                await rig.set(text)
+            said = str(caught.value)
+            assert "panel" in said, (text, said)
+            assert "meter_current_path, which asks" not in said, (text, said)
+        with pytest.raises(ToolError, match="meter_current_path, which asks"):
+            await rig.set("RANGE 2")
+        # An unread display, and a refusal at the call's start, carry the sentence.
+        rig.sim.turn("function", "VDC")
+        secondary = rig.sim._secondary
+        rig.sim._secondary = lambda: "PERIOD"
+        with pytest.raises(ToolError) as caught:
+            await rig.configure(function="OHMS")
+        assert RANGE_TABLE in str(caught.value), caught.value
+        rig.sim._secondary = secondary
+        rig.sim.power_cycle()
+        with pytest.raises(ToolError, match="approved call never goes on") as caught:
+            await rig.current_path(
+                expect={"primary": "VDC", "secondary": "off"},
+                function="ADC",
+                current_path="enters",
+                jack=rig.unit.current_jack,
+                wiring_mismatch=False,
+                profile="fluke45",
+            )
+        assert RANGE_TABLE in str(caught.value), caught.value
