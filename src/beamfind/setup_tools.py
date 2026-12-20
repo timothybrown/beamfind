@@ -845,7 +845,7 @@ def _write(
         op_id=op_id,
         history=str(written.history),
         waiting_for_restart=list(app.waiting_for_restart),
-        next=_next(app, plan),
+        next=_next(app, plan, seen.get("old")),
         allow_rules=allow_rules,
         notes=notes,
     )
@@ -1038,7 +1038,7 @@ def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
     )
 
 
-def _next(app: App, plan: _Plan) -> str:
+def _next(app: App, plan: _Plan, old: UnitConfig | None) -> str:
     unit = plan.unit
     if plan.action == "add":
         change = f"{unit} is in the bench file. Its tools load at the next restart."
@@ -1056,10 +1056,12 @@ def _next(app: App, plan: _Plan) -> str:
             )
     else:
         change = f"{unit} keeps its current settings until the restart."
-    return (
-        f"{change} Call bench_restart when the bench is idle. Until then the limits"
-        " tools are unavailable."
-    )
+    message = f"{change} Call bench_restart when the bench is idle."
+    # An instrument added since start-up has no running driver yet.
+    cls = plan.driver if old is None else app.driver_classes.get(old.driver)
+    if cls is not None and cls.limits_model is not None:
+        message += " Until then the limits tools are unavailable."
+    return message
 
 
 async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
