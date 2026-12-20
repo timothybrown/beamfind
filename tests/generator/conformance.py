@@ -200,7 +200,8 @@ async def a_model_or_serial_mismatch_writes_nothing(r):
     r.adapter.lock(r.sim)
 
     def mismatch(message):
-        if message == r.adapter.identify:
+        # The worker's identity check, not the transport's resync probes.
+        if message == r.adapter.identify and r.worker.state.connected:
             return lambda data: data.replace(b"1234567", b"mismatch")
 
     r.tap.rewrite = mismatch
