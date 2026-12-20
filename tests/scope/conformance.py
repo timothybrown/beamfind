@@ -62,6 +62,11 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   read-back is "not read" (None, ``"unknown"``), ``channel_on`` refuses with a
   ToolError (never False: unknown is never off), ``probe_ratio_settable`` says
   no, and the polls still send one query and return at once, without waiting.
+- ``probe_ratio_refused_when_not_settable``: with only the probe type unreadable
+  (the replies to ``probe_ratio_settable``'s own messages garbled), the ratio
+  reads as not settable, and ``require_probe_ratio`` and a ``channel_set`` giving
+  a ratio both refuse with a ToolError having written nothing: the call's traffic
+  is queries only, and the channel reads afterwards as it did before.
 - ``waveform_read_preconditions``: an off channel, a channel the model lacks
   (with nothing sent) and, with the channel on and a record taken, a width of 3
   are refused (a ToolError, or ValueError for the width), the unit stays healthy
@@ -100,6 +105,7 @@ to widen when a family can't:
   unanswered, so a hang (the unit's health) shows a missing check.
 - The read's on-checks are the very messages ``channel_on`` sends: the SELECT
   sweep knows them by their text.
+- The probe type is read by the very messages ``probe_ratio_settable`` sends.
 - A record is had by ``channel_set(enabled=True)``, then ``arm_single``, forced
   once ``trigger_state`` reads ``ready``, ending within 30 s of the fake clock.
 - The setters: a channel takes 0.1234 V/div to within 2 % and coupling ``ac``; the
@@ -140,7 +146,7 @@ import asyncio
 import dataclasses
 import itertools
 import math
-from collections.abc import Awaitable, Callable, Iterator, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
@@ -575,14 +581,17 @@ async def scope_rig(
 
 
 @contextmanager
-def garbled(rig: ScopeRig) -> Iterator[None]:
-    """Every reply to a hook's own message (``call``, ``counted``) but ``*IDN?``'s
-    reads as nonsense while it lasts. The worker's own messages around the hook
-    are left alone: its error read at the end of the item is the family's, and a
-    reply there it can't parse is ambiguous I/O, which isn't what this checks."""
+def garbled(rig: ScopeRig, only: Collection[str] | None = None) -> Iterator[None]:
+    """Every reply to a hook's own message (``call``, ``counted``) but ``*IDN?``'s,
+    or only to those of its messages in ``only``, reads as nonsense while it
+    lasts. The worker's own messages around the hook are left alone: its error
+    read at the end of the item is the family's, and a reply there it can't parse
+    is ambiguous I/O, which isn't what this checks."""
 
     def rewrite(text: str) -> Callable[[bytes], bytes] | None:
         if not rig.in_hook or text.strip().upper().startswith("*IDN?"):
+            return None
+        if only is not None and text not in only:
             return None
         return lambda reply: GARBLED
 
@@ -928,6 +937,59 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
         assert rig.health is Health.OK
 
 
+async def check_probe_ratio_refused_when_not_settable(
+    family, make_sim, tmp_path, *, error_read: Sequence[str], **_
+) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        before = await rig.call("channel_get", ch)
+        # A scale the channel isn't at, given with the ratio: a write of it would
+        # show in the channel's settings too.
+        scale = 0.5 if before.volts_per_div != 0.5 else 1.0
+        _, probe_read = await rig.counted("probe_ratio_settable", ch)
+        assert probe_read, "probe_ratio_settable read nothing"
+        with garbled(rig, only=probe_read):
+            assert await rig.call("probe_ratio_settable", ch) is False, (
+                f"{ch}'s probe type couldn't be read, but its ratio reads as settable"
+            )
+            await _refused_unwritten(rig, error_read, "require_probe_ratio", ch)
+            await _refused_unwritten(
+                rig,
+                error_read,
+                "channel_set",
+                ch,
+                ChannelChange(volts_per_div=scale, probe_ratio=10.0),
+            )
+        assert await rig.call("channel_get", ch) == before, (
+            f"{ch}'s settings changed though the ratio change was refused"
+        )
+        assert rig.health is Health.OK
+
+
+async def _refused_unwritten(
+    rig: ScopeRig, error_read: Sequence[str], hook: str, *args: Any
+) -> None:
+    """``hook`` refuses a probe ratio it can't confirm, having written nothing."""
+    try:
+        await rig.call(hook, *args)
+    except ToolError:
+        pass
+    except Exception as e:  # any other end is the failure
+        raise AssertionError(
+            f"{hook} ended in {e!r} with the probe type unreadable, not a refusal"
+        ) from e
+    else:
+        raise AssertionError(f"{hook} took a probe ratio with the probe type unread")
+    writes = [message for message in rig.sent if "?" not in message]
+    assert writes == [], (
+        f"{hook} wrote {writes} before refusing a probe ratio it couldn't confirm"
+    )
+    assert rig.traffic == [*rig.sequence_start, *rig.sent, *error_read], (
+        f"the call sent {rig.traffic}, not {rig.sequence_start}, the hook's"
+        f" {rig.sent} and then the error read {error_read}"
+    )
+
+
 async def check_waveform_read_preconditions(
     family,
     make_sim,
@@ -1248,6 +1310,9 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "run_and_stop_take_effect": check_run_and_stop_take_effect,
     "poll_hooks_send_one_query": check_poll_hooks_send_one_query,
     "readbacks_never_invent_values": check_readbacks_never_invent_values,
+    "probe_ratio_refused_when_not_settable": (
+        check_probe_ratio_refused_when_not_settable
+    ),
     "waveform_read_preconditions": check_waveform_read_preconditions,
     "waveform_read_and_to_waveform": check_waveform_read_and_to_waveform,
     "to_waveform_marks_rails_and_sentinels_invalid": (

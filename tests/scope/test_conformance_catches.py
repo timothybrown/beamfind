@@ -179,6 +179,25 @@ class TakesLimits(TekMSO2000Family):
         pass
 
 
+class IgnoresAnUnreadProbe(TekMSO2000Family):
+    """Takes a probe ratio whatever the probe type read."""
+
+    def require_probe_ratio(self, ctx, ch):
+        pass
+
+
+class ScalesBeforeTheProbeCheck(TekMSO2000Family):
+    """Writes the scale before it checks the probe, then refuses the ratio."""
+
+    def channel_set(self, ctx, ch, change):
+        if change.probe_ratio is not None and change.volts_per_div is not None:
+            ctx.send(
+                "channel.scale",
+                {"x": self._channel(ctx, ch), "volts_per_div": change.volts_per_div},
+            )
+        return super().channel_set(ctx, ch, change)
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
@@ -186,6 +205,16 @@ class TakesLimits(TekMSO2000Family):
             TakesLimits,
             "refuses_limits_in_the_bench_file",
             "TakesLimits took limits in a scope's bench file entry",
+        ),
+        (
+            IgnoresAnUnreadProbe,
+            "probe_ratio_refused_when_not_settable",
+            "require_probe_ratio took a probe ratio with the probe type unread",
+        ),
+        (
+            ScalesBeforeTheProbeCheck,
+            "probe_ratio_refused_when_not_settable",
+            "channel_set wrote ['CH1:SCAle 1.000000E+00'] before refusing",
         ),
         (
             WritesBeforeSaving,
