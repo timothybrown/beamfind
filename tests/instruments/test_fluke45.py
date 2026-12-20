@@ -1989,6 +1989,36 @@ async def test_a_declared_mismatch_confirmed_by_the_probe_carries_on(tmp_path):
         assert (await rig.jack()).mismatch.state == "recorded"
 
 
+async def test_fluke45_current_refusals_say_where_range_names_come_from(tmp_path):
+    fluke45 = lambda **o: make_sim(model="45", **o)  # noqa: E731
+    async with meter_rig(FAMILY, fluke45, tmp_path) as rig:
+        rig.sim.turn("function", "ADC")
+        # One the marked tool can do: it names the tool, and the range table.
+        with pytest.raises(ToolError) as caught:
+            await rig.configure(range=2)
+        assert "meter_current_path" in str(caught.value)
+        assert RANGE_TABLE in str(caught.value)
+        # One no tool does with current on: the panel, or leaving current first.
+        for args in ({"rel": True}, {"minmax": "max"}, {"autorange": False}):
+            with pytest.raises(ToolError) as caught:
+                await rig.configure(**args)
+            said = str(caught.value)
+            assert "panel" in said and "meter_current_path, which asks" not in said
+            assert RANGE_TABLE in said, args
+        # A refusal while building the steps carries it too.
+        with pytest.raises(ToolError) as caught:
+            await rig.current_path(
+                expect={"primary": "ADC", "secondary": "off"},
+                display="secondary",
+                function="DIODE",
+                current_path="changes function",
+                jack=rig.unit.current_jack,
+                wiring_mismatch=False,
+                profile="fluke45",
+            )
+        assert RANGE_TABLE in str(caught.value), caught.value
+
+
 def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
     ten_amp = meter_unit(FAMILY, current_jack="10A")
     good = jack_record.Record.against(ten_amp, 1.0).as_json()

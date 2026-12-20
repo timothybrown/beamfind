@@ -151,6 +151,13 @@ FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold
 MIN, MAX, HOLD, DB, DBPOWER, REL, COMP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 MINMAX = MIN | MAX
 FIXES_RANGE = REL | MINMAX
+# On the Fluke 45 profile, the range-affecting operations meter_current_path
+# can't send (it clears REL, MIN MAX and dB, and sets a range, autorange or rate):
+# with a current function on, only the panel does them.
+NO_MARKED_ROUTE = frozenset(
+    {"FIXED", "REL", "RELSET", "MIN", "MAX", "MNMX", "MINSET", "MAXSET", "MNMXSET"}
+    | {"DB", "DBPOWER"}
+)
 # The probe's range in each function it runs in: 2 A (p. 4-22), which the 10 A jack
 # allows there and the mA jack, or no lead, refuses (the bench, 2026-12-13 run 3).
 PROBE_RANGE = {"ADC": 5, "AAC": 3}
@@ -1561,7 +1568,14 @@ class Fluke45Family(MeterDriver):
             before = self._read_now(ctx)
             displays = _displays(before)
             profile = ctx.unit.profile
-            steps = self._configure_steps(ctx, args, displays, profile)
+            try:
+                steps = self._configure_steps(ctx, args, displays, profile)
+            except ToolError as refused:
+                if profile == FLUKE45_PROFILE and (
+                    displays.current or args.function in DC_AC_CURRENT | {"AACDC"}
+                ):
+                    _add_range_table(refused)
+                raise
             if any(_rests_on_jack(step.op) for step in steps):
                 bench = self._bench(ctx)
             else:
@@ -1569,7 +1583,7 @@ class Fluke45Family(MeterDriver):
             judgements = judge_steps([step.op for step in steps], displays, bench)
             state = displays
             for step, judged in zip(steps, judgements, strict=True):
-                self._refuse_unless_ordinary(step, judged, state)
+                self._refuse_unless_ordinary(step, judged, state, profile)
                 state = after(step.op, state)
             planned = list(zip(steps, judgements, strict=True))
             sent: list[str] = []
@@ -1627,7 +1641,7 @@ class Fluke45Family(MeterDriver):
         )
 
     def _refuse_unless_ordinary(
-        self, step: _Step, judged: Judgement, state: Displays
+        self, step: _Step, judged: Judgement, state: Displays, profile: str | None
     ) -> None:
         """Refuse, with nothing sent, a step the table doesn't call CONFIGURE (one
         resting on a probe counts as CONFIGURE until the probe runs)."""
@@ -1656,13 +1670,28 @@ class Fluke45Family(MeterDriver):
             )
         why = "; ".join(judged.rows) or "no ordinary case covers it"
         unmet = "; ".join(f"not met: {jack_condition(c)}" for c in judged.unmet)
-        raise ToolError(
+        what = (
             f"{step.text} would change {unit}'s current path ({why}"
             + (f"; {unmet}" if unmet else "")
-            + "), so nothing was sent",
-            unit=unit,
-            next_step=f"use {unit}_current_path, which asks the user",
+            + "), so nothing was sent"
         )
+        next_step = f"use {unit}_current_path, which asks the user"
+        if (
+            profile == FLUKE45_PROFILE
+            and isinstance(step.op, RangeOp)
+            and step.op.op in NO_MARKED_ROUTE
+            and state.current
+        ):
+            # meter_current_path can't send it either: only the panel, or
+            # leaving current first, does it.
+            next_step = (
+                f"no tool here sends {step.text.split()[0]} with a current"
+                f" function on: use {unit}'s panel, or leave current first"
+                f" ({unit}_current_path) and set it then"
+            )
+        if profile == FLUKE45_PROFILE:
+            what += f". {RANGE_TABLE_SENTENCE}"
+        raise ToolError(what, unit=unit, next_step=next_step)
 
     def _run_step(
         self, ctx: SequenceContext, step: _Step, sent: list[str], expected: Displays
@@ -1974,7 +2003,12 @@ class Fluke45Family(MeterDriver):
                     unit=unit,
                     next_step="check the meter's state, then call again with expect as read",
                 )
-            steps = self._current_path_steps(args, displays, profile)
+            try:
+                steps = self._current_path_steps(args, displays, profile)
+            except ToolError as refused:
+                if profile == FLUKE45_PROFILE:
+                    _add_range_table(refused)
+                raise
             final = displays
             with ctx.report_writes_on_error():
                 for step in steps:
@@ -2413,6 +2447,13 @@ def _modifiers_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | 
         f"after the last step, MOD? read {found}, not the modifiers asked for"
         f" ({bits} in the bits {mask})"
     )
+
+
+def _add_range_table(error: ToolError) -> None:
+    """Put the Fluke 45 range-table sentence on a refusal that lacks it."""
+    if RANGE_TABLE_SENTENCE not in error.what:
+        error.what = f"{error.what.rstrip('.')}. {RANGE_TABLE_SENTENCE}"
+        error.args = (error.what,)
 
 
 def _joined(first: str | None, then: str) -> str:
