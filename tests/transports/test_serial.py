@@ -403,6 +403,36 @@ def test_refusal_keeps_the_link_usable(command, prompt, kind, lines):
     assert transact(t, clock, "VDC") == b""
 
 
+@pytest.mark.parametrize("prompt", ["!>", "?>"])
+def test_an_overflowed_refusal_is_never_a_bare_one(prompt):
+    # A line over the cap is read through but not kept: the refusal after it would
+    # otherwise look as if nothing came before the prompt.
+    answer = b"X" * 80 + b"\r\n" + prompt.encode() + b"\r\n"
+    t, port, clock = opened({b"FUNC2?\r\n": answer, b"FUNC1?\r\n": b"VDC\r\n=>\r\n"})
+    with pytest.raises(ContractViolation, match="over its 64-byte cap"):
+        transact(t, clock, "FUNC2?", dataclasses.replace(PROMPT, max_bytes=64))
+    assert not t.poisoned and port.pending() == 0
+    assert transact(t, clock, "FUNC1?") == b"VDC"
+
+
+@pytest.mark.parametrize(
+    ("answer", "lines"),
+    [
+        (b"!>\r\n", ()),
+        (b"FUNC2?\r\n!>\r\n", ()),  # the one echo is dropped
+        (b"FUNC2?\r\nFUNC2?\r\n!>\r\n", ("FUNC2?",)),  # a second one isn't
+        (b"\r\n!>\r\n", ("",)),
+        (b"\x1b\r\n!>\r\n", ("\x1b",)),
+    ],
+)
+def test_a_refusal_keeps_every_line_but_the_one_echo(answer, lines):
+    t, _, clock = opened({b"FUNC2?\r\n": answer})
+    t.echo = True
+    with pytest.raises(InstrumentRefused) as caught:
+        transact(t, clock, "FUNC2?")
+    assert (caught.value.prompt, caught.value.lines) == ("!>", lines)
+
+
 @pytest.mark.parametrize(
     "command",
     ["A" * 51, "VDC;AUTO", "\x03", "VDC\r", "VDC\n", "VDC\x7f", "RANGE µ"],

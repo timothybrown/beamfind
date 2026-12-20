@@ -392,7 +392,9 @@ class SerialTransport(Transport):
         ``=>`` returns the reply lines joined by LF (``b""`` for a set); ``?>`` and
         ``!>`` raise InstrumentRefused. No prompt by the earlier of ``deadline`` and
         the call's start plus ``contract.deadline_s`` is ambiguous. A reply over
-        ``contract.max_bytes`` is read through to its prompt, then refused.
+        ``contract.max_bytes`` is read through to its prompt, then refused with
+        ContractViolation, whatever its prompt: a refusal whose lines were cut
+        must never pass for one with none.
 
         Not part of the reply: the end of a line ``send`` found partly arrived and a
         line the stream filter matches, both set aside; and, with ``echo`` on, a
@@ -435,13 +437,13 @@ class SerialTransport(Transport):
             if size <= contract.max_bytes:
                 lines.append(line)
         self._unpoison()  # read through to its prompt: the link is in step
-        if line in _REFUSALS:
-            refused = tuple(_text(each) for each in lines)
-            raise InstrumentRefused(self._command, _REFUSALS[line], refused)
         if size > contract.max_bytes:
             raise ContractViolation(
                 f"reply of {size} bytes is over its {contract.max_bytes}-byte cap"
             )
+        if line in _REFUSALS:
+            refused = tuple(_text(each) for each in lines)
+            raise InstrumentRefused(self._command, _REFUSALS[line], refused)
         reply = b"\n".join(lines)
         if not reply.isascii():
             raise ContractViolation(f"reply isn't ASCII: {reply[:32]!r}")
