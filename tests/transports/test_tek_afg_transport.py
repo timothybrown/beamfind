@@ -13,11 +13,12 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.base import (
     AmbiguousIO,
+    DeviceGone,
     ReplyContract,
     ReplyKind,
     TransportError,
 )
-from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.transports.tek_afg import ResyncFailed, TekAFGTransport
 from beamfind.transports.usbtmc import RawReadTimeout, StbMode
 
 IDN = b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
@@ -642,6 +643,86 @@ def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending)
     assert link.port.writes == [PROBE] * (1 if pending is None else 2)
     assert link.ask("*IDN?") == IDN
     link.stop_and_verify(deadline)
+
+
+@pytest.mark.parametrize(
+    "call,fault",
+    [
+        ("open", "never_empty"),
+        ("open", "raw_eio"),
+        ("open", "write_timeout"),
+        ("open", "status_stalled"),
+        ("clear", "never_empty"),
+        ("clear", "raw_eio"),
+        ("clear", "write_timeout"),
+        ("clear", "status_stalled"),
+        ("clear", "bad_block"),
+    ],
+)
+def test_every_failed_resync_raises_resync_failed(call, fault, monkeypatch):
+    # The worker tells a failed resync, which needs the panel, from a device
+    # that is absent, which needs the cable.
+    link = Link()
+    t = link.transport
+    opened = link.port_for_device
+
+    def faulty_port():
+        port = opened()
+        if fault == "never_empty":
+
+            def never_empty(size):
+                link.clock.sleep(0.05)
+                return IDN + b"\n", True
+
+            monkeypatch.setattr(port, "read_raw", never_empty)
+        elif fault == "raw_eio":
+            failure = OSError(errno.EIO, "bulk-IN failed")
+            monkeypatch.setattr(port, "read_raw", Mock(side_effect=failure))
+        elif fault == "bad_block":
+            monkeypatch.setattr(port, "read_raw", lambda size: (b"#(", False))
+        return port
+
+    if call == "clear":
+        t.open()
+        monkeypatch.setattr(t, "_port", faulty_port())
+        if fault != "bad_block":
+            # Leave the state unknown, so the resync reads the status byte.
+            t.send("*IDN?", link.deadline)
+        t.poison("lost the reply")
+    else:
+        monkeypatch.setattr(t, "_open_port", faulty_port)
+    if fault == "write_timeout":
+        monkeypatch.setattr(link.device, "bulk_out_fault", lambda: errno.ETIMEDOUT)
+    elif fault == "status_stalled":
+
+        def stalled():
+            link.clock.sleep(5)
+            raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
+
+        monkeypatch.setattr(link.device, "stb", stalled)
+    with pytest.raises(ResyncFailed):
+        t.open() if call == "open" else t.clear(link.deadline)
+    assert t.poisoned
+
+
+@pytest.mark.parametrize("call", ["open", "clear"])
+def test_a_device_gone_during_the_resync_is_reported_as_gone(call, monkeypatch):
+    link = Link()
+    t = link.transport
+    if call == "clear":
+        t.open()
+        t.poison("connection state unknown")
+    write = SimKernelPort.write
+
+    def unplugged(port, data):
+        link.device.gone = True
+        return write(port, data)
+
+    monkeypatch.setattr(SimKernelPort, "write", unplugged)
+    with pytest.raises(DeviceGone) as raised:
+        t.open() if call == "open" else t.clear(link.deadline)
+    assert not isinstance(raised.value, ResyncFailed)
+    assert t.poisoned
 
 
 def test_open_budgets_for_a_stalled_status_read(monkeypatch):

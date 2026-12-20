@@ -10,7 +10,12 @@ import math
 from dataclasses import dataclass, field
 from typing import Literal
 
-from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeadlineExceeded,
+    DeviceGone,
+    TransportError,
+)
 from beamfind.transports.usbtmc import (
     EOM,
     MAV,
@@ -40,6 +45,14 @@ _STB_MS = 5000 + MIN_TIMEOUT_MS
 _SLOW_LINE_S = 1.0
 
 
+class ResyncFailed(TransportError):
+    """The resync started and didn't finish, so the link may be out of step.
+
+    The transport stays poisoned. A device that went away during it raises
+    DeviceGone instead, and a deadline that passed first DeadlineExceeded.
+    """
+
+
 @dataclass
 class _PartialReply:
     """What a drain must still respect, even if the drain itself failed."""
@@ -61,7 +74,7 @@ class _PartialReply:
                 start, length = _block_header(self.data)
                 stop = start + length
                 if len(self.data) == stop + 1 and not self.data.endswith(b"\n"):
-                    raise TransportError("only LF may follow an AFG block")
+                    raise ResyncFailed("only LF may follow an AFG block")
                 cap = min(cap, stop + 1)
         return cap - len(self.data)
 
@@ -172,13 +185,18 @@ class TekAFGTransport(UsbtmcTransport):
                     self._why = ""
                     return
                 self._finish(port, end, _PartialReply(state="probe"), transfer)
+        except DeviceGone, ResyncFailed:
+            raise
         except OSError as error:
-            raise TransportError(f"AFG resync failed: {_describe(error)}") from error
+            raise ResyncFailed(f"AFG resync failed: {_describe(error)}") from error
+        except TransportError as error:
+            # Such as an ambiguous probe write, or a reply that breaks framing.
+            raise ResyncFailed(f"AFG resync failed: {error}") from error
 
     def _remaining_ms(self, end: float) -> int:
         ms = int((end - self._clock()) * 1000)
         if ms < MIN_TIMEOUT_MS:
-            raise TransportError("AFG resync exhausted its time budget")
+            raise ResyncFailed("AFG resync exhausted its time budget")
         return ms
 
     def _drain_ms(self, end: float) -> int:
@@ -189,7 +207,7 @@ class TekAFGTransport(UsbtmcTransport):
         self, port: KernelPort, end: float, timeout_ms: int, size: int = _MAX_REPLY
     ) -> tuple[bytes, bool] | None:
         if size <= 0:
-            raise TransportError("AFG reply reached its length before EOM")
+            raise ResyncFailed("AFG reply reached its length before EOM")
         remaining = self._remaining_ms(end)
         port.set_timeout(min(timeout_ms, remaining))
         start = self._clock()
@@ -197,7 +215,7 @@ class TekAFGTransport(UsbtmcTransport):
             data, eom = port.read_raw(size)
         except RawReadTimeout:
             if remaining < timeout_ms or self._clock() >= end:
-                raise TransportError("AFG resync exhausted its time budget") from None
+                raise ResyncFailed("AFG resync exhausted its time budget") from None
             return None
         if self._clock() == start:
             self._sleep(0.001)  # bound retries even on instant transfers
@@ -237,7 +255,7 @@ class TekAFGTransport(UsbtmcTransport):
             queued = self._raw(port, end, wait_ms, left)
             if queued is None:
                 if reply.data or not reply.from_start:
-                    raise TransportError("AFG raw read timed out before EOM")
+                    raise ResyncFailed("AFG raw read timed out before EOM")
                 return  # No first transfer. The probe spends any held request.
         self._finish(port, end, reply, queued)
 
@@ -253,7 +271,7 @@ class TekAFGTransport(UsbtmcTransport):
         queued = self._raw(port, end, wait_ms)
         if queued is None:
             if self._remaining_ms(end) < _STB_MS:
-                raise TransportError("AFG resync lacks the budget for READ_STB")
+                raise ResyncFailed("AFG resync lacks the budget for READ_STB")
             port.set_timeout(MIN_TIMEOUT_MS)
             if not port.read_stb() & MAV:
                 self._partial = None
@@ -272,7 +290,7 @@ class TekAFGTransport(UsbtmcTransport):
         """
         left = reply.remaining()
         if left <= 0:
-            raise TransportError("AFG reply reached its length before EOM")
+            raise ResyncFailed("AFG reply reached its length before EOM")
         reply.state = "uncertain"
         port.set_timeout(self._drain_ms(end))
         # Even a request for the last few samples may end up answering
@@ -281,7 +299,7 @@ class TekAFGTransport(UsbtmcTransport):
         reply.state = "pending"
         transfer = self._raw(port, end, self._drain_ms(end), left)
         if transfer is None:
-            raise TransportError("AFG raw read timed out before EOM")
+            raise ResyncFailed("AFG raw read timed out before EOM")
         return transfer
 
     def _finish(
@@ -297,16 +315,16 @@ class TekAFGTransport(UsbtmcTransport):
                 chunk, eom = queued
                 reply.data += chunk
             elif reply.state == "probe":
-                raise TransportError("AFG raw read timed out before EOM")
+                raise ResyncFailed("AFG raw read timed out before EOM")
             else:
                 left = reply.remaining()
                 if left <= 0:
-                    raise TransportError("AFG reply reached its length before EOM")
+                    raise ResyncFailed("AFG reply reached its length before EOM")
                 port.set_timeout(self._drain_ms(end))
                 eom = self._read_transfer(port, reply.data, left)
             left = reply.remaining()
             if left < 0 or (left == 0 and not eom):
-                raise TransportError("AFG reply exceeded its declared length")
+                raise ResyncFailed("AFG reply exceeded its declared length")
             if eom:
                 self._partial = None
                 return
