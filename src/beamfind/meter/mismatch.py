@@ -18,15 +18,18 @@ path: a meter has none.
 """
 
 import json
+import math
 import os
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path
 
 from beamfind.config import UnitConfig
 from beamfind.stores import PublishUncertain, StoreRefused, write_json_atomic
 
 SUFFIX = ".jack-mismatch.json"
+RECORDED_JACK = "10A"  # a mismatch is only recorded on a declared 10 A jack
 _KEYS = {
     "unit": str,
     "instrument_serial": str,
@@ -98,7 +101,11 @@ class Mismatch:
         return self.record is not None and self.record.applies(unit)
 
 
-def _parse(text: str) -> Record:
+def _parse(text: str, unit: UnitConfig) -> Record:
+    """A record from its file, each field in its domain: this unit's name, a
+    serial, the 10 A jack (the only declaration a mismatch is recorded against),
+    a real date and a wall time. Anything else is damage, not a record that no
+    longer applies, so it counts as unreadable (and so as recorded)."""
     data = json.loads(text)
     if not isinstance(data, dict):
         raise TypeError("it isn't a JSON object")
@@ -106,7 +113,20 @@ def _parse(text: str) -> Record:
         value = data.get(key)
         if not isinstance(value, kind) or isinstance(value, bool):
             raise TypeError(f"its {key} is {value!r}")
-    return Record(**{key: data[key] for key in _KEYS})
+    record = Record(**{key: data[key] for key in _KEYS})
+    if record.unit != unit.name:
+        raise ValueError(f"its unit is {record.unit!r}, not {unit.name!r}")
+    if not record.instrument_serial.strip():
+        raise ValueError("its instrument_serial is empty")
+    if record.current_jack != RECORDED_JACK:
+        raise ValueError(f"its current_jack is {record.current_jack!r}")
+    try:
+        date.fromisoformat(record.wiring_date)
+    except ValueError:
+        raise ValueError(f"its wiring_date is {record.wiring_date!r}") from None
+    if not math.isfinite(record.recorded_at) or record.recorded_at < 0:
+        raise ValueError(f"its recorded_at is {record.recorded_at!r}")
+    return record
 
 
 def load(
@@ -134,7 +154,7 @@ def load(
     except (OSError, UnicodeError) as e:
         return _replace(state_dir, unit, wall, f"{type(e).__name__}: {e}")
     try:
-        return Mismatch(_parse(text))
+        return Mismatch(_parse(text, unit))
     except (ValueError, TypeError) as e:  # json's errors are ValueErrors
         return _replace(state_dir, unit, wall, f"it isn't a record ({e})")
 

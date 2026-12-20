@@ -1968,6 +1968,29 @@ async def test_compare_and_touch_hold_end_as_asked(tmp_path):
         assert result.stopped and "MOD?" in result.stopped, result.stopped
 
 
+def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
+    ten_amp = meter_unit(FAMILY, current_jack="10A")
+    good = jack_record.Record.against(ten_amp, 1.0).as_json()
+    path = jack_record.path_for(tmp_path, "meter")
+    for broken in (
+        {"wiring_date": "2026-13-20"},
+        {"wiring_date": "yesterday"},
+        {"current_jack": "10a"},
+        {"current_jack": "mA"},  # a mismatch is only ever recorded on 10A
+        {"unit": "other"},
+        {"instrument_serial": ""},
+        {"recorded_at": -1.0},
+    ):
+        path.write_text(json.dumps(good | broken))
+        found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
+        assert found.unreadable is not None, broken
+        assert found.recorded(ten_amp), broken
+    # Another meter's serial is a record that doesn't apply, not a broken one.
+    path.write_text(json.dumps(good | {"instrument_serial": "7654321"}))
+    found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
+    assert found.unreadable is None and not found.recorded(ten_amp)
+
+
 async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_path):
     async with ten_amp_rig(tmp_path) as rig:
         rig.sim.move_lead("10A")
