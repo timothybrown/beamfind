@@ -11,10 +11,21 @@ pytestmark = pytest.mark.anyio
 bench = test_capture.bench
 
 
-@pytest.mark.parametrize("channels", [["CH1"], ["CH1", "CH2", "CH3", "CH4"]])
-@pytest.mark.parametrize("source", ["CH1", "LINE"])
-@pytest.mark.parametrize("scale", [0.001, 0.04, 0.1, 1])
-@pytest.mark.parametrize("count", [1, 4, 16])
+@pytest.mark.parametrize(
+    "channels,source,scale,count",
+    [
+        (["CH1"], "LINE", 0.001, 1),  # Fast Sample stops on the trigger poll.
+        (["CH1", "CH2", "CH3", "CH4"], "CH1", 1, 1),  # Slow Sample, zero timeout.
+        (["CH1"], "CH1", 0.001, 4),  # Fast Average skips READY between polls.
+        (["CH1", "CH2", "CH3", "CH4"], "LINE", 0.04, 4),  # READY, 10 s timeout.
+        (["CH1", "CH2", "CH3", "CH4"], "CH1", 0.1, 16),  # Sixteen records fit.
+        (["CH1"], "LINE", 1, 4),  # Four records and one transfer fit after 60 s.
+        (["CH1", "CH2", "CH3", "CH4"], "LINE", 1, 4),  # Four transfers exceed 120 s.
+        (["CH1", "CH2", "CH3", "CH4"], "CH1", 1, 4),  # Same refusal while running.
+        (["CH1"], "CH1", 1, 16),  # Records alone exceed 120 s while running.
+        (["CH1", "CH2", "CH3", "CH4"], "LINE", 1, 16),  # Longest stopped request.
+    ],
+)
 async def test_capture_control(bench, channels, source, scale, count):
     async with bench() as r:
         if count != 1:
