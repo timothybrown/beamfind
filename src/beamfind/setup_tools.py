@@ -716,7 +716,7 @@ def _allowed(
 def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
     """Where ``before`` differs from ``old``, the unit as loaded. A removal's
     before is the whole table: every field, but limits or wiring the file leaves
-    empty."""
+    empty, and optional fields it leaves out (``OPTIONAL_FIELDS``)."""
     loaded = old.model_dump(exclude={"name"})
     given = plan.before
     problems = []
@@ -725,7 +725,9 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
             f"{name} is missing. To remove {plan.unit}, copy all its settings"
             " from bench_file_read into before"
             for name in _FIELDS
-            if name not in given and not (name in _TABLES and not loaded[name])
+            if name not in given
+            and not (name in _TABLES and not loaded[name])
+            and loaded[name] is not None
         )
     for name, value in given.items():
         if name == "wiring" and plan.action == "change":
@@ -802,13 +804,20 @@ def _change_lines(old: UnitConfig | None, new: UnitConfig | None) -> list[str]:
                 for key in keys
             ]
         else:
-            pairs = [(name, was.get(name, _ABSENT), now.get(name, _ABSENT))]
+            # An optional field a unit leaves out is None: absent, as in its table.
+            pairs = [(name, _given(was, name), _given(now, name))]
         lines.extend(
             f"{path}: {_shown(a)} → {_shown(b)}"
             for path, a, b in pairs
-            if a is _ABSENT or b is _ABSENT or not _same(a, b)
+            if (a is _ABSENT) != (b is _ABSENT)
+            or (a is not _ABSENT and not _same(a, b))
         )
     return lines
+
+
+def _given(fields: dict[str, Any], name: str) -> object:
+    value = fields.get(name, _ABSENT)
+    return _ABSENT if value is None else value
 
 
 def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
