@@ -763,11 +763,25 @@
       }
     },
     {
+      "id": "burst.infinite",
+      "header": "[SOURce[1]]:BURSt:NCYCles",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Selects an infinite cycle count for a triggered burst on the default channel (pp. 2-7, 2-41 to 2-42).",
+      "pattern": "SOURce:BURSt:NCYCles",
+      "set": {
+        "wire": "SOURce:BURSt:NCYCles",
+        "effect": "CONFIGURE",
+        "args": [{"name": "cycles", "type": "enum", "values": ["INFinity"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
       "id": "burst.cycles",
       "header": "[SOURce[1]]:BURSt:NCYCles",
       "page": "2-41",
       "group": "Source",
-      "description": "Sets or reads the cycle count of a triggered burst.",
+      "description": "Use SOURce1 for a finite triggered burst count or a query. For an infinite burst, send SOURce:BURSt:NCYCles INFinity with the output off (pp. 2-7, 2-41 to 2-42).",
       "pattern": "SOURce<x>:BURSt:NCYCles",
       "infixes": {"x": [1, 1]},
       "set": {

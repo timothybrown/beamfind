@@ -8,7 +8,7 @@ import pytest
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import ArgType, for_unit, load_catalog
-from beamfind.catalog.scpi import CommandRefused, parse, render
+from beamfind.catalog.scpi import CommandRefused, parse, refusal, render
 from beamfind.command_tools import check_form
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
@@ -184,12 +184,13 @@ def test_classes(catalog):
     assert catalog.model == "tek_afg"
     assert catalog.entry("common.idn").query.wire == "*IDN?"
     index = {e.header: e for e in load_index(CATALOGS / "tek_afg.index.json")}
-    # Every non-query heading has a set except the binary upload. The two
-    # load spellings take different argument types (pp. 2-7 and 2-33).
+    # Every non-query heading has a set except the binary upload. Load and
+    # burst count each have numeric and INFinity forms (pp. 2-7, 2-33, 2-41–42).
     expected = Counter(
         h for h in index if not h.endswith("?") and h != "TRACe|DATA[:DATA]"
     )
     expected["OUTPut[1]:IMPedance"] += 1
+    expected["[SOURce[1]]:BURSt:NCYCles"] += 1
     assert Counter(e.header for e in catalog.entries if e.set) == expected
     for entry in catalog.entries:
         printed = index[entry.header]
@@ -253,6 +254,24 @@ def test_trigger_timer_preserves_fractional_microseconds(catalog):
     wire = render(parsed.form, parsed.args)
     assert float(wire.split()[1]) == 1.25e-6
     assert parse(catalog, wire).args == {"seconds": 1.25e-6}
+
+
+def test_infinite_burst_uses_the_default_channel(catalog):
+    for value in ("INF", "INFINITY"):
+        parsed = parse(catalog, f"SOUR:BURS:NCYC {value}")
+        assert render(parsed.form, parsed.args) == "SOURce:BURSt:NCYCles INFINITY"
+        assert parsed.form.effect is Effect.CONFIGURE
+        check_form("command_set", catalog, parsed)
+        assert refusal(parsed, {"output_live": False}) is None
+        assert refusal(parsed, {"output_live": True})
+        assert refusal(parsed, {"output_live": None})
+
+    for count in (1, 1000000):
+        parsed = parse(catalog, f"SOUR1:BURS:NCYC {count}")
+        assert render(parsed.form, parsed.args) == f"SOURce1:BURSt:NCYCles {count}"
+    for text in ("SOUR1:BURS:NCYC 0", "SOUR1:BURS:NCYC 1000001", "SOUR:BURS:NCYC?"):
+        with pytest.raises(CommandRefused):
+            parse(catalog, text)
 
 
 def test_refused_and_internal_forms_carry_their_reasons(catalog):
