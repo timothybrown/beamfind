@@ -82,8 +82,8 @@ App is built once, before the first is accepted (Design 5.1).
   on ``wall``, the wall clock, because they persist across restarts, and so do the
   stimulus stamps below: one wall clock for them and for whatever is compared with
   them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
-  well as on ``monotonic`` (``Arming``). Given only ``monotonic`` (a test), it is
-  that one clock. A system with no such clock arms no generator.
+  well as on ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit
+  ``boot`` for range grants. A test can pass its one fake clock for both.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a
@@ -268,13 +268,9 @@ class App:
         for name, value in (("sleep", sleep), ("monotonic", monotonic), ("wall", wall)):
             if not callable(value):
                 raise TypeError(f"{name} must be callable, not {value!r}")
-        if boot is None:
-            # The clock that counts time asleep, which a grant with a range counts
-            # on: the system's own with the real monotonic clock (none where the
-            # system has none, and then no range is granted), and a test's one fake
-            # clock when it gives only that.
-            boot = _sleep_clock() if monotonic is time.monotonic else monotonic
-        elif not callable(boot):
+        if boot is None and monotonic is time.monotonic:
+            boot = _sleep_clock()
+        elif boot is not None and not callable(boot):
             raise TypeError(f"boot must be callable, not {boot!r}")
         given = dict(sims or {})
         unknown = sorted(given.keys() - config.units.keys())

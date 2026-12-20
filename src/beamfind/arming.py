@@ -81,10 +81,10 @@ NO_TIMER_UNDER_GRANT = (
     " call the tool directly, for the user's approval"
 )
 SUPERSEDED = "bench_safe (or a newer bench_arm) ran while arming; nothing was granted"
-# Where the system has no clock that counts time asleep, a grant with a range is
+# Where the service has no clock that counts time asleep, a grant with a range is
 # refused rather than counted on a clock that stops while the computer sleeps.
 NO_SLEEP_CLOCK = (
-    "this computer has no clock that counts time asleep, and a generator's grant"
+    "Beamfind has no clock that counts time asleep, and a generator's grant"
     " must count that time too, so a generator can't be armed here"
 )
 
@@ -340,7 +340,7 @@ class Arming:
     ) -> None:
         """``clock`` is the monotonic clock every grant counts on; ``boot`` counts
         time asleep too, and a grant with a range also counts on it. Without
-        ``boot`` (a system with no clock that counts time asleep) a grant with a
+        ``boot`` (no clock supplied that counts time asleep) a grant with a
         range is refused (``NO_SLEEP_CLOCK``), never counted on ``clock`` alone,
         which stops while the computer sleeps. A test gives its one fake clock as
         both."""

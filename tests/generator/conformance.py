@@ -820,6 +820,7 @@ async def _limits_rig(adapter, tmp_path):
         simulate=True,
         sims={"wave": tap},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,

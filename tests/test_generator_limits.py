@@ -55,6 +55,7 @@ async def test_a_generator_raise_is_never_armable(tmp_path, unit_config):
         simulate=True,
         sims={"afg": SimTekAFG(clock=clock.monotonic)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
     )

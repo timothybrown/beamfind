@@ -753,6 +753,37 @@ def test_a_limits_change_ends_a_range_grant_it_leaves_outside():
     assert arming.active("g") == ranged
 
 
+def test_a_custom_monotonic_clock_needs_an_explicit_sleep_clock(tmp_path, unit_config):
+    afg = unit_config(
+        name="afg", driver="tek_afg", limits=AFG_LIMITS, wiring=AFG_WIRING
+    )
+    config = BenchConfig(units={"afg": afg}, state_dir=tmp_path)
+    envelope = {"afg": {"CH1": LevelRange(**RANGE)}}
+
+    def awake():
+        return time.monotonic()
+
+    # Just construct the service. No worker starts or opens an instrument.
+    service = App(config, monotonic=awake)
+    with pytest.raises(ValueError, match=NO_SLEEP_CLOCK):
+        service.arming.grant("t", "l", envelope, 1, {"afg": 1})
+    assert service.boot is None and not service.arming.counts_sleep
+
+    clock = FakeClock()
+    simulated = App(
+        config,
+        simulate=True,
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    grant = simulated.arming.grant("t", "l", envelope, 1, {"afg": 1})
+    assert simulated.arming.active("t") == grant
+    clock.sleep(60)
+    assert simulated.arming.active("t") is None
+
+
 async def test_no_generator_is_armed_without_a_clock_that_counts_sleep(
     bench, clock, monkeypatch, tmp_path
 ):
