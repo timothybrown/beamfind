@@ -663,3 +663,24 @@ def test_command_search_finds_each_numbered_spelling(spelling):
     descriptions = {entry.header: entry.description for entry in CATALOG.entries}
     hits = search_index(index, spelling, 10, descriptions)
     assert hits and hits[0].header == SPELLINGS[spelling], [h.header for h in hits]
+
+
+def test_a_missing_profile_is_named_before_the_current_guard():
+    # On a profile without the form, the refusal says so, not which tools to use.
+    for text, profile in (
+        ("WIRE2", "fluke45"),
+        ("MNMX", "fluke45"),
+        ("MNMXSET 1,2", "fluke45"),
+        ("DIODE2", "dmm4020"),
+    ):
+        parsed = parse(CATALOG, text)
+        live = {
+            CURRENT: True,
+            ON_FLUKE45: profile == "fluke45",
+            ON_DMM4020: profile == "dmm4020",
+        }
+        named = ON_FLUKE45 if profile == "fluke45" else ON_DMM4020
+        assert next(iter(parsed.form.refuse_when)) == named, text
+        reason = refusal(parsed, live)
+        assert reason == parsed.form.refuse_when[named], (text, reason)
+        assert "<unit>_" not in reason, (text, reason)

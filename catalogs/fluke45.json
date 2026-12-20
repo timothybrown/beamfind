@@ -371,8 +371,8 @@
         "wire": "DIODE{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path",
-          "on_dmm4020_profile": "only a Fluke 45 has it; the meter speaks the DMM4020's commands"
+          "on_dmm4020_profile": "only a Fluke 45 has it; the meter speaks the DMM4020's commands",
+          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
         }
       }
     },
@@ -496,8 +496,8 @@
         "wire": "WIRE{n}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path",
-          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
         }
       }
     },
@@ -815,8 +815,8 @@
         "wire": "MNMX",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path",
-          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
         }
       }
     },
@@ -843,8 +843,8 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path",
-          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it"
+          "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
+          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
         }
       }
     },
