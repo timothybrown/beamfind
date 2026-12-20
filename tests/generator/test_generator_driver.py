@@ -5,7 +5,7 @@ import pytest
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import GENERATOR_LIMITS, Levels
+from beamfind.generator.levels import GENERATOR_LIMITS, Levels, resolve_limits
 from beamfind.instruments.base import Driver, ToolError, check_driver, tool_effects
 from beamfind.limits import FieldKind, LimitsError
 from tests.generator.test_levels import ROW
@@ -148,3 +148,22 @@ def test_limits_model_parses_high_low_and_load(unit_config):
     replacement = build({"high": -1, "low": -1, "load": 50})
     driver.replace_unit(replacement.unit)
     assert driver.signed_limits("CH1").limits == Levels(-1, -1)
+
+
+def test_the_signed_resolver_gives_the_window_and_the_limits(unit_config):
+    policy = {"low": "none", "high": 0.12345, "load": 1000}
+    driver = ExampleFamily(
+        unit_config(name="wave", driver="wave", limits={"CH1": policy}, wiring={})
+    )
+    bounds = driver.signed_limits("CH1")
+    assert bounds.window == Levels(-9.523, 9.523)
+    assert bounds.limits == Levels(-9.523, 0.12345)
+    assert bounds.none == ("low",)
+    after = {"CH1": policy | {"load": "high_z", "high": "none"}}
+    assert resolve_limits(ROW, after["CH1"]).limits == Levels(-10, 10)
+    assert driver._proposed_change(after) == (
+        'wave CH1 −9.523 V to +0.12345 V at 1000 Ω ("none" uses the rated window for low)'
+        ' → −10 V to +10 V at High Z ("none" uses the rated window for low and high)'
+    )
+    with pytest.raises(NotImplementedError, match="signed"):
+        driver.resolve("CH1", driver.policy("CH1"))

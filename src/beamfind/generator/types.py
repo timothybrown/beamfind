@@ -24,6 +24,13 @@ from beamfind.instruments.base import OutputState, ToolInput, ToolResult
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 Source = Literal["internal", "external"]
+LimitTables = dict[str, dict[str, StrictInt | Number | Literal["none", "high_z"]]]
+
+
+class StatusArgs(ToolInput):
+    after: LimitTables | None = Field(
+        None, description="Proposed high, low and load for every channel"
+    )
 
 
 class ConfigureArgs(ToolInput):
@@ -179,6 +186,7 @@ class ChannelStatus(BaseModel):
 
 
 class GeneratorStatus(ToolResult):
+    change: str | None = None
     model: str
     firmware: str
     serial: str

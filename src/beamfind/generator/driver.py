@@ -17,6 +17,7 @@ from beamfind.generator.levels import (
     Setting,
     SignedLimits,
     contains,
+    format_change,
     format_range,
     load_text,
     moved_settings,
@@ -34,7 +35,9 @@ from beamfind.generator.types import (
     ConfigureResult,
     GeneratorStatus,
     InstrumentError,
+    LimitTables,
     OutputOffArgs,
+    StatusArgs,
 )
 from beamfind.instruments.base import (
     IDN_ENTRY,
@@ -50,7 +53,7 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limits import ChannelPolicy, LimitsError
+from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import Health, Priority, SequenceContext, UnitState
 
@@ -271,14 +274,43 @@ class GeneratorDriver(GeneratorHooks, Driver):
             }
         }
 
-    def _status(self, ctx: SequenceContext) -> GeneratorStatus:
+    def _complete_policies(self, tables: LimitTables) -> LimitTables:
+        if tables.keys() != self.unit.limits.keys():
+            raise ToolError(
+                f"Give high, low and load for exactly {', '.join(self.unit.limits)}."
+            )
+        try:
+            return {
+                ch: dict(self.limits_model.parse_complete(ch, table))
+                for ch, table in tables.items()
+            }
+        except LimitsError as e:
+            raise ToolError(str(e)) from e
+
+    def _proposed_change(self, after: LimitTables) -> str:
+        before = {ch: self.policy(ch) for ch in self.unit.limits}
+        proposed = self._complete_policies(after)
+        try:
+            if classify(self.limits_model, before, proposed) != "raise":
+                raise ToolError("The proposed limits do not raise anything.")
+            return format_change(
+                self._configured_row(self.unit), self.unit.name, before, proposed
+            )
+        except LimitsError as e:
+            raise ToolError(str(e)) from e
+
+    def _status(
+        self, ctx: SequenceContext, after: LimitTables | None = None
+    ) -> GeneratorStatus:
         identity = ctx.unit.identity
         assert identity is not None
+        change = self._proposed_change(after) if after is not None else None
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
         notices = [*ctx.unit.notices, *self.limit_notices()]
         if ctx.frozen_notice:
             notices.append(ctx.frozen_notice)
         result = GeneratorStatus(
+            change=change,
             model=identity.row.idn_model,
             firmware=identity.firmware,
             serial=identity.serial,
@@ -294,14 +326,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return result
 
     @tool(name="status", title="Generator status", effect=Effect.PASSIVE)
-    async def status(self, call: CallContext, args: ToolInput) -> GeneratorStatus:
+    async def status(self, call: CallContext, args: StatusArgs) -> GeneratorStatus:
         """Read the generator's settings, its output and its timer.
         Null readings are unknown. Peaks bound settled levels at the declared load,
         including readback rounding. Nominal peaks use the displayed values.
-        The display load and the instrument's own limits are reported as read."""
+        The display load and the instrument's own limits are reported as read.
+        To preview a limits raise, give after with high, low and load for every
+        channel. Copy the returned change line exactly into the raise."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
-            self._status,
+            lambda ctx: self._status(ctx, args.after),
             label=f"{unit}_status",
             authority=call.authority,
             writes=False,

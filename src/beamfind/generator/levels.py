@@ -267,7 +267,7 @@ def load_text(load: Load) -> str:
 
 def format_range(
     row: GeneratorModelRow,
-    channel: str,
+    channel: str | None,
     bounds: Levels,
     load: Load,
     *,
@@ -278,7 +278,28 @@ def format_range(
     def volts(value: float) -> str:
         return f"{Decimal(str(value or 0)).normalize():+f} V".replace("-", "−")
 
-    text = f"{channel} {volts(bounds.low)} to {volts(bounds.high)} at {load_text(load)}"
+    text = f"{volts(bounds.low)} to {volts(bounds.high)} at {load_text(load)}"
+    if channel is not None:
+        text = f"{channel} {text}"
     if none:
         text += f' ("none" uses the rated window for {" and ".join(none)})'
     return text
+
+
+def format_change(
+    row: GeneratorModelRow,
+    unit: str,
+    before: Mapping[str, ChannelPolicy],
+    after: Mapping[str, ChannelPolicy],
+) -> str:
+    """Show the changed channels in model order, each side at its own load."""
+
+    def shown(channel: str | None, policy: ChannelPolicy) -> str:
+        bounds = resolve_limits(row, policy)
+        return format_range(row, channel, bounds.limits, bounds.load, none=bounds.none)
+
+    return " | ".join(
+        f"{unit} {shown(ch, before[ch])} → {shown(None, after[ch])}"
+        for ch in row.channels
+        if ch in after and before[ch] != after[ch]
+    )
