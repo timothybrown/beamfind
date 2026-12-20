@@ -273,8 +273,8 @@ class Fluke45Family(MeterDriver):
     family_label = "Fluke 45 dialect"
     instructions_paragraph = (
         "Meter: bench_safe skips the meter. It has no output-off tool. Check the"
-        " leads with the user. Never wire both current jacks or recall a setup during"
-        " a call. Resistance, continuity and diode tests pass current without requiring a"
+        " leads with the user. Never connect both current jacks. Never recall a setup"
+        " during a call. Resistance, continuity and diode tests pass current without a"
         " prompt. Use _status before _configure. Entering or leaving current can"
         " close or open the circuit. Use _current_path when required, never an"
         " arming grant. On the DMM4020 profile a declared 10 A jack can allow entry"
@@ -283,9 +283,9 @@ class Fluke45Family(MeterDriver):
     )
     checked_text = "a DMM4020 on firmware 2.5 D2.0"
     untested_sentence = (
-        "Readings should work; watch the first resistance, continuity, diode and"
-        " current measurements, which act on the circuit, and say if a command is"
-        " refused."
+        "Check the first readings carefully. Resistance, continuity and diode tests"
+        " pass current through the circuit. Current measurement can open or close it."
+        " Report any refused command."
     )
     # In remote, the DMM4020 ignores every key but SHIFT and the S keys, and S1
     # then SHIFT gives the panel back (the bench); a real Fluke 45's is SHIFT

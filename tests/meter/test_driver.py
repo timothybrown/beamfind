@@ -101,10 +101,13 @@ class Opening:
     sentence: str
 
 
-# Each tool's effect, marking, arming and opening sentence, from the plan's table.
+# Each tool's effect, marking, arming and opening sentence.
 TOOLS = {
     "status": Opening(
-        Effect.PASSIVE, False, False, "Read the meter's settings and its last reading."
+        Effect.PASSIVE,
+        False,
+        False,
+        "Read the meter's settings and show Beamfind's last saved reading.",
     ),
     "read": Opening(Effect.PASSIVE, False, False, "Take a reading from the meter."),
     "configure": Opening(
@@ -155,6 +158,18 @@ async def test_meter_tools_and_effects_are_declared_once(unit_config):
         spec.name.removeprefix("meter_"): spec for spec in driver.tool_specs("meter")
     }
     assert specs.keys() == TOOLS.keys()
+    assert "can open or close the circuit" in specs["current_path"].description[:100]
+    for name in ("configure", "current_path"):
+        fields = specs[name].input_model.model_json_schema()["properties"]
+        assert fields["range"]["description"] == "Primary display range code"
+        assert fields["rate"]["description"] == (
+            "Measurement speed (S slow, M medium, F fast)"
+        )
+    fields = specs["current_path"].input_model.model_json_schema()["properties"]
+    assert fields["jack"]["description"] == "Current jack declared in the bench file"
+    assert fields["wiring_mismatch"]["description"] == (
+        "True if a wiring mismatch is recorded or its record is unreadable"
+    )
     for name, opening in TOOLS.items():
         spec = specs[name]
         assert spec.effect is opening.effect, name

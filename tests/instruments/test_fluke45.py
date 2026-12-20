@@ -76,9 +76,9 @@ IDN = {
     "45": "FLUKE, 45, 1234567, 1.0 D1.0",
 }
 DESIGN_SENTENCE = (
-    "Readings should work; watch the first resistance, continuity, diode and"
-    " current measurements, which act on the circuit, and say if a command is"
-    " refused."
+    "Check the first readings carefully. Resistance, continuity and diode tests"
+    " pass current through the circuit. Current measurement can open or close it."
+    " Report any refused command."
 )
 
 

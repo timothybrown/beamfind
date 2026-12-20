@@ -80,6 +80,8 @@ FunctionName = Literal[
 ]
 RateName = Literal["S", "M", "F"]
 RangeCode = Annotated[int, Field(ge=1, le=7)]
+RANGE_DESCRIPTION = "Primary display range code"
+RATE_DESCRIPTION = "Measurement speed (S slow, M medium, F fast)"
 
 
 DISPLAY_ONLY_WITH_FUNCTION = (
@@ -99,9 +101,9 @@ class ConfigureArgs(ToolInput):
     function: FunctionName | None = None
     clear_secondary: bool = False
     wires: Literal[2, 4] | None = None
-    range: RangeCode | None = None
+    range: RangeCode | None = Field(default=None, description=RANGE_DESCRIPTION)
     autorange: bool | None = None
-    rate: RateName | None = None
+    rate: RateName | None = Field(default=None, description=RATE_DESCRIPTION)
     hold_threshold: Annotated[int, Field(ge=1, le=4)] | None = None
     hold: bool | None = None
     db_ref: Annotated[int, Field(ge=1, le=21)] | None = None
@@ -172,13 +174,15 @@ class CurrentPathArgs(ToolInput):
     display: Display = "primary"
     function: FunctionName | None = None
     clear: Literal["secondary", "rel", "minmax", "db"] | None = None
-    range: RangeCode | None = None
+    range: RangeCode | None = Field(default=None, description=RANGE_DESCRIPTION)
     autorange: Literal[True] | None = None
-    rate: RateName | None = None
+    rate: RateName | None = Field(default=None, description=RATE_DESCRIPTION)
     expect: ExpectedDisplays
     current_path: CurrentPath
-    jack: str
-    wiring_mismatch: bool
+    jack: str = Field(description="Current jack declared in the bench file")
+    wiring_mismatch: bool = Field(
+        description="True if a wiring mismatch is recorded or its record is unreadable"
+    )
     profile: Literal["dmm4020", "fluke45"]
 
     @model_validator(mode="after")
@@ -421,12 +425,12 @@ class MeterDriver(Driver):
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
-        """Read the meter's settings and its last reading.
-        The last sample is what Beamfind kept from a read call, with the time
-        it read the reply. Check the declared jack against the wiring. A past
-        probe cannot tell where the lead is now. Wire mode is the last setting
-        Beamfind sent. Null means unknown or unavailable. This takes no new
-        sample and does not put the meter in remote."""
+        """Read the meter's settings and show Beamfind's last saved reading.
+        This takes no new measurement and does not put the meter in remote.
+        The time shows when Beamfind received the saved reading.
+        Check the declared jack against the wiring. A past probe cannot tell
+        where the lead is now. Wire mode is the last setting Beamfind sent.
+        Null means unknown or unavailable."""
         if self.status_details is None or self.jack_status is None:
             raise self._not_built("status")
         return await self._passive(call, "status", self._status)
@@ -468,13 +472,14 @@ class MeterDriver(Driver):
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take a reading from the meter.
-        Fresh requests a new measurement. Latest reads the display. In trigger
-        types 2 to 5 the displayed value can be arbitrarily old. Check
-        may_be_arbitrarily_old even for fresh readings with Hold or MIN MAX.
-        Times say when Beamfind read the reply. Settled looks for three primary
-        readings within three counts on one range. Burst requests count fresh
-        samples and reports statistics by display. Both use timeout_s within a
-        60 second call. Check partial and reason before using the results.
+        "fresh" requests a new measurement. "latest" returns the displayed value,
+        which can be arbitrarily old in trigger types 2 to 5. Touch Hold and
+        MIN MAX can return old values even with "fresh". Check may_be_arbitrarily_old.
+        Times say when Beamfind read the reply. "settled" looks for three primary
+        readings within three counts on one range. In "burst" mode, count sets
+        the number of fresh samples. Statistics are reported by display.
+        Both modes use timeout_s within a 60-second call.
+        Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""
         if self.read_sample is None:
             raise self._not_built("read")
@@ -494,11 +499,12 @@ class MeterDriver(Driver):
         switch between dB and dB power. DBCLR also clears REL and MIN MAX
         and can restore autorange. Then come range or autorange, rate, the
         remaining modifiers and trigger (type 1, 2 or 3).
-        On the DMM4020 profile, DC or AC current entry needs a declared 10 A
-        jack and no recorded or unreadable mismatch. The primary changes
-        before the probe, so a wrong declaration can switch the mA path.
-        Secondary entry and leaving DC or AC current need a successful 10 A
-        probe in this call while the primary measures DC or AC current.
+        On the DMM4020 profile, the primary display can start measuring
+        current before Beamfind checks the jack. An incorrect 10 A declaration
+        can switch the mA circuit. DC or AC current entry on either display
+        needs a declared 10 A jack and no recorded or unreadable mismatch.
+        Before secondary entry or leaving DC or AC current, a probe in this
+        call must confirm 10 A while the primary measures DC or AC current.
         Other current path changes need approval. With current on either
         display on the Fluke 45 profile, range and rate changes need approval.
         Some settings need the panel or leaving current first.
@@ -526,11 +532,13 @@ class MeterDriver(Driver):
         Give expect for both displays (off for an unused secondary), jack as
         declared, wiring_mismatch (true for a recorded or unreadable mismatch)
         and profile (dmm4020 or fluke45). Beamfind checks these and current_path
-        before sending the requested settings. Use enters or leaves even when
-        another current function stays on. Use changes function when one
-        current function replaces another, including a secondary cleared by a
-        primary change. Otherwise use changes range or changes rate.
-        On the DMM4020 profile with 10 A declared, the probe runs after primary
+        before sending the requested settings. Use "enters" when a display
+        starts measuring current and "leaves" when one stops, even if the other
+        still measures current. Use "changes function" when one current function
+        replaces another, even across displays. Otherwise use "changes range"
+        or "changes rate".
+        This tool can enter current without a probe. It probes only on the
+        DMM4020 profile with 10 A declared, after the meter accepts primary
         DC or AC current entry. A confirmed mismatch stops further settings
         unless approved with wiring_mismatch true. Check sent and stopped."""
         return await self._submit(
