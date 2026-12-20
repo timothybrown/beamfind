@@ -48,8 +48,23 @@ async def test_average_replacement(bench):
         assert "panel restart" in out.content[0].text, out.content[0].text
 
 
+_HISTORY = {h.id: h for h in test_capture_timelines.HISTORIES}
+
+
 @pytest.mark.parametrize(
-    "scale,stopped,rows,later,expected,ready", test_capture_timelines.HISTORIES
+    "scale,stopped,rows,later,expected,ready",
+    [
+        _HISTORY["average16-1"],  # Stopped one short at 15 of 16.
+        _HISTORY["average16-2"],  # Held TRIG with all 16 on the later read.
+        _HISTORY["forced-average4"],  # Count rises from 1 through 4 after READY.
+        _HISTORY["forced-sample-2"],  # Still READY at stop, later count 1.
+        _HISTORY["armed-screen-force"],  # Earliest stop, TRIG at 0.128 s.
+        _HISTORY["auto_40ms_single"],  # AUTO persists through stop.
+        _HISTORY["line-0.1-1"],  # TRIG before the 0.5 s fill, then ARMED again.
+        _HISTORY["followup-line-0.1-3"],  # Old 0 to 1 to 0 before READY and TRIG.
+        _HISTORY["followup-quiet-0.2-2"],  # Latest running READY at 2.508 s.
+        _HISTORY["slow-force"],  # READY before the 1 s fill, latest stop at 3.188 s.
+    ],
 )
 def test_bench_timeline_in_average(
     monkeypatch, scale, stopped, rows, later, expected, ready
