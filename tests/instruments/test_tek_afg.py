@@ -9,7 +9,7 @@ from pydantic import ValidationError
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse, render
 from beamfind.config import ConfigError
-from beamfind.generator.timer import run_due
+from beamfind.generator.timer import TimerBook, run_due
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.kernel import SimKernelPort
@@ -528,6 +528,23 @@ async def test_configure_reports_unwritten_changes_even_during_display_repair(tm
         assert result.after.settings["pwm_deviation"] == 0
 
 
+async def _turn_on_refuses(r, tmp_path):
+    """Whether the turn-on's preview proposes nothing: the verdict configure's
+    note must agree with. One rule judges the peaks everywhere: as the generator
+    displays them, at its resolution."""
+    if r.driver.timer is None:
+        r.driver.timer = TimerBook(
+            "wave",
+            r.driver.unit.instrument_serial,
+            [r.channel],
+            tmp_path,
+            clock=r.clock.monotonic,
+            wall=r.clock.wall,
+        )
+    preview = await r.tool("preview_output_on")
+    return preview.arguments is None
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize(
     "limit,settings",
@@ -547,6 +564,7 @@ async def test_configure_accepts_peaks_at_the_limit(tmp_path, limit, settings):
         # The same decision must follow from a fresh read alone.
         again = await r.tool("configure")
         assert not any("output_on would refuse" in n for n in again.notes)
+        assert not await _turn_on_refuses(r, tmp_path)
 
 
 @pytest.mark.anyio
@@ -558,7 +576,10 @@ async def test_configure_keeps_fractional_millivolt_limits(tmp_path, limit, ampl
         result = await r.tool("configure", amplitude=amplitude, offset=0)
         assert result.after.limits == f"CH1 −{limit} V to +{limit} V at High Z"
         assert r.sim.setup.amplitude / 2 > limit
-        assert any("wave_output_on would refuse" in n for n in result.notes)
+        # Hidden digits past the limit: the note and the turn-on agree, both
+        # judging the display.
+        noted = any("wave_output_on would refuse" in n for n in result.notes)
+        assert noted == await _turn_on_refuses(r, tmp_path)
 
 
 @pytest.mark.anyio
@@ -575,7 +596,10 @@ async def test_dc_checks_the_midpoint_of_the_written_endpoints(tmp_path, sign, b
         result = await r.tool("configure", shape="dc", **changes)
         assert result.after.settings["offset"] == sign * 0.25
         assert r.sim.setup.offset == pytest.approx(center)
-        assert any("wave_output_on would refuse" in n for n in result.notes)
+        # The display reads the midpoint at the limit: by design it passes, in
+        # the note and at the turn-on alike.
+        noted = any("wave_output_on would refuse" in n for n in result.notes)
+        assert noted == await _turn_on_refuses(r, tmp_path)
 
 
 @pytest.mark.anyio
