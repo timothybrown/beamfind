@@ -483,6 +483,16 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(bench):
     ]
     assert app.drivers["supply"].limit_lines() == []
     assert app.drivers["supply"].grant_notes({}) == []
+    # A raise's stale before, and a hand edit found at start, name the range too.
+    stale = {"CH1": {"high": 0.5, "low": -0.5, "load": "high_z"}}
+    with pytest.raises(Refused) as refused:
+        app.authorize_limits(
+            Authority(session.token, "l", "prompt"), "afg", 1, stale, AFG_LIMITS
+        )
+    assert refused.value.reason.endswith(f" ({LIMITS_LINE})"), refused.value.reason
+    app._compare_limits({"afg": stale}, {"afg": AFG_LIMITS})
+    notice = app.hand_raised["afg"][-1]
+    assert notice == f"CH1 high raised by hand: 0.5 → 1.0 (now {LIMITS_LINE})"
 
 
 async def test_a_range_grant_round_trips_through_result_status_cli_and_an_armed_call(

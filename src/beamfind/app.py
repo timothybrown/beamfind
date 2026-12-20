@@ -633,9 +633,10 @@ class App:
                     direction = model.direction(key, old[key], new)
                     if direction in ("looser", "changed"):
                         action = "raised" if direction == "looser" else "changed"
+                        shown = _shown_as(self.drivers[unit], channel, policy, "now ")
                         self.hand_raised.setdefault(unit, []).append(
                             f"{channel} {key} {action} by hand:"
-                            f" {json.dumps(old[key])} → {json.dumps(new)}"
+                            f" {json.dumps(old[key])} → {json.dumps(new)}{shown}"
                         )
         return baseline, repaired
 
@@ -1306,7 +1307,7 @@ class App:
             if policy != current:
                 raise Refused(
                     f"{unit} {channel}: before isn't the limits in force, which are"
-                    f" {json.dumps(current)}"
+                    f" {json.dumps(current)}{_shown_as(driver, channel, current)}"
                 )
         try:
             kind = classify(model, loaded["before"], loaded["after"])
@@ -1495,6 +1496,20 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _shown_as(
+    driver: Driver, channel: str, policy: Mapping[str, PolicyValue], prefix: str = ""
+) -> str:
+    """``policy`` on ``channel`` as a person is shown it, in brackets after
+    ``prefix``, such as " (CH1 −1 V to +1 V at High Z)", for a driver that shows its
+    limits its own way (``limit_lines``: a generator's signed range); nothing for
+    any other driver, or for a policy that doesn't resolve."""
+    try:
+        lines = driver.limit_lines(policies={channel: policy})
+    except LimitsError, KeyError, TypeError, ValueError:
+        return ""
+    return f" ({prefix}{lines[0]})" if lines else ""
 
 
 def _takes_clock(build: Callable[..., object]) -> bool:
