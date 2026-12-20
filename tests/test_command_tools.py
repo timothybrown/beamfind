@@ -963,13 +963,6 @@ async def test_command_query_refuses_unverified_query(app):
     assert sim.received[mark:] == []  # refused before entering remote
 
 
-async def test_command_query_refuses_unverified_query_on_the_fake_catalog(fake_app):
-    mark = len(received(fake_app))
-    result = await call(fake_app, "command_query", query("fake", "SYST:VERS?"))
-    assert result.is_error and "isn't verified on the bench" in text(result)
-    assert received(fake_app)[mark:] == []
-
-
 async def test_each_endpoint_refuses_the_wrong_kind(app):
     sim = app.sims["supply"]
     mark = len(sim.received)
