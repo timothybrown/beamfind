@@ -172,9 +172,22 @@ def test_the_package_loads_it():
     assert load_drivers(None)["tek_mso2000"] is FAMILY
 
 
-@pytest.mark.parametrize("row", TEK_ROWS, ids=lambda row: row.idn_model)
-async def test_every_row_identifies(tmp_path, row):
-    async with rig(tmp_path, model=row.idn_model) as r:
+@pytest.mark.parametrize(
+    "model",
+    [
+        "DPO2002B",  # Two-channel DPO B, untested notice
+        "DPO2004B",  # Four-channel DPO B
+        "MSO2012B",  # Two-channel MSO B
+        "MSO2024B",  # Four-channel MSO B, bench firmware
+        "DPO2012",  # Two-channel DPO
+        "DPO2024",  # Four-channel DPO
+        "MSO2012",  # Two-channel MSO
+        "MSO2014",  # Four-channel MSO
+    ],
+)
+async def test_every_row_identifies(tmp_path, model):
+    [row] = [row for row in TEK_ROWS if row.idn_model == model]
+    async with rig(tmp_path, model=model) as r:
         assert r.health is Health.OK, r.worker.state.health_reason
         identity = r.worker.state.identity
         assert identity.row is row
