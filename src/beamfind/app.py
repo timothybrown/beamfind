@@ -1477,10 +1477,11 @@ def _sim_opener(
     """A fresh transport and simulated port around the unit's one simulator on every
     open, on ``usb_path`` (its simulated USB link's, or None without one): for a
     serial driver, a SerialTransport over a SimSerialPort at the unit's line
-    settings (``line_settings_for``), and otherwise a UsbtmcTransport over a
-    SimKernelPort with the driver's ``stb_mode``. The simulator is this function's
-    argument, so each unit's opener keeps its own (no loop variable for a lambda to
-    capture late)."""
+    settings (``line_settings_for``), with the family's stream test from its
+    framing, as its own ``open_transport`` passes it; otherwise a UsbtmcTransport
+    over a SimKernelPort with the driver's ``stb_mode``. The simulator is this
+    function's argument, so each unit's opener keeps its own (no loop variable for
+    a lambda to capture late)."""
     if cls.transport_kind == "serial":
         settings = cls.line_settings_for(unit)
 
@@ -1491,6 +1492,7 @@ def _sim_opener(
                 clock=clock,
                 sleep=sleep,
                 usb_path=usb_path,
+                stream_line=settings.framing.stream_line,
             )
 
         return open_serial

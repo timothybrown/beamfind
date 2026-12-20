@@ -1552,33 +1552,54 @@ async def test_startup_records_an_added_unit_quietly(tmp_path, session):
 async def test_app_simulates_a_serial_unit(tmp_path, session):
     """A unit on a serial driver runs simulated: its driver's simulator builds the
     instrument at the cable's far end, once, and each open puts a SerialTransport
-    and a simulated serial port at the unit's line settings around it."""
+    and a simulated serial port at the unit's line settings around it, with the
+    family's stream test from its framing, as its own open_transport passes it: a
+    meter streaming PRINT readings has them set aside as stream lines, never taken
+    as a reply."""
     path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir()
     (folder / "serialmeter.py").write_text(SERIAL_DROP_IN)
     app = from_file(path)
-    meter = app.sims["meter"]
-    assert isinstance(meter, SimDMM4020)
+    built = app.sims["meter"]
+    assert isinstance(built, SimDMM4020)
     unit = app.config.units["meter"]
-    assert meter.state.serial == unit.instrument_serial
-    assert meter.state.line_settings == app.drivers["meter"].line_settings_for(unit)
+    assert built.state.serial == unit.instrument_serial
+    assert built.state.line_settings == app.drivers["meter"].line_settings_for(unit)
+    # The same meter on the App's fake clock, streaming every reading at rate M
+    # (one every 50 ms, from about 5.5 s after the rate changes), as PRINT 1 left
+    # it.
+    meter = SimDMM4020(
+        serial=unit.instrument_serial,
+        line_settings=built.state.line_settings,
+        clock=app.monotonic,
+    )
+    meter.turn("rate", "M")
+    meter.turn("print_rate", 1)
+    app.sims["meter"] = meter
     async with running(app, session):
         await settle(app)
         worker = app.workers["meter"]
         assert worker.state.health is Health.OK, worker.state.health_reason
-        reply = await worker.submit(
-            lambda ctx: ctx.query("common.esr"),
+
+        def read_status(ctx) -> tuple[str, list]:
+            ctx.query("common.esr")
+            app.sleep(6.0)  # readings start, and stream meanwhile
+            return ctx.query("common.esr"), ctx.transport.take_unsolicited()
+
+        reply, aside = await worker.submit(
+            read_status,
             label="read the event status",
             authority=Authority(session.token, session.label, "none"),
             writes=False,
-            deadline_s=5,
+            deadline_s=30,
         )
         assert 0 <= int(reply) <= 255
-    # The open's Ctrl-C came first, then the identity query, then the query.
+        assert aside and {kind for kind, _ in aside} == {"stream"}, aside
+    # The open's Ctrl-C came first, then the identity query, then the queries.
     lines = [
         event.detail.get("text") if event.kind == "line" else event.kind
         for event in meter.log
         if event.kind in ("clear", "line")
     ]
-    assert lines == ["clear", "*IDN?", "*ESR?"]
+    assert lines == ["clear", "*IDN?", "*ESR?", "*ESR?"]

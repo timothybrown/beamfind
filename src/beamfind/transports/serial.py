@@ -98,6 +98,10 @@ class LineFraming:
     max_line_bytes: int = 50
     # The flow control the family supports; the unit's setting must be one of them.
     flow_controls: frozenset[str] = frozenset({"none"})
+    # The family's test for a line its meter streams unasked (a PRINT reading), which
+    # whoever builds the transport passes on as its ``stream_line``: the family's
+    # own open_transport and the App's simulated one alike. None for none.
+    stream_line: Callable[[str], bool] | None = None
 
     def __post_init__(self) -> None:
         unknown = [prompt for prompt in self.prompts if prompt not in _PROMPTS]

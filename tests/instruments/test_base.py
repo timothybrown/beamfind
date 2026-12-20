@@ -1997,6 +1997,12 @@ SERIAL_UNIT = {
 }
 
 
+def reading_line(line: str) -> bool:
+    """The test meter's stream test: a line that reads as a PRINT reading, such as
+    ``+1.0123E-3`` or ``+1.0123E-3 VDC``."""
+    return re.fullmatch(r"[+-][0-9.]+E[+-][0-9]+( \S+)?", line) is not None
+
+
 def _simulated_meter(unit, state_file, kill_after, stall_after):
     """The meter at the cable's far end, at the unit's line settings."""
     return SimDMM4020(
@@ -2017,7 +2023,7 @@ class SerialMeter(Driver):
     checked_text = None
     untested_sentence = "It is only for tests."
     transport_kind = "serial"
-    line_framing = LineFraming()
+    line_framing = LineFraming(stream_line=reading_line)
     wiring_keys = frozenset({"volts", "current", "connector"})
     simulator = _simulated_meter
 
@@ -2076,7 +2082,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         parity="none",
         stop_bits=1,
         flow_control="none",
-        framing=LineFraming(),
+        framing=LineFraming(stream_line=reading_line),
     )
     # Every line and cable field, and the cable's own serial.
     for field in SERIAL_FIELDS:
