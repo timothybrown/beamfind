@@ -21,6 +21,7 @@ from beamfind.generator.levels import (
     format_range,
     load_text,
     moved_settings,
+    normalize_checked_text,
     peaks,
     requested_peaks,
     resolve_limits,
@@ -1268,7 +1269,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # commit gate runs the same checks on both sides of the synced intent.
         app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
         change = format_change(self._configured_row(self.unit), unit, before, after)
-        if args.change != change:
+        if normalize_checked_text(args.change) != normalize_checked_text(change):
             raise ToolError(
                 f"Copy the change line exactly from {unit}_status. Expected {change}"
             )

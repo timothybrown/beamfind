@@ -947,7 +947,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
             await spec.handler(call, spec.input_model(**args))
     for wrong, why in (
         ({"change": change + " "}, change),
-        ({"change": change.replace("−", "-")}, change),
+        ({"change": change.replace("−", "+")}, change),
         ({"before": after}, "in force"),
         ({"after": after | {ch: {"high": 3}}}, "required"),
         ({"after": r.before | {ch: after[ch] | {"low": -1}}}, "split"),
@@ -979,7 +979,8 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
         and load_bench(r.path).units["wave"].limits == r.before
     )
     r.adapter.turn_on(r.sim)
-    result = await r.client.call_tool("wave_limits_raise", args)
+    copied = change.replace("−", "-").replace("+", "＋")
+    result = await r.client.call_tool("wave_limits_raise", args | {"change": copied})
     assert not result.is_error, text(result)
     assert result.structured_content["change"] == change
     [_, op] = r.app.journal.operations()

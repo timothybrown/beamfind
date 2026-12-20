@@ -6,6 +6,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from math import isfinite
 from typing import Literal
+from unicodedata import normalize
 
 from beamfind.instruments.base import ModelRow
 from beamfind.limits import (
@@ -263,6 +264,11 @@ def resolve_limits(row: GeneratorModelRow, policy: ChannelPolicy) -> SignedLimit
 
 def load_text(load: Load) -> str:
     return "High Z" if load == "high_z" else f"{Decimal(str(load)).normalize():f} Ω"
+
+
+def normalize_checked_text(text: str) -> str:
+    """Compare copied approval text without changing what the server shows."""
+    return normalize("NFKC", text).replace("−", "-")
 
 
 def format_range(
