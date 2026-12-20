@@ -4,6 +4,7 @@ import errno
 import json
 import os
 import stat
+from contextlib import ExitStack
 from pathlib import Path
 
 import pytest
@@ -152,11 +153,11 @@ def refuse_config(path, monkeypatch, capsys):
     assert "regular file" in result["error"] and not report.exists()
 
 
-@pytest.fixture(params=["linux", "fallback"])
+@pytest.fixture
 def config_access(request, monkeypatch, tmp_path):
     if request.param == "fallback":
         monkeypatch.delattr(os, "O_PATH", raising=False)
-    elif not hasattr(os, "O_PATH"):
+    elif request.param == "linux" and not hasattr(os, "O_PATH"):
         # On macOS stand in for a Linux metadata handle with a directory
         # descriptor. Only a reopen through /proc can read the target.
         monkeypatch.setattr(os, "O_PATH", 1 << 40, raising=False)
@@ -187,123 +188,81 @@ def config_access(request, monkeypatch, tmp_path):
     return request.param
 
 
-@pytest.mark.parametrize("symlink", [False, True])
-def test_config_never_connects_a_fifo_reader(
-    config_access, tmp_path, monkeypatch, capsys, symlink
+@pytest.mark.parametrize(
+    "config_access,kind",
+    [
+        ("linux", "fifo"),
+        ("fallback", "fifo"),
+        ("linux", "linked fifo"),
+        ("fallback", "linked fifo"),
+        ("native", "buffered fifo"),
+        ("linux", "changed device"),
+        ("fallback", "changed device"),
+        ("linux", "changed inode"),
+        ("fallback", "changed inode"),
+        ("native", "character device"),
+        ("linux", "retargeted link"),
+        ("fallback", "retargeted link"),
+    ],
+    indirect=["config_access"],
+)
+def test_bench_file_path(
+    config_access, kind, config, device, tmp_path, monkeypatch, capsys
 ):
-    fifo = tmp_path / "fifo"
-    os.mkfifo(fifo)
-    path = tmp_path / "link" if symlink else fifo
-    if symlink:
-        path.symlink_to(fifo)
-    original_open = os.open
-    attempts = []
+    if kind == "buffered fifo":
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        raw = config.read_bytes()
+        # A direct read would block once the writer closes.
+        with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
+            fifo.write_bytes(raw)
+            monkeypatch.setattr(
+                Path, "read_bytes", lambda self: pytest.fail("unchecked config read")
+            )
+            refuse_config(fifo, monkeypatch, capsys)
+            assert reader.read() == raw
+        return
 
-    def try_writer():
-        try:
-            writer = original_open(fifo, os.O_WRONLY | os.O_NONBLOCK)
-        except OSError as error:
-            attempts.append(error.errno)
-        else:
-            os.close(writer)
-            attempts.append(None)
-
-    def observe(name, flags, *args, **kwargs):
-        fd = original_open(name, flags, *args, **kwargs)
-        # Try while the probe still holds the descriptor, even if it
-        # would immediately close it without reading.
-        try_writer()
-        return fd
-
-    monkeypatch.setattr(os, "open", observe)
-    refuse_config(path, monkeypatch, capsys)
-    try_writer()
-    assert attempts == [errno.ENXIO] * (2 if config_access == "linux" else 1)
-
-
-@pytest.mark.parametrize("changed", [stat.ST_DEV, stat.ST_INO], ids=["device", "inode"])
-def test_config_rechecks_the_file_before_reading(
-    config_access, config, monkeypatch, capsys, changed
-):
-    original_open, fstat = os.open, os.fstat
-    readers = []
-
-    def observe(name, flags, *args, **kwargs):
-        fd = original_open(name, flags, *args, **kwargs)
-        if not flags & getattr(os, "O_PATH", 0):
-            readers.append(fd)
-        return fd
-
-    def substitute(fd):
-        info = fstat(fd)
-        if fd in readers:
-            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
-            fields = list(info)
-            fields[changed] += 1
-            return os.stat_result(fields)
-        return info
-
-    monkeypatch.setattr(os, "open", observe)
-    monkeypatch.setattr(os, "fstat", substitute)
-    refuse_config(config, monkeypatch, capsys)
-    assert len(readers) == 1
-
-
-def test_fifo_config_is_refused_without_consuming_a_byte(
-    config, tmp_path, monkeypatch, capsys
-):
-    path = tmp_path / "fifo"
-    os.mkfifo(path)
-    raw = config.read_bytes()
-    # Leave valid TOML in the pipe. A direct Path.read_bytes would block
-    # opening it once the writer has closed.
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
-        path.write_bytes(raw)
-        monkeypatch.setattr(
-            Path, "read_bytes", lambda self: pytest.fail("unchecked config read")
-        )
-        refuse_config(path, monkeypatch, capsys)
-        assert reader.read() == raw
-
-
-def test_config_descriptor_is_checked_before_reading_a_device(
-    config, tmp_path, monkeypatch, capsys
-):
-    path = tmp_path / "usbtmc0"
-    path.symlink_to(config)
-    node = config.stat()
-    fstat = os.fstat
-    checked = []
-
-    def as_device(fd):
-        info = fstat(fd)
-        if os.path.samestat(info, node):
-            if hasattr(os, "O_PATH"):
-                with pytest.raises(OSError) as error:
-                    os.read(fd, 1)
-                assert error.value.errno == errno.EBADF
-            else:
-                assert os.lseek(fd, 0, os.SEEK_CUR) == 0
-            checked.append(fd)
-            return os.stat_result((stat.S_IFCHR, *info[1:]))
-        return info
-
-    monkeypatch.setattr(os, "fstat", as_device)
-    refuse_config(path, monkeypatch, capsys)
-    (fd,) = checked
-    with pytest.raises(OSError):
-        fstat(fd)
-
-
-def test_symlink_config_uses_the_checked_file_even_if_retargeted(
-    config_access, config, device, tmp_path, monkeypatch
-):
-    _, port = device()
-    path = tmp_path / "bench"
-    path.symlink_to(config)
     original_open, fstat, original_stat = os.open, os.fstat, os.stat
+    if kind in ("fifo", "linked fifo"):
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        path = fifo
+        if kind == "linked fifo":
+            path = tmp_path / "link"
+            path.symlink_to(fifo)
+        attempts = []
+
+        def try_writer():
+            try:
+                writer = original_open(fifo, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as error:
+                attempts.append(error.errno)
+            else:
+                os.close(writer)
+                attempts.append(None)
+
+        def check_reader(name, flags, *args, **kwargs):
+            fd = original_open(name, flags, *args, **kwargs)
+            # Catch even a reader that closes immediately without reading.
+            try_writer()
+            return fd
+
+        monkeypatch.setattr(os, "open", check_reader)
+        refuse_config(path, monkeypatch, capsys)
+        try_writer()
+        assert attempts == [errno.ENXIO] * (2 if config_access == "linux" else 1)
+        return
+
+    path = config
+    if kind in ("retargeted link", "character device"):
+        path = tmp_path / "usbtmc0"
+        path.symlink_to(config)
+    node = config.stat()
     opens = []
+    readers = []
     inspected = []
+    checked = []
 
     def inspect(name, *args, **kwargs):
         if name == path and not opens:
@@ -312,20 +271,54 @@ def test_symlink_config_uses_the_checked_file_even_if_retargeted(
 
     def observe(name, flags, *args, **kwargs):
         fd = original_open(name, flags, *args, **kwargs)
+        if not flags & getattr(os, "O_PATH", 0):
+            readers.append(fd)
         if Path(name) == path or str(name).startswith("/proc/self/fd/"):
             opens.append((Path(name), flags, fd))
         return fd
 
-    def retarget(fd):
+    def substitute(fd):
         info = fstat(fd)
-        if os.path.samestat(info, config.stat()):
+        if kind in ("changed device", "changed inode"):
+            if fd not in readers:
+                return info
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+            fields = list(info)
+            fields[stat.ST_DEV if kind == "changed device" else stat.ST_INO] += 1
+            return os.stat_result(fields)
+
+        if not os.path.samestat(info, node):
+            return info
+        if kind == "retargeted link":
             path.unlink()
             path.symlink_to(tmp_path / "missing")
-        return info
+            return info
+
+        # A Linux metadata handle cannot be read. The fallback reader
+        # must still be at byte zero when the descriptor is checked.
+        if hasattr(os, "O_PATH"):
+            with pytest.raises(OSError) as error:
+                os.read(fd, 1)
+            assert error.value.errno == errno.EBADF
+        else:
+            assert os.lseek(fd, 0, os.SEEK_CUR) == 0
+        checked.append(fd)
+        return os.stat_result((stat.S_IFCHR, *info[1:]))
 
     monkeypatch.setattr(os, "open", observe)
     monkeypatch.setattr(os, "stat", inspect)
-    monkeypatch.setattr(os, "fstat", retarget)
+    monkeypatch.setattr(os, "fstat", substitute)
+    if kind != "retargeted link":
+        refuse_config(path, monkeypatch, capsys)
+        if kind == "character device":
+            (fd,) = checked
+            with pytest.raises(OSError):
+                fstat(fd)
+        else:
+            assert len(readers) == 1
+        return
+
+    _, port = device()
     assert probe.main(["--config", str(path)]) == 0
     assert not path.exists()
     if config_access == "linux":
@@ -386,113 +379,97 @@ def test_dry_run_opens_nothing(monkeypatch, tmp_path, capsys):
     assert "two" in plan and "four" in plan and not list(tmp_path.iterdir())
 
 
-@pytest.mark.parametrize("kind", ["file", "fifo", "symlink", "dangling symlink"])
-def test_unsafe_report_path_stops_before_opening_anything(
-    tmp_path, monkeypatch, capsys, kind
-):
+@pytest.mark.parametrize(
+    "when,kind",
+    [
+        ("before", "file"),
+        ("before", "fifo"),
+        ("before", "symlink"),
+        ("before", "dangling symlink"),
+        ("last query", "fifo"),
+        ("last query", "symlink"),
+        ("open", "pipe"),
+    ],
+)
+def test_report_path(config, device, tmp_path, monkeypatch, capsys, when, kind):
     path = tmp_path / "usbtmc0"
     target = tmp_path / "target"
+    # A late replacement waits under another name until the last query.
+    entry = tmp_path / "replacement" if when == "last query" else path
     if kind == "file":
-        path.write_text("keep this report")
+        entry.write_text("keep this report")
     elif kind == "fifo":
-        os.mkfifo(path)
-    else:
+        os.mkfifo(entry)
+    elif kind in ("symlink", "dangling symlink"):
         if kind == "symlink":
             target.write_text("untouched")
-        path.symlink_to(target)
+        entry.symlink_to(target)
 
-    def forbidden(*args):
+    def forbidden(*args, **kwargs):
         pytest.fail("opened a file or looked for the device")
 
-    monkeypatch.setattr(os, "open", forbidden)
-    monkeypatch.setattr(probe, "load_bench", forbidden)
-    monkeypatch.setattr(probe, "open_usbtmc", forbidden)
-    assert probe.main(["--report", str(path)]) != 0
-    stdout, stderr = capsys.readouterr()
-    assert "regular file" in stderr and "already exists" in stderr
-    assert "new name" in stderr and "omit --report" in stderr
-    assert not json.loads(stdout)["complete"]
-    if kind == "file":
-        assert path.read_text() == "keep this report"
-    elif kind == "fifo":
-        assert path.is_fifo()
-    else:
-        assert path.is_symlink()
-        if kind == "symlink":
-            assert target.read_text() == "untouched"
-        else:
-            assert not target.exists()
+    def replace_path(query):
+        if query == QUERIES[-1]:
+            entry.rename(path)
 
-
-def test_report_never_opens_a_fifo_substituted_during_a_query(
-    config, device, tmp_path, monkeypatch, capsys
-):
-    tap, port = device()
-    path = tmp_path / "report"
     original_open = os.open
     opened = []
 
     def observe(name, flags, *args, **kwargs):
+        if Path(name) == path and kind == "pipe":
+            return os.dup(writer.fileno())
         fd = original_open(name, flags, *args, **kwargs)
         if Path(name) == path:
             opened.append(flags)
         return fd
 
-    def substitute(query):
-        if query == QUERIES[-1]:
-            fifo.rename(path)
+    with ExitStack() as files:
+        if when == "before":
+            monkeypatch.setattr(os, "open", forbidden)
+            monkeypatch.setattr(probe, "load_bench", forbidden)
+            monkeypatch.setattr(probe, "open_usbtmc", forbidden)
+        else:
+            tap, port = device()
+            if when == "last query":
+                tap.after = replace_path
+                if kind == "fifo":
+                    # A waiting reader makes a mistaken write-open succeed.
+                    fd = os.open(entry, os.O_RDONLY | os.O_NONBLOCK)
+                    reader = files.enter_context(os.fdopen(fd, "rb"))
+            else:
+                read_fd, write_fd = os.pipe()
+                reader = files.enter_context(os.fdopen(read_fd, "rb"))
+                writer = files.enter_context(os.fdopen(write_fd, "wb"))
+            monkeypatch.setattr(os, "open", observe)
 
-    # A waiting reader makes a mistaken write-open succeed immediately.
-    fifo = tmp_path / "fifo"
-    os.mkfifo(fifo)
-    with os.fdopen(os.open(fifo, os.O_RDONLY | os.O_NONBLOCK), "rb") as reader:
-        tap.after = substitute
-        monkeypatch.setattr(os, "open", observe)
         assert probe.main(["--report", str(path)]) != 0
-        wire(port, QUERIES)
-        assert not opened and path.is_fifo() and reader.read() == b""
-        assert "already exists" in capsys.readouterr().err
-
-
-def test_report_does_not_follow_a_symlink_substituted_during_a_query(
-    config, device, tmp_path, capsys
-):
-    tap, port = device()
-    path = tmp_path / "report"
-    target = tmp_path / "target"
-    target.write_text("untouched")
-
-    def substitute(query):
-        if query == QUERIES[-1]:
-            path.symlink_to(target)
-
-    tap.after = substitute
-    assert probe.main(["--report", str(path)]) != 0
-    wire(port, QUERIES)
-    assert target.read_text() == "untouched"
-    assert "report" in capsys.readouterr().err
-
-
-def test_report_checks_the_open_descriptor_before_writing(
-    config, device, tmp_path, monkeypatch, capsys
-):
-    _, port = device()
-    path = tmp_path / "report"
-    original_open = os.open
-    reader, writer = os.pipe()
-
-    def substitute(name, *args, **kwargs):
-        if Path(name) == path:
-            return os.dup(writer)
-        return original_open(name, *args, **kwargs)
-
-    with os.fdopen(reader, "rb") as stream:
-        with os.fdopen(writer, "wb"):
-            monkeypatch.setattr(os, "open", substitute)
-            assert probe.main(["--report", str(path)]) != 0
+        stdout, stderr = capsys.readouterr()
+        if when == "before":
+            assert "regular file" in stderr and "already exists" in stderr
+            assert "new name" in stderr and "omit --report" in stderr
+            assert not json.loads(stdout)["complete"]
+        else:
             wire(port, QUERIES)
-            assert "regular file" in capsys.readouterr().err
-        assert stream.read() == b""
+            if kind == "pipe":
+                assert "regular file" in stderr
+                writer.close()
+                assert reader.read() == b""
+            elif kind == "fifo":
+                assert "already exists" in stderr
+                assert not opened and reader.read() == b""
+            else:
+                assert "report" in stderr
+
+    if kind == "file":
+        assert path.read_text() == "keep this report"
+    elif kind == "fifo":
+        assert path.is_fifo()
+    elif kind in ("symlink", "dangling symlink"):
+        assert path.is_symlink()
+        if kind == "symlink":
+            assert target.read_text() == "untouched"
+        else:
+            assert not target.exists()
 
 
 def test_ambiguous_units_require_a_named_scope(config, device, capsys):
