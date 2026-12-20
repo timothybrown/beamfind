@@ -1015,7 +1015,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         lacking = [n for n, key in keys if key not in known]
         return list(dict.fromkeys(named)), list(dict.fromkeys(lacking))
 
-    @tool(name="output_off", title="Turn the generator off", effect=Effect.CONFIGURE)
+    @tool(
+        name="output_off",
+        title="Turn the generator off",
+        effect=Effect.CONFIGURE,
+        on_invalid=lambda _: STILL_OFF,
+    )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Turn the generator's output off and check that it stopped.
         Leave channels out to turn every output off. Never asks, and jumps the

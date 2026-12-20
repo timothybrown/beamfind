@@ -173,3 +173,13 @@ async def test_a_failed_open_leaves_a_standing_panel_notice(
             off = await client.call_tool("afg_output_off")
             assert not off.is_error, text(off)
             assert not sim.output_on and not any(panel in n for n in state.notices)
+
+
+async def test_invalid_turn_off_arguments_still_name_bench_safe(bench):
+    app = bench()
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        for args in ({"channels": [1]}, {"channel": "CH1"}, {"channels": False}):
+            result = await client.call_tool("afg_output_off", args)
+            assert result.is_error and "invalid arguments" in text(result)
+            assert "bench_safe" in text(result)

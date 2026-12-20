@@ -1301,6 +1301,10 @@ def _declare_twice() -> None:
             "always_load",
         ),
         (
+            lambda: tool(name="x", title="X", effect=Effect.PASSIVE, on_invalid=1),
+            "on_invalid must be callable",
+        ),
+        (
             lambda: tool(name="x", title="X", effect=Effect.PASSIVE)(_undocumented),
             "docstring",
         ),
@@ -1318,6 +1322,7 @@ def _declare_twice() -> None:
         "long name",
         "blank title",
         "always_load not bool",
+        "invalid argument handler",
         "no docstring",
         "extra parameter",
         "not async",
