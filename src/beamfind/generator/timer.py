@@ -516,6 +516,7 @@ class TimerBook:
         self._ended: Ended = {}
         self._dirty = False  # the end record in memory hasn't been written yet
         self._version = 0
+        self._stopped = False
         self._connections = 0  # the newest generation announced (``on_generation``)
 
     # Commits
@@ -680,6 +681,21 @@ class TimerBook:
                 "%s: the service timer's notices couldn't be published", self.unit
             )
 
+    def stopped(self) -> None:
+        """The timer loop exited unexpectedly. Only a restart restores it."""
+        with self._lock:
+            self._stopped = True
+        # Keep this warning separate from the replaceable deadline notices.
+        # A worker publishing an older snapshot mustn't erase it.
+        if self._edit_notices is not None:
+            warning = (
+                f"{self.unit}'s service timer stopped unexpectedly."
+                " Automatic turn-off is unavailable until the service restarts."
+                f" Use {self.unit}_output_off or bench_safe and check the result."
+            )
+            self._edit_notices(lambda notices: [*notices, warning])
+        self.publish()
+
     def notices(self) -> list[str]:
         """The standing notices: each channel whose turn-off is due and hasn't read
         off, and each that may have a timer the journal couldn't show."""
@@ -696,13 +712,18 @@ class TimerBook:
                     )
                 found = self._earliest(channel.obligations)
                 if found is not None and found.deadline <= now:
-                    lines.append(
+                    overdue = (
                         f"{NOTICE_PREFIX} {self.unit} {name} was due to turn off at"
-                        f" {_clock_text(found.deadline_wall)} and hasn't read off"
-                        f" since; Beamfind tries again every {RETRY_S:.0f} s and at"
-                        f" each new connection, and {self.unit}_output_off or"
-                        " bench_safe turns it off."
+                        f" {_clock_text(found.deadline_wall)} and hasn't read off since"
                     )
+                    if self._stopped:
+                        lines.append(f"{overdue}.")
+                    else:
+                        lines.append(
+                            f"{overdue}; Beamfind tries again every {RETRY_S:.0f} s and at"
+                            f" each new connection, and {self.unit}_output_off or"
+                            " bench_safe turns it off."
+                        )
         return lines
 
     # Turning off

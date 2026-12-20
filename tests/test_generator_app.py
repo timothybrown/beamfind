@@ -390,6 +390,47 @@ async def test_an_overdue_timer_fires_at_the_first_connection_after_a_restart(
         assert not again.drivers["afg"].timer.obligations("CH1") and sim.output_on
 
 
+@pytest.mark.parametrize("exit_kind", ["error", "return", "cancel"])
+async def test_an_unexpected_timer_exit_leaves_a_standing_notice(
+    bench, clock, monkeypatch, caplog, exit_kind
+):
+    async def fail(wakeup, timeout):
+        raise RuntimeError("timer wait failed")
+
+    async def finish(*args, **kwargs):
+        return
+
+    if exit_kind == "error":
+        monkeypatch.setattr(Wakeup, "wait", fail)
+    elif exit_kind == "return":
+        monkeypatch.setattr("beamfind.app.run_timer", finish)
+
+    app = bench()
+    session = new_session()
+    async with running(app, session):
+        await settle(app)
+        [task] = app._timer_tasks
+        if exit_kind == "cancel":
+            task.cancel()
+        await wait_for(task.done)
+        assert "afg" in caplog.text and "timer stopped unexpectedly" in caplog.text
+        if exit_kind == "error":
+            assert "timer wait failed" in caplog.text
+        sim = app.sims["afg"]
+        sim.panel_channel_on_off()
+        book = due(app, clock)
+        book.publish()
+        async with connected(app, "legacy", session) as client:
+            status = await client.call_tool("bench_status")
+            notices = status.structured_content["units"][0]["notices"]
+            [warning] = [n for n in notices if "timer stopped unexpectedly" in n]
+            assert "afg_output_off" in warning and "bench_safe" in warning
+            assert not any("tries again" in n for n in notices)
+            stop = await client.call_tool("afg_output_off")
+            assert not stop.is_error and not sim.output_on
+            assert warning in app.workers["afg"].state.notices
+
+
 async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
     bench, clock
 ):
@@ -403,6 +444,10 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
         [task] = first._timer_tasks
         deadline = clock.wall() + 120
     assert task.done() and sim.output_on
+    assert task.cancelled()
+    assert not any(
+        "stopped unexpectedly" in n for n in first.workers["afg"].state.notices
+    )
     clock.sleep(10)
     app = bench(sims={"afg": sim}, boot=clock.monotonic)
     session = new_session()

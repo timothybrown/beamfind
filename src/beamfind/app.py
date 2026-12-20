@@ -332,6 +332,8 @@ class App:
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
         self._timer_tasks: list[asyncio.Task[None]] = []
+        self._timer_supervisor: asyncio.Task[None] | None = None
+        self._stopping_timers = False
         # The units whose drivers attached their services (``Driver.attach``), and
         # why calls to each unit without outputs whose driver didn't are refused,
         # or to each scope unit whose opener gave a transport the guard can't bar.
@@ -465,20 +467,52 @@ class App:
             self.registry.freeze()
             for worker in self.workers.values():
                 worker.initialize()
-            for driver, book, wakeup in timers:
-                loop = run_timer(
-                    book,
-                    wakeup,
-                    submit=self.workers[book.unit].submit,
-                    stamps=self,
-                    turn_off=driver.turn_off_channel,
+            if timers:
+                # start() and stop() can run in different tasks. Give the group
+                # its own parent and register all timers before start returns.
+                self._timer_supervisor = asyncio.create_task(
+                    self._supervise_timers(timers), eager_start=True
                 )
-                self._timer_tasks.append(asyncio.create_task(loop))
         except BaseException:
             # Nothing is left half-started: every worker started is stopped again.
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
+
+    async def _supervise_timers(
+        self, timers: list[tuple[GeneratorDriver, TimerBook, Wakeup]]
+    ) -> None:
+        async with asyncio.TaskGroup() as group:
+            for driver, book, wakeup in timers:
+                task = group.create_task(
+                    self._run_timer(driver, book, wakeup), eager_start=True
+                )
+                self._timer_tasks.append(task)
+
+    async def _run_timer(
+        self, driver: GeneratorDriver, book: TimerBook, wakeup: Wakeup
+    ) -> None:
+        """Report a lost timer without cancelling any other generator's timer."""
+        try:
+            await run_timer(
+                book,
+                wakeup,
+                submit=self.workers[book.unit].submit,
+                stamps=self,
+                turn_off=driver.turn_off_channel,
+            )
+        except asyncio.CancelledError:
+            if not self._stopping_timers:
+                log.error(
+                    "%s: service timer stopped unexpectedly (cancelled)", book.unit
+                )
+                book.stopped()
+            raise
+        except Exception:
+            log.exception("%s: service timer stopped unexpectedly", book.unit)
+        else:
+            log.error("%s: service timer stopped unexpectedly (returned)", book.unit)
+        book.stopped()
 
     async def _restore_timers(self) -> list[tuple[GeneratorDriver, TimerBook, Wakeup]]:
         """Replay before the workers take their first readings. Each generator
@@ -994,11 +1028,13 @@ class App:
         finally:
             # Keep taking due stops through the drain. A stop already queued
             # outlives this wait if the drain time ran out.
-            if self._timer_tasks:
+            if self._timer_supervisor is not None:
+                self._stopping_timers = True
                 for task in self._timer_tasks:
                     task.cancel()
                 with anyio.CancelScope(shield=True):
-                    await asyncio.gather(*self._timer_tasks, return_exceptions=True)
+                    await self._timer_supervisor
+                self._timer_supervisor = None
                 self._timer_tasks.clear()
         return all(finished.get(worker.unit.name, False) for worker in workers)
 
