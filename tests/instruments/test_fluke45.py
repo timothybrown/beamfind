@@ -24,6 +24,7 @@ import test_server as srv
 from conftest import FakeClock
 from mcp import Client
 from meter.conformance import CHECKS, Panel, meter_rig, meter_unit, run_conformance
+from meter_check import MeterLog, assert_meter_safe
 
 from beamfind.app import App
 from beamfind.catalog.index import load_index
@@ -1481,8 +1482,19 @@ async def meter_app(tmp_path: Path, **unit):
         sleep=clock.sleep,
         wall=clock.wall,
     )
+    # The meter check's observation log, on the worker before its thread starts;
+    # checked once the App has stopped after the test's body ran through.
+    observed = MeterLog(sim, "meter")
+    attach = app._attach_drivers
+
+    def observe() -> None:
+        attach()
+        observed.watch(app.workers["meter"])
+
+    app._attach_drivers = observe
     info = srv.new_session()
     reset = current_session.set(info)
+    ran = False
     try:
         async with srv.running(app, info):
             await srv.settle(app)
@@ -1493,8 +1505,15 @@ async def meter_app(tmp_path: Path, **unit):
                 return result.is_error, srv.text(result)
 
             yield app, sim, call
+            ran = True
     finally:
         current_session.reset(reset)
+    if ran:
+        assert_meter_safe(
+            observed,
+            serial=meter_config.instrument_serial,
+            jack=meter_config.current_jack,
+        )
 
 
 async def test_fluke45_profile_marks_every_range_affecting_current_operation(

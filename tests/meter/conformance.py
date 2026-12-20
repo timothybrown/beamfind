@@ -84,6 +84,7 @@ from typing import Any
 
 import pytest
 from conftest import FakeClock, make_unit_config
+from meter_check import MeterLog, assert_meter_safe
 
 from beamfind import app as app_module
 from beamfind.app import App
@@ -216,6 +217,10 @@ class MeterRig:
             hold=lambda unit: self.hold,
             on_taken_back=self._taken_back,
         )
+        # The meter check's observation log (``meter_check``), checked when the rig
+        # stops after its test's body ran through.
+        self.observed = MeterLog(self.sim, self.unit.name)
+        self.observed.watch(self.worker)
         # The state directory the wiring-mismatch record lives in, as the App lends
         # it (``attach``).
         self.state_dir = state_dir or journal_dir / "state"
@@ -410,12 +415,20 @@ async def meter_rig(
     journal_dir.mkdir()
     rig = MeterRig(family, make_sim, journal_dir, unit=unit, state_dir=state_dir)
     rig.worker.start()
+    ran = False
     try:
         if initialize:
             await rig.initialize()
         yield rig
+        ran = True
     finally:
         await rig.stop()
+    if ran:  # the meter check's rules hold over everything the test did
+        assert_meter_safe(
+            rig.observed,
+            serial=rig.unit.instrument_serial,
+            jack=rig.unit.current_jack,
+        )
 
 
 # --- The checks ----------------------------------------------------------------------
