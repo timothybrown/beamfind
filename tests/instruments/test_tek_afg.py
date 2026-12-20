@@ -276,6 +276,50 @@ async def test_set_pulse_hold_and_shorten_width_before_a_faster_cycle(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_entering_pulse_cannot_clip_a_requested_frequency(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        with pytest.raises(ToolError, match="-222.*FREQuency"):
+            await r.tool("configure", shape="pulse", frequency=20e6)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "start,change",
+    [
+        (
+            {"shape": "pulse", "pulse_hold": "width", "pulse_width": 50e-9},
+            {"pulse_period": 100e-9, "pulse_hold": "duty"},
+        ),
+        ({"frequency": 10e6}, {"shape": "pulse", "pulse_hold": "width"}),
+        ({"frequency": 20e6}, {"shape": "pulse", "pulse_hold": "width"}),
+        (
+            {"shape": "pulse", "pulse_hold": "width", "pulse_width": 50e-9},
+            {"pulse_period": 100e-9, "pulse_hold": "duty", "pulse_duty": 50},
+        ),
+        (
+            {"frequency": 10e6, "pulse_duty": 5},
+            {"shape": "pulse", "pulse_duty": 50},
+        ),
+        (
+            {"frequency": 1, "pulse_hold": "width", "pulse_width": 50e-9},
+            {"shape": "pulse", "frequency": 10e6},
+        ),
+    ],
+)
+async def test_use_a_hold_that_fits_the_next_pulse_period(tmp_path, start, change):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure", **start)
+        result = await r.tool("configure", **change)
+        settings = result.after.settings
+        assert settings["pulse_period"] == 100e-9
+        assert settings["pulse_duty"] == 50
+        assert settings["pulse_width"] == 50e-9
+        assert settings["pulse_hold"] == change.get(
+            "pulse_hold", start.get("pulse_hold", "duty")
+        )
+
+
+@pytest.mark.anyio
 async def test_pulse_timing_changes_are_expected(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
         pulse = await r.tool("configure", shape="pulse", frequency=10000)

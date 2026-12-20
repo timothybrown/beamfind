@@ -8,7 +8,8 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from itertools import permutations
 from pathlib import Path
 from typing import Any
 
@@ -300,6 +301,23 @@ _MOVES = {
 }
 
 
+def _pulse_fits(
+    period: Decimal, width: Decimal, duty: Decimal | None, edges: Decimal
+) -> bool:
+    """Round the feasible width inward, and likewise for a direct duty write."""
+    # Programmer pp. 2-61 to 2-65. Assume the same precision as the replies.
+    low = max(Decimal("30e-9"), Decimal("0.625") * edges, period / 100_000)
+    high = min(period - Decimal("0.8") * edges, period * Decimal("0.99999"))
+    low = low.quantize(_step(low, *_PRECISION["pulse_width"]), ROUND_CEILING)
+    high = high.quantize(_step(high, *_PRECISION["pulse_width"]), ROUND_FLOOR)
+    if duty is None:
+        return low <= width <= high
+    step = Decimal(1).scaleb(-_FIXED_PLACES["pulse_duty"])
+    low = (100 * low / period).quantize(step, ROUND_CEILING)
+    high = (100 * high / period).quantize(step, ROUND_FLOOR)
+    return low <= duty <= high
+
+
 class TekAFGFamily(GeneratorDriver):
     model = "tek_afg"
     models = (AFG2021,)
@@ -485,33 +503,103 @@ class TekAFGFamily(GeneratorDriver):
         return float(text.split()[-1]) if type(value) is float else value
 
     @staticmethod
-    def _defer_hold(changes: dict[str, Setting], current: Settings) -> bool:
-        """Can only the existing hold fit the requested pulse frequency?"""
-        if (
-            "frequency" not in changes
-            or changes.get("shape", current["shape"]) != "pulse"
-            or "pulse_width" in changes
-            or "pulse_duty" in changes
-        ):
-            return False
-        width, duty = current["pulse_width"], current["pulse_duty"]
-        lead, trail = current["pulse_leading"], current["pulse_trailing"]
-        if None in (width, duty, lead, trail):
-            return False
-        # Programmer pp. 2-61 to 2-65. Use the shorter edges already applied
-        # when choosing an order. The instrument decides the actual bounds.
-        edges = min(lead, changes.get("pulse_leading", lead)) + min(
-            trail, changes.get("pulse_trailing", trail)
+    def _pulse_order(changes: dict[str, Setting], current: Settings) -> list[str]:
+        """Choose an order for the requested timing controls without trial writes."""
+        pulse = changes.get("shape", current["shape"]) == "pulse"
+        cycles = ["pulse_period"]
+        if pulse:
+            cycles = ["shape", "frequency", *cycles]
+        controls = ["pulse_hold", *cycles, "pulse_width", "pulse_duty"]
+        requested = [key for key in controls if key in changes]
+        if len(requested) < 2 or changes.keys().isdisjoint(cycles):
+            return []
+        timing = (
+            "pulse_period",
+            "pulse_width",
+            "pulse_duty",
+            "pulse_leading",
+            "pulse_trailing",
         )
-        period = 1 / changes["frequency"]
-        low = max(30e-9, 0.625 * edges, period * 0.00001)
-        high = min(period - 0.8 * edges, period * 0.99999)
-        fits = {
-            "width": low <= width <= high,
-            "duty": low <= period * duty / 100 <= high,
+        if current["pulse_hold"] is None or any(
+            current[k] is None or current[k] <= 0 for k in (*timing, "frequency")
+        ):
+            return []
+
+        # Programmer pp. 2-61 to 2-65. Shorter edges have already gone
+        # first. Longer ones wait until the new pulse fits.
+        initial = {k: Decimal(str(current[k])) for k in timing}
+        values = {
+            k: Decimal(str(v))
+            for k, v in changes.items()
+            if k in timing or k == "frequency"
         }
-        return (
-            fits.get(current["pulse_hold"], False) and not fits[changes["pulse_hold"]]
+        edges = sum(
+            min(initial[k], values.get(k, initial[k]))
+            for k in ("pulse_leading", "pulse_trailing")
+        )
+        gap = Decimal("0.8") * edges
+        # Run 1 measured the pulse and ramp caps. Assume the other
+        # standard shapes share the ramp cap.
+        fast = {*_SHARED.values(), "dc"} - {"ramp"}
+        pulse_max = Decimal(10_000_000)
+
+        def fits(order: tuple[str, ...]) -> bool:
+            period = initial["pulse_period"]
+            width, duty = initial["pulse_width"], initial["pulse_duty"]
+            held = current["pulse_hold"]
+            active = current["shape"] == "pulse"
+            frequency = Decimal(str(current["frequency"]))
+            for name in order:
+                if name == "pulse_hold":
+                    held = changes[name]
+                    continue
+                if name == "frequency":
+                    frequency = values[name]
+                    if frequency > pulse_max:
+                        return False
+                    if not active:
+                        if frequency > 200_000 and current["shape"] not in fast:
+                            return False
+                        continue
+                    period = 1 / frequency
+                elif name == "shape":
+                    active = True
+                    # Run 1 saw the carrier capped on entry to pulse.
+                    frequency = min(frequency, pulse_max)
+                    period = 1 / frequency
+                elif name == "pulse_period":
+                    period = values[name]
+                    # A direct period write must fit the previous width too.
+                    if period < width + gap:
+                        return False
+                    if active:
+                        frequency = 1 / period
+                if name == "pulse_width":
+                    width, duty = values[name], 100 * values[name] / period
+                elif name == "pulse_duty":
+                    duty, width = values[name], period * values[name] / 100
+                elif held == "width":
+                    duty = 100 * width / period
+                else:
+                    width = period * duty / 100
+                if not _pulse_fits(
+                    period, width, duty if name == "pulse_duty" else None, edges
+                ):
+                    return False
+            # Do not lose an explicit setting to a later change of period.
+            return all(
+                key not in values or value == values[key]
+                for key, value in (
+                    ("pulse_width", width),
+                    ("pulse_duty", duty),
+                    ("pulse_period", period),
+                )
+            )
+
+        # At most six controls. If no order fits the readings, leave the
+        # instrument to decide and report its own refusal.
+        return next(
+            (list(order) for order in permutations(requested) if fits(order)), []
         )
 
     @staticmethod
@@ -549,26 +637,11 @@ class TekAFGFamily(GeneratorDriver):
         for edge in ("pulse_leading", "pulse_trailing"):
             if shrinking(edge):
                 first.append(edge)
-        if "pulse_hold" in changes and not self._defer_hold(changes, current):
-            first.append("pulse_hold")
-        held = changes.get("pulse_hold", current["pulse_hold"])
-        if held == "width" and shrinking("pulse_width"):
-            first.append("pulse_width")
-        if (
-            held == "duty"
-            and "pulse_duty" in changes
-            and (
-                shrinking("pulse_period")
-                or (
-                    "frequency" in changes
-                    and current["frequency"] is not None
-                    and changes["frequency"] > current["frequency"]
-                )
-            )
-        ):
-            first.append("pulse_duty")
-        if changes.get("shape") == "pulse" and shrinking("frequency"):
-            first.append("frequency")
+        timing = self._pulse_order(changes, current)
+        # Leave pulse before changing its stored period independently.
+        if timing and "shape" in changes and changes["shape"] != "pulse":
+            first.append("shape")
+        first.extend(timing)
         return first + [name for name in changes if name not in first]
 
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
