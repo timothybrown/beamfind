@@ -15,6 +15,7 @@ import pytest
 
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import CommandArgs, _command_query, _command_set
+from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
@@ -43,6 +44,11 @@ class Adapter:
     wiring: dict
     selection: str
     edit: Callable
+    slot: str
+    saved: Callable
+    lock_slot: Callable
+    slot_lock: str
+    copy: str
 
 
 class Rig:
@@ -294,6 +300,76 @@ async def arb_load_is_refused_while_edit_memory_may_play_on_an_on_or_unknown_cha
             assert r.writes == before
 
 
+async def arb_save_commits_before_copy_and_is_refused_while_its_slot_may_play(r):
+    spec = r.tools["wave_arb_save"]
+    assert spec.effect is Effect.DESTRUCTIVE and spec.marked and not spec.armable
+    slot = r.adapter.slot
+    points = [2, 4, 8]
+    await r.tool("arb_load", points=points)
+    before = r.writes
+    r.call.authority = Authority("session", "test", "prompt")
+    with pytest.raises(ToolError, match="slot"):
+        await r.tool("arb_save")
+    with pytest.raises(ToolError, match="slot"):
+        await r.tool("arb_save", slot="edit")
+    for query, reason in ((r.adapter.slot_lock, "lock"), (r.adapter.selection, "play")):
+        r.garble(query)
+        with pytest.raises(ToolError, match=reason):
+            await r.tool("arb_save", slot=slot)
+    r.tap.rewrite = None
+    r.adapter.lock_slot(r.sim, True)
+    with pytest.raises(ToolError, match="locked"):
+        await r.tool("arb_save", slot=slot)
+    r.adapter.lock_slot(r.sim, False)
+    assert r.writes == before and not r.journal.operations()
+
+    approvals = []
+    at_copy = []
+
+    def approve(authority, unit, generation, effect, values, *, timer_s):
+        assert authority.route == "prompt" and effect is Effect.DESTRUCTIVE
+        assert not values and timer_s is None
+        approvals.append(len(r.tap.received))
+
+    def observe(message):
+        if message == r.adapter.copy:
+            at_copy.append(r.journal.incomplete())
+
+    r.worker._authorize = approve
+    r.tap.before = observe
+    start = len(r.tap.received)
+    result = await r.tool("arb_save", slot=slot)
+    checks = r.tap.received[start : approvals[0]]
+    assert r.adapter.slot_lock in checks and r.adapter.selection in checks
+    [[intent]] = at_copy
+    assert intent["route"] == "prompt" and intent["tool"] == "wave_arb_save"
+    assert intent["op_id"] == result.op_id and result.slot == slot
+    assert intent["effect"] == "DESTRUCTIVE" and intent["detail"]["slot"] == slot
+    assert r.writes[len(before) :] == [r.adapter.copy]
+    [copy] = [
+        row
+        for row in r.journal.recent_audit(100)
+        if row.get("command") == r.adapter.copy
+    ]
+    assert copy["op_id"] == result.op_id
+    assert list(r.adapter.saved(r.sim)) == points
+    [operation] = r.journal.operations()
+    assert operation["status"] == "done"
+
+    # The selection can change between calls, even with the output off.
+    r.call.authority = Authority("session", "test", "none")
+    await r.tool("configure", shape=slot)
+    r.call.authority = Authority("session", "test", "prompt")
+    before = r.writes
+    for live in (False, True):
+        if live:
+            r.adapter.turn_on(r.sim)
+        with pytest.raises(ToolError, match=f"{r.channel}.*play.*{slot}"):
+            await r.tool("arb_save", slot=slot)
+        assert r.writes == before
+        assert r.journal.operations() == [operation]
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -308,6 +384,7 @@ CHECKS = {
         a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way,
         arb_load_uploads_to_edit_memory,
         arb_load_is_refused_while_edit_memory_may_play_on_an_on_or_unknown_channel,
+        arb_save_commits_before_copy_and_is_refused_while_its_slot_may_play,
     )
 }
 

@@ -24,6 +24,8 @@ from beamfind.generator.levels import (
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
+    ArbSaveArgs,
+    ArbSaveResult,
     ChannelStatus,
     ConfigureArgs,
     ConfigureResult,
@@ -575,9 +577,41 @@ class GeneratorDriver(GeneratorHooks, Driver):
     @tool(
         name="arb_save", title="Save an arbitrary waveform", effect=Effect.DESTRUCTIVE
     )
-    async def arb_save(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Save the generator's edit memory into a user slot, replacing what is there."""
-        raise ToolError("Saving waveforms is unavailable.")
+    async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
+        """Save the generator's edit memory into a user slot, replacing what is there.
+        Choose an unlocked slot that no channel or modulator has selected."""
+        memory = self._waveforms()
+        if not args.slot:
+            raise ToolError("Choose a destination user slot.")
+        slot = args.slot.lower()
+
+        def save(ctx: SequenceContext) -> ArbSaveResult:
+            with self.write_sequence(ctx) as found:
+                locked = memory.slot_locked(ctx, slot)
+                if locked is None:
+                    raise ToolError(f"Could not read the lock on {slot}.")
+                if locked:
+                    raise ToolError(f"The destination {slot} is locked.")
+                for channel in self.unit.limits:
+                    selected = memory.selected_waveforms(ctx, channel)
+                    if selected is None or slot in selected:
+                        raise ToolError(
+                            f"{channel} may play {slot}.",
+                            next_step="Select another waveform before saving.",
+                        )
+                op_id = ctx.commit(Effect.DESTRUCTIVE, {"slot": slot}, values={})
+                memory.save_waveform(ctx, slot)
+                self._check_errors(ctx)
+                return ArbSaveResult(slot=slot, op_id=op_id, notes=found)
+
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            save,
+            label=f"{unit}_arb_save",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
 
     @tool(
         name="preview_output_on",

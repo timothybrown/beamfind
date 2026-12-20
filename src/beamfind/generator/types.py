@@ -106,6 +106,17 @@ class ArbLoadResult(ToolResult):
     points: int
 
 
+class ArbSaveArgs(ToolInput):
+    slot: str | None = Field(
+        None, description="Destination user slot, named as in the shape setting"
+    )
+
+
+class ArbSaveResult(ToolResult):
+    slot: str
+    op_id: str
+
+
 class OutputOffArgs(ToolInput):
     channels: list[str] | None = None
 

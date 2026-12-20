@@ -30,6 +30,13 @@ ADAPTER = Adapter(
     wiring={"TRIGGER_OUT": "scope CH3"},
     selection="SOURce1:FUNCtion?",
     edit=lambda sim: sim.edit,
+    slot="user2",
+    saved=lambda sim: sim.user["USER2"],
+    lock_slot=lambda sim, locked: (
+        sim.user_locked.add("USER2") if locked else sim.user_locked.remove("USER2")
+    ),
+    slot_lock="TRACe:LOCK? USER2",
+    copy="TRACe:COPY USER2,EMEMORY",
 )
 
 

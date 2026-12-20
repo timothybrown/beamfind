@@ -123,13 +123,14 @@ _MODULATION = ("am", "fm", "pm", "fsk", "pwm")
 _MODES = {*_MODULATION, "burst", "sweep"}
 # Programmer pp. 2-39, 2-45, 2-55, 2-58 and 2-66. The panel can also
 # select a file. Report that selection, but do not offer file operations.
+_SLOTS = {f"USER{i}": f"user{i}" for i in range(1, 5)}
 _SHARED = {
     "SIN": "sine",
     "SQU": "square",
     "PRN": "noise",
     "RAMP": "ramp",
     "EMEM": "edit",
-    **{f"USER{i}": f"user{i}" for i in range(1, 5)},
+    **_SLOTS,
 }
 _SHAPES = {
     **_SHARED,
@@ -369,9 +370,10 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         "Watch the first outputs you turn on and report any refused command."
     )
     predicates = frozenset({"output_live"})
-    # Waveform length and codes, Programmer pp. 2-91 to 2-92 and 4-2 to 4-4.
+    # Waveform slots, length and codes, Programmer pp. 2-89 to 2-92 and 4-2 to 4-4.
     instructions_paragraph = (
         "For <unit>_arb_load, give 2 to 131072 integer points from 0 to 16382. "
+        "Use user1 through user4 for <unit>_arb_save. "
         "Check the generator's declared load against the wiring. Trigger Out can drive "
         "3.5 V even with the main output off. Use <unit>_status to check the output "
         "and <unit>_configure to change a signal while off. Check the readback for "
@@ -510,6 +512,17 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         ctx.send_block("trace.data", data, {"memory": "EMEMory"})
         if ctx.query("common.opc").strip(_SPACE) != "1":
             raise ToolError("The generator did not confirm the waveform upload.")
+
+    def slot_locked(self, ctx: SequenceContext, slot: str) -> bool | None:
+        # Programmer pp. 2-89 and 2-92. Only a user slot can be the destination.
+        if slot not in _SLOTS.values():
+            raise ToolError(f"Choose a user slot from {', '.join(_SLOTS.values())}.")
+        return _SWITCH.get(ctx.query("trace.lock", {"slot": slot}).strip(_SPACE))
+
+    def save_waveform(self, ctx: SequenceContext, slot: str) -> None:
+        ctx.send("trace.copy", {"slot": slot, "memory": "EMEMory"})
+        if ctx.query("common.opc").strip(_SPACE) != "1":
+            raise ToolError("The generator did not confirm the waveform copy.")
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         self._check_channel(channel)

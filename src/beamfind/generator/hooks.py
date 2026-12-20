@@ -101,3 +101,10 @@ class WaveformHooks(GeneratorHooks):
 
     @abstractmethod
     def upload_waveform(self, ctx: SequenceContext, data: bytes) -> None: ...
+
+    @abstractmethod
+    def slot_locked(self, ctx: SequenceContext, slot: str) -> bool | None:
+        """Validate the destination and read its write protection afresh."""
+
+    @abstractmethod
+    def save_waveform(self, ctx: SequenceContext, slot: str) -> None: ...
