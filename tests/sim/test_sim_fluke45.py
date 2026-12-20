@@ -50,6 +50,7 @@ SETTINGS = LineSettings(
 )
 PROMPT = ReplyContract(ReplyKind.PROMPT, max_bytes=256, deadline_s=1.0)
 IDENTITY = "TEKTRONIX, DMM4020, 1234567, 2.5 D2.0"  # run 1, with the placeholder
+OTHER_SERIAL = "1234567"[::-1]  # A different meter on the same cable.
 POWER_ON, COMMAND_ERROR, EXECUTION_ERROR, QUERY_ERROR = 128, 32, 16, 4
 DEVICE_ERROR = 8
 PROMPTS = ("=>", "?>", "!>")
@@ -133,6 +134,20 @@ class Meter:
         [value] = reply
         return value
 
+    def expect(self, *commands: str, prompt: str = "=>") -> None:
+        """Each command should get just this prompt."""
+        for command in commands:
+            assert self.line(command) == [prompt], command
+
+    def check(self, replies: dict[str, str]) -> None:
+        for query, value in replies.items():
+            assert self.ask(query) == value, query
+
+    def check_time(self, query: str, seconds: float, *reply: str) -> None:
+        answer, took = self.timed(query)
+        assert answer == [*reply, "=>"], query
+        assert took == pytest.approx(seconds, abs=0.02), query
+
     def esr(self) -> int:
         return int(self.ask("*ESR?"))
 
@@ -150,43 +165,6 @@ class Meter:
     def transact(self, t: SerialTransport, command: str) -> bytes:
         t.send(command, self.clock.now + 5)
         return t.receive(PROMPT, self.clock.now + 5)
-
-
-# --- The port -----------------------------------------------------------------------
-
-
-def test_port_reads_as_pyserial_does():
-    meter = Meter()
-    port = meter.port
-    assert port.timeout == 0 and port.write_timeout == 0  # as open_serial_port opens
-    assert port.in_waiting == 0
-    assert port.write(b"*IDN?\r\n") == 7
-    assert port.writes == [b"*IDN?\r\n"]
-    answer = f"{IDENTITY}\r\n=>\r\n".encode()
-    assert port.in_waiting == len(answer)
-    assert port.read(5) == answer[:5]
-    port.timeout = 0.25
-    start = meter.clock.now
-    # Fewer bytes than asked for: what came, once the timeout has run out.
-    assert port.read(500) == answer[5:]
-    assert meter.clock.now == pytest.approx(start + 0.25)
-    port.timeout = 0
-    assert port.read(10) == b""
-    assert meter.clock.now == pytest.approx(start + 0.25)  # timeout 0: at once
-    port.write(b"SERIAL?\r\n")
-    port.reset_input_buffer()
-    assert port.in_waiting == 0
-
-
-def test_port_read_with_no_timeout_waits_but_never_hangs():
-    meter = Meter()
-    meter.port.timeout = None
-    meter.port.write(b"SERIAL?\r\n")
-    assert meter.port.read(len(b"1234567\r\n=>\r\n")) == b"1234567\r\n=>\r\n"
-    start = meter.clock.now
-    with pytest.raises(AssertionError, match="no timeout"):
-        meter.port.read(1)
-    assert meter.clock.now - start == pytest.approx(BLOCK_LIMIT_S, abs=0.02)
 
 
 class LateLine:
@@ -211,33 +189,56 @@ class LateLine:
         return True
 
 
-@pytest.mark.parametrize(("due_s", "read"), [(0.015, b""), (0.005, b"x")])
-def test_port_read_takes_only_what_came_by_its_deadline(due_s, read):
-    # A 10 ms read whose sleep wakes 10 ms late: a byte due after the deadline waits
-    # for the next read; one due before it comes back.
-    clock = FakeClock()
+def test_port_reads_as_pyserial_does():
+    meter = Meter()
+    port = meter.port
+    assert port.timeout == 0 and port.write_timeout == 0  # as open_serial_port opens
+    assert port.in_waiting == 0
+    assert port.write(b"*IDN?\r\n") == 7
+    assert port.writes == [b"*IDN?\r\n"]
+    answer = f"{IDENTITY}\r\n=>\r\n".encode()
+    assert port.in_waiting == len(answer)
+    assert port.read(5) == answer[:5]
+    port.timeout = 0.25
+    start = meter.clock.now
+    # Fewer bytes than asked for: what came, once the timeout has run out.
+    assert port.read(500) == answer[5:]
+    assert meter.clock.now == pytest.approx(start + 0.25)
+    port.timeout = 0
+    assert port.read(10) == b""
+    assert meter.clock.now == pytest.approx(start + 0.25)  # timeout 0: at once
+    port.write(b"SERIAL?\r\n")
+    port.reset_input_buffer()
+    assert port.in_waiting == 0
 
+    # A blocking read must still have a bound in a test.
+    meter.port.timeout = None
+    meter.port.write(b"SERIAL?\r\n")
+    assert meter.port.read(len(b"1234567\r\n=>\r\n")) == b"1234567\r\n=>\r\n"
+    start = meter.clock.now
+    with pytest.raises(AssertionError, match="no timeout"):
+        meter.port.read(1)
+    assert meter.clock.now - start == pytest.approx(BLOCK_LIMIT_S, abs=0.02)
+
+    # Even if sleep wakes 10 ms late, a 10 ms read leaves late bytes pending.
     def late_sleep(seconds: float) -> None:
-        clock.sleep(seconds + 0.01)
+        meter.clock.sleep(seconds + 0.01)
 
-    device = LateLine(clock.now + due_s, b"x")
-    port = SimSerialPort(device, SETTINGS, clock=clock.monotonic, sleep=late_sleep)
-    port.timeout = 0.01
-    assert port.read(1) == read
-    assert port.in_waiting == 1 - len(read)
+    for due_s, read in [(0.015, b""), (0.005, b"x")]:
+        device = LateLine(meter.clock.now + due_s, b"x")
+        port = SimSerialPort(
+            device, SETTINGS, clock=meter.clock.monotonic, sleep=late_sleep
+        )
+        port.timeout = 0.01
+        assert port.read(1) == read
+        assert port.in_waiting == 1 - len(read)
 
 
-def test_port_counts_the_ctrl_c_bytes_the_meter_sees():
+def test_bytes_cross_only_at_matching_line_settings():
     meter = Meter()
     meter.write(b"\x03")
     meter.write(b"*IDN?\r\n\x03\x03")
     assert meter.port.clear_calls == 3
-    mismatched = Meter(dataclasses.replace(SETTINGS, baud=19200))
-    mismatched.write(b"\x03")
-    assert mismatched.port.clear_calls == 0  # the meter never heard it
-
-
-def test_wrong_line_settings_deliver_nothing():
     # SIM_ASSUMPTIONS "Line settings": no byte crosses either way on a mismatch.
     for change in (
         {"baud": 19200},
@@ -248,6 +249,7 @@ def test_wrong_line_settings_deliver_nothing():
     ):
         meter = Meter(dataclasses.replace(SETTINGS, **change))
         assert meter.write(b"VAC\r\n*IDN?\r\n\x03") == b""
+        assert meter.port.clear_calls == 0
         meter.port.timeout = 0.5
         assert meter.port.read(1) == b""
         assert not [e for e in meter.sim.log if e.kind == "line"], change
@@ -268,54 +270,83 @@ def test_wrong_line_settings_deliver_nothing():
     assert other.in_waiting == 0
     assert meter.port.in_waiting == 0
 
-
-def test_unplugged_cable_raises_enodev_on_every_call_but_close():
+    # SIM_ASSUMPTIONS "Line settings" and "Recall guesses": the reply to a CALL that
+    # changes the line settings goes out at the new ones, so it never arrives, even
+    # if the panel puts the old ones back before the host reads. What the meter sent
+    # at the port's settings arrives, whatever it changed to afterwards.
     meter = Meter()
-    meter.sim.gone = True
-    port = meter.port
-    for call in (
-        lambda: port.write(b"*IDN?\r\n"),
-        lambda: port.read(1),
-        lambda: port.in_waiting,
-        port.reset_input_buffer,
-    ):
-        with pytest.raises(OSError) as raised:
-            call()
-        assert raised.value.errno == errno.ENODEV
-    port.close()
-    meter.sim.gone = False
-    assert meter.open_port().write(b"\x03") == 1
-
-
-def test_unplugging_under_the_transport_is_device_gone():
-    meter = Meter()
+    faster = dataclasses.replace(SETTINGS, baud=19200)
+    meter.sim.save_slot(3, line_settings=faster)
     t = meter.transport()
-    meter.sim.gone = True
-    with pytest.raises(DeviceGone):
-        t.send("*IDN?", meter.clock.now + 5)
+    t.send("CALL 3", meter.clock.now + 5)
+    meter.sim.turn("line_settings", SETTINGS)
+    with pytest.raises(AmbiguousIO):
+        t.receive(PROMPT, meter.clock.now + 1)
+    meter.port.write(b"SERIAL?\r\n")
+    meter.sim.turn("line_settings", faster)
+    assert lines(meter.waiting()) == ["1234567", "=>"]
 
 
-def test_closed_port_refuses():
+@pytest.mark.parametrize("unplug", [False, True], ids=["muted", "unplugged"])
+def test_link_loss_discards_only_bytes_due_while_disconnected(unplug):
     meter = Meter()
-    meter.port.close()
-    with pytest.raises(OSError) as raised:
-        meter.port.read(1)
-    assert raised.value.errno == errno.EBADF
+    sim, port = meter.sim, meter.port
+    t = meter.transport()
 
+    def disconnect(on):
+        if unplug:
+            sim.gone = on
+        else:
+            sim.mute(on)
 
-def test_serial_transport_runs_over_the_sim():
-    meter = Meter()
-    t = meter.transport()  # its Ctrl-C got => (run 1)
-    assert meter.transact(t, "*IDN?") == IDENTITY.encode()
-    assert meter.transact(t, "VAC") == b""
-    with pytest.raises(InstrumentRefused) as refused:
-        meter.transact(t, "FOO")
-    assert refused.value.prompt == "?>"
-    t.clear(meter.clock.now + 5)
-    assert meter.transact(t, "FUNC1?") == b"VAC"
+    port.write(b"SERIAL?\r\n")
+    disconnect(True)
+    if unplug:
+        for call in (
+            lambda: port.write(b"*IDN?\r\n"),
+            lambda: port.read(1),
+            lambda: port.in_waiting,
+            port.reset_input_buffer,
+        ):
+            with pytest.raises(OSError) as raised:
+                call()
+            assert raised.value.errno == errno.ENODEV
+        with pytest.raises(DeviceGone):
+            t.send("*IDN?", meter.clock.now + 5)
+        port.close()
+        disconnect(False)
+        with pytest.raises(OSError) as raised:
+            port.read(1)
+        assert raised.value.errno == errno.EBADF
+        meter.port = meter.open_port()
+        assert meter.port.write(b"\x03") == 1
+        assert meter.waiting().endswith(b"=>\r\n")
+    else:
+        assert lines(meter.waiting()) == ["1234567", "=>"]
+        assert meter.write(b"VAC\r\n*IDN?\r\n\x03") == b""
+        port.timeout = 1
+        assert port.read(1) == b""
+        disconnect(False)
+        assert meter.write(b"\x03") == b"=>\r\n"
+        assert meter.ask("FUNC1?") == "VDC"
 
-
-# --- The link ----------------------------------------------------------------------
+    # A reset runs, but its delayed prompt and readings due during a cut are lost.
+    meter.esr()
+    meter.port.write(b"*RST\r\n")
+    meter.clock.sleep(1.0)
+    disconnect(True)
+    meter.clock.sleep(5.0)
+    disconnect(False)
+    assert meter.waiting() == b""
+    assert meter.esr() == POWER_ON
+    meter.line("PRINT 1")
+    meter.clock.sleep(1.0)
+    disconnect(True)
+    meter.clock.sleep(2.0)
+    disconnect(False)
+    assert meter.waiting() == b""
+    meter.clock.sleep(0.5)
+    assert lines(meter.waiting())
 
 
 @pytest.mark.parametrize(
@@ -326,67 +357,64 @@ def test_serial_transport_runs_over_the_sim():
         ("45", "FLUKE, 45, {}, 1.0 D1.0"),  # the Fluke 45 manual's example
     ],
 )
-@pytest.mark.parametrize("serial", ["1234567", "7654321"])
-def test_identity_per_model(model, identity, serial):
-    meter = Meter(model=model, serial=serial)
-    t = meter.transport()
-    assert meter.transact(t, "*IDN?") == identity.format(serial).encode()
-    assert meter.transact(t, "SERIAL?") == serial.encode()
+def test_identity_and_reading_units_per_model(model, identity):
+    for serial in ("1234567", OTHER_SERIAL):
+        meter = Meter(model=model, serial=serial)
+        t = meter.transport()
+        assert meter.transact(t, "*IDN?") == identity.format(serial).encode()
+        assert meter.transact(t, "SERIAL?") == serial.encode()
+
+    if model == "DMM4020":
+        with pytest.raises(ValueError, match="model"):
+            SimDMM4020("8846A")
+        meter = Meter()
+        assert meter.ask("*IDN?") == IDENTITY
+        assert meter.esr() == POWER_ON
+        assert meter.esr() == 0
+        meter.write(b"*ID")  # the first meter's partial line goes with it
+        meter.sim.serial = OTHER_SERIAL
+        assert meter.sim.serial == OTHER_SERIAL
+        assert meter.esr() == POWER_ON
+        assert meter.ask("*IDN?") == f"TEKTRONIX, DMM4020, {OTHER_SERIAL}, 2.5 D2.0"
+        assert meter.ask("SERIAL?") == OTHER_SERIAL
+        swaps = [e for e in meter.sim.log if e.kind == "set" and e.origin == "power"]
+        assert {e.detail["field"] for e in swaps} == {"serial", "esr"}
+
+    # Runs 1 and 3. The 8808A follows the DMM4020. F45 p. 5-28 gives
+    # continuity in volts. See "Reading format guesses" for AC+DC current.
+    meter = Meter(model=model)
+    units = {"FREQ": "HZ", "CONT": "VDC" if model == "45" else "OHMS", "DIODE": "VDC"}
+    for function in PRIMARIES:
+        unit = units.get(function, function)
+        meter.expect(function)
+        number, _, shown = meter.ask("VAL?").partition(" ")
+        assert shown == unit, function
+        meter.line("FORMAT 1")
+        assert meter.ask("VAL?") == number, function
+        meter.line("FORMAT 2")
 
 
-def test_default_model_and_serial():
-    assert Meter().ask("*IDN?") == IDENTITY
-
-
-def test_unknown_model_refused():
-    with pytest.raises(ValueError, match="model"):
-        SimDMM4020("8846A")
-
-
-@pytest.mark.parametrize("ending", [b"\r\n", b"\r", b"\n"])
-def test_each_terminator_ends_a_line_once(ending):
-    # Run 1: CR, LF and CR LF all work, and CR LF is one terminator.
+def test_each_complete_line_gets_one_prompt():
+    # Runs 1 and 2. CR LF counts once even across writes.
     meter = Meter()
-    assert lines(meter.write(b"*IDN?" + ending)) == [IDENTITY, "=>"]
-    assert meter.write(b"\r\n") == b"=>\r\n"  # an empty line gets => (run 1)
-
-
-def test_cr_and_lf_split_across_writes_are_one_terminator():
-    meter = Meter()
+    for ending in (b"\r\n", b"\r", b"\n"):
+        assert lines(meter.write(b"*IDN?" + ending)) == [IDENTITY, "=>"]
+        assert meter.write(b"\r\n") == b"=>\r\n"
     assert lines(meter.write(b"SERIAL?\r")) == ["1234567", "=>"]
     assert meter.write(b"\n") == b""
     assert lines(meter.write(b"\r\r")) == ["=>", "=>"]
-
-
-def test_lower_case_is_accepted():
-    meter = Meter()
-    assert meter.ask("*idn?") == IDENTITY  # run 1
-    assert meter.line("rate m") == ["=>"]
-    assert meter.ask("Rate?") == "M"
-
-
-def test_lines_written_together_run_in_order():
-    # Run 2's retests: VAC then *IDN? in one write; both ran, answered in order.
-    meter = Meter()
     assert lines(meter.write(b"VAC\r\n*IDN?\r\n")) == ["=>", IDENTITY, "=>"]
     assert meter.sim.state.function == "VAC"
+    assert meter.ask("*idn?") == IDENTITY
+    meter.expect("rate m")
+    assert meter.ask("Rate?") == "M"
 
-
-def test_partial_line_completed_by_later_bytes_runs():
-    # Run 1: *ID, then N? two seconds later, ran as *IDN?.
-    meter = Meter()
+    # A partial line waits for its terminator unless Ctrl-C clears it.
     assert meter.write(b"*ID") == b""
     meter.clock.sleep(2.0)
     assert meter.waiting() == b""
     assert lines(meter.write(b"N?\r\n")) == [IDENTITY, "=>"]
     assert meter.esr() == POWER_ON  # nothing else: bit 7 from its power-up
-
-
-def test_ctrl_c_clears_partial_line_and_answers_prompt():
-    # Run 1: Ctrl-C answers => at once and clears a partial line. SIM_ASSUMPTIONS
-    # "Link guesses": it changes no setting.
-    meter = Meter()
-    meter.line("RATE M")
     assert meter.write(b"*ID") == b""
     assert meter.write(b"\x03") == b"=>\r\n"
     assert meter.line("N?") == ["?>"]  # the *ID was dropped
@@ -396,8 +424,6 @@ def test_ctrl_c_clears_partial_line_and_answers_prompt():
     [clear] = [e for e in meter.sim.log if e.kind == "clear"][:1]
     assert clear.detail["partial"] == "*ID"
 
-
-def test_line_up_to_120_bytes_runs_and_a_longer_one_is_refused():
     # Run 1 sent 120 bytes of *IDN? and spaces; SIM_ASSUMPTIONS "Line length".
     meter = Meter()
     meter.esr()
@@ -408,88 +434,61 @@ def test_line_up_to_120_bytes_runs_and_a_longer_one_is_refused():
     assert meter.ask("*IDN?") == IDENTITY  # and the link is in step
 
 
-def test_semicolon_runs_each_and_joins_replies():
+def test_prompts_replies_and_status_bits():
+    # Runs 1 and 2. Each error drops the rest of its line. Only queries
+    # that ran count toward the limit (SIM_ASSUMPTIONS "Query count").
     meter = Meter()
-    assert meter.line("*IDN?;SERIAL?") == [f"{IDENTITY};1234567", "=>"]  # run 1
-    assert meter.line("VAC;*OPC?") == ["1", "=>"]
-    assert meter.sim.state.function == "VAC"
-    assert meter.line("*IDN?,SERIAL?") == ["?>"]  # a comma is no separator (run 1)
-
-
-def test_command_before_an_error_still_runs():
-    # Run 1 for a query before an error; SIM_ASSUMPTIONS "Link guesses" for a set.
-    meter = Meter()
-    meter.esr()
-    assert meter.line("VAC;FOO") == ["?>"]
-    assert meter.ask("FUNC1?") == "VAC"
-    assert meter.esr() == COMMAND_ERROR
-    assert meter.line("*IDN?;FOO") == [IDENTITY, "?>"]  # run 1
-
-
-def test_rest_of_line_dropped_after_an_error():
-    meter = Meter()
-    assert meter.line("FOO;*IDN?") == ["?>"]  # run 1
-    assert meter.line("RATE X;VAC") == ["!>"]
+    assert meter.esr() == POWER_ON
+    assert meter.esr() == 0
+    for line in (
+        "FOO",
+        "FOO?",
+        b"\xff",
+        b"*ID\xffN?",
+        "VDC 1",
+        "*IDN? 1",
+        "*IDN?,SERIAL?",
+        "FOO;*IDN?",
+    ):
+        assert meter.line(line) == ["?>"], line
+        assert meter.esr() == COMMAND_ERROR, line
+    for line in ("RATE X", "RANGE 9", "*SRE 300", "RATE", "RATE X;VAC"):
+        meter.expect(line, prompt="!>")
+        assert meter.esr() == EXECUTION_ERROR, line
     assert meter.ask("FUNC1?") == "VDC"
 
-
-def test_many_queries_in_one_line_reply_zero():
-    # Run 2's retests: nine *IDN? replied 0 with =>, and only bit 2 showed it.
-    # SIM_ASSUMPTIONS "Query count": past two queries, the stricter guess.
-    meter = Meter()
-    meter.esr()
-    assert meter.line(";".join(["*IDN?"] * 9)) == ["0", "=>"]
-    assert meter.esr() == QUERY_ERROR
-    assert meter.line("*IDN?;SERIAL?;*OPC?") == ["0", "=>"]
-    assert meter.esr() == QUERY_ERROR
-    assert meter.line("VAC;*IDN?;SERIAL?;RATE M") == [f"{IDENTITY};1234567", "=>"]
-    assert meter.esr() == 0
-    assert meter.line("VDC;*IDN?;SERIAL?;FUNC1?") == ["0", "=>"]
-    assert meter.ask("FUNC1?") == "VDC"  # its commands still ran
-
-
-def test_queries_after_an_error_do_not_count():
-    # Run 1: the rest of a line is dropped after an error, so the queries after it
-    # neither answer nor count toward the query limit.
-    meter = Meter()
-    meter.esr()
-    assert meter.line("*IDN?;FOO;SERIAL?;*OPC?") == [IDENTITY, "?>"]
-    assert meter.esr() == COMMAND_ERROR
-    assert meter.line("*IDN?;SERIAL?;FUNC2?;*OPC?") == [f"{IDENTITY};1234567", "!>"]
-    assert meter.esr() == EXECUTION_ERROR
-    # Three that ran before the error still overflow (SIM_ASSUMPTIONS "Query count").
-    assert meter.line("*IDN?;SERIAL?;*OPC?;FOO") == ["0", "?>"]
-    assert meter.esr() == QUERY_ERROR | COMMAND_ERROR
-
-
-def test_command_and_execution_errors_set_esr_bits():
-    meter = Meter()
-    assert meter.esr() == POWER_ON  # run 1: still set from the power-up
-    assert meter.esr() == 0  # *ESR? reads and clears
-    for line, prompt, bit in [
-        ("FOO", "?>", COMMAND_ERROR),  # run 1
-        ("FOO?", "?>", COMMAND_ERROR),
-        (b"\xff", "?>", COMMAND_ERROR),  # run 1, a byte it can't parse
-        (b"*ID\xffN?", "?>", COMMAND_ERROR),
-        ("RATE X", "!>", EXECUTION_ERROR),  # run 1
-        ("RANGE 9", "!>", EXECUTION_ERROR),
-        ("*SRE 300", "!>", EXECUTION_ERROR),
-        ("RATE", "!>", EXECUTION_ERROR),  # SIM_ASSUMPTIONS "Parsing"
-        ("VDC 1", "?>", COMMAND_ERROR),
-        ("*IDN? 1", "?>", COMMAND_ERROR),
+    joined = f"{IDENTITY};1234567"
+    for command, answer, bits in [
+        ("*IDN?;SERIAL?", [joined, "=>"], 0),
+        ("*IDN?;FOO", [IDENTITY, "?>"], COMMAND_ERROR),
+        ("*IDN?;FOO;SERIAL?;*OPC?", [IDENTITY, "?>"], COMMAND_ERROR),
+        ("*IDN?;SERIAL?;FUNC2?;*OPC?", [joined, "!>"], EXECUTION_ERROR),
+        (";".join(["*IDN?"] * 9), ["0", "=>"], QUERY_ERROR),
+        ("*IDN?;SERIAL?;*OPC?", ["0", "=>"], QUERY_ERROR),
+        ("*IDN?;SERIAL?;*OPC?;FOO", ["0", "?>"], QUERY_ERROR | COMMAND_ERROR),
+        ("VAC;*IDN?;SERIAL?;RATE M", [joined, "=>"], 0),
     ]:
-        assert meter.line(line) == [prompt], line
-        assert meter.esr() == bit, line
-    meter.line("FOO")
-    meter.line("RATE X")
+        assert meter.line(command) == answer, command
+        assert meter.esr() == bits, command
+    assert meter.ask("FUNC1?") == "VAC"
+    assert meter.line("VDC;*IDN?;SERIAL?;FUNC1?") == ["0", "=>"]
+    assert meter.ask("FUNC1?") == "VDC"
+    assert meter.esr() == QUERY_ERROR
+    meter.expect("VAC;FOO", prompt="?>")
+    assert meter.ask("FUNC1?") == "VAC"
+    assert meter.esr() == COMMAND_ERROR
+    meter.expect("VDC")
+    assert meter.line("VAC;*OPC?") == ["1", "=>"]
+    assert meter.sim.state.function == "VAC"
+
+    meter.expect("FOO", prompt="?>")
+    meter.expect("RATE X", prompt="!>")
     assert meter.line("*CLS") == ["=>"]  # p. 4-16
     assert meter.esr() == 0
     meter.line("*OPC")
     assert meter.esr() == 1
     assert meter.ask("*OPC?") == "1"  # at parse time (run 1)
 
-
-def test_status_byte_and_its_enable_registers():
     # SIM_ASSUMPTIONS "Status byte": bit 4 while a reading is ready (a new sim has
     # one), ESB and MSS as the manual has them (p. 4-14).
     meter = Meter()
@@ -508,70 +507,44 @@ def test_status_byte_and_its_enable_registers():
     assert meter.ask("*ESE?") == "32"
 
 
-def test_func2_without_secondary_is_execution_error():
+def test_primary_changes_control_the_secondary_and_range():
+    # All combinations from p. A-2, including those tried in runs 1 and 3.
+    observed = {}
+    for primary, secondary in itertools.product(PRIMARIES, PAIRS):
+        meter = Meter()
+        meter.expect(primary)
+        meter.esr()
+        answer = meter.line(f"{secondary}2")
+        observed[primary, secondary] = answer
+        if primary in PAIRS[secondary]:
+            assert answer == ["=>"], (primary, secondary)
+            assert meter.ask("FUNC2?") == secondary
+            assert meter.esr() == 0
+        else:
+            assert answer == ["!>"], (primary, secondary)
+            meter.expect("FUNC2?", prompt="!>")
+            assert meter.esr() == EXECUTION_ERROR
+    for pair in [("VDC", "VAC"), ("VAC", "FREQ"), ("FREQ", "VAC"), ("OHMS", "OHMS")]:
+        assert observed[pair] == ["=>"], pair
+    for pair in [("VDC", "FREQ"), ("OHMS", "VDC"), ("CONT", "VAC"), ("DIODE", "VDC")]:
+        assert observed[pair] == ["!>"], pair
+
+    # Run 1 and p. 3-6. No secondary, then different and matching functions.
     meter = Meter()
     meter.esr()
-    assert meter.line("FUNC2?") == ["!>"]  # run 1
+    meter.expect("FUNC2?", prompt="!>")
     assert meter.esr() == EXECUTION_ERROR
-    assert meter.line("RANGE2?") == ["!>"]  # run 1
-    assert meter.line("VAC2") == ["=>"]
-    assert meter.ask("FUNC2?") == "VAC"
-    assert meter.ask("RANGE2?") == "5"  # a VAC secondary started on 5 (run 1)
-    assert meter.line("CLR2") == ["=>"]
-    assert meter.line("FUNC2?") == ["!>"]
-    assert meter.line("CLR2") == ["=>"]  # with none on, still => (run 1)
-
-
-def test_secondary_range():
-    # SIM_ASSUMPTIONS "Secondary range": the primary's range for the same function
-    # (p. 3-6), otherwise the secondary's top range (run 1: VAC 5, FREQ 4).
-    meter = Meter()
-    meter.line("VAC")
-    meter.line("FREQ2")
+    meter.expect("RANGE2?", prompt="!>")
+    meter.expect("VAC2")
+    meter.check({"FUNC2?": "VAC", "RANGE2?": "5"})
+    meter.expect("CLR2")
+    meter.expect("FUNC2?", prompt="!>")
+    meter.expect("CLR2", "VAC", "FREQ2")
     assert meter.ask("RANGE2?") == "4"
-    meter.line("RANGE 3")
-    meter.line("VAC2")
+    meter.expect("RANGE 3", "VAC2")
     assert meter.ask("RANGE2?") == "3"
 
-
-@pytest.mark.parametrize(
-    ("primary", "secondary"), list(itertools.product(PRIMARIES, PAIRS))
-)
-def test_secondary_pairing_follows_the_table(primary, secondary):
-    meter = Meter()
-    assert meter.line(primary) == ["=>"]
-    meter.esr()
-    if primary in PAIRS[secondary]:
-        assert meter.line(f"{secondary}2") == ["=>"]
-        assert meter.ask("FUNC2?") == secondary
-        assert meter.esr() == 0
-    else:
-        assert meter.line(f"{secondary}2") == ["!>"]
-        assert meter.line("FUNC2?") == ["!>"]
-        assert meter.esr() == EXECUTION_ERROR
-
-
-def test_secondary_pairing_matches_the_bench():
-    # Run 1 and run 3: the pairs the bench tried, through the sim.
-    for primary, secondary, prompt in [
-        ("VDC", "VAC", "=>"),
-        ("VAC", "FREQ", "=>"),
-        ("FREQ", "VAC", "=>"),
-        ("OHMS", "OHMS", "=>"),
-        ("VDC", "FREQ", "!>"),
-        ("OHMS", "VDC", "!>"),
-        ("CONT", "VAC", "!>"),
-        ("DIODE", "VDC", "!>"),
-    ]:
-        meter = Meter()
-        meter.line(primary)
-        assert meter.line(f"{secondary}2") == [prompt], (primary, secondary)
-
-
-def test_primary_change_turns_the_secondary_off():
-    # Run 3: with DC volts and a DC current secondary, ADC as the primary left one
-    # value in VAL?. SIM_ASSUMPTIONS "Primary change guesses" for the other cases,
-    # a secondary the new primary pairs with and the same function included.
+    # Run 3 and SIM_ASSUMPTIONS "Primary change guesses".
     for primary, secondary, then in [
         ("VDC", "ADC", "ADC"),
         ("VDC", "VAC", "ADC"),
@@ -579,59 +552,26 @@ def test_primary_change_turns_the_secondary_off():
         ("VDC", "VAC", "VDC"),
         ("OHMS", "OHMS", "OHMS"),
     ]:
-        meter = Meter()
-        meter.line(primary)
-        assert meter.line(f"{secondary}2") == ["=>"]
-        assert meter.line(then) == ["=>"]
-        assert meter.line("FUNC2?") == ["!>"], (primary, secondary, then)
+        meter.expect(primary, f"{secondary}2", then)
+        meter.expect("FUNC2?", prompt="!>")
 
-
-def test_primary_change_keeps_the_ranging_mode_and_range():
-    # Run 2 (the Fluke 45 mode): VDC to VAC kept manual range 5.
+    # Primary changes keep the range where possible (run 2). They release
+    # modifiers and the range they fixed (SIM_ASSUMPTIONS "Primary change guesses").
     meter = Meter()
-    meter.line("RANGE 5")
-    meter.line("VAC")
-    assert meter.ask("RANGE1?") == "5" and meter.ask("AUTO?") == "0"
-    meter.line("OHMS")
-    meter.line("RANGE 7")
-    meter.line("FREQ")  # no code 7 there: its top range
-    assert meter.ask("RANGE1?") == "4" and meter.ask("AUTO?") == "0"
-    meter.line("AUTO")
-    meter.line("VDC")
+    meter.expect("RANGE 5", "VAC")
+    meter.check({"RANGE1?": "5", "AUTO?": "0"})
+    meter.expect("OHMS", "RANGE 7", "FREQ")
+    meter.check({"RANGE1?": "4", "AUTO?": "0"})
+    meter.expect("AUTO", "VDC")
     assert meter.ask("AUTO?") == "1"
-
-
-@pytest.mark.parametrize("function", ["CONT", "DIODE"])
-def test_continuity_and_diode_are_fixed_range_fast(function):
-    # Run 3: both read range 1, AUTO? 0 and rate F; continuity refused AUTO, RANGE 2
-    # and a VAC secondary, and diode a VDC secondary. SIM_ASSUMPTIONS "Continuity
-    # and diode guesses" for the rest: each refusal in both, and the rate, range
-    # and ranging mode set before coming back on leaving.
     meter = Meter()
-    meter.line("RATE M")
-    assert meter.line(function) == ["=>"]
-    assert meter.ask("FUNC1?") == function
-    assert meter.ask("RANGE1?") == "1"
-    assert meter.ask("AUTO?") == "0"
-    assert meter.ask("RATE?") == "F"
-    meter.esr()
-    for refused in ("AUTO", "RANGE 2", "VAC2", "VDC2"):
-        assert meter.line(refused) == ["!>"], refused
-        assert meter.esr() == EXECUTION_ERROR
-    for refused in ("RATE S", "FIXED", "REL", "HOLD", "COMP"):
-        assert meter.line(refused) == ["!>"], refused
-    meter.line("VDC")
-    assert meter.ask("RATE?") == "M"
-    assert meter.ask("AUTO?") == "1"
+    meter.expect("REL", "HOLD", "VAC")
+    meter.check({"MOD?": "0", "AUTO?": "1"})
 
 
-def test_range_rate_trigger_format_and_print():
-    # The manual's codes and values (pp. 4-5, 4-22, 4-24, 4-25); SIM_ASSUMPTIONS
-    # "Range codes". The lead is in the 10 A jack, where the current functions take
-    # their top codes (run 3).
-    meter = Meter()
-    meter.sim.move_lead("10A")
-    for function, top in [
+@pytest.mark.parametrize(
+    ("function", "top"),
+    [
         ("VDC", 5),
         ("VAC", 5),
         ("VACDC", 5),
@@ -640,84 +580,52 @@ def test_range_rate_trigger_format_and_print():
         ("AAC", 4),
         ("AACDC", 4),
         ("FREQ", 4),
-    ]:
-        meter.line(function)
-        assert meter.line(f"RANGE {top}") == ["=>"], function
-        assert meter.ask("RANGE1?") == str(top)
-        assert meter.line(f"RANGE {top + 1}") == ["!>"], function
-        assert meter.line("RANGE 0") == ["!>"]
-        assert meter.ask("RANGE1?") == str(top)  # a refused range changes nothing
-    meter.line("VDC")
-    meter.line("AUTO")
+        ("CONT", 1),
+        ("DIODE", 1),
+    ],
+)
+def test_range_and_rate_follow_the_function(function, top):
+    # Run 3 and SIM_ASSUMPTIONS "Range codes" and "Continuity and diode guesses".
+    meter = Meter()
+    if function in ("CONT", "DIODE"):
+        meter.expect("RATE M", function)
+        meter.check({"FUNC1?": function, "RANGE1?": "1", "AUTO?": "0", "RATE?": "F"})
+        meter.esr()
+        for refused in ("AUTO", "RANGE 2", "VAC2", "VDC2"):
+            meter.expect(refused, prompt="!>")
+            assert meter.esr() == EXECUTION_ERROR
+        meter.expect("RATE S", "FIXED", "REL", "HOLD", "COMP", prompt="!>")
+        meter.expect("VDC")
+        meter.check({"RATE?": "M", "AUTO?": "1"})
+        return
+
+    meter.sim.move_lead("10A")
+    meter.expect(function, f"RANGE {top}")
+    assert meter.ask("RANGE1?") == str(top)
+    meter.expect(f"RANGE {top + 1}", "RANGE 0", prompt="!>")
+    assert meter.ask("RANGE1?") == str(top)
+    meter.expect("AUTO")
     assert meter.ask("AUTO?") == "1"
-    assert meter.line("FIXED") == ["=>"]
+    meter.expect("FIXED")
     assert meter.ask("AUTO?") == "0"
-    assert meter.line("RANGE 1.0") == ["!>"]  # whole numbers only
+    meter.expect("RANGE 1.0", prompt="!>")
     for rate in ("S", "M", "F", "s"):
-        assert meter.line(f"RATE {rate}") == ["=>"]
+        meter.expect(f"RATE {rate}")
         assert meter.ask("RATE?") == rate.upper()
-    for trigger in range(1, 6):
-        assert meter.line(f"TRIGGER {trigger}") == ["=>"]
-        assert meter.ask("TRIGGER?") == str(trigger)
-    assert meter.line("TRIGGER 6") == ["!>"] and meter.line("TRIGGER 0") == ["!>"]
-    assert meter.line("FORMAT 1") == ["=>"] and meter.ask("FORMAT?") == "1"
-    assert meter.line("FORMAT 3") == ["!>"] and meter.ask("FORMAT?") == "1"
-    assert meter.line("PRINT 50000") == ["=>"]
-    assert meter.sim.state.print_rate == 50000
-    assert meter.line("PRINT 3") == ["!>"]
-    assert meter.line("PRINT 0") == ["=>"]
-    assert meter.sim.state.print_rate == 0
 
 
-def test_wire_mode_only_in_ohms():
-    # Run 3: WIRE2 and WIRE4 in ohms, FUNC1? OHMS either way; SIM_ASSUMPTIONS
-    # "Wire mode" for the rest.
-    meter = Meter()
-    assert meter.line("WIRE4") == ["!>"]
-    meter.line("OHMS")
-    assert meter.line("WIRE4") == ["=>"]
-    assert meter.ask("FUNC1?") == "OHMS"
-    assert meter.sim.state.wires == 4
-    assert meter.line("WIRE2") == ["=>"]
-    assert meter.sim.state.wires == 2
-
-
-def test_a_new_sim_is_as_the_bench_found_the_meter():
-    # Run 1's first read of the state; SIM_ASSUMPTIONS "A new sim".
-    meter = Meter()
-    expected = {
-        "FUNC1?": "VDC",
-        "AUTO?": "1",
-        "RATE?": "S",
-        "TRIGGER?": "1",
-        "FORMAT?": "2",
-        "MOD?": "0",
-        "HOLDTHRESH?": "1",
-        "DBREF?": "1",
-        "RELSET?": "+0.E+0",
-        "*SRE?": "0",
-        "*ESE?": "0",
-    }
-    for query, value in expected.items():
-        assert meter.ask(query) == value, query
-    assert meter.esr() == POWER_ON
-    assert meter.sim.state.print_rate == 0 and not meter.sim.state.echo
-
-
-def test_modifiers_set_their_bits_and_fix_the_range():
+def test_modifiers_fix_the_active_range_and_report_their_values():
     # The manual's modifier table (pp. 4-19 to 4-21, 4-24); SIM_ASSUMPTIONS
     # "Modifiers" and "RELCLR and MMCLR".
     meter = Meter()
     assert meter.line("REL") == ["=>"]
     assert meter.ask("MOD?") == "32" and meter.ask("AUTO?") == "0"
-    assert meter.line("AUTO") == ["!>"]  # p. 4-21
-    assert meter.line("RANGE 3") == ["!>"]
+    meter.expect("AUTO", "RANGE 3", prompt="!>")  # p. 4-21 and "Range codes"
     assert meter.line("RELCLR") == ["=>"]
     assert meter.ask("MOD?") == "0" and meter.ask("AUTO?") == "1"
     assert meter.line("RELSET 1.5") == ["=>"]
     assert meter.ask("RELSET?") == "+1.5E+0"
-    assert meter.line("RELSET 2000") == ["!>"]  # beyond 1000 V
-    assert meter.line("RELSET X") == ["!>"]
+    meter.expect("RELSET 2000", "RELSET X", prompt="!>")
     meter.line("RELCLR")
     assert meter.ask("RELSET?") == "+1.5E+0"  # answered with REL off (run 1)
     for command, bits in [("MIN", 1), ("MAX", 2), ("MNMX", 3)]:
@@ -731,7 +639,7 @@ def test_modifiers_set_their_bits_and_fix_the_range():
     assert meter.line("DB") == ["=>"]
     assert meter.ask("MOD?") == "11"
     assert meter.line("DBPOWER") == ["=>"]  # reference 1: 2 ohms
-    assert meter.line("DBCLR") == ["=>"]  # also clears REL and MIN MAX
+    meter.expect("DBCLR")  # Clearing MIN/MAX here is a stricter guess.
     assert meter.ask("MOD?") == "0" and meter.ask("AUTO?") == "1"
     assert meter.line("DBREF 5") == ["=>"]
     assert meter.line("DBPOWER") == ["!>"]  # 50 ohms: no audio power
@@ -743,36 +651,27 @@ def test_modifiers_set_their_bits_and_fix_the_range():
     meter.line("OHMS")
     assert meter.line("DB") == ["!>"]  # dB only in a volts function
 
+    # Each form fixes the range in use, even after switching back to AUTO
+    # from a different fixed range (pp. 4-20, 4-21).
+    for command in (
+        "REL",
+        "RELSET 0.1",
+        "MIN",
+        "MAX",
+        "MNMX",
+        "MINSET 0.1",
+        "MAXSET 0.1",
+        "MNMXSET 0.2, 0.1",
+        "FIXED",
+    ):
+        meter = Meter()
+        meter.expect("RANGE 5", "AUTO")
+        meter.clock.sleep(1.0)
+        in_use = meter.ask("RANGE1?")
+        assert in_use != "5"
+        meter.expect(command)
+        meter.check({"AUTO?": "0", "RANGE1?": in_use})
 
-@pytest.mark.parametrize(
-    "command",
-    ["REL", "RELSET 0.1", "MIN", "MAX", "MNMX", "MINSET 0.1", "MAXSET 0.1"]
-    + ["MNMXSET 0.2, 0.1", "FIXED"],
-)
-def test_rel_and_min_max_fix_the_range_in_use(command):
-    # They fix the range autorange has in use (p. 4-20, 4-21), not the one fixed
-    # before autorange came back on.
-    meter = Meter()
-    meter.line("RANGE 5")
-    meter.line("AUTO")
-    meter.clock.sleep(1.0)  # past the RANGE's held-back reading: autorange settles
-    in_use = meter.ask("RANGE1?")
-    assert in_use != "5"
-    assert meter.line(command) == ["=>"]
-    assert meter.ask("AUTO?") == "0"
-    assert meter.ask("RANGE1?") == in_use
-
-
-def test_primary_change_clears_the_modifiers():
-    # SIM_ASSUMPTIONS "Primary change guesses" and "RELCLR and MMCLR".
-    meter = Meter()
-    meter.line("REL")
-    meter.line("HOLD")
-    meter.line("VAC")
-    assert meter.ask("MOD?") == "0" and meter.ask("AUTO?") == "1"
-
-
-def test_number_arguments_stay_within_the_protocol():
     # A number too big for a float is refused like any out-of-range value, and a
     # tiny one is answered back in the meter's form.
     meter = Meter()
@@ -782,7 +681,7 @@ def test_number_arguments_stay_within_the_protocol():
         assert meter.esr() == EXECUTION_ERROR
     assert meter.sim.state.compare_hi == 0.0 and meter.sim.state.modifiers == 0
     assert meter.line("RELSET 5E-324") == ["=>"]
-    assert float(meter.ask("RELSET?")) == pytest.approx(5e-324)
+    assert float(meter.ask("RELSET?")) == 5e-324
     assert meter.line("RELSET -0.05") == ["=>"]
     assert meter.ask("RELSET?") == "-50.E-3"
     assert meter.line("RELSET 1E-999") == ["=>"]
@@ -853,7 +752,7 @@ def test_any_line_gets_exactly_one_prompt(sent):
         assert all(READING.fullmatch(each) for each in answer[prompts[0] + 1 :])
 
 
-def test_comp_query_refused_with_compare_off():
+def test_compare_reports_the_latest_reading_only_while_enabled():
     # Run 1: COMP? !> with compare off; COMPHI? and COMPLO? aren't queries.
     meter = Meter()
     meter.esr()
@@ -863,7 +762,7 @@ def test_comp_query_refused_with_compare_off():
         assert meter.line(query) == ["?>"]
         assert meter.esr() == COMMAND_ERROR
     # SIM_ASSUMPTIONS "Compare": on, it answers a dash until a reading completes.
-    assert meter.line("COMPHI 1.5") == ["=>"] and meter.line("COMPLO -1") == ["=>"]
+    meter.expect("COMPHI 1.5", "COMPLO -1")
     assert (meter.sim.state.compare_hi, meter.sim.state.compare_lo) == (1.5, -1.0)
     assert meter.line("COMP") == ["=>"]
     assert meter.ask("MOD?") == "68"  # compare turns Touch Hold on (p. 4-24)
@@ -872,29 +771,50 @@ def test_comp_query_refused_with_compare_off():
     assert meter.ask("MOD?") == "0"
     assert meter.line("COMP?") == ["!>"]
 
+    meter.expect("COMPHI 0.1", "COMPLO -0.1", "COMP")
+    assert meter.ask("COMP?") == "-"
+    for volts, result in [(0, "PASS"), (0.15, "HI"), (-0.15, "LO")]:
+        meter.sim.set_input("volts_dc", volts)
+        meter.clock.sleep(0.5)
+        assert meter.ask("COMP?") == result
 
-def test_echo_repeats_each_line():
-    # SIM_ASSUMPTIONS "Echo".
-    meter = Meter(echo=True)
-    assert meter.line("*idn?") == ["*idn?", IDENTITY, "=>"]
-    assert meter.line("FOO") == ["FOO", "?>"]
-    assert meter.write(b"\x03") == b"=>\r\n"  # a Ctrl-C isn't echoed
+
+@pytest.mark.parametrize("echo", [False, True])
+def test_serial_transport_recovers_from_dropped_or_garbled_lines(echo):
+    # Run 1 with echo off. SIM_ASSUMPTIONS "Echo" for the other case.
+    meter = Meter(echo=echo)
+    if echo:
+        assert meter.line("*idn?") == ["*idn?", IDENTITY, "=>"]
+        assert meter.line("FOO") == ["FOO", "?>"]
+        assert meter.write(b"\x03") == b"=>\r\n"  # a Ctrl-C isn't echoed
     t = meter.transport()
-    t.echo = True
+    t.echo = echo
     assert meter.transact(t, "SERIAL?") == b"1234567"
+    assert meter.transact(t, "*IDN?") == IDENTITY.encode()
+    assert meter.transact(t, "VAC") == b""
+    with pytest.raises(InstrumentRefused) as refused:
+        meter.transact(t, "FOO")
+    assert refused.value.prompt == "?>"
+    t.clear(meter.clock.now + 5)
+    assert meter.transact(t, "FUNC1?") == b"VAC"
 
+    if not echo:
+        # Even an empty line consumes one queued fault.
+        meter.expect("VDC")
+        meter.sim.next_line("ignore")
+        meter.sim.next_line("ignore")
+        assert meter.write(b"\r\nVAC\r\n") == b""
+        assert meter.ask("FUNC1?") == "VDC"
+        with pytest.raises(ValueError):
+            meter.sim.next_line("drop")  # type: ignore[arg-type]
+        meter.sim.next_line("ignore")
+        assert meter.line("VAC") == []
+        assert meter.ask("FUNC1?") == "VDC"
+        meter.sim.next_line("garble")
+        raw = meter.write(b"VAC\r\n")
+        assert raw and all(prompt.encode() not in raw for prompt in PROMPTS)
+        assert meter.ask("FUNC1?") == "VAC"  # It ran despite the garbled answer.
 
-def test_next_line_ignore_and_garble():
-    meter = Meter()
-    meter.sim.next_line("ignore")
-    assert meter.line("VAC") == []  # dropped: no reply, no prompt, didn't run
-    assert meter.ask("FUNC1?") == "VDC"
-    meter.sim.next_line("garble")
-    raw = meter.write(b"VAC\r\n")
-    assert raw and b"=>" not in raw and b"?>" not in raw and b"!>" not in raw
-    assert meter.ask("FUNC1?") == "VAC"  # it ran; the answer was garbled
-    # Through the transport, both are ambiguous, and a clear recovers.
-    t = meter.transport()
     for action in ("ignore", "garble"):
         meter.sim.next_line(action)
         t.send("*IDN?", meter.clock.now + 5)
@@ -902,48 +822,6 @@ def test_next_line_ignore_and_garble():
             t.receive(PROMPT, meter.clock.now + 5)
         t.clear(meter.clock.now + 5)
         assert meter.transact(t, "*IDN?") == IDENTITY.encode()
-
-
-def test_next_line_takes_any_line_and_queues():
-    meter = Meter()
-    meter.sim.next_line("ignore")
-    meter.sim.next_line("ignore")
-    assert meter.write(b"\r\nVAC\r\n") == b""
-    assert meter.ask("FUNC1?") == "VDC"
-    with pytest.raises(ValueError):
-        meter.sim.next_line("drop")  # type: ignore[arg-type]
-
-
-def test_mute_answers_nothing_not_even_ctrl_c():
-    meter = Meter()
-    meter.sim.mute(True)
-    assert meter.write(b"VAC\r\n*IDN?\r\n\x03") == b""
-    meter.port.timeout = 1.0
-    assert meter.port.read(1) == b""
-    meter.sim.mute(False)
-    assert meter.write(b"\x03") == b"=>\r\n"
-    assert meter.ask("FUNC1?") == "VDC"  # the cut link carried nothing
-
-
-def test_mute_keeps_what_was_already_sent():
-    meter = Meter()
-    meter.port.write(b"SERIAL?\r\n")
-    meter.sim.mute(True)
-    assert lines(meter.waiting()) == ["1234567", "=>"]
-
-
-def test_serial_swap_sets_bit_7():
-    meter = Meter()
-    assert meter.esr() == POWER_ON
-    assert meter.esr() == 0
-    meter.write(b"*ID")  # the first meter's partial line goes with it
-    meter.sim.serial = "7654321"
-    assert meter.sim.serial == "7654321"
-    assert meter.esr() == POWER_ON
-    assert meter.ask("*IDN?") == "TEKTRONIX, DMM4020, 7654321, 2.5 D2.0"
-    assert meter.ask("SERIAL?") == "7654321"
-    swaps = [e for e in meter.sim.log if e.kind == "set" and e.origin == "power"]
-    assert {e.detail["field"] for e in swaps} == {"serial", "esr"}
 
 
 def test_every_state_change_is_logged_with_its_origin():
@@ -993,7 +871,7 @@ def test_every_state_change_is_logged_with_its_origin():
         ("panel", lambda: meter.sim.save_slot(3, function="VAC")),
         ("panel", lambda: meter.sim.press_s(3)),
         ("panel", meter.sim.emulation_switch),
-        ("power", lambda: setattr(meter.sim, "serial", "7654321")),
+        ("power", lambda: setattr(meter.sim, "serial", OTHER_SERIAL)),
     ]
     origins = {}
     for origin, hook in hooks:
@@ -1038,78 +916,93 @@ def test_every_state_change_is_logged_with_its_origin():
     ][:1]
 
 
-def test_a_reply_that_comes_due_while_the_link_is_cut_is_lost():
-    # A reply still to come when the link is cut, or the cable unplugged, never
-    # arrives, though the command ran.
-    for cut, restore in [
-        (lambda sim: sim.mute(True), lambda sim: sim.mute(False)),
-        (
-            lambda sim: setattr(sim, "gone", True),
-            lambda sim: setattr(sim, "gone", False),
-        ),
-    ]:
-        meter = Meter()
-        meter.esr()
-        meter.port.write(b"*RST\r\n")  # its prompt comes 2.9 s later
-        meter.clock.sleep(1.0)
-        cut(meter.sim)
-        meter.clock.sleep(5.0)
-        restore(meter.sim)
-        assert meter.waiting() == b""
-        assert meter.esr() == POWER_ON  # the reset ran
-        # PRINT's readings made while the link is cut are lost too.
-        meter.line("PRINT 1")
-        meter.clock.sleep(1.0)
-        cut(meter.sim)
-        meter.clock.sleep(2.0)
-        restore(meter.sim)
-        assert meter.waiting() == b""
-        meter.clock.sleep(0.5)
-        assert lines(meter.waiting())  # and come again once it is back
-
-
-# --- Readings ----------------------------------------------------------------------
-
-
-def test_first_reading_after_function_change_is_slow_and_sets_bit_2():
-    # Runs 1 to 3: the first reading after a function change came about 1.5 to 5.4 s
-    # later (ohms 4.4 to 4.8 s), and a VAL? that waited for it set *ESR? bit 2; an
-    # immediate VAL? didn't. The sim waits the slowest, 5.5 s, and 1.1 s after a rate
-    # change on its own (run 2's slowest; SIM_ASSUMPTIONS "Reading guesses").
+def test_val_waits_only_for_a_new_function_rate_or_range():
+    # Runs 1 to 3. The sim rounds the longest waits up to 5.5 s after
+    # a function change, 1.1 s for just the rate (run 2). A waiting VAL?
+    # sets bit 2 even though the reading and prompt are good.
     meter = Meter()
+    meter.expect("WIRE4", prompt="!>")
     meter.sim.set_input("volts_ac", 0.25)
     meter.sim.set_input("ohms", 1000.92)
     meter.esr()
-    assert meter.timed("VAL?") == (["+0.000E-3 VDC", "=>"], 0)  # ready: at once
+    assert meter.timed("VAL?") == (["+0.000E-3 VDC", "=>"], 0)
     assert meter.esr() == 0
-    meter.line("VAC")
-    answer, took = meter.timed("VAL?")
-    assert answer == ["+0.25000E+0 VAC", "=>"]
-    assert took == pytest.approx(5.5, abs=0.02)
+    meter.expect("VAC")
+    meter.check_time("VAL?", 5.5, "+0.25000E+0 VAC")
     assert meter.esr() == QUERY_ERROR
     assert meter.timed("VAL?") == (["+0.25000E+0 VAC", "=>"], 0)
     assert meter.esr() == 0
-    meter.line("RATE M")
-    answer, took = meter.timed("VAL1?")
-    assert answer == ["+0.2500E+0 VAC", "=>"]  # one digit fewer at M (run 1)
-    assert took == pytest.approx(1.1, abs=0.02)
+    meter.expect("RATE M")
+    meter.check_time("VAL1?", 1.1, "+0.2500E+0 VAC")
     assert meter.esr() == QUERY_ERROR
-    meter.line("RATE S")
-    meter.line("OHMS")
-    assert meter.ask("*STB?") == "0"  # no reading yet (SIM_ASSUMPTIONS "Status byte")
-    answer, took = meter.timed("VAL?")
-    assert answer == ["+1.00092E+3 OHMS", "=>"]  # run 3
-    assert took == pytest.approx(5.5, abs=0.02)
+    meter.expect("RATE S", "OHMS")
+    assert meter.ask("*STB?") == "0"
+    meter.check_time("VAL?", 5.5, "+1.00092E+3 OHMS")
     assert meter.ask("*STB?") == "16"
-    # Lines sent while it waits queue behind it.
-    meter.line("VDC")
+    assert meter.ask("RANGE1?") == "2"
+    meter.esr()
+
+    # Run 3. Selecting the same range leaves the current reading available.
+    meter.expect("RANGE 2")
+    assert meter.timed("VAL?") == (["+1.00092E+3 OHMS", "=>"], 0)
+    assert meter.esr() == 0
+    meter.expect("RANGE 1")
+    meter.check_time("VAL?", 0.46, "+1E+9 OHMS")
+    assert meter.esr() == QUERY_ERROR
+    meter.expect("RANGE 3")
+    assert meter.ask("VAL?") == "+1.0009E+3 OHMS"
+    meter.expect("AUTO")
+    assert meter.timed("VAL?") == (["+1.0009E+3 OHMS", "=>"], 0)
+    meter.clock.sleep(0.4)
+    assert meter.ask("VAL?") == "+1.00092E+3 OHMS"
+    meter.expect("WIRE4")
+    assert meter.timed("VAL?")[1] == 0
+    assert meter.ask("FUNC1?") == "OHMS"
+    assert meter.sim.state.wires == 4
+    meter.expect("FORMAT 1")
+    assert meter.timed("VAL?")[1] == 0
+    assert meter.ask("FORMAT?") == "1"
+    meter.expect("FORMAT 3", prompt="!>")
+    assert meter.ask("FORMAT?") == "1"
+    meter.expect("WIRE2")
+    assert meter.sim.state.wires == 2
+    meter.expect("OHMS2")
+    meter.clock.sleep(6.0)
+    meter.expect("CLR2")
+    assert meter.timed("VAL?")[1] == 0
+
+    # A second line queues behind a waiting VAL?.
+    meter.expect("FORMAT 2", "VDC")
     meter.port.write(b"VAL?\r\nFUNC1?\r\n")
     assert meter.waiting() == b""
     meter.clock.sleep(6.0)
     assert lines(meter.waiting()) == ["+0.000E-3 VDC", "=>", "VDC", "=>"]
 
 
-def test_a_meas_reading_stays_on_the_display():
+def test_meas_waits_for_a_fresh_reading_on_both_displays():
+    # Run 1. MEAS? waits at the selected rate without setting bit 2.
+    meter = Meter()
+    meter.sim.set_input("volts_dc", -3e-6)
+    meter.esr()
+    for rate, seconds, reading in [
+        ("S", 0.46, "-0.003E-3 VDC"),
+        ("M", 0.1, "-0.00E-3 VDC"),
+        ("F", 0.06, "-0.00E-3 VDC"),
+    ]:
+        meter.expect(f"RATE {rate}")
+        meter.clock.sleep(4.0)
+        for query in ("MEAS?", "MEAS1?"):
+            meter.check_time(query, seconds, reading)
+    meter.expect("VAC2")
+    meter.clock.sleep(6.0)
+    meter.check_time("MEAS?", 1.6, "-0.00E-3 VDC,+0.00E-3 VAC")
+    meter.check_time("MEAS2?", 1.6, "+0.00E-3 VAC")
+    assert meter.esr() == 0
+    meter.expect("VDC")
+    meter.check_time("MEAS?", 5.5, "-0.00E-3 VDC")
+    assert meter.esr() == 0
+    meter.expect("MEAS2?", prompt="!>")
+
     # p. 4-23: MEAS? returns the next measurement, which the display then shows; a
     # VAL? right after gives it, not the older reading before it.
     meter = Meter()  # readings every 0.4 s from now
@@ -1122,111 +1015,82 @@ def test_a_meas_reading_stays_on_the_display():
     assert lines(meter.waiting()) == ["+150.000E-3 VDC", "=>"]
     assert meter.ask("VAL?") == "+150.000E-3 VDC"
 
-
-def test_meas_takes_a_reading_time():
-    # Run 1: MEAS? took 0.46, 0.1 and 0.06 s at rates S, M and F, and 1.6 s with a
-    # secondary on, and set no bit. After a change it waits for the first reading.
+    # Run 3: VAL? with a DC current secondary gave +0.99762E+0 VDC,-0.004E-6 ADC; in
+    # format 1 the units go (run 1). VAL1? and VAL2? give one display each, and CLR2
+    # holds no reading back (run 1).
     meter = Meter()
-    meter.sim.set_input("volts_dc", -3e-6)
-    meter.esr()
-    for rate, took, reading in [
-        ("S", 0.46, "-0.003E-3 VDC"),
-        ("M", 0.1, "-0.00E-3 VDC"),
-        ("F", 0.06, "-0.00E-3 VDC"),
-    ]:
-        meter.line(f"RATE {rate}")
-        meter.clock.sleep(4.0)
-        for query in ("MEAS?", "MEAS1?"):
-            answer, seconds = meter.timed(query)
-            assert answer == [reading, "=>"], (rate, query)
-            assert seconds == pytest.approx(took, abs=0.02), (rate, query)
-    meter.line("VAC2")
+    meter.sim.set_input("volts_dc", 0.99762)
+    meter.sim.set_input("amps_dc", -4e-9)
+    meter.line("ADC2")
     meter.clock.sleep(6.0)
-    for query in ("MEAS?", "MEAS2?"):
-        answer, seconds = meter.timed(query)
-        assert seconds == pytest.approx(1.6, abs=0.02)
-    assert answer == ["+0.00E-3 VAC", "=>"]
-    assert meter.esr() == 0
-    meter.line("VDC")
-    answer, seconds = meter.timed("MEAS?")
-    assert seconds == pytest.approx(5.5, abs=0.02)
-    assert meter.esr() == 0  # a MEAS? that waits sets no bit
-    assert meter.line("MEAS2?") == ["!>"]  # no secondary (p. 4-23)
-
-
-def test_a_range_change_holds_back_the_next_reading():
-    # Run 3: a RANGE that changed the range in use held the next reading back about
-    # a reading's time, and the VAL? that waited set bit 2; one that kept the range,
-    # and AUTO, CLR2, FORMAT and WIRE2, held nothing back.
-    meter = Meter()
-    meter.sim.set_input("ohms", 1000.92)
-    meter.line("OHMS")
-    meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "2"  # autorange: the 2 kΩ range holds 1 kΩ
-    meter.esr()
-    meter.line("RANGE 2")
-    assert meter.timed("VAL?") == (["+1.00092E+3 OHMS", "=>"], 0)
-    meter.line("RANGE 1")
-    answer, took = meter.timed("VAL?")
-    assert answer == ["+1E+9 OHMS", "=>"]  # 1 kΩ on the 200 Ω range (run 3)
-    assert took == pytest.approx(0.46, abs=0.02)
-    assert meter.esr() == QUERY_ERROR
-    meter.line("RANGE 3")
-    assert meter.ask("VAL?") == "+1.0009E+3 OHMS"  # the 20 kΩ range's digits
-    meter.line("AUTO")
-    # AUTO held nothing back: the reading taken on range 3 is still the latest (run
-    # 3), and the next is on the range autorange picks.
-    assert meter.timed("VAL?") == (["+1.0009E+3 OHMS", "=>"], 0)
-    meter.clock.sleep(0.4)
-    assert meter.ask("VAL?") == "+1.00092E+3 OHMS"
-    for line in ("WIRE4", "FORMAT 1"):
-        meter.line(line)
-        assert meter.timed("VAL?")[1] == 0, line
-    meter.line("OHMS2")
-    meter.clock.sleep(6.0)
+    assert meter.ask("VAL?") == "+0.99762E+0 VDC,-0.004E-6 ADC"
+    assert meter.ask("VAL1?") == "+0.99762E+0 VDC"
+    assert meter.ask("VAL2?") == "-0.004E-6 ADC"
+    assert meter.ask("MEAS?") == "+0.99762E+0 VDC,-0.004E-6 ADC"
+    assert meter.ask("MEAS2?") == "-0.004E-6 ADC"
+    meter.line("FORMAT 1")
+    assert meter.ask("VAL?") == "+0.99762E+0,-0.004E-6"
     meter.line("CLR2")
-    assert meter.timed("VAL?")[1] == 0
+    assert meter.timed("VAL?") == (["+0.99762E+0", "=>"], 0)
+    assert meter.line("VAL2?") == ["!>"]
 
 
-def test_autorange_reports_its_top_range_until_the_first_reading():
-    # Run 1: VAC read RANGE1? 5 just after selection; then the lowest range that
-    # holds the value (SIM_ASSUMPTIONS "Reading guesses").
+@pytest.mark.parametrize("trigger", [2, 3, 4, 5])
+def test_triggered_readings_wait_for_a_trigger_and_clear_drops_the_queue(trigger):
+    # Run 1 for type 2. SIM_ASSUMPTIONS "Link guesses" and "Trigger guesses"
+    # for bit 2 and the other trigger types.
     meter = Meter()
-    meter.sim.set_input("volts_ac", 15.0)
-    meter.line("VAC")
-    assert meter.ask("RANGE1?") == "5"
+    meter.expect(f"TRIGGER {trigger}")
+    assert meter.ask("TRIGGER?") == str(trigger)
+    meter.esr()
+    assert meter.line("MEAS?", within=10.0) == []
+    assert meter.line("*TRG", within=4.0) == []
+    assert meter.write(b"\x03") == b"=>\r\n"
+    assert meter.esr() == QUERY_ERROR
+    assert meter.ask("*IDN?") == IDENTITY
+    [clear] = [e for e in meter.sim.log if e.kind == "clear"]
+    assert clear.detail["ended"] == "MEAS?"
+    assert clear.detail["dropped"] == ["*TRG"]
+    assert not [
+        e for e in meter.sim.log if e.kind == "line" and e.detail["text"] == "*TRG"
+    ]
+
+    if trigger != 2:
+        return
+
+    # Run 1. The last reading stays until *TRG. Changing trigger type
+    # delays the first *TRG. Repeating it leaves the usual delay in force.
+    meter = Meter()
+    meter.expect("TRIGGER 6", "TRIGGER 0", "*TRG", prompt="!>")
+    meter.sim.set_input("volts_dc", 0.1)
+    meter.clock.sleep(0.5)
+    meter.expect(f"TRIGGER {trigger}")
+    assert meter.ask("VAL?") == "+100.000E-3 VDC"
+    meter.sim.set_input("volts_dc", 0.15)
     meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "3"  # 20 V holds 15 V
-    meter.sim.set_input("volts_ac", 0.1)
-    assert meter.ask("RANGE1?") == "1"
-    assert meter.line("FIXED") == ["=>"]
-    meter.sim.set_input("volts_ac", 15.0)
-    meter.clock.sleep(1.0)
-    assert meter.ask("RANGE1?") == "1"
-    assert meter.ask("VAL?") == "+1E+9 VAC"
-
-
-def test_meas_in_trigger_2_waits_until_ctrl_c():
-    # Run 1: in trigger type 2, MEAS? waited with no trigger, and a *TRG sent
-    # meanwhile didn't release it; Ctrl-C answered => at once and nothing else came.
-    # SIM_ASSUMPTIONS "Link guesses": the Ctrl-C sets bit 2 (run 1's *ESR? after it
-    # had bit 2, but waiting VAL?s before it could have set it). Types 3 to 5 the
-    # same ("Trigger guesses").
-    for trigger in (2, 3, 4, 5):
-        meter = Meter()
-        assert meter.line(f"TRIGGER {trigger}") == ["=>"]
-        meter.esr()
-        assert meter.line("MEAS?", within=10.0) == []
-        assert meter.line("*TRG", within=4.0) == []
-        assert meter.write(b"\x03") == b"=>\r\n"
-        assert meter.esr() == QUERY_ERROR
-        assert meter.ask("*IDN?") == IDENTITY
-        [clear] = [e for e in meter.sim.log if e.kind == "clear"]
-        assert clear.detail["ended"] == "MEAS?"
-        assert clear.detail["dropped"] == ["*TRG"]
-        assert not [
-            e for e in meter.sim.log if e.kind == "line" and e.detail["text"] == "*TRG"
-        ]
+    assert meter.ask("VAL?") == "+100.000E-3 VDC"
+    meter.expect("*TRG")
+    assert meter.ask("VAL?") == "+150.000E-3 VDC"
+    meter.sim.set_input("volts_dc", 0.05)
+    assert meter.line("*TRG;VAL?") == ["+50.000E-3 VDC", "=>"]
+    assert meter.ask("VAL?") == "+50.000E-3 VDC"
+    meter.expect("VDC")
+    assert meter.line("VAL?", within=8.0) == []
+    assert meter.write(b"\x03") == b"=>\r\n"
+    meter.expect("TRIGGER 1")
+    assert meter.ask("TRIGGER?") == "1"
+    meter.clock.sleep(6.0)
+    assert meter.ask("VAL?") == "+50.000E-3 VDC"
+    meter.expect("RATE M")
+    meter.clock.sleep(4.0)
+    meter.expect("TRIGGER 2")
+    for seconds in (2.7, 0.1, 0.1):
+        meter.check_time("*TRG", seconds)
+    meter.expect("TRIGGER 3")
+    meter.check_time("*TRG", 2.7)
+    meter.check_time("*TRG", 0.46)
+    meter.expect("TRIGGER 3")
+    meter.check_time("*TRG", 0.46)
 
 
 def test_a_trigger_from_the_panel_or_the_rear_input_ends_a_waiting_reading():
@@ -1291,105 +1155,15 @@ def test_a_trigger_from_the_panel_or_the_rear_input_ends_a_waiting_reading():
     assert lines(fluke.waiting()) == ["+0.00E-3 VDC", "=>"]  # 300 mV at M
 
 
-def test_trg_then_val_gives_a_fresh_reading():
-    # Run 1: in trigger types 2 and 3, VAL? gave the last reading at once, and *TRG
-    # then VAL? a new one. In type 1 *TRG is refused (SIM_ASSUMPTIONS "Trigger
-    # guesses").
-    meter = Meter()
-    assert meter.line("*TRG") == ["!>"]
-    meter.sim.set_input("volts_dc", 0.1)
-    meter.clock.sleep(0.5)
-    meter.line("TRIGGER 2")
-    assert meter.ask("VAL?") == "+100.000E-3 VDC"  # the last internal reading
-    meter.sim.set_input("volts_dc", 0.15)
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+100.000E-3 VDC"  # no trigger, no new reading
-    assert meter.line("*TRG") == ["=>"]
-    assert meter.ask("VAL?") == "+150.000E-3 VDC"
-    meter.sim.set_input("volts_dc", 0.05)
-    assert meter.line("*TRG;VAL?") == ["+50.000E-3 VDC", "=>"]
-    assert meter.ask("VAL?") == "+50.000E-3 VDC"
-    # A function change blanks the display: VAL? then waits for a trigger.
-    meter.line("VDC")
-    assert meter.line("VAL?", within=8.0) == []
-    assert meter.write(b"\x03") == b"=>\r\n"
-    # Back in type 1, readings come again.
-    meter.line("TRIGGER 1")
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+50.000E-3 VDC"
-
-
-def test_first_trg_after_trigger_change_is_slow():
-    # Run 1: the first *TRG after switching to type 2 took 2.7 s; in type 3, with
-    # its settling delay, a *TRG took 0.46 s at rate M. The sim makes the first *TRG
-    # after every change of type slow (SIM_ASSUMPTIONS "Trigger guesses").
-    meter = Meter()
-    meter.line("RATE M")
-    meter.clock.sleep(4.0)
-    meter.line("TRIGGER 2")
-    for took in (2.7, 0.1, 0.1):
-        answer, seconds = meter.timed("*TRG")
-        assert answer == ["=>"]
-        assert seconds == pytest.approx(took, abs=0.02)
-    meter.line("TRIGGER 3")
-    for took in (2.7, 0.46):
-        assert meter.timed("*TRG")[1] == pytest.approx(took, abs=0.02)
-    meter.line("TRIGGER 3")  # no change of type
-    assert meter.timed("*TRG")[1] == pytest.approx(0.46, abs=0.02)
-
-
-def test_secondary_values_join_with_a_comma():
-    # Run 3: VAL? with a DC current secondary gave +0.99762E+0 VDC,-0.004E-6 ADC; in
-    # format 1 the units go (run 1). VAL1? and VAL2? give one display each, and CLR2
-    # holds no reading back (run 1).
-    meter = Meter()
-    meter.sim.set_input("volts_dc", 0.99762)
-    meter.sim.set_input("amps_dc", -4e-9)
-    meter.line("ADC2")
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+0.99762E+0 VDC,-0.004E-6 ADC"
-    assert meter.ask("VAL1?") == "+0.99762E+0 VDC"
-    assert meter.ask("VAL2?") == "-0.004E-6 ADC"
-    assert meter.ask("MEAS?") == "+0.99762E+0 VDC,-0.004E-6 ADC"
-    assert meter.ask("MEAS2?") == "-0.004E-6 ADC"
-    meter.line("FORMAT 1")
-    assert meter.ask("VAL?") == "+0.99762E+0,-0.004E-6"
-    meter.line("CLR2")
-    assert meter.timed("VAL?") == (["+0.99762E+0", "=>"], 0)
-    assert meter.line("VAL2?") == ["!>"]
-
-
-@pytest.mark.parametrize("model", ["DMM4020", "8808A", "45"])
-def test_format_2_units_per_model(model):
-    # Runs 1 and 3 for the DMM4020: OHMS in continuity, VDC in diode; the 8808A as
-    # the DMM4020; the Fluke 45 gives VDC in both (F45 p. 5-28). AC+DC current's
-    # unit is a guess (SIM_ASSUMPTIONS "Reading format guesses").
-    meter = Meter(model=model)
-    units = {
-        "VDC": "VDC",
-        "VAC": "VAC",
-        "VACDC": "VACDC",
-        "ADC": "ADC",
-        "AAC": "AAC",
-        "AACDC": "AACDC",
-        "OHMS": "OHMS",
-        "FREQ": "HZ",
-        "CONT": "VDC" if model == "45" else "OHMS",
-        "DIODE": "VDC",
-    }
-    for function, unit in units.items():
-        meter.line(function)
-        number, _, shown = meter.ask("VAL?").partition(" ")
-        assert shown == unit, function
-        meter.line("FORMAT 1")
-        assert meter.ask("VAL?") == number, function
-        meter.line("FORMAT 2")
-
-
 def test_print_streams_and_survives_reset_and_power_cycle():
     # Runs 1 and 2: PRINT 1 streamed every reading, in format 1 or 2, mixed into the
     # replies; it survived *RST and a power cycle, and PRINT 0 stopped it.
     meter = Meter()
+    meter.expect("PRINT 50000")
+    assert meter.sim.state.print_rate == 50000
+    meter.expect("PRINT 3", prompt="!>")
+    meter.expect("PRINT 0")
+    assert meter.sim.state.print_rate == 0
     meter.sim.set_input("volts_dc", -3e-6)
     meter.line("FORMAT 1")
     assert meter.line("PRINT 1") == ["=>"]
@@ -1422,127 +1196,79 @@ def test_print_streams_and_survives_reset_and_power_cycle():
     assert len(lines(meter.waiting())) == 5
 
 
-def test_reset_state_and_bit_7():
-    # Runs 1 and 2: *RST took 2.7 to 2.9 s and landed on DC volts, autorange, rate
-    # S, trigger type 1 and no secondary; it kept format and PRINT, set bit 7 beside
-    # the bits already set, and *STB? read 0 just after. SIM_ASSUMPTIONS "Reset
-    # guesses" for the rest of the power-up configuration.
-    meter = Meter()
-    meter.esr()
-    for line in ("VAC", "RATE F", "FORMAT 1", "VDC2", "RANGE 3", "HOLDTHRESH 3"):
-        assert meter.line(line) == ["=>"], line
-    meter.line("REL")
-    meter.line("TRIGGER 2")
-    meter.line("PRINT 2")
-    meter.line("FOO")
-    answer, took = meter.timed("*RST")
-    assert answer == ["=>"]
-    assert took == pytest.approx(2.9, abs=0.02)
-    expected = {
-        "FUNC1?": "VDC",
-        "AUTO?": "1",
-        "RATE?": "S",
-        "TRIGGER?": "1",
-        "FORMAT?": "1",
-        "MOD?": "0",
-        "HOLDTHRESH?": "1",
-        "*STB?": "0",
-    }
-    for query, value in expected.items():
-        assert meter.ask(query) == value, query
-    assert meter.line("FUNC2?") == ["!>"]
+@pytest.mark.parametrize("model", ["DMM4020", "45"])
+def test_power_up_settings_and_bit_7(model):
+    # DMM4020 runs 1 and 2. The Fluke 45 uses its stored setup and leaves
+    # the status registers alone on *RST (F45 pp. 3-19, 3-20, 5-20, 5-21).
+    meter = Meter(model=model)
+    factory = {"FUNC1?": "VDC", "AUTO?": "1", "TRIGGER?": "1"}
+    if model == "45":
+        factory.update({"RATE?": "M", "HOLDTHRESH?": "2", "DBREF?": "16"})
+        assert meter.esr() == POWER_ON
+        meter.check(factory)
+        meter.expect(
+            "OHMS", "RATE S", "TRIGGER 3", "HOLDTHRESH 3", "DBREF 5", "FORMAT 1"
+        )
+        meter.expect("FOO", prompt="?>")
+        meter.expect("*RST")
+        meter.check({**factory, "FORMAT?": "1"})
+        assert meter.esr() == COMMAND_ERROR
+
+        meter.expect("VAC", "RATE F", "RANGE 2")
+        meter.sim.store_power_up()
+        meter.expect("VDC", "RATE S", "*RST")
+        stored = {"FUNC1?": "VAC", "RATE?": "F", "RANGE1?": "2", "AUTO?": "0"}
+        meter.check(stored)
+        meter.expect("OHMS")
+        meter.sim.power_cycle()
+        meter.check(stored)
+        assert meter.esr() == POWER_ON
+        return
+
+    factory.update({"RATE?": "S", "HOLDTHRESH?": "1", "MOD?": "0"})
+    meter.check(factory)
+    meter.check({"FORMAT?": "2", "DBREF?": "1", "RELSET?": "+0.E+0"})
+    meter.check({"*SRE?": "0", "*ESE?": "0"})
+    assert meter.esr() == POWER_ON
+    assert meter.sim.state.print_rate == 0 and not meter.sim.state.echo
+
+    meter.expect("VAC", "RATE F", "FORMAT 1", "VDC2", "RANGE 3", "HOLDTHRESH 3")
+    meter.expect("REL", "TRIGGER 2", "PRINT 2")
+    meter.expect("FOO", prompt="?>")
+    meter.check_time("*RST", 2.9)
+    meter.check({**factory, "FORMAT?": "1"})
+    assert meter.ask("*STB?") == "0"
+    meter.expect("FUNC2?", prompt="!>")
     assert meter.sim.state.print_rate == 2
     assert meter.esr() == POWER_ON | COMMAND_ERROR | EXECUTION_ERROR
-    # A line after *RST on the same write waits for it (run 2).
     assert lines(meter.write(b"*RST\r\n*IDN?\r\n")) == []
     meter.clock.sleep(3.0)
     assert lines(meter.waiting()) == ["=>", IDENTITY, "=>"]
-
-
-def test_fluke45_reset_loads_the_stored_setup():
-    # F45 pp. 3-19 to 3-20 and 5-20 to 5-21: *RST and power-up load the stored
-    # power-up setup, at first the factory's (rate M, Touch Hold level 2, a 600 Ω dB
-    # reference); *RST leaves the status registers. SIM_ASSUMPTIONS "Fluke 45 reset".
-    meter = Meter(model="45")
-    assert meter.esr() == POWER_ON
-    factory = {
-        "FUNC1?": "VDC",
-        "AUTO?": "1",
-        "RATE?": "M",
-        "TRIGGER?": "1",
-        "HOLDTHRESH?": "2",
-        "DBREF?": "16",
-    }
-    for query, value in factory.items():
-        assert meter.ask(query) == value, query
-    for line in ("OHMS", "RATE S", "TRIGGER 3", "HOLDTHRESH 3", "DBREF 5", "FORMAT 1"):
-        assert meter.line(line) == ["=>"], line
-    meter.line("FOO")
-    assert meter.line("*RST") == ["=>"]
-    for query, value in factory.items():
-        assert meter.ask(query) == value, query
-    assert meter.ask("FORMAT?") == "1"
-    assert meter.esr() == COMMAND_ERROR  # no bit 7 from *RST
-    # A stored setup.
-    for line in ("VAC", "RATE F", "RANGE 2"):
-        meter.line(line)
-    meter.sim.store_power_up()
-    meter.line("VDC")
-    meter.line("RATE S")
-    meter.line("*RST")
-    stored = {"FUNC1?": "VAC", "RATE?": "F", "RANGE1?": "2", "AUTO?": "0"}
-    for query, value in stored.items():
-        assert meter.ask(query) == value, query
-    meter.line("OHMS")
-    meter.sim.power_cycle()
-    for query, value in stored.items():
-        assert meter.ask(query) == value, query
-    assert meter.esr() == POWER_ON
     with pytest.raises(ValueError, match="Fluke 45"):
-        Meter().sim.store_power_up()
+        meter.sim.store_power_up()
 
-
-def test_power_cycle_sets_bit_7_and_keeps_format():
-    # Run 2: after a power cycle, DC volts, autorange, rate S, trigger type 1, Touch
-    # Hold level 1, no modifiers, format kept and bit 7 set. SIM_ASSUMPTIONS "Power
-    # cycle guesses": local, *ESE and *SRE cleared, a partial line gone.
+    # A power cycle clears old errors and drops partial and queued lines.
     meter = Meter()
     meter.esr()
-    for line in ("FORMAT 1", "VAC", "RATE F", "TRIGGER 2", "HOLDTHRESH 3", "REL"):
-        assert meter.line(line) == ["=>"], line
-    for line in ("*ESE 4", "DBREF 5", "FOO", "REMS"):
-        meter.line(line)
+    meter.expect("FORMAT 1", "VAC", "RATE F", "TRIGGER 2", "HOLDTHRESH 3", "REL")
+    meter.expect("*ESE 4", "DBREF 5")
+    meter.expect("FOO", prompt="?>")
+    meter.expect("REMS")
     meter.write(b"*ID")
     meter.sim.power_cycle()
     assert meter.esr() == POWER_ON
-    expected = {
-        "FUNC1?": "VDC",
-        "AUTO?": "1",
-        "RATE?": "S",
-        "TRIGGER?": "1",
-        "MOD?": "0",
-        "HOLDTHRESH?": "1",
-        "FORMAT?": "1",
-        "*ESE?": "0",
-        "DBREF?": "5",
-    }
-    for query, value in expected.items():
-        assert meter.ask(query) == value, query
-    assert meter.line("N?") == ["?>"]  # the partial line went with the power
+    meter.check({**factory, "FORMAT?": "1", "*ESE?": "0", "DBREF?": "5"})
+    meter.expect("N?", prompt="?>")
     assert meter.sim.state.remote == "local"
     [power] = [e for e in meter.sim.log if e.kind == "power"]
     assert power.detail["partial"] == "*ID"
-    # A command still running is lost, with its reply.
     meter.port.write(b"VAC\r\nVAL?\r\nSERIAL?\r\n")
     meter.clock.sleep(1.0)
     meter.sim.power_cycle()
     meter.clock.sleep(10.0)
-    assert meter.waiting() == b"=>\r\n"  # VAC's; the VAL? waited, and went
+    assert meter.waiting() == b"=>\r\n"  # Only VAC answered before power was lost.
     [_, power] = [e for e in meter.sim.log if e.kind == "power"]
     assert power.detail["ended"] == "VAL?" and power.detail["dropped"] == ["SERIAL?"]
-
-
-# --- Remote, the panel and the emulation switch -------------------------------------
 
 
 def test_rems_ignores_panel_until_s1_then_shift():
@@ -1574,8 +1300,7 @@ def test_rems_ignores_panel_until_s1_then_shift():
     panel = [e for e in meter.sim.log if e.kind == "set" and e.origin == "panel"]
     assert [e.detail["field"] for e in panel] == ["remote", "remote", "function"]
     # LOCS gives the panel back too, and a command works in local (run 2).
-    meter.line("REMS")
-    assert meter.line("LOCS") == ["=>"]
+    meter.expect("REMS", "LOCS")
     meter.sim.turn("rate", "F")
     assert meter.ask("RATE?") == "F"
     # A key turn the matching command would refuse changes nothing.
@@ -1584,22 +1309,16 @@ def test_rems_ignores_panel_until_s1_then_shift():
     with pytest.raises(ValueError):
         meter.sim.turn("brightness", 3)
 
-
-def test_an_s_key_in_remote_recalls_its_slot():
     # SIM_ASSUMPTIONS "Remote guesses": the stricter guess, untried on the bench.
     meter = Meter()
-    meter.line("OHMS")
-    meter.line("SAVE 2")
-    meter.line("VDC")
-    meter.line("REMS")
+    for line in ("OHMS", "SAVE 2", "VDC", "REMS"):
+        meter.line(line)
     meter.sim.press_s(2)
     assert meter.ask("FUNC1?") == "OHMS"
     assert meter.sim.state.remote == "key"
     with pytest.raises(ValueError, match="S keys"):
         Meter(model="45").sim.press_s(1)
 
-
-def test_press_s_on_an_empty_slot_changes_nothing():
     # SIM_ASSUMPTIONS "Recall guesses": the slots start empty.
     meter = Meter()
     before = copy.deepcopy(meter.sim.state)
@@ -1614,7 +1333,7 @@ def test_press_s_on_an_empty_slot_changes_nothing():
     meter.sim.press_s(4)
     assert (meter.ask("FUNC1?"), meter.ask("RATE?")) == ("VAC", "F")
     with pytest.raises(ValueError):
-        meter.sim.save_slot(4, serial="7654321")
+        meter.sim.save_slot(4, serial=OTHER_SERIAL)
     with pytest.raises(ValueError):
         meter.sim.press_s(7)
 
@@ -1636,8 +1355,6 @@ def test_menu_drops_lines_but_ctrl_c_answers():
     ]
     assert [d["text"] for d in dropped] == ["VAC", "*IDN?"]
 
-
-def test_a_line_sent_during_a_menu_is_dropped_though_the_meter_is_busy():
     # Run 2: a line that arrives while a menu is open is dropped, and doesn't run
     # when the menu closes, even if the meter is still busy then. SIM_ASSUMPTIONS
     # "Remote guesses": a line queued before the menu opened is dropped too if its
@@ -1663,30 +1380,20 @@ def test_a_line_sent_during_a_menu_is_dropped_though_the_meter_is_busy():
     assert [d["text"] for d in dropped] == ["VAC", "OHMS"]
 
 
-def test_emulation_switch_changes_identity_and_resets_range():
-    # Run 2: the switch made *IDN? answer FLUKE, 45 with the same serial and
-    # firmware, reset the meter to DC volts on manual range 5, and set bit 7, in
-    # either direction; *RST in either mode landed on autorange.
+def test_emulation_switch_and_fluke45_range_codes():
+    # Run 2. The emulated identity keeps its own firmware. Both directions
+    # select manual range 5. A subsequent *RST restores autorange.
     meter = Meter()
     meter.esr()
-    meter.line("VAC")
-    meter.line("RATE F")
-    meter.sim.emulation_switch()
-    assert meter.ask("*IDN?") == "FLUKE, 45, 1234567, 2.5 D2.0"
-    for query, value in {
-        "FUNC1?": "VDC",
-        "RANGE1?": "5",
-        "AUTO?": "0",
-        "RATE?": "S",
-    }.items():
-        assert meter.ask(query) == value, query
-    assert meter.esr() == POWER_ON
-    meter.line("*RST")
-    assert meter.ask("AUTO?") == "1"
-    meter.sim.emulation_switch()
-    assert meter.ask("*IDN?") == IDENTITY
-    assert (meter.ask("RANGE1?"), meter.ask("AUTO?")) == ("5", "0")
-    assert meter.esr() == POWER_ON
+    meter.expect("VAC", "RATE F")
+    for identity in ("FLUKE, 45, 1234567, 2.5 D2.0", IDENTITY):
+        meter.sim.emulation_switch()
+        assert meter.ask("*IDN?") == identity
+        meter.check({"FUNC1?": "VDC", "RANGE1?": "5", "AUTO?": "0", "RATE?": "S"})
+        assert meter.esr() == POWER_ON
+        meter.expect("*RST")
+        assert meter.ask("AUTO?") == "1"
+        meter.esr()
     switched = [
         e for e in meter.sim.log if e.kind == "set" and e.detail["field"] == "emulating"
     ]
@@ -1694,98 +1401,132 @@ def test_emulation_switch_changes_identity_and_resets_range():
     with pytest.raises(ValueError):
         Meter(model="45").sim.emulation_switch()
 
-
-# --- The current jacks --------------------------------------------------------------
-
-
-def test_ten_amp_jack_accepts_only_its_ranges():
-    # Run 3: with the lead in the 10 A jack, DC current took RANGE 5 and 6 and
-    # refused 1 and 4, and AC current took RANGE 3 and refused 1; SIM_ASSUMPTIONS
-    # "Current jack guesses" for the codes the bench didn't try.
-    meter = Meter()
-    meter.sim.move_lead("10A")
-    [moved] = [e for e in meter.sim.log if e.origin == "lead"]
-    assert (moved.kind, moved.detail["field"], moved.detail["new"]) == (
-        "set",
-        "lead",
-        "10A",
-    )
-    for function, accepted, refused in [
-        ("ADC", (5, 6), (1, 2, 3, 4)),
-        ("AAC", (3, 4), (1, 2)),
-        ("AACDC", (3, 4), (1, 2)),
-    ]:
+    # F45 p. 5-25: at rate S each code means another range than at M and F; current
+    # codes 1 to 3; 2-wire ohms only; no PRINT, SAVE, CALL or MNMX; HOLDTHRESH 1 to
+    # 3. SIM_ASSUMPTIONS "Fluke 45 tables".
+    meter = Meter(model="45")
+    meter.sim.set_input("volts_dc", 0.15)
+    meter.line("RANGE 1")
+    meter.clock.sleep(6.0)
+    assert meter.ask("VAL?") == "+150.00E-3 VDC"  # 300 mV at M
+    meter.line("RATE S")
+    meter.clock.sleep(4.0)
+    assert meter.ask("RANGE1?") == "1"  # the code stays
+    assert meter.ask("VAL?") == "+1E+9 VDC"  # 100 mV at S
+    meter.line("RATE F")
+    meter.clock.sleep(4.0)
+    assert meter.ask("VAL?") == "+150.0E-3 VDC"
+    for function, top in [("VDC", 5), ("OHMS", 7), ("ADC", 3), ("FREQ", 5)]:
         meter.line(function)
+        assert meter.line(f"RANGE {top}") == ["=>"], function
+        assert meter.line(f"RANGE {top + 1}") == ["!>"], function
+    meter.expect("WIRE4", "WIRE2", "PRINT 0", "SAVE 1", "CALL 1", prompt="?>")
+    meter.expect("MNMX", "MNMXSET 1,0", prompt="?>")
+    meter.expect("HOLDTHRESH 4", prompt="!>")
+    meter.expect("HOLDTHRESH 3")
+    with pytest.raises(ValueError):
+        meter.sim.save_slot(1)
+
+
+@pytest.mark.parametrize(
+    ("model", "jack"),
+    [("DMM4020", "10A"), ("DMM4020", "mA"), ("DMM4020", "none"), ("45", "10A")],
+)
+def test_current_ranges_follow_the_lead(model, jack):
+    if model == "45":
+        # F45 p. 2-5: in a current function, autorange takes the 10 A input while the
+        # signal is there, and otherwise stays on the 100 mA input; it accepts every
+        # range in either jack.
+        meter = Meter(model=model)
+        meter.sim.set_input("amps_dc", 0.05)
+        meter.line("ADC")
+        meter.clock.sleep(6.0)
+        assert meter.ask("RANGE1?") == "2"  # 100 mA holds 50 mA
+        meter.sim.move_lead(jack)
+        assert meter.ask("RANGE1?") == "3"
+        meter.sim.set_input("amps_dc", 0.0)
+        assert meter.ask("RANGE1?") == "1"
+        for code in (1, 2, 3):
+            assert meter.line(f"RANGE {code}") == ["=>"]
+        return
+
+    # Run 3. See "Current jack guesses" for untried ranges and AC+DC.
+    meter = Meter()
+    meter.sim.move_lead(jack)
+    if jack == "10A":
+        [moved] = [e for e in meter.sim.log if e.origin == "lead"]
+        assert (moved.kind, moved.detail["field"], moved.detail["new"]) == (
+            "set",
+            "lead",
+            "10A",
+        )
+    for function, small, large in [
+        ("ADC", (1, 2, 3, 4), (5, 6)),
+        ("AAC", (1, 2), (3, 4)),
+        ("AACDC", (1, 2), (3, 4)),
+    ]:
+        accepted, refused = (large, small) if jack == "10A" else (small, large)
+        meter.expect(function)
         for code in accepted:
-            assert meter.line(f"RANGE {code}") == ["=>"], (function, code)
+            meter.expect(f"RANGE {code}")
             assert meter.ask("RANGE1?") == str(code)
         meter.esr()
         for code in refused:
-            assert meter.line(f"RANGE {code}") == ["!>"], (function, code)
+            meter.expect(f"RANGE {code}", prompt="!>")
             assert meter.esr() == EXECUTION_ERROR
-            assert meter.ask("RANGE1?") == str(accepted[-1])  # nothing changed
+            meter.check({"RANGE1?": str(accepted[-1]), "AUTO?": "0"})
+    if jack != "10A":
+        meter.expect("AAC", "AUTO")
+        meter.clock.sleep(6.0)
+        assert meter.ask("RANGE1?") == "1"
+    else:
+        # Run 3: in the 10 A jack, DC current's autorange read range 5 (2 A), and AC
+        # current's read 4 just after selection; then 2 A, AC code 3 (SIM_ASSUMPTIONS
+        # "Current jack guesses"). An ADC secondary read RANGE2? 5.
+        meter = Meter()
+        meter.sim.move_lead("10A")
+        meter.line("ADC")
+        meter.clock.sleep(6.0)
+        assert meter.ask("RANGE1?") == "5"
+        meter.line("AAC")
+        assert meter.ask("RANGE1?") == "4"
+        meter.clock.sleep(6.0)
+        assert meter.ask("RANGE1?") == "3"
+        meter.sim.set_input("amps_ac", 5.0)
+        assert meter.ask("RANGE1?") == "4"
+        meter.line("VDC")
+        meter.line("ADC2")
+        meter.clock.sleep(6.0)
+        assert meter.ask("RANGE2?") == "5"
+        assert meter.ask("VAL2?") == "+0.00000E+0 ADC"
 
 
-def test_ten_amp_autorange_picks_two_amps_in_dc_and_ac():
-    # Run 3: in the 10 A jack, DC current's autorange read range 5 (2 A), and AC
-    # current's read 4 just after selection; then 2 A, AC code 3 (SIM_ASSUMPTIONS
-    # "Current jack guesses"). An ADC secondary read RANGE2? 5.
-    meter = Meter()
-    meter.sim.move_lead("10A")
-    meter.line("ADC")
-    meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "5"
-    meter.line("AAC")
-    assert meter.ask("RANGE1?") == "4"
-    meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "3"
-    meter.sim.set_input("amps_ac", 5.0)
-    assert meter.ask("RANGE1?") == "4"
-    meter.line("VDC")
-    meter.line("ADC2")
-    meter.clock.sleep(6.0)
-    assert meter.ask("RANGE2?") == "5"
-    assert meter.ask("VAL2?") == "+0.00000E+0 ADC"
-
-
-@pytest.mark.parametrize("jack", ["mA", "none"])
-def test_ma_jack_refuses_ten_amp_ranges_and_changes_nothing(jack):
-    # Run 3: with the lead in the mA jack, or in neither, DC current refused RANGE
-    # 5 and 6 and took RANGE 1, and AC current refused 3 and 4; a refused range
-    # changed nothing.
-    meter = Meter()
-    meter.sim.move_lead(jack)
-    for function, accepted, refused in [
-        ("ADC", (1, 2, 3, 4), (5, 6)),
-        ("AAC", (1, 2), (3, 4)),
-    ]:
-        meter.line(function)
-        for code in accepted:
-            assert meter.line(f"RANGE {code}") == ["=>"], (function, code)
-        meter.esr()
-        for code in refused:
-            assert meter.line(f"RANGE {code}") == ["!>"], (function, code)
-            assert meter.esr() == EXECUTION_ERROR
-            assert meter.ask("RANGE1?") == str(accepted[-1])
-            assert meter.ask("AUTO?") == "0"
-    meter.line("AUTO")
-    meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "1"  # 0 A on the lowest range
-
-
-def test_ma_relay_crossing_logs_a_break():
+@pytest.mark.parametrize("model", ["DMM4020", "45"])
+def test_ma_relay_crossing_logs_a_break(model):
     # SIM_ASSUMPTIONS "mA relay" and "mA path": with the lead in the mA jack, a
     # change between the 200 µA and 2 mA ranges and the 20 mA and 200 mA ones (p.
     # 1-18) is a break; leaving the last current function opens the path and
     # entering one closes it. Nothing is logged in the 10 A jack or with no lead.
-    meter = Meter()
+    meter = Meter(model=model)
     meter.sim.move_lead("mA")
-    meter.line("ADC")
+    meter.expect("ADC")
+    if model == "45":
+        # With no signal the hunt for an input can interrupt the circuit
+        # (SIM_ASSUMPTIONS "Fluke 45 tables").
+        meter.sim.set_input("amps_dc", 0.02)  # a signal ends the hunt
+        meter.clock.sleep(1.0)
+        meter.sim.set_input("amps_dc", 0.0)  # and none starts it again
+        paths = [e for e in meter.sim.log if e.kind == "current_path"]
+        assert [(e.origin, e.detail["change"]) for e in paths] == [
+            ("server", "close"),
+            ("server", "break"),
+            ("meter", "break"),
+            ("meter", "break"),
+        ]
+        return
     meter.clock.sleep(6.0)
-    for line in ("RANGE 1", "RANGE 2", "RANGE 3", "RANGE 4", "RANGE 2", "AAC", "VDC"):
-        meter.line(line)
-    meter.line("ADC2")
-    meter.line("CLR2")
+    meter.expect("RANGE 1", "RANGE 2", "RANGE 3", "RANGE 4", "RANGE 2")
+    meter.expect("AAC", "VDC", "ADC2", "CLR2")
     paths = [e for e in meter.sim.log if e.kind == "current_path"]
     assert [(e.origin, e.detail["change"]) for e in paths] == [
         ("server", "close"),  # ADC, autorange on its top range, 200 mA
@@ -1799,20 +1540,13 @@ def test_ma_relay_crossing_logs_a_break():
     ]
     assert paths[1].t == paths[0].t + 5.5  # when the first reading came
     assert paths[2].detail == {"change": "break", "function": "ADC", "range": 3}
-    for jack in ("10A", "none"):
+    for jack, code in [("10A", 6), ("none", 1)]:
         meter = Meter()
         meter.sim.move_lead(jack)
-        for line in (
-            "ADC",
-            "RANGE 6" if jack == "10A" else "RANGE 1",
-            "RANGE 3",
-            "VDC",
-        ):
+        for line in ("ADC", f"RANGE {code}", "RANGE 3", "VDC"):
             meter.line(line)
         assert not [e for e in meter.sim.log if e.kind == "current_path"], jack
 
-
-def test_autorange_logs_its_own_relay_crossings():
     # SIM_ASSUMPTIONS "mA relay": in autorange the range follows the signal, and so
     # does the relay; each crossing it makes is logged as the meter's, when it
     # happens, whether the signal moved or the first reading came.
@@ -1835,14 +1569,14 @@ def test_autorange_logs_its_own_relay_crossings():
         (7.0, "meter", "break"),
     ]
     # A fixed range doesn't follow the signal.
-    meter.line("FIXED")
+    meter.expect("FIXED")
     meter.sim.set_input("amps_dc", 0.05)
     meter.clock.sleep(1.0)
-    meter.ask("RANGE1?")
+    assert meter.ask("RANGE1?") == "1"
     assert len([e for e in meter.sim.log if e.kind == "current_path"]) == 4
 
 
-def test_call_restores_line_settings():
+def test_call_restores_the_setup_including_line_settings_and_wire_mode():
     # Run 3: SAVE 6, then CALL 6 after a change to AC volts, rate F and format 1,
     # put back DC volts, rate S, autorange and format 2. SIM_ASSUMPTIONS "Recall
     # guesses": a slot holds the line settings and echo too, so one saved at other
@@ -1852,10 +1586,8 @@ def test_call_restores_line_settings():
     for line in ("RATE F", "FORMAT 1", "VAC"):
         meter.line(line)
     assert meter.line("CALL 6") == ["=>"]
-    expected = {"FUNC1?": "VDC", "RATE?": "S", "AUTO?": "1", "FORMAT?": "2"}
-    for query, value in expected.items():
-        assert meter.ask(query) == value, query
-    assert meter.line("SAVE 7") == ["!>"] and meter.line("CALL 0") == ["!>"]
+    meter.check({"FUNC1?": "VDC", "RATE?": "S", "AUTO?": "1", "FORMAT?": "2"})
+    meter.expect("SAVE 7", "CALL 0", prompt="!>")
     faster = dataclasses.replace(SETTINGS, baud=19200)
     meter.sim.save_slot(3, line_settings=faster, echo=True, function="OHMS")
     assert meter.line("CALL 3", within=2.0) == []  # its prompt is lost
@@ -1866,105 +1598,46 @@ def test_call_restores_line_settings():
     port.write(b"FUNC1?\r\n")
     assert lines(port.read(port.in_waiting)) == ["FUNC1?", "OHMS", "=>"]
 
-
-def test_bytes_sent_at_other_line_settings_never_arrive():
-    # SIM_ASSUMPTIONS "Line settings" and "Recall guesses": the reply to a CALL that
-    # changes the line settings goes out at the new ones, so it never arrives, even
-    # if the panel puts the old ones back before the host reads. What the meter sent
-    # at the port's settings arrives, whatever it changed to afterwards.
-    meter = Meter()
-    faster = dataclasses.replace(SETTINGS, baud=19200)
-    meter.sim.save_slot(3, line_settings=faster)
-    t = meter.transport()
-    t.send("CALL 3", meter.clock.now + 5)
-    meter.sim.turn("line_settings", SETTINGS)
-    with pytest.raises(AmbiguousIO):
-        t.receive(PROMPT, meter.clock.now + 1)
-    meter.port.write(b"SERIAL?\r\n")
-    meter.sim.turn("line_settings", faster)
-    assert lines(meter.waiting()) == ["1234567", "=>"]
-
-
-def test_a_slot_keeps_the_wire_mode():
     # A slot holds the whole setup, the wire mode too (SIM_ASSUMPTIONS "Recall
     # guesses").
     meter = Meter()
-    for line in ("OHMS", "WIRE4", "SAVE 1", "WIRE2", "CALL 1"):
-        assert meter.line(line) == ["=>"], line
+    meter.expect("OHMS", "WIRE4", "SAVE 1", "WIRE2", "CALL 1")
     assert meter.sim.state.wires == 4
 
 
-# --- The Fluke 45's tables ---------------------------------------------------------
-
-
-def test_fluke45_rate_dependent_range_codes():
-    # F45 p. 5-25: at rate S each code means another range than at M and F; current
-    # codes 1 to 3; 2-wire ohms only; no PRINT, SAVE, CALL or MNMX; HOLDTHRESH 1 to
-    # 3. SIM_ASSUMPTIONS "Fluke 45 tables".
-    meter = Meter(model="45")
-    meter.sim.set_input("volts_dc", 0.15)
-    meter.line("RANGE 1")
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+150.00E-3 VDC"  # 300 mV at M
-    meter.line("RATE S")
-    meter.clock.sleep(4.0)
-    assert meter.ask("RANGE1?") == "1"  # the code stays
-    assert meter.ask("VAL?") == "+1E+9 VDC"  # 100 mV at S
-    meter.line("RATE F")
-    meter.clock.sleep(4.0)
-    assert meter.ask("VAL?") == "+150.0E-3 VDC"
-    for function, top in [("VDC", 5), ("OHMS", 7), ("ADC", 3), ("FREQ", 5)]:
-        meter.line(function)
-        assert meter.line(f"RANGE {top}") == ["=>"], function
-        assert meter.line(f"RANGE {top + 1}") == ["!>"], function
-    for line in (
-        "WIRE4",
-        "WIRE2",
-        "PRINT 0",
-        "SAVE 1",
-        "CALL 1",
-        "MNMX",
-        "MNMXSET 1,0",
-    ):
-        assert meter.line(line) == ["?>"], line
-    assert meter.line("HOLDTHRESH 4") == ["!>"]
-    assert meter.line("HOLDTHRESH 3") == ["=>"]
+def test_readings_follow_the_input_and_signal_overload():
+    meter = Meter()
     with pytest.raises(ValueError):
-        meter.sim.save_slot(1)
-
-
-def test_fluke45_autorange_moves_between_its_inputs():
-    # F45 p. 2-5: in a current function, autorange takes the 10 A input while the
-    # signal is there, and otherwise stays on the 100 mA input; it accepts every
-    # range in either jack. With the lead in the mA jack and no signal, the hunt is
-    # logged as a break (SIM_ASSUMPTIONS "Fluke 45 tables").
-    meter = Meter(model="45")
-    meter.sim.set_input("amps_dc", 0.05)
-    meter.line("ADC")
+        meter.sim.set_input("watts", 1.0)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        meter.sim.set_input("ohms", math.nan)
+    with pytest.raises(ValueError):
+        meter.sim.move_lead("20A")  # type: ignore[arg-type]
+    # VAC reads the size of its input; AC+DC the root of the sum of the squares.
+    meter.sim.set_input("volts_dc", 0.03)
+    meter.sim.set_input("volts_ac", -0.04)
+    meter.line("VAC")
     meter.clock.sleep(6.0)
-    assert meter.ask("RANGE1?") == "2"  # 100 mA holds 50 mA
-    meter.sim.move_lead("10A")
-    assert meter.ask("RANGE1?") == "3"
-    meter.sim.set_input("amps_dc", 0.0)
+    assert meter.ask("VAL?") == "+40.000E-3 VAC"
+    meter.line("VACDC")
+    meter.clock.sleep(6.0)
+    assert meter.ask("VAL?") == "+50.000E-3 VACDC"
+
+    # Run 1: VAC read RANGE1? 5 just after selection; then the lowest range that
+    # holds the value (SIM_ASSUMPTIONS "Reading guesses").
+    meter.sim.set_input("volts_ac", 15.0)
+    meter.line("VAC")
+    assert meter.ask("RANGE1?") == "5"
+    meter.clock.sleep(6.0)
+    assert meter.ask("RANGE1?") == "3"  # 20 V holds 15 V
+    meter.sim.set_input("volts_ac", 0.1)
     assert meter.ask("RANGE1?") == "1"
-    for code in (1, 2, 3):
-        assert meter.line(f"RANGE {code}") == ["=>"]
-    meter = Meter(model="45")
-    meter.sim.move_lead("mA")
-    meter.line("ADC")
-    meter.sim.set_input("amps_dc", 0.02)  # a signal ends the hunt
+    assert meter.line("FIXED") == ["=>"]
+    meter.sim.set_input("volts_ac", 15.0)
     meter.clock.sleep(1.0)
-    meter.sim.set_input("amps_dc", 0.0)  # and none starts it again
-    paths = [e for e in meter.sim.log if e.kind == "current_path"]
-    assert [(e.origin, e.detail["change"]) for e in paths] == [
-        ("server", "close"),
-        ("server", "break"),
-        ("meter", "break"),
-        ("meter", "break"),
-    ]
+    assert meter.ask("RANGE1?") == "1"
+    assert meter.ask("VAL?") == "+1E+9 VAC"
 
-
-def test_overload_and_underload_sentinels():
     # Runs 3 and 4: overload reads +1E+9 and the unit (1 V on 200 mV, 1 kΩ on 200 Ω,
     # an open in continuity). SIM_ASSUMPTIONS "Negative overload" for -1E+9, and
     # "Reading format guesses" for the top range's 10 % (p. 1-15). A Fluke 45's top
@@ -2014,43 +1687,6 @@ def test_overload_and_underload_sentinels():
         meter.sim.set_input("ohms", ohms)
         meter.clock.sleep(4.0)
         assert meter.ask("VAL?") == reading, (rate, ohms)
-
-
-def test_compare_answers_against_its_limits():
-    # SIM_ASSUMPTIONS "Compare": a dash until a reading completes, then HI, LO or
-    # PASS for the latest reading against the limits.
-    meter = Meter()
-    meter.line("COMPHI 0.1")
-    meter.line("COMPLO -0.1")
-    meter.line("COMP")
-    assert meter.ask("COMP?") == "-"
-    meter.clock.sleep(0.5)
-    assert meter.ask("COMP?") == "PASS"
-    meter.sim.set_input("volts_dc", 0.15)
-    meter.clock.sleep(0.5)
-    assert meter.ask("COMP?") == "HI"
-    meter.sim.set_input("volts_dc", -0.15)
-    meter.clock.sleep(0.5)
-    assert meter.ask("COMP?") == "LO"
-
-
-def test_set_input_takes_a_known_input_and_a_number():
-    meter = Meter()
-    with pytest.raises(ValueError):
-        meter.sim.set_input("watts", 1.0)  # type: ignore[arg-type]
-    with pytest.raises(ValueError):
-        meter.sim.set_input("ohms", math.nan)
-    with pytest.raises(ValueError):
-        meter.sim.move_lead("20A")  # type: ignore[arg-type]
-    # VAC reads the size of its input; AC+DC the root of the sum of the squares.
-    meter.sim.set_input("volts_dc", 0.03)
-    meter.sim.set_input("volts_ac", -0.04)
-    meter.line("VAC")
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+40.000E-3 VAC"
-    meter.line("VACDC")
-    meter.clock.sleep(6.0)
-    assert meter.ask("VAL?") == "+50.000E-3 VACDC"
 
 
 # --- SIM_ASSUMPTIONS ---------------------------------------------------------------
@@ -2139,7 +1775,5 @@ def test_sim_assumptions_name_what_settles_them():
         found[keys[0]] = settled[0] if settled else None
     assert found == SETTLED_BY
 
-
-def test_query_count_threshold_is_an_open_assumption():
     [entry] = [a for a in SIM_ASSUMPTIONS if a.startswith("Query count:")]
     assert "nine *IDN?" in entry and "Not yet settled" in entry
