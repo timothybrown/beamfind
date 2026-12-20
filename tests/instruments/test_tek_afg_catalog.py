@@ -298,7 +298,7 @@ async def test_search_shows_alternate_spellings(catalog, query, primary, alterna
     driver = SimpleNamespace(index_path=lambda: CATALOGS / "tek_afg.index.json")
     app = SimpleNamespace(
         config=SimpleNamespace(units={"gen"}),
-        workers={"gen"},
+        workers={"gen": SimpleNamespace(state=SimpleNamespace(profile=None))},
         catalogs={"gen": catalog},
         drivers={"gen": driver},
         disk_read_limiter=None,
