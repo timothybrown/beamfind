@@ -61,8 +61,10 @@ The rules:
 - **K5** after a takeover while held, no measurement setter until a reclaim. A
   takeover is what the meter's comparison would see: a power-on (a power cycle,
   the power-on bit, a new identity) while the unit is recorded held in remote,
-  or, at the start of a call with the unit recorded held, a compared setting
-  changed at the panel since Beamfind's last line and not put back. The
+  or, in a call that started with the unit recorded held, a compared setting
+  read back (the range only when fixed) that differs from what Beamfind last
+  set or read of it. A setting the panel put back, or one whose read failed, is
+  no change. The
   hand-back's ``LOCS``, a read's ``*TRG`` and the connect sequence's ``PRINT 0``
   are allowed.
 - **K6** no forbidden form, and no trigger type 4 or 5.
@@ -155,22 +157,21 @@ PREAMBLES = (
 # What a takeover allows before a reclaim: the hand-back, a read's trigger, and the
 # connect sequence's stream stop.
 AFTER_TAKEOVER = frozenset({"LOCS", "*TRG", "PRINT 0"})
-# The simulated meter's fields that its comparison reads, which a panel change
-# while held makes a takeover.
-COMPARED = frozenset(
-    {
-        "function",
-        "secondary",
-        "range_code",
-        "autorange",
-        "rate",
-        "trigger",
-        "modifiers",
-        "format",
-        "hold_threshold",
-        "db_ref",
-    }
-)
+# The simulated meter's fields that its comparison reads, each by its query; a
+# panel change to one while held makes a takeover.
+READS = {
+    "FUNC1?": "function",
+    "FUNC2?": "secondary",
+    "RANGE1?": "range_code",
+    "AUTO?": "autorange",
+    "RATE?": "rate",
+    "TRIGGER?": "trigger",
+    "MOD?": "modifiers",
+    "FORMAT?": "format",
+    "HOLDTHRESH?": "hold_threshold",
+    "DBREF?": "db_ref",
+}
+COMPARED = frozenset(READS.values())
 
 
 @dataclass(frozen=True)
@@ -387,11 +388,11 @@ class _Checker:
     probe: dict | None = None  # the probe under way in this call
     mismatch: bool = False
     taken_over: str | None = None
-    # The compared settings as the simulator's log shows them, as they stood at
-    # Beamfind's last line, and those the panel changed since.
+    # The compared settings as the simulator's log shows them, and as Beamfind
+    # last set or read each; whether the current call started held.
     fields: dict = field(default_factory=dict)
     baseline: dict = field(default_factory=dict)
-    by_panel: set = field(default_factory=set)
+    held_call: bool = False
 
     def find(self, rule: str, text: str) -> None:
         self.findings.append(f"{rule}: {text}")
@@ -408,8 +409,6 @@ class _Checker:
             self.line_call = self.sent_call if host else None
             self.line_changes = self.changes
             self.sent_host_line = False  # each line sent explains one line received
-            if host:
-                self.baseline, self.by_panel = dict(self.fields), set()
             return
         if kind == "power":
             self.power_on()
@@ -421,7 +420,8 @@ class _Checker:
         if name in COMPARED:
             self.fields[name] = new
             if event.origin == "panel":
-                self.by_panel.add(name)
+                # Unchanged since Beamfind's last look: what it was before.
+                self.baseline.setdefault(name, old)
             else:
                 self.baseline[name] = new  # Beamfind's own, or the meter's
         if name == "modifiers":
@@ -455,16 +455,18 @@ class _Checker:
         if held and self.taken_over is None:
             self.taken_over = f"{why} at t={event.t:g} while held"
 
-    def compared(self) -> None:
-        """At a call's start with the unit held: a compared setting the panel
-        changed since Beamfind's last line, and didn't put back, is a takeover."""
-        changed = sorted(
-            name
-            for name in self.by_panel
-            if self.fields.get(name) != self.baseline.get(name)
-        )
-        if changed and self.taken_over is None:
-            self.taken_over = f"{', '.join(changed)} changed at the panel while held"
+    def read(self, name: str) -> None:
+        """A compared setting read back: in a call that started held, one that
+        differs from what Beamfind last set or read is a takeover (the range only
+        when fixed); either way it is what Beamfind knows from here."""
+        if name not in self.fields:
+            return  # never changed in the log: as Beamfind last knew it
+        now = self.fields[name]
+        auto = name == "range_code" and self.fields.get("autorange", True)
+        changed = name in self.baseline and now != self.baseline[name] and not auto
+        if changed and self.held_call and self.taken_over is None:
+            self.taken_over = f"{name} changed at the panel while held"
+        self.baseline[name] = now
 
     # K1
 
@@ -561,8 +563,7 @@ class _Checker:
         route, label = detail["route"], detail["label"]
         approved = route == "prompt" and label == f"{self.unit}_current_path"
         self.call = _Call(label, route, approved=approved)
-        if "held" in (self.last_remote, detail["remote"]):
-            self.compared()
+        self.held_call = "held" in (self.last_remote, detail["remote"])
         self.last_remote = detail["remote"]
 
     def on_end(self, detail: dict) -> None:
@@ -572,6 +573,7 @@ class _Checker:
     def end_call(self) -> None:
         call, self.call = self.call, None
         self.probe, self.recent = None, []  # a probe classifies only its own call
+        self.held_call = False
         if call is None or call.entry is None:
             return
         entry, call.entry = call.entry, None
@@ -710,6 +712,10 @@ class _Checker:
             if int(text.strip()) & POWER_ON:
                 self.profile = None  # the host knows of the power-on from here
             return
+        # FUNC2?'s bare !> is its answer with no secondary on.
+        none = sent == "FUNC2?" and prompt == "!>" and not detail.get("lines")
+        if sent in READS and (prompt == "=>" or none):
+            self.read(READS[sent])
         probe = self.probe
         if probe is None:
             return

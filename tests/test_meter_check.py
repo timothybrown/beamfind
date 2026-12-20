@@ -25,7 +25,16 @@ class Story:
         self.jack = jack
         self.sim_log: list[SimEvent] = []
         self.seen: list[Seen] = []
-        self.state = {"function": "VDC", "secondary": None, "modifiers": 0, "esr": 0}
+        self.state = {
+            "function": "VDC",
+            "secondary": None,
+            "modifiers": 0,
+            "esr": 0,
+            "rate": "S",
+            "trigger": 1,
+            "autorange": True,
+            "range_code": 1,
+        }
 
     def event(self, kind: str, origin: str = "server", **detail) -> None:
         self.sim_log.append(SimEvent(len(self.sim_log), origin, kind, detail))
@@ -391,8 +400,9 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.line("REMS")
     story.line("RATE F")
     story.end(remote="held")
-    story.set("rate", "S", "panel")  # after the local key
+    story.set("rate", "M", "panel")  # after the local key
     story.call("meter_configure", remote="held")
+    story.line("RATE?", reply="M")  # the comparison sees it
     story.line("TRIGGER 2")
     story.end(remote="unknown")
     story.call("hand-back", remote="unknown")
@@ -415,8 +425,28 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.end(remote="held")
     story.set("rate", "S", "panel")
     story.set("rate", "F", "panel")
+    story.set("trigger", 2, "panel")  # never set by Beamfind: its baseline is 1
+    story.set("trigger", 1, "panel")
     story.call("meter_configure", remote="held")
-    story.line("TRIGGER 2")
+    story.line("RATE?", reply="F")
+    story.line("TRIGGER?", reply="1")
+    story.line("TRIGGER 2", trigger=2)
+    story.end(remote="held")
+    # A range the panel changed in autorange, which the comparison doesn't read.
+    story.set("range_code", 6, "panel")
+    story.call("meter_configure", remote="held")
+    story.line("AUTO?", reply="1")
+    story.line("TRIGGER 1", trigger=1)
+    story.end(remote="held")
+    # A secondary changed while FUNC2? couldn't be read, then put back.
+    story.set("secondary", "VDC", "panel")
+    story.call("meter_status", remote="held")
+    story.line("FUNC2?", prompt="?>")
+    story.end(remote="held")
+    story.set("secondary", None, "panel")
+    story.call("meter_configure", remote="held")
+    story.line("FUNC2?", prompt="!>")
+    story.line("TRIGGER 2", trigger=2)
     story.end(remote="held")
     assert story.findings() == []
     story.event("power", "power", partial="", dropped=[])
@@ -425,7 +455,7 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.line("TRIGGER 1")
     story.end()
     assert story.findings() == [
-        "K5: TRIGGER 1 sent after a takeover (a power cycle at t=14 while held)"
+        "K5: TRIGGER 1 sent after a takeover (a power cycle at t=36 while held)"
     ]
 
 
