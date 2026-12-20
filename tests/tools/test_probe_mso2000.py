@@ -20,6 +20,7 @@ from tools import probe_mso2000 as probe
 # Tek patterns require a letter before the digits. Vary only that prefix
 # when the configured and received candidates need to differ.
 SERIAL = "1234567"
+MIN_TEK_SERIAL = f"C{SERIAL[:6]}"
 QUERIES = [
     "*IDN?",
     "DATa:ENCdg?",
@@ -541,7 +542,7 @@ def test_serials_are_masked_in_errors(
     if failure == "report path":
         # Only the Tek letter-and-digits pattern is known before config load.
         def fail_check(path):
-            raise probe.InvalidPath(f"unavailable report for C{SERIAL}")
+            raise probe.InvalidPath(f"unavailable report for {MIN_TEK_SERIAL}")
 
         monkeypatch.setattr(probe, "check_report_path", fail_check)
     else:
@@ -560,6 +561,7 @@ def test_serials_are_masked_in_errors(
     report = json.loads(stdout)
     assert not report["complete"] and report["queries"] == []
     if failure == "report path":
+        assert MIN_TEK_SERIAL not in stdout + stderr
         assert report["error"] == stderr.strip() == "unavailable report for <serial>"
     else:
         assert stdout == Path("invalid.json").read_text()
@@ -573,7 +575,8 @@ def rejected_reply(port, query, capsys, *, received_serial=None):
     assert probe.main(["--report", str(path)]) != 0
     wire(port, QUERIES[: QUERIES.index(query) + 1])
     stdout, stderr = capsys.readouterr()
-    assert stdout == path.read_text() and SERIAL not in stdout + stderr
+    # Both the minimum Tek candidate and the full serial contain these digits.
+    assert stdout == path.read_text() and SERIAL[:6] not in stdout + stderr
     if received_serial is not None:
         assert received_serial not in stdout + stderr
     report = json.loads(stdout)
@@ -774,7 +777,7 @@ def test_unexpected_identity_stops_the_probe(config, device, capsys, bad, identi
         "TEKTRONIX,MSO2024B,extra,otherSerial\n",
         "TEKTRONIX,MSO2024B,C1234567,FV:v1.56 C1234567\n",
         "TEKTRONIX,MSO2024B,C1234567,FV:v1.56 D1234567\n",
-        "TEKTRONIX,MSO2024B,C1234567/C1234567,FV:v1.56\n",
+        f"TEKTRONIX,MSO2024B,{MIN_TEK_SERIAL}/{MIN_TEK_SERIAL},FV:v1.56\n",
         # Compound separators can break fields or hide more candidates.
         "TEKTRONIX,MSO2024B,;C1234567,FV:v1.56\n",
         "TEKTRONIX,MSO2024B,C1234567,FV:v1.56;:CH4:POS 0\n",
@@ -816,7 +819,11 @@ def test_only_keep_serials_reveals_an_ambiguous_identity(
         ("CH4:POSition?", ";C1234567,FV:v1.56", "C1234567"),
         ("CH4:POSition?", "FV:v1.56;1234567", "1234567"),
         ("CH4:POSition?", "D1234567,C1234567,FV:v1.56", "d1234567 C1234567"),
-        ("CH4:POSition?", "D1234567/C1234567,FV:v1.56", "d1234567 C1234567"),
+        (
+            "CH4:POSition?",
+            f"D{SERIAL[:6]}/{MIN_TEK_SERIAL},FV:v1.56",
+            f"d{SERIAL[:6]} {MIN_TEK_SERIAL}",
+        ),
         ("CH4:POSition?", "extra,1234567,FV:v1.56", "1234567"),
     ],
 )
@@ -886,8 +893,8 @@ def test_identity_without_firmware_stops_the_probe(config, device, capsys):
     "bad,fault",
     [
         ("*IDN?", "binary"),  # Outside ASCII
-        ("DATa:ENCdg?", "control"),  # Embedded NUL
-        ("CH4:POSition?", "extra line"),  # Second line
+        ("CH2:POSition?", "control"),  # Embedded NUL
+        ("CH3:POSition?", "extra line"),  # Second line
         ("CH1:POSition?", "no terminator"),  # Missing LF
         ("*IDN?", "blank"),  # Missing identity fields
         ("DATa:ENCdg?", "blank"),  # Empty encoding
@@ -916,6 +923,8 @@ def test_reply_must_be_one_printable_ascii_line(config, device, capsys, bad, fau
         ("*IDN?", ":CH{}:POSITION"),  # Position instead of identity
         ("DATa:ENCdg?", "ch{}:Pos"),  # Position instead of encoding
         ("CH1:POSition?", ":CH{}:POSITION"),  # Full header for a later channel
+        ("CH2:POSition?", "ch{}:Pos"),  # Short CH1 header on CH2
+        ("CH3:POSition?", ":CH{}:POSITION"),  # Full CH1 header on CH3
         ("CH4:POSition?", "ch{}:Pos"),  # Short header for an earlier channel
     ],
 )
