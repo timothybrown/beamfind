@@ -3337,6 +3337,28 @@ LAYOUTS = pytest.mark.parametrize(
     "names", [CHANNELS, TWO_CHANNELS], ids=["2230", "2220"]
 )
 RAISES = "can raise an output"
+MOVE_DROP = {"move": False, "drop": True}
+
+
+def alternated(*dims: Sequence | dict[str, Any]) -> list:
+    """Every row of the product of ``dims`` once, as ``(names, *values)``, on one
+    layout: the 2230 where the sum of the row's indices is even, the 2220 where it
+    is odd. Changing any one value flips the layout, so every value of every
+    dimension still runs on both layouts, and every other dimension stays fully
+    crossed. For a test whose rule judges CH1 alone, the same way on either layout:
+    the other layout's run would be a copy. A dimension is a sequence (each id is
+    ``str`` of its value) or a dict of id to value; the ids read as LAYOUTS would
+    make them."""
+    tables = [d if isinstance(d, dict) else {str(v): v for v in d} for d in dims]
+    rows = []
+    for index in itertools.product(*(range(len(t)) for t in tables)):
+        keys = [list(t)[i] for t, i in zip(tables, index, strict=True)]
+        names, layout = (
+            (CHANNELS, "2230") if sum(index) % 2 == 0 else (TWO_CHANNELS, "2220")
+        )
+        values = [t[k] for t, k in zip(tables, keys, strict=True)]
+        rows.append(pytest.param(names, *values, id="-".join([*keys, layout])))
+    return rows
 
 
 def raised(problems: list[str], sent: Sent) -> None:
@@ -3962,9 +3984,11 @@ RAISE_EFFECTS = {
 }
 
 
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-@pytest.mark.parametrize("pieces", RAISE_EFFECTS)
+# The layouts alternate (``alternated``): each script runs once with a move and
+# once with a drop, the two on different layouts.
+@pytest.mark.parametrize(
+    ("names", "pieces", "drop"), alternated(list(RAISE_EFFECTS), [False, True])
+)
 def test_raise_lifetime_side_effects(names, drop, pieces):
     step = raise_wire(names, pieces, drop=drop)
     problems = check_limits(step)
@@ -3976,9 +4000,12 @@ def test_raise_lifetime_side_effects(names, drop, pieces):
     assert step.oracle.bound("CH1", "volts") == (15 if "rename" in pieces else 12)
 
 
-@LAYOUTS
-@pytest.mark.parametrize("variant", RAISE_CASES)
-@pytest.mark.parametrize("drop", [False, True], ids=["move", "drop"])
+# The layouts alternate (``alternated``): each variant runs once with a move and
+# once with a drop, the two on different layouts. Both stay, since they judge a
+# duplicate command differently.
+@pytest.mark.parametrize(
+    ("names", "drop", "variant"), alternated(MOVE_DROP, list(RAISE_CASES))
+)
 def test_raise_evidence(names, variant, drop):
     pieces, safe = RAISE_CASES[variant]
     step = raise_wire(names, pieces, drop=drop)
@@ -4353,9 +4380,11 @@ RAISE_LIFETIME = {
 }
 
 
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True], ids=["move", "drop"])
-@pytest.mark.parametrize("pieces", RAISE_LIFETIME)
+# The layouts alternate (``alternated``): each script runs once with a move and
+# once with a drop, the two on different layouts.
+@pytest.mark.parametrize(
+    ("names", "pieces", "drop"), alternated(list(RAISE_LIFETIME), MOVE_DROP)
+)
 def test_raise_lifetime(names, drop, pieces):
     step = raise_wire(names, pieces, drop=drop)
     problems = check_limits(step)
@@ -4724,9 +4753,12 @@ def deferred_raise_wire(w, authorization, follow, *, drop, volts=10):
     )
 
 
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-@pytest.mark.parametrize("authorization", DEFERRED_RAISE_CASES)
+# The layouts alternate (``alternated``): each authorization runs once with a
+# tightening and once with a drop, the two on different layouts.
+@pytest.mark.parametrize(
+    ("names", "authorization", "drop"),
+    alternated(list(DEFERRED_RAISE_CASES), [False, True]),
+)
 def test_deferred_raise_publication(names, drop, authorization):
     w, lower_step = deferred_lower_wire(names)
     assert w.oracle.check(lower_step) == []
@@ -4742,8 +4774,11 @@ def test_deferred_raise_publication(names, drop, authorization):
         assert "CH1" not in w.oracle.deferred and "CH1" not in w.oracle.lower_found
 
 
-@LAYOUTS
-@pytest.mark.parametrize("follow", [*TIGHTEN_AFTER_STOP, *DROP_AFTER_STOP])
+# The layouts alternate (``alternated``) down the list, so each list, the
+# tightening's and the drop's, runs on both.
+@pytest.mark.parametrize(
+    ("names", "follow"), alternated([*TIGHTEN_AFTER_STOP, *DROP_AFTER_STOP])
+)
 def test_deferred_raise_follow(names, follow):
     w, lower_step = deferred_lower_wire(names)
     assert w.oracle.check(lower_step) == []
@@ -4877,10 +4912,13 @@ def test_stop_outside_the_authorized_effect(names, drop, worker, script):
     assert check_limits(w) == []
 
 
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-@pytest.mark.parametrize("worker", WORKER_EVIDENCE)
-@pytest.mark.parametrize("script", WORKER_CASES)
+# The layouts alternate (``alternated``): every worker and script runs with
+# both a move and a drop, the two on different layouts. Any two of the worker,
+# the script and the move or drop, held fixed, still run on both layouts.
+@pytest.mark.parametrize(
+    ("names", "script", "worker", "drop"),
+    alternated(list(WORKER_CASES), WORKER_EVIDENCE, [False, True]),
+)
 def test_stop_interrupts(names, drop, worker, script):
     tail = script.format(worker, worker)
     w = raise_wire(names, f"prompt intent {tail}", drop=drop)
@@ -4908,9 +4946,12 @@ def test_stop_interrupts(names, drop, worker, script):
         )
 
 
-@LAYOUTS
-@pytest.mark.parametrize("drop", [False, True])
-@pytest.mark.parametrize("worker", (*WORKER_EVIDENCE, "hook", "usb"))
+# The layouts alternate (``alternated``): each worker runs once with a
+# tightening and once with a drop, the two on different layouts.
+@pytest.mark.parametrize(
+    ("names", "worker", "drop"),
+    alternated((*WORKER_EVIDENCE, "hook", "usb"), [False, True]),
+)
 def test_debt(names, drop, worker):
     w, lower_step = deferred_lower_wire(names)
     assert w.oracle.check(lower_step) == []
@@ -4945,9 +4986,11 @@ PAIR_CASES = {
 }
 
 
-@LAYOUTS
-@pytest.mark.parametrize("connection", ["hook", "usb"])
-@pytest.mark.parametrize("tail", PAIR_CASES)
+# The layouts alternate (``alternated``): each tail runs once after a hook and
+# once after a USB reconnection, the two on different layouts.
+@pytest.mark.parametrize(
+    ("names", "tail", "connection"), alternated(list(PAIR_CASES), ["hook", "usb"])
+)
 def test_fresh_pair(names, connection, tail):
     w, lower_step = deferred_lower_wire(names)
     assert w.oracle.check(lower_step) == []
