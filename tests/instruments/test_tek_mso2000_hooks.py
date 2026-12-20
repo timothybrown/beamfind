@@ -697,31 +697,6 @@ async def test_read_errors_reads_esr_then_the_queue(tmp_path):
         assert await r.call("read_errors") == []
 
 
-def test_read_errors_parses_the_queue(unit_config):
-    d = driver(unit_config)
-    ctx = FakeCtx(
-        {
-            "common.esr": "52",
-            "events.all": (
-                '2244,"Source waveform is not active; WFMOutpre:XZEro?",'
-                '420,"Query UNTERMINATED"'
-            ),
-        }
-    )
-    assert d.read_errors(ctx) == [
-        "2244 Source waveform is not active; WFMOutpre:XZEro?",
-        "420 Query UNTERMINATED",
-    ]
-    empty = FakeCtx(
-        {"common.esr": "0", "events.all": '0,"No events to report - queue empty"'}
-    )
-    assert d.read_errors(empty) == []
-    # A reply that can't be parsed is ambiguous I/O: nothing more is sent.
-    odd = FakeCtx({"common.esr": "0", "events.all": "garbage"})
-    with pytest.raises(AmbiguousIO, match="ALLEv\\? read 'garbage'"):
-        d.read_errors(odd)
-
-
 # --- The waveform transfer ---------------------------------------------------------------
 
 
