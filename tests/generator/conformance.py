@@ -44,7 +44,7 @@ class Adapter:
 
 
 class Rig:
-    def __init__(self, adapter, tmp_path, **options):
+    def __init__(self, adapter, tmp_path, *, limit=0.25, **options):
         self.adapter = adapter
         family = adapter.family
         self.channel = family.models[0].channels[0]
@@ -53,7 +53,7 @@ class Rig:
             driver=family.model,
             wiring=adapter.wiring,
             limits={
-                ch: {"high": 0.25, "low": -0.25, "load": "high_z"}
+                ch: {"high": limit, "low": -limit, "load": "high_z"}
                 for ch in family.models[0].channels
             },
         )
@@ -202,7 +202,8 @@ async def status_peaks_follow_the_declared_load_not_the_panel_setting(r):
         * (1 + status.row.source_ohms / r.adapter.panel_load)
         / 2
     )
-    assert (ch.peaks.low, ch.peaks.high) == pytest.approx((-peak, peak))
+    assert (ch.nominal_peaks.low, ch.nominal_peaks.high) == pytest.approx((-peak, peak))
+    assert ch.peaks.low <= -peak and ch.peaks.high >= peak
     assert ch.limits == f"{r.channel} −0.25 V to +0.25 V at High Z"
     assert "not managed by Beamfind" in ch.instrument_limits["notice"]
     assert not r.writes

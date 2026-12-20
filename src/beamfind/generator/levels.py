@@ -55,6 +55,10 @@ class GeneratorModelRow(ModelRow):
         """A family may restrict which in-range resistances the display retains."""
         return None
 
+    def readback_errors(self, amplitude: float, offset: float) -> tuple[float, float]:
+        """Maximum rounding errors in the displayed amplitude and offset, in volts."""
+        return 0, 0
+
 
 @dataclass(frozen=True)
 class Levels:
@@ -83,9 +87,14 @@ def at_load(row: GeneratorModelRow, volts: float, source: Load, target: Load) ->
 
 
 def peaks(
-    row: GeneratorModelRow, signal: Mapping[str, Setting | None], load: Load
+    row: GeneratorModelRow,
+    signal: Mapping[str, Setting | None],
+    load: Load,
+    *,
+    readback: bool = True,
 ) -> Levels | None:
     """Bound every mode by the full swing, including when noise is added.
+    Include the family's rounding uncertainty when bounding a readback.
     DC stays at the offset. These bounds do not cover switching transients.
     """
     shape, panel = signal.get("shape"), signal.get("load")
@@ -104,12 +113,26 @@ def peaks(
         return None
     # Preserve decimal ties through both the offset and the divider.
     center = Fraction(str(offset))
-    half = 0 if shape == "dc" else Fraction(str(amplitude)) / 2
-    scale = _scale(row, load) / _scale(row, panel)
-    return Levels(
-        float((center - half) * scale),
-        float((center + half) * scale),
-    )
+    half = Fraction(str(amplitude)) / 2
+    display = _scale(row, panel)
+    rating = Fraction(str(row.open_peak_v)) * display
+    margin = 0
+    if readback:
+        amp_error, offset_error = row.readback_errors(amplitude, offset)
+        half_error = Fraction(str(amp_error)) / 2
+        margin = Fraction(str(offset_error))
+        # Could any signal matching both readings fit the physical window?
+        # Even a completely uncertain offset cannot make a wider swing fit.
+        if max(0, abs(center) - margin) + max(0, half - half_error) > rating:
+            return None
+        half += half_error
+    if shape == "dc":
+        half = 0
+    scale = _scale(row, load) / display
+    low, high = center - half - margin, center + half + margin
+    if readback:
+        low, high = max(low, -rating), min(high, rating)
+    return Levels(float(low * scale), float(high * scale))
 
 
 def level(row: GeneratorModelRow, volts: float) -> Decimal:

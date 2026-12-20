@@ -60,6 +60,8 @@ def test_peak_model(shape, mode):
     assert peaks(ROW, signal | {"unit": "Vrms"}, "high_z") is None
     assert peaks(ROW, signal | {"offset": float("nan")}, "high_z") is None
     assert peaks(ROW, signal | {"amplitude": float("inf")}, "high_z") is None
+    # Each individual value fits the rating. Their combination cannot.
+    assert peaks(ROW, signal | {"load": 50, "offset": 5}, "high_z") is None
 
 
 def test_load_conversion():

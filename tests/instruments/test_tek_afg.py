@@ -135,9 +135,52 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
         )
         assert all("MEMory" not in w for w in r.writes)
         lowered = await r.tool("configure", high=-1, low=-2)
-        assert (lowered.after.peaks.low, lowered.after.peaks.high) == (-2, -1)
+        nominal = lowered.after.nominal_peaks
+        assert (nominal.low, nominal.high) == (-2, -1)
+        assert lowered.after.peaks.low <= -2 and lowered.after.peaks.high >= -1
         with pytest.raises(ToolError, match="-222.*Data out of range"):
             await r.tool("configure", shape="ramp", frequency=500000)
+
+
+@pytest.mark.anyio
+async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, limit=5) as r:
+        result = await r.tool("configure", amplitude=10.004)
+        assert result.after.settings["amplitude"] == 10
+        assert result.after.peaks.high >= r.sim.setup.amplitude / 2
+        assert result.after.peaks.low <= -r.sim.setup.amplitude / 2
+        assert any(
+            "outside" in note and "wave_output_on" in note for note in result.notes
+        )
+        assert (await r.tool("status")).channels["CH1"] == result.after
+        # A legitimate maximum can read slightly beyond the rating after scaling.
+        await r.tool("configure", amplitude=20)
+        await r.run(lambda ctx: r.driver.set_load(ctx, "CH1", 1000))
+        ch = (await r.tool("status")).channels["CH1"]
+        assert ch.settings["high"] == 9.525 and ch.peaks.high == 10
+        assert ch.peaks.low == -10
+        assert (await r.tool("configure", frequency=1000)).after.peaks == ch.peaks
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("offset", [10, 5])
+async def test_impossible_display_levels_never_earn_a_write(tmp_path, offset):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        if offset == 10:
+            await r.tool("configure")
+        before = r.writes
+        r.tap.rewrite = lambda m: (
+            (lambda _: f"{offset}\n".encode())
+            if m == "SOURce1:VOLTage:OFFSet?"
+            else None
+        )
+        ch = (await r.tool("status")).channels["CH1"]
+        assert ch.peaks is None and ch.peaks_reason
+        with pytest.raises(ToolError, match="peaks"):
+            await r.tool("configure", frequency=1000)
+        with pytest.raises(ToolError, match="peaks"):
+            await r.direct("SOUR1:FREQ 1000")
+        assert r.writes == before
 
 
 @pytest.mark.anyio

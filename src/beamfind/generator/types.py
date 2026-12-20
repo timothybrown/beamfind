@@ -104,7 +104,12 @@ class ChannelStatus(BaseModel):
     output_reason: str | None
     external_inputs: dict[str, bool | None]
     declared_load: Load
-    peaks: Levels | None
+    nominal_peaks: Levels | None = Field(
+        description="Calculated from the displayed settings"
+    )
+    peaks: Levels | None = Field(
+        description="Settled bounds including readback rounding"
+    )
     peaks_reason: str | None
     limits: str
     instrument_limits: dict[str, float | str | None]

@@ -8,6 +8,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,12 @@ from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import SequenceContext
 
 
+def _step(value: float, digits: int, places: int) -> Decimal:
+    """Use the coarser of the significant digits and decimal places."""
+    exponent = Decimal(str(value)).adjusted() - digits + 1 if value else -places
+    return Decimal(1).scaleb(max(-places, exponent))
+
+
 class _AFGRow(GeneratorModelRow):
     def load_problem(self, load: float) -> str | None:
         # Programmer p. 2-33. Assume the coarser of whole ohms and three
@@ -31,6 +38,12 @@ class _AFGRow(GeneratorModelRow):
         if load % (10 if load >= 1000 else 1):
             return "load must be whole ohms with at most three significant digits"
         return None
+
+    def readback_errors(self, amplitude: float, offset: float) -> tuple[float, float]:
+        # Run 1 showed four significant digits, down to 0.1 mVpp and 1 mV.
+        # Assume half a step of uncertainty in each. High and low can be
+        # derived from the same rounded readings and cannot narrow the bounds.
+        return float(_step(amplitude, 4, 4) / 2), float(_step(offset, 4, 3) / 2)
 
 
 # Quick Start pp. 1, 21 and 59 give the channel, swing and fixed source.
@@ -120,7 +133,11 @@ class _Field:
             if value == 9.9e37:
                 return "high_z"
             low, high = AFG2021.load_range
-            return value if low <= value <= high else None
+            return (
+                value
+                if low <= value <= high and not AFG2021.load_problem(value)
+                else None
+            )
         if self.entry == "burst.cycles":
             if value == 9.9e37:
                 return "infinite"

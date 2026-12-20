@@ -193,10 +193,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             settings=settings,
             external_inputs=self.external_inputs(settings),
             declared_load=bounds.load,
+            nominal_peaks=peaks(row, settings, bounds.load, readback=False)
+            if signal
+            else None,
             peaks=signal,
             peaks_reason=None
             if signal
-            else "Need the shape, load, Vpp amplitude and offset.",
+            else "Need a known shape and consistent load, Vpp amplitude and offset.",
             limits=format_range(
                 row, channel, bounds.limits, bounds.load, none=bounds.none
             ),
@@ -236,7 +239,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     @tool(name="status", title="Generator status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: ToolInput) -> GeneratorStatus:
         """Read the generator's settings, its output and its timer.
-        Null readings are unknown. Peaks are settled levels at the declared load.
+        Null readings are unknown. Peaks bound settled levels at the declared load,
+        including readback rounding. Nominal peaks use the displayed values.
         The display load and the instrument's own limits are reported as read."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
@@ -407,7 +411,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     "unknown" if current.peaks is None else f"outside {current.limits}"
                 )
                 notes.append(
-                    f"The peaks are {why}. {self.unit.name}_output_on would refuse."
+                    f"The peak bounds including readback rounding are {why}. "
+                    f"{self.unit.name}_output_on would refuse."
                 )
             return ConfigureResult(
                 channel=channel,

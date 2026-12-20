@@ -64,7 +64,9 @@ async def test_bench_file_edit_adds_a_generator_with_its_first_limits(tmp_path):
         )
         configured = await client.call_tool("afg_configure", {"amplitude": 0.5})
         assert not configured.is_error, text(configured)
-        assert configured.structured_content["after"]["peaks"] == {
+        channel = configured.structured_content["after"]
+        assert channel["nominal_peaks"] == {
             "low": -0.25,
             "high": 0.25,
         }
+        assert channel["peaks"] == {"low": -0.250525, "high": 0.250525}
