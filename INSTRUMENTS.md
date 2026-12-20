@@ -70,9 +70,30 @@ Beamfind accepts other firmware on these models. For any combination outside the
 
 On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried.
 
+## Meters
+
+### Fluke 45 family (`fluke45` driver)
+
+All three use RS-232 over a USB-serial cable. Put `driver = "fluke45"` in the bench file for any of them. Beamfind selects the command profile from the meter's `*IDN?` reply.
+
+| Meter | Profile | Bench-checked firmware |
+|---|---|---|
+| Tektronix DMM4020 | `dmm4020` | `2.5 D2.0` |
+| Fluke 8808A | `dmm4020` | — |
+| Fluke 45 | `fluke45` | — |
+
+Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fluke 45 versions. Look for it on the first result of a connection, `bench_status` and `meter_status`. A meter answering as `FLUKE, 45` also gets the `fluke45` profile in emulation (Fluke 45 *Users Manual*, p. C-3, for the identity format). The notice warns that the emulator's range numbering may differ from the Fluke 45 table (p. 5-25). Testing the DMM4020 in that mode doesn't verify a physical Fluke 45.
+
+**Limits of the [meter tools](README.md#using-the-meter)**
+
+- A meter has no output limits, output timer or output-off tool. `bench_safe` skips it. Resistance, continuity and diode tests inject current. A current measurement can close a circuit and leaving it can open one. Never wire both current jacks.
+- The unmarked 10 A exceptions apply only on the `dmm4020` profile. A primary entry can switch the path before the jack probe runs. On `fluke45`, even a range or rate change with current on either display needs approval. Autorange can switch inputs (Fluke 45 *Users Manual*, p. 2-5).
+- With current on either display on `fluke45`, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`, `MAXSET`, `DB` or `DBPOWER`. The refusal points to the panel or leaving current first. The marked tool can clear REL, MIN MAX or dB. `SET` appears only as a suffix in these commands. `MNMX` and `MNMXSET` are unavailable on this profile even after leaving current. Use the panel for MIN MAX or use supported commands when out of current (pp. 5-23 to 5-25).
+- Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. `DIODE2` is specific to `fluke45` (p. 5-22).
+- Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
+
 ## Planned
 
 No dates; see the [roadmap](README.md#tested-setup-and-roadmap).
 
-- **Meters:** the Tektronix DMM4020 and the Fluke 8808A it's based on, over serial.
 - **Function generators:** the Tektronix AFG2021.
