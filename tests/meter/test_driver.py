@@ -149,6 +149,8 @@ async def test_meter_tools_and_effects_are_declared_once(unit_config):
             wiring={"volts": "x", "current": "nothing", "connector": "x"},
         )
     )
+    # Nothing is lent until the App attaches it.
+    assert driver.services is None
     specs = {
         spec.name.removeprefix("meter_"): spec for spec in driver.tool_specs("meter")
     }

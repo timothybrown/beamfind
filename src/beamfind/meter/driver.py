@@ -265,12 +265,12 @@ class MeterDriver(Driver):
         # Only a successful typed wire selection can set this. A function
         # query cannot distinguish two-wire from four-wire resistance.
         self.wire_mode_as_sent: WireMode | None = None
-
-    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        self.wire_mode_as_sent = None
         # What the App lends the driver (``attach``): the state directory the
         # wiring-mismatch record lives in, and the wall clock. None until then.
         self.services: DriverServices | None = None
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        self.wire_mode_as_sent = None
 
     def attach(self, services: DriverServices) -> None:
         """Keep the App's services (``Driver.attach``): the wiring-mismatch record
