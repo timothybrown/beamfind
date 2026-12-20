@@ -458,6 +458,96 @@ def test_both_transitions_constrain_both_ends_of_pulse_width(afg):
         assert afg.ask("PULS:WIDT?") == before
 
 
+def test_pulse_frequency_sets_period_and_holds_duty(afg):
+    # Run 4's PWM setup and the pulse readbacks before restoration.
+    afg.send("FUNC PULS", "FREQ 10000")
+    assert afg.ask("PULS:HOLD?") == "DUTY"
+    assert afg.ask("PULS:PER?") == "100.00000E-6"
+    assert afg.ask("PULS:WIDT?") == "50.000E-6"
+    assert afg.ask("PULS:DCYC?") == "50.000"
+    afg.send("PULS:WIDT 50US", "PULS:DCYC 25", "OUTP1 ON")
+    assert float(afg.ask("PULS:WIDT?")) == 25e-6
+    afg.send("PULS:PER 200US")
+    assert float(afg.ask("PULS:WIDT?")) == 50e-6
+    assert float(afg.ask("PULS:DCYC?")) == 25
+    assert afg.sim.real_output().frequency == float(afg.ask("FREQ?")) == 5000
+    assert afg.sim.trigger_out() == TriggerOut(True, 5000)
+    assert afg.errors() == ["0"]
+
+
+def test_pulse_width_hold_tracks_frequency_and_period(afg):
+    # Programmer manual p. 2-63. Neither change may displace a held width.
+    afg.send("FUNC PULS", "PULS:WIDT 250NS", "PULS:HOLD WIDTH", "FREQ:FIX 500000")
+    assert afg.ask("PULS:HOLD?") == "WIDT"
+    assert float(afg.ask("PULS:PER?")) == 2e-6
+    assert float(afg.ask("PULS:DCYC?")) == 12.5
+    afg.send("PULS:PER 4US")
+    assert float(afg.ask("FREQ?")) == 250000
+    assert float(afg.ask("PULS:WIDT?")) == 250e-9
+    assert float(afg.ask("PULS:DCYC?")) == 6.25
+    assert afg.errors() == ["0"]
+
+
+@pytest.mark.parametrize("write", ["PULS:WIDT 500NS", "PULS:DCYC 29", "PULS:DCYC 72"])
+@pytest.mark.parametrize(
+    "setup", [("FUNC PULS", "FREQ 1E7"), ("FREQ 2E7", "FUNC PULS")]
+)
+def test_fast_pulse_refuses_width_or_duty_outside_the_cycle(afg, setup, write):
+    # Run 1 capped pulse at 10 MHz. Apply both edge limits at that rate.
+    afg.send(*setup, "OUTP1 ON")
+    assert afg.errors() == ["0"]
+    before = afg.sim.real_output()
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert afg.sim.real_output() == before
+    assert float(afg.ask("PULS:PER?")) == 100e-9
+    assert float(afg.ask("PULS:WIDT?")) == 50e-9
+    assert float(afg.ask("PULS:DCYC?")) == 50
+
+
+@pytest.mark.parametrize(
+    "setup,write",
+    [
+        (("FUNC PULS", "PULS:HOLD WIDT"), "FREQ 1E7"),
+        (("FUNC PULS", "PULS:DCYC 10"), "FREQ 1E7"),
+        (("FUNC PULS", "PULS:DCYC 5"), "PULS:PER 550NS"),
+        (("PULS:HOLD WIDT", "FREQ 2E7", "AM:STAT ON"), "FUNC PULS"),
+    ],
+)
+def test_incompatible_held_pulse_refuses_the_whole_change(afg, setup, write):
+    afg.send(*setup, "OUTP1 ON")
+    assert afg.errors() == ["0"]
+    queries = ("PULS:PER?", "PULS:WIDT?", "PULS:DCYC?", "PULS:HOLD?", "AM:STAT?")
+    before = [afg.ask(q) for q in queries]
+    real = afg.sim.real_output()
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert [afg.ask(q) for q in queries] == before
+    assert afg.sim.real_output() == real
+
+
+@pytest.mark.parametrize(
+    "period,maximum",
+    [
+        ("10MS", "PULS:WIDT MAX"),
+        ("1S", "PULS:WIDT MAX"),
+        ("1000S", "PULS:WIDT MAX"),
+        ("1.00009S", "PULS:DCYC MAX"),
+    ],
+)
+def test_maximum_pulse_width_reads_back_as_a_valid_write(afg, period, maximum):
+    # Width has five significant digits. Leave room for both 18 ns edges.
+    afg.send("FUNC PULS", f"PULS:PER {period}", maximum)
+    assert afg.errors() == ["0"]
+    width = afg.ask("PULS:WIDT?")
+    cycle = float(afg.ask("PULS:PER?"))
+    assert float(width) <= cycle - 28.8e-9
+    assert 99 < float(afg.ask("PULS:DCYC?")) <= 99.999
+    afg.send(f"PULS:WIDT {width}")
+    assert afg.errors() == ["0"]
+    assert afg.ask("PULS:WIDT?") == width
+
+
 def test_a_shape_change_lowers_frequency_and_drops_modes(afg):
     # Run 1, the side-effects steps.
     afg.send(*BASELINE, "SOURce1:FREQuency 20E6", "SOURce1:FUNCtion RAMP")

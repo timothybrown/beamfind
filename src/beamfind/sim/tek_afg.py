@@ -64,7 +64,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from decimal import ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from itertools import count
 
 from beamfind.sim._tek_mso2000_wire import (
@@ -222,9 +222,19 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges."
-        " Assume a write to any of these four that leaves too little time for"
-        " either edge is refused with -222, with no automatic adjustment"
-        " (manual pp. 2-61 to 2-65). Other pulse settings remain independent."
+        " Run 4's 10 kHz pulse left 100 us, 50 us and 50% with DUTY held."
+        " Assume entering pulse and changing frequency use the reciprocal"
+        " period. A period write sets the reciprocal frequency only in pulse"
+        " mode. Other shapes leave the pulse settings stored separately. Hold"
+        " duty or width on either change and derive the other from the new"
+        " period (manual pp. 2-61 to 2-65). Not yet settled on the bench."
+    ),
+    (
+        "Pulse bounds: assume -222 without adjustment if width, duty or either"
+        " transition cannot fit. Require a direct period write to accommodate"
+        " the previous width too. Use inward-rounded width bounds for both"
+        " width and duty so a maximum reads back as a feasible width"
+        " (manual pp. 2-61 to 2-65)."
         " Not yet settled on the bench."
     ),
     (
@@ -549,12 +559,13 @@ SETTINGS = [
 ]
 PULSE_PERIOD = "PULSe:PERiod"
 PULSE_WIDTH = "PULSe:WIDTh"
+PULSE_DUTY = "PULSe:DCYCle"
 PULSE_LEAD = "PULSe:TRANsition[:LEADing]"
 PULSE_TRAIL = "PULSe:TRANsition:TRAiling"
-PULSE_DEFAULTS = {
-    s.pattern: s.default
+PULSE_SETTINGS = {
+    s.pattern: s
     for s in SETTINGS
-    if s.pattern in (PULSE_PERIOD, PULSE_WIDTH, PULSE_LEAD, PULSE_TRAIL)
+    if s.pattern in (PULSE_PERIOD, PULSE_WIDTH, PULSE_DUTY, PULSE_LEAD, PULSE_TRAIL)
 }
 # Settings outside [SOURce[1]], each its own root.
 ROOT_SETTINGS = [
@@ -1313,8 +1324,10 @@ class SimTekAFG:
         if shape in USER_SLOTS and shape not in self.user:
             raise unit.refuse(-221)
         setup = self.setup
+        self._set_frequency(
+            unit, shape, min(setup.frequency, self._max_frequency(shape))
+        )
         setup.shape = shape
-        setup.frequency = min(setup.frequency, self._max_frequency())
         if setup.mode is not None and shape not in MODE_SHAPES[setup.mode]:
             setup.mode = None
         if shape != "SIN":
@@ -1324,8 +1337,8 @@ class SimTekAFG:
         unit.none()
         return self.setup.shape
 
-    def _max_frequency(self) -> float:
-        return MAX_FREQ.get(self.setup.shape, OTHER_MAX_FREQ)
+    def _max_frequency(self, shape: str) -> float:
+        return MAX_FREQ.get(shape, OTHER_MAX_FREQ)
 
     def _frequency(self, unit: _Unit, low: float, high: float, arg=None) -> float:
         value, _ = unit.number(("HZ",), arg)
@@ -1342,7 +1355,14 @@ class SimTekAFG:
         return float(exact.quantize(step, ROUND_HALF_UP))
 
     def _s_frequency(self, unit: _Unit) -> None:
-        self.setup.frequency = self._frequency(unit, MIN_FREQ, self._max_frequency())
+        shape = self.setup.shape
+        frequency = self._frequency(unit, MIN_FREQ, self._max_frequency(shape))
+        self._set_frequency(unit, shape, frequency)
+
+    def _set_frequency(self, unit: _Unit, shape: str, frequency: float) -> None:
+        if shape == "PULS":
+            self._set_pulse_period(unit, 1 / Decimal(str(frequency)))
+        self.setup.frequency = frequency
 
     def _limits_query(self, unit: _Unit) -> str | None:
         """MINimum or MAXimum, if a query names one."""
@@ -1355,7 +1375,9 @@ class SimTekAFG:
 
     def _q_frequency(self, unit: _Unit) -> str:
         word = self._limits_query(unit)
-        value = {"MIN": MIN_FREQ, "MAX": self._max_frequency()}.get(word or "")
+        value = {"MIN": MIN_FREQ, "MAX": self._max_frequency(self.setup.shape)}.get(
+            word or ""
+        )
         return fmt(value or self.setup.frequency, 12, 1e-6)
 
     def _s_frequency_mode(self, unit: _Unit) -> None:
@@ -1641,31 +1663,90 @@ class SimTekAFG:
 
     # Generic settings
 
+    def _pulse_value(self, name: str) -> Decimal:
+        return Decimal(str(self.setup.other.get(name, PULSE_SETTINGS[name].default)))
+
+    def _width_bounds(self, period: Decimal) -> tuple[Decimal, Decimal]:
+        """Allow for both transitions and the duty range (manual pp. 2-61 to 2-65)."""
+
+        def step(width: Decimal) -> Decimal:
+            # Five significant digits, with at most picosecond precision.
+            return Decimal(1).scaleb(max(-12, width.adjusted() - 4))
+
+        edges = self._pulse_value(PULSE_LEAD) + self._pulse_value(PULSE_TRAIL)
+        duty = PULSE_SETTINGS[PULSE_DUTY]
+        minimum = Decimal(str(PULSE_SETTINGS[PULSE_WIDTH].low))
+        low = max(
+            minimum, Decimal("0.625") * edges, period * Decimal(str(duty.low)) / 100
+        )
+        high = min(
+            period - Decimal("0.8") * edges, period * Decimal(str(duty.high)) / 100
+        )
+        return low.quantize(step(low), ROUND_CEILING), high.quantize(
+            step(high), ROUND_FLOOR
+        )
+
+    def _set_pulse_period(self, unit: _Unit, period: Decimal) -> None:
+        """Check the held setting before committing a frequency or shape change."""
+        other = self.setup.other
+        if other.get("PULSe:HOLD", "DUTY") == "DUTY":
+            duty = self._pulse_value(PULSE_DUTY)
+            width = period * duty / 100
+        else:
+            width = self._pulse_value(PULSE_WIDTH)
+            duty = 100 * width / period
+        low, high = self._width_bounds(period)
+        if not low <= width <= high:
+            raise unit.refuse(-222)
+        other[PULSE_PERIOD] = float(period)
+        other[PULSE_WIDTH] = float(width)
+        other[PULSE_DUTY] = float(duty)
+
     def _pulse_bounds(self, setting: _Setting) -> tuple[float, float]:
-        """Solve both width constraints for the setting being written, keeping
-        the other three fixed (manual pp. 2-61 to 2-65)."""
-
-        def seconds(name: str) -> Decimal:
-            return Decimal(str(self.setup.other.get(name, PULSE_DEFAULTS[name])))
-
-        period, width = seconds(PULSE_PERIOD), seconds(PULSE_WIDTH)
-        lead, trail = seconds(PULSE_LEAD), seconds(PULSE_TRAIL)
-        edges = lead + trail
-        width_factor, gap_factor = Decimal("0.625"), Decimal("0.8")
-        if setting.pattern == PULSE_WIDTH:
-            return (
-                max(setting.low, float(width_factor * edges)),
-                min(setting.high, float(period - gap_factor * edges)),
-            )
+        """Solve the constraints for a direct write (manual pp. 2-61 to 2-65)."""
+        period = self._pulse_value(PULSE_PERIOD)
+        width = self._pulse_value(PULSE_WIDTH)
+        if setting.pattern in (PULSE_WIDTH, PULSE_DUTY):
+            low, high = self._width_bounds(period)
+            if setting.pattern == PULSE_DUTY:
+                step = Decimal("0.001")
+                low = (100 * low / period).quantize(step, ROUND_CEILING)
+                high = (100 * high / period).quantize(step, ROUND_FLOOR)
+            return float(low), float(high)
+        lead, trail = self._pulse_value(PULSE_LEAD), self._pulse_value(PULSE_TRAIL)
         if setting.pattern == PULSE_PERIOD:
-            return max(setting.low, float(width + gap_factor * edges)), setting.high
+            minimum = width + Decimal("0.8") * (lead + trail)
+            return max(setting.low, float(minimum)), setting.high
         other = trail if setting.pattern == PULSE_LEAD else lead
-        room = min(width / width_factor, (period - width) / gap_factor)
+        room = min(width / Decimal("0.625"), (period - width) / Decimal("0.8"))
         return setting.low, min(setting.high, float(room - other))
+
+    def _s_pulse(self, unit: _Unit, setting: _Setting) -> None:
+        low, high = self._pulse_bounds(setting)
+        number, _ = unit.number(setting.units)
+        if isinstance(number, str):
+            number = low if number == "MIN" else high
+        if not low <= number <= high:
+            raise unit.refuse(-222)
+        value = Decimal(str(number))
+        if setting.pattern == PULSE_PERIOD:
+            self._set_pulse_period(unit, value)
+            if self.setup.shape == "PULS":
+                self.setup.frequency = float(1 / value)
+            return
+        other = self.setup.other
+        if setting.pattern == PULSE_WIDTH:
+            other[PULSE_DUTY] = float(100 * value / self._pulse_value(PULSE_PERIOD))
+        elif setting.pattern == PULSE_DUTY:
+            other[PULSE_WIDTH] = float(self._pulse_value(PULSE_PERIOD) * value / 100)
+        other[setting.pattern] = number
 
     def _s_other(self, unit: _Unit) -> None:
         setting = unit.command.setting  # type: ignore[union-attr]
         assert setting is not None
+        if setting.pattern in PULSE_SETTINGS:
+            self._s_pulse(unit, setting)
+            return
         if setting.choices:
             value: object = unit.keyword(*setting.choices)
         else:
@@ -1675,14 +1756,10 @@ class SimTekAFG:
             else:
                 number, _ = unit.number(setting.units)
                 low, high = setting.low, setting.high
-                tolerance = EPS
-                if setting.pattern in PULSE_DEFAULTS:
-                    low, high = self._pulse_bounds(setting)
-                    tolerance = 0.0
                 if number in ("MIN", "MAX"):
                     number = float(low if number == "MIN" else high)
                 assert isinstance(number, float)
-                if not low - tolerance <= number <= high + tolerance:
+                if not low - EPS <= number <= high + EPS:
                     raise unit.refuse(-222)
                 value = number
         self.setup.other[setting.pattern] = value
