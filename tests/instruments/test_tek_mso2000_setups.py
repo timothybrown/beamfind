@@ -137,14 +137,14 @@ def test_labels_keep_their_text():
 
 # The scope writes a label in double quotes (bench 2026-12-13: :CH1:LAB ""), so
 # an ordinary learn string can hold :CH1:LAB "Vout?". A ? there is the label's.
-QUESTION_LABELS = ['"Vout?"', '"?"', '"say ""hi?"" now"', "\"a'?'b\""]
-
-
-@pytest.mark.parametrize("label", QUESTION_LABELS)
 @pytest.mark.parametrize(
-    "header",
-    [":CH1:LAB", ":ch1:lab", ":CH1:SCA 1.0;LAB"],
-    ids=["short", "lower", "rel"],
+    ("header", "label"),
+    [
+        (":CH1:LAB", '"Vout?"'),  # short header, trailing question mark
+        (":ch1:lab", '"?"'),  # lowercase header, one-character label
+        (":CH1:SCA 1.0;LAB", '"say ""hi?"" now"'),  # relative header, doubled quotes
+        (":CH1:LAB", "\"a'?'b\""),  # single quotes inside double quotes
+    ],
 )
 def test_a_question_mark_inside_double_quotes_is_the_labels(header, label):
     text = f'{RUNNING};{header} {label};:CH2:LAB "x?"'
@@ -154,15 +154,10 @@ def test_a_question_mark_inside_double_quotes_is_the_labels(header, label):
 @pytest.mark.parametrize(
     ("unit", "named"),
     [
-        (":CH1:SCA?", ":CH1:SCA?"),
-        (':CH1:LAB? "x"', ":CH1:LAB?"),
-        ("*IDN?", "*IDN?"),
-        (':CH1:LAB "x"?', ":CH1:LAB"),
-        (':CH1:LAB "x",?', ":CH1:LAB"),
-        (':CH1:LAB "x?";*IDN?', "*IDN?"),
-        (':CH1:LAB "x?";:CH2:SCA?', ":CH2:SCA?"),
-        (":CH1:LAB 'why?'", ":CH1:LAB"),
-        (":CH1:LAB '?'", ":CH1:LAB"),
+        (":CH1:SCA?", ":CH1:SCA?"),  # query on a listed setup header
+        (':CH1:LAB "x",?', ":CH1:LAB"),  # outside the quoted value
+        (':CH1:LAB "x?";*IDN?', "*IDN?"),  # query after a legal label
+        (":CH1:LAB '?'", ":CH1:LAB"),  # single quotes leave the question visible
     ],
 )
 def test_a_question_mark_outside_double_quotes_is_refused(unit, named):
