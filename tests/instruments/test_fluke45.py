@@ -1769,6 +1769,20 @@ async def test_a_direct_set_that_changes_the_current_path_is_refused_naming_the_
         assert "VDC" not in sent and sim.state.function == "ADC", sent
 
 
+async def test_a_direct_leave_with_no_current_primary_is_refused_end_to_end(tmp_path):
+    # No probe can run with no current primary, so only the marked tool leaves the
+    # current secondary: command_set refuses it, naming that tool, and sends none.
+    async with meter_app(tmp_path, current_jack="10A") as (_app, sim, call):
+        sim.move_lead("10A")
+        sim.turn("function", "VDC")
+        sim.turn("secondary", "ADC")
+        start = len(sim.log)
+        failed, said = await call("command_set", {"unit": "meter", "command": "OHMS"})
+        assert failed and "meter_current_path, which asks the user" in said, said
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert "OHMS" not in sent and sim.state.secondary == "ADC", sent
+
+
 async def test_ordinary_direct_sets_pass(tmp_path):
     async with meter_rig(
         FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="mA")
