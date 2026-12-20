@@ -9,7 +9,7 @@ from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
-bench, layout, session = e.bench, e.layout, e.session
+bench, session = e.bench, e.session
 CH = e.CH
 KEPT = "CH2 cap 2.0 V on"
 # The standing target's form while the unit is taken back.
@@ -27,6 +27,11 @@ POSSIBLE = (
     "CURRENT? read 1.2 A after a panel takeover. If CH1 was still selected,"
     " this exceeds its limit of 1 A. Check supply_status for the channel and output state"
 )
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 def current_warnings(lines):
@@ -154,6 +159,7 @@ async def test_setting_reading_after_takeover_has_neutral_advice(bench, live):
 
 @pytest.mark.parametrize("fault", ["malformed", "overlong"])
 @pytest.mark.parametrize("command", [e.VALUE, e.STATE])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_panel_failed_cap_read_concerns_one_channel(
     bench, layout, monkeypatch, command, fault
 ):
@@ -198,6 +204,7 @@ async def test_panel_failed_cap_read_concerns_one_channel(
 
 
 @pytest.mark.parametrize("selection", ["garbled", "moved"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_panel_unproven_selection_withdraws_every_channel(
     bench, layout, monkeypatch, selection
 ):
@@ -253,6 +260,7 @@ async def test_panel_unproven_selection_withdraws_every_channel(
         (e.STATE, (2, True), set()),
     ],
 )
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_unproven_selection_valid_cap_reply(
     bench, layout, command, panel, withdrawn
 ):

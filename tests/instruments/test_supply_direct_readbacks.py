@@ -8,11 +8,16 @@ from tests.instruments.test_supply_limits_lower import supply_notices
 from tests.test_server import text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
-bench, layout, session = lowers.bench, lowers.layout, lowers.session
+bench, session = lowers.bench, lowers.session
 VOLTS_ADVICE = (
     "CH1's setpoint, 6 V, is above its limit, 5 V: supply_output_on refuses CH1"
     " until it is lowered (supply_configure)"
 )
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 @pytest.mark.parametrize(
