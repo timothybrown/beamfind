@@ -3,6 +3,7 @@
 import math
 
 import pytest
+from pydantic import ValidationError
 
 from beamfind.catalog.scpi import parse
 from beamfind.config import ConfigError
@@ -27,6 +28,8 @@ ADAPTER = Adapter(
     frequency_after=200000,
     external={"am_source": "external"},
     wiring={"TRIGGER_OUT": "scope CH3"},
+    selection="SOURce1:FUNCtion?",
+    edit=lambda sim: sim.edit,
 )
 
 
@@ -34,6 +37,67 @@ ADAPTER = Adapter(
 @pytest.mark.parametrize("check", CHECKS)
 async def test_conformance(check, tmp_path):
     await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+
+
+@pytest.mark.anyio
+async def test_the_codec_is_14_bit_big_endian_within_bounds(tmp_path):
+    # AFG2021 Programmer Manual pp. 2-89 to 2-92 and 4-2 to 4-4.
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        for points in ([], [1], [0] * 131073, [0, -1], [0, 16383]):
+            with pytest.raises((ToolError, ValidationError), match="point"):
+                await r.tool("arb_load", points=points)
+        for bad in (True, 1.0, "1"):
+            with pytest.raises(ValidationError, match="points"):
+                await r.tool("arb_load", points=[0, bad])
+        assert not r.writes
+        await r.tool("arb_load", points=[0, 10, 0x1234, 8191, 16382])
+        block = b"TRACe:DATA EMEMORY,#210\x00\x00\x00\n\x12\x34\x1f\xff\x3f\xfe"
+        assert r.writes == ["TRACe:DEFine EMEMORY,5", block.decode("latin-1")]
+        assert r.sim.edit == (0, 10, 0x1234, 8191, 16382)
+        assert r.tap.received[r.tap.received.index(r.writes[-1]) + 1] == "*OPC?"
+        points = [0, 16382] * 65536
+        await r.tool("arb_load", points=points)
+        assert r.sim.edit == tuple(points)
+
+
+@pytest.mark.anyio
+async def test_a_full_scale_arbitrary_waveform_stays_within_the_peak_model(tmp_path):
+    # The bench alternated the two endpoints at 0.5 Vpp into High Z.
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        points = [0, 16382] * 500
+        await r.tool("arb_load", points=points)
+        assert r.sim.edit == tuple(points)
+        await r.tool(
+            "configure", shape="edit", frequency=10000, amplitude=0.5, offset=0
+        )
+        ADAPTER.turn_on(r.sim)
+        ch = (await r.tool("status")).channels["CH1"]
+        signal = r.sim.real_output()
+        assert signal.on and signal.shape == "EMEM"
+        assert (signal.low, signal.high) == (-0.25, 0.25)
+        assert (ch.nominal_peaks.low, ch.nominal_peaks.high) == (
+            signal.low,
+            signal.high,
+        )
+        assert ch.peaks.low <= signal.low and signal.high <= ch.peaks.high
+
+        # The internal modulator can also play edit memory (Programmer p. 2-39).
+        r.sim.panel_channel_on_off()
+        await r.tool("configure", shape="sine", am_shape="edit", am=True)
+        ADAPTER.turn_on(r.sim)
+        before = r.writes
+        with pytest.raises(ToolError, match="play.*edit"):
+            await r.tool("arb_load", points=[1, 2])
+        assert r.writes == before
+
+        # The panel can turn on between defining the length and sending the data.
+        r.sim.panel_channel_on_off()
+        r.tap.after = lambda m: (
+            ADAPTER.turn_on(r.sim) if m.startswith("TRACe:DEFine") else None
+        )
+        with pytest.raises(ToolError, match="play.*edit"):
+            await r.tool("arb_load", points=[1, 2])
+        assert r.writes[len(before) :] == ["TRACe:DEFine EMEMORY,2"]
 
 
 def test_firmware_comes_from_fv(unit_config):

@@ -6,6 +6,7 @@ Quick Start User Manual (071-2926-00). Readbacks were checked on 1.1.9.
 
 import math
 import re
+import struct
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
@@ -17,6 +18,7 @@ from beamfind.catalog.model import Catalog, Form
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.hooks import WaveformHooks
 from beamfind.generator.levels import (
     GeneratorModelRow,
     Load,
@@ -355,7 +357,7 @@ def _pulse_fits(
     return low <= duty <= high
 
 
-class TekAFGFamily(GeneratorDriver):
+class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
     models = (AFG2021,)
     vid = "0699"
@@ -367,7 +369,9 @@ class TekAFGFamily(GeneratorDriver):
         "Watch the first outputs you turn on and report any refused command."
     )
     predicates = frozenset({"output_live"})
+    # Waveform length and codes, Programmer pp. 2-91 to 2-92 and 4-2 to 4-4.
     instructions_paragraph = (
+        "For <unit>_arb_load, give 2 to 131072 integer points from 0 to 16382. "
         "Check the generator's declared load against the wiring. Trigger Out can drive "
         "3.5 V even with the main output off. Use <unit>_status to check the output "
         "and <unit>_configure to change a signal while off. Check the readback for "
@@ -466,6 +470,46 @@ class TekAFGFamily(GeneratorDriver):
         return {"0": "off", "1": "on"}.get(
             ctx.query("output.state", {"x": 1}).strip(_SPACE), "unknown"
         )
+
+    def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
+        self._check_channel(channel)
+        shape = _FIELDS["shape"].read(ctx)
+        if not isinstance(shape, str):
+            return None
+        selected = {shape}
+        # Internal modulation can play a second waveform (Programmer pp.
+        # 2-39, 2-45, 2-58 and 2-66). FSK selects a frequency instead.
+        for mode in ("am", "fm", "pm", "pwm"):
+            enabled = _FIELDS[mode].read(ctx)
+            if enabled is None:
+                return None
+            if not enabled:
+                continue
+            source = _FIELDS[f"{mode}_source"].read(ctx)
+            if source is None:
+                return None
+            if source == "internal":
+                shape = _FIELDS[f"{mode}_shape"].read(ctx)
+                if not isinstance(shape, str):
+                    return None
+                selected.add(shape)
+        return selected
+
+    def encode_waveform(self, points: list[int]) -> bytes:
+        # Programmer pp. 2-89 to 2-92 and 4-2 to 4-4. Run 4 used both endpoints.
+        if not 2 <= len(points) <= 131072:
+            raise ToolError("Give 2 to 131072 waveform points.")
+        if any(type(code) is not int or not 0 <= code <= 16382 for code in points):
+            raise ToolError("Each waveform point must be an integer from 0 to 16382.")
+        return struct.pack(f">{len(points)}H", *points)
+
+    def prepare_waveform(self, ctx: SequenceContext, count: int) -> None:
+        ctx.send("trace.define", {"memory": "EMEMory", "points": count})
+
+    def upload_waveform(self, ctx: SequenceContext, data: bytes) -> None:
+        ctx.send_block("trace.data", data, {"memory": "EMEMory"})
+        if ctx.query("common.opc").strip(_SPACE) != "1":
+            raise ToolError("The generator did not confirm the waveform upload.")
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         self._check_channel(channel)

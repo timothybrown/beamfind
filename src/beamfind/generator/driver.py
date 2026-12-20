@@ -7,7 +7,7 @@ from typing import ClassVar, Never
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.generator.hooks import GeneratorHooks
+from beamfind.generator.hooks import GeneratorHooks, WaveformHooks
 from beamfind.generator.levels import (
     GENERATOR_LIMITS,
     GeneratorModelRow,
@@ -22,6 +22,8 @@ from beamfind.generator.levels import (
     resolve_limits,
 )
 from beamfind.generator.types import (
+    ArbLoadArgs,
+    ArbLoadResult,
     ChannelStatus,
     ConfigureArgs,
     ConfigureResult,
@@ -68,7 +70,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         for name in ("check_parsed", "check_wire", "live_predicates", "check_limits"):
             if inspect.getattr_static(cls, name) is vars(Driver)[name]:
                 raise TypeError(f"the family must implement {name} for direct commands")
-        for name in GeneratorHooks.__abstractmethods__:
+        hooks = WaveformHooks if issubclass(cls, WaveformHooks) else GeneratorHooks
+        for name in hooks.__abstractmethods__:
             method = inspect.getattr_static(cls, name)
             if (
                 not inspect.isfunction(method)
@@ -80,7 +83,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 raise TypeError(
                     f"{cls.__name__} must implement {name} as a synchronous method"
                 )
-            count = len(inspect.signature(getattr(GeneratorHooks, name)).parameters)
+            count = len(inspect.signature(getattr(hooks, name)).parameters)
             try:
                 inspect.signature(method).bind(*([None] * count))
             except TypeError as e:
@@ -521,10 +524,53 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Send the generator a manual trigger for a burst or sweep."""
         raise ToolError("Manual triggering is unavailable.")
 
+    def _waveforms(self) -> WaveformHooks:
+        if not isinstance(self, WaveformHooks):
+            raise ToolError("Waveform memory is unavailable on this generator.")
+        return self
+
+    def _check_edit_memory(self, ctx: SequenceContext) -> None:
+        for channel in self.unit.limits:
+            output = self.read_output(ctx, channel)
+            if output == "off":
+                continue
+            selected = self._waveforms().selected_waveforms(ctx, channel)
+            if selected is None or "edit" in selected:
+                raise ToolError(
+                    f"{channel} is {output} and may play edit memory.",
+                    next_step="Turn the output off before loading a waveform.",
+                )
+
     @tool(name="arb_load", title="Load an arbitrary waveform", effect=Effect.CONFIGURE)
-    async def arb_load(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Load a waveform you describe into the generator's edit memory."""
-        raise ToolError("Waveform uploads are unavailable.")
+    async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
+        """Load a waveform you describe into the generator's edit memory.
+        Give one cycle of sample codes in order. This replaces edit memory.
+        Turn off any channel that may play it first."""
+        memory = self._waveforms()
+        count = len(args.points)
+        data = memory.encode_waveform(args.points)
+
+        def load(ctx: SequenceContext) -> ArbLoadResult:
+            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+                # Both preparing the memory and filling it change the waveform.
+                self._check_edit_memory(ctx)
+                ctx.check_cancelled()
+                memory.prepare_waveform(ctx, count)
+                self._check_errors(ctx)
+                self._check_edit_memory(ctx)
+                ctx.check_cancelled()
+                memory.upload_waveform(ctx, data)
+                self._check_errors(ctx)
+                return ArbLoadResult(points=count, notes=found)
+
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            load,
+            label=f"{unit}_arb_load",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
 
     @tool(
         name="arb_save", title="Save an arbitrary waveform", effect=Effect.DESTRUCTIVE

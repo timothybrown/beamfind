@@ -96,6 +96,16 @@ class ConfigureArgs(ToolInput):
         return self
 
 
+class ArbLoadArgs(ToolInput):
+    points: list[StrictInt] = Field(
+        default_factory=list, description="One cycle in integer sample codes"
+    )
+
+
+class ArbLoadResult(ToolResult):
+    points: int
+
+
 class OutputOffArgs(ToolInput):
     channels: list[str] | None = None
 

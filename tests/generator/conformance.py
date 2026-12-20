@@ -41,6 +41,8 @@ class Adapter:
     frequency_after: float
     external: dict
     wiring: dict
+    selection: str
+    edit: Callable
 
 
 class Rig:
@@ -64,12 +66,13 @@ class Rig:
         self.tap = DeviceTap(self.sim)
         self.driver = family(unit, sleep=clock.sleep)
         self.catalog = load_catalog(family.catalog_path())
+        self.journal = Journal(tmp_path)
         self.worker = InstrumentWorker(
             unit,
             self.driver,
             self.open_transport,
             self.catalog,
-            Journal(tmp_path),
+            self.journal,
             admit=lambda *a, **kw: None,
             authorize=lambda *a, **kw: pytest.fail("unexpected approval"),
             finished=lambda *a, **kw: None,
@@ -102,7 +105,8 @@ class Rig:
 
     @property
     def writes(self):
-        return [m for m in self.tap.received if "?" not in m]
+        # A block may contain a question mark in its sample data.
+        return [m for m in self.tap.received if "?" not in m.partition(" ")[0]]
 
     def garble(self, *queries):
         self.tap.rewrite = lambda m: (
@@ -258,6 +262,38 @@ async def a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way(r):
     assert restored.after.settings["frequency"] == restored.before.settings["frequency"]
 
 
+async def arb_load_uploads_to_edit_memory(r):
+    assert not r.tools["wave_arb_load"].marked
+    points = [1, 10, 59, 255, 256]
+    await r.tool("configure", shape="edit")
+    loaded = await r.tool("arb_load", points=points)
+    assert loaded.points == len(points)
+    assert list(r.adapter.edit(r.sim)) == points
+    assert not r.journal.operations()
+    # An unrelated live waveform can keep playing.
+    await r.tool("configure", shape="sine")
+    r.adapter.turn_on(r.sim)
+    await r.tool("arb_load", points=points[::-1])
+    assert list(r.adapter.edit(r.sim)) == points[::-1]
+    ch = (await r.tool("status")).channels[r.channel]
+    assert ch.output == "on" and ch.settings["shape"] == "sine"
+
+
+async def arb_load_is_refused_while_edit_memory_may_play_on_an_on_or_unknown_channel(r):
+    await r.tool("configure", shape="edit")
+    r.adapter.turn_on(r.sim)
+    before = r.writes
+    for output in ("on", "unknown"):
+        for unreadable in (False, True):
+            queries = [r.adapter.output] if output == "unknown" else []
+            if unreadable:
+                queries.append(r.adapter.selection)
+            r.garble(*queries)
+            with pytest.raises(ToolError, match=f"{r.channel}.*{output}.*edit"):
+                await r.tool("arb_load", points=[1, 2])
+            assert r.writes == before
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -270,6 +306,8 @@ CHECKS = {
         configure_stops_after_an_ignored_signal_setting,
         configure_refuses_an_external_input,
         a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way,
+        arb_load_uploads_to_edit_memory,
+        arb_load_is_refused_while_edit_memory_may_play_on_an_on_or_unknown_channel,
     )
 }
 

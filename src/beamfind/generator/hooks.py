@@ -83,3 +83,21 @@ class GeneratorHooks(ABC):
 
     @abstractmethod
     def panel_stop(self) -> str: ...
+
+
+class WaveformHooks(GeneratorHooks):
+    """Additional operations for families with writable waveform memory."""
+
+    @abstractmethod
+    def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
+        """Names as in configure, including active modulators, or None if unknown."""
+
+    @abstractmethod
+    def encode_waveform(self, points: list[int]) -> bytes:
+        """Validate the entire waveform before changing edit memory."""
+
+    @abstractmethod
+    def prepare_waveform(self, ctx: SequenceContext, count: int) -> None: ...
+
+    @abstractmethod
+    def upload_waveform(self, ctx: SequenceContext, data: bytes) -> None: ...
