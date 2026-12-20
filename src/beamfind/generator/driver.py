@@ -1,6 +1,7 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
 import inspect
+from decimal import Decimal
 from typing import ClassVar, Never
 
 from beamfind.catalog.scpi import ParsedCommand
@@ -13,7 +14,6 @@ from beamfind.generator.levels import (
     Setting,
     SignedLimits,
     format_range,
-    level,
     load_text,
     moved_settings,
     peaks,
@@ -354,25 +354,37 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _off_order(
         self, changes: dict[str, Setting], current: ChannelStatus
     ) -> list[str]:
-        """Open room for the other level before moving it. For a larger
-        swing, move the center first while the amplitude is still small.
-        """
-        row = self._configured_row(self.unit)
+        """Keep room for the swing even when the first change is below a step."""
         order = self.setting_order(changes, current.settings)
-        for first, second in (("high", "low"), ("amplitude", "offset")):
-            if first not in changes or second not in changes:
-                continue
-            old = current.settings[first]
-            if old is None:
-                raise ToolError(
-                    f"Could not read {first}. Check {self.unit.name}_status."
-                )
-            requested, present = level(row, changes[first]), level(row, old)
-            if (first == "high" and requested < present) or (
-                first == "amplitude" and requested > present
+        old = current.settings["offset"]
+        if {"high", "low"} <= changes.keys():
+            if current.settings["high"] is None:
+                raise ToolError(f"Could not read high. Check {self.unit.name}_status.")
+            # Move the end in the direction of travel first. This leaves
+            # the wider intermediate swing, even at the minimum amplitude.
+            total = Decimal(str(changes["high"])) + Decimal(str(changes["low"]))
+            if total < 2 * Decimal(str(old)):
+                order.remove("low")
+                order.insert(order.index("high"), "low")
+        if {"amplitude", "offset"} <= changes.keys():
+            requested, present = changes["amplitude"], current.settings["amplitude"]
+            offset_first = requested > present
+            row = self._configured_row(self.unit)
+            errors = row.readback_errors(current.settings)
+            if (
+                errors
+                and abs(Decimal(str(requested)) - Decimal(str(present))) <= errors[0]
             ):
-                order.remove(second)
-                order.insert(order.index(first), second)
+                # The display may hide which swing is wider. Choose the
+                # offset with more room inside the instrument's own limits.
+                low = current.instrument_limits.get("low")
+                high = current.instrument_limits.get("high")
+                if low is not None and high is not None and low < high:
+                    center = (low + high) / 2
+                    offset_first = abs(changes["offset"] - center) < abs(old - center)
+            if offset_first:
+                order.remove("offset")
+                order.insert(order.index("amplitude"), "offset")
         return order
 
     def _configure(

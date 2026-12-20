@@ -159,6 +159,30 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "start,changes",
+    [
+        ({"offset": 9}, {"amplitude": 2.0004, "offset": 0}),
+        ({"amplitude": 2.0004}, {"amplitude": 2.0002, "offset": 8.9999}),
+        ({"amplitude": 0.020}, {"high": 0.0098, "low": -0.0102}),
+        ({"amplitude": 0.020, "offset": 0.0004}, {"high": 0.0102, "low": -0.0098}),
+    ],
+)
+async def test_order_levels_even_when_the_first_setting_rounds_to_the_same_step(
+    tmp_path, start, changes
+):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure", **start)
+        await r.tool("configure", **changes)
+        amplitude, offset = r.sim.setup.amplitude, r.sim.setup.offset
+        if "high" in changes:
+            assert offset + amplitude / 2 == pytest.approx(changes["high"])
+            assert offset - amplitude / 2 == pytest.approx(changes["low"])
+        else:
+            assert (amplitude, offset) == (changes["amplitude"], changes["offset"])
+
+
+@pytest.mark.anyio
 async def test_configure_preflights_every_setting_before_any_write(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
         with pytest.raises(Refused, match="phase"):
