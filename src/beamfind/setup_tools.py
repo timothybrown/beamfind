@@ -126,9 +126,7 @@ PROMPT_ONLY = (
 SERIALS_REFUSAL = (
     "to change an instrument's serials or driver, remove it and add it again"
 )
-CABLE_REFUSAL = (
-    "to change an instrument's USB-serial cable, remove it and add it again"
-)
+CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
 NOT_ACTIVATED = (
     "this service wasn't started by systemd's socket, so nothing would start it"
     " again: run beamfind restart on the lab machine"
