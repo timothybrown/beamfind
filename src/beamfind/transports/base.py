@@ -102,10 +102,10 @@ class Transport(Protocol):
     A transport whose clear the worker may send through ``SequenceContext.clear``
     also describes it, in two attributes the worker reads with ``getattr`` (they
     aren't members of the protocol, so a transport without them has no such clear):
-    ``clear_text``, the clear as the audit log names it, and ``clear_budget_s``, the
-    most time it may take. One whose ``open()`` sends a clear by itself reports it
-    in ``opening_clear`` (a ClearAttempt, or None when none was sent), even when the
-    open fails, so the worker audits it.
+    ``clear_text``, the clear as the audit log names it (None when it has none), and
+    ``clear_budget_s``, the most time it may take. One whose ``open()`` sends a
+    clear by itself reports it in ``opening_clear`` (a ClearAttempt, or None when
+    none was sent), even when the open fails, so the worker audits it.
 
     Every ``deadline`` is a ``time.monotonic()`` value: the sequence's deadline. No
     call starts I/O after it; each blocking call gets the time left, but at least the

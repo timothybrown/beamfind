@@ -13,7 +13,7 @@ import math
 import threading
 import time
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import pytest
@@ -2831,14 +2831,17 @@ def meter_bench(
     model: str = "METER",
     ctrl_c: bool = True,
     catalog: Catalog | None = None,
+    framing: LineFraming | None = None,
 ) -> tuple[Bench, MeterPort, FakeClock]:
     """A bench whose worker drives the serial transport over a MeterPort, on one
-    fake clock, with a MeterDriver answering as ``model``."""
+    fake clock, with a MeterDriver answering as ``model``, framed by ``framing``
+    (the meter's own by default)."""
     clock = FakeClock()
     lines = METER_LINES | {"*IDN?": f"FAKE, {model}, 1234567, 1.0\r\n=>\r\n"}
     port = MeterPort(clock, lines, ctrl_c=ctrl_c)
+    settings = METER_LINE if framing is None else replace(METER_LINE, framing=framing)
     transport = SpiedSerial(
-        lambda: port, METER_LINE, clock=clock.monotonic, sleep=clock.sleep
+        lambda: port, settings, clock=clock.monotonic, sleep=clock.sleep
     )
     bench = make_bench(
         catalog=catalog or meter_catalog(),
@@ -3138,3 +3141,30 @@ async def test_unverified_is_judged_by_rendered_text_and_the_units_profile(
     assert classify(catalog, entry, "query", entry.query, "a")[0] == "unverified"
     entry = catalog.entry("range.reading")
     assert classify(catalog, entry, "query", entry.query, "b")[0] == "executable"
+
+
+@pytest.mark.parametrize(
+    "framing",
+    [LineFraming(clear_byte=None), LineFraming(prompts=())],
+    ids=["no clear byte", "no prompts"],
+)
+def test_a_link_without_a_confirmed_clear_describes_none(framing):
+    """A family with no clear byte, or no prompt to confirm one, describes no clear,
+    so ctx.clear refuses it unsent."""
+    clock = FakeClock()
+    transport = SerialTransport(
+        lambda: MeterPort(clock, {}),
+        replace(METER_LINE, framing=framing),
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+    assert transport.clear_text is None
+
+
+async def test_ctx_clear_refuses_a_link_without_a_clear_byte(make_bench):
+    bench, port, _ = meter_bench(make_bench, framing=LineFraming(clear_byte=None))
+    await bench.run(lambda ctx: None, writes=False)
+    with pytest.raises(Refused, match="doesn't describe a clear"):
+        await bench.run(lambda ctx: ctx.clear(), writes=False)
+    assert port.lines_sent() == ["*IDN?"]
+    assert [c["command"] for c in bench.commands()] == ["*IDN?"]

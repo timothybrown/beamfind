@@ -308,16 +308,17 @@ class SerialTransport(Transport):
         if framing.clear_byte is None:
             return
         attempted = False
+        name = _clear_name(framing.clear_byte)
         try:
             deadline = self._clock() + OPEN_CLEAR_S
-            self._command = _clear_name(framing.clear_byte)
+            self._command = name
             self._discard_until_quiet(port, deadline)
             attempted = True
             self._write_clear_byte(port, framing.clear_byte, deadline)
             if not framing.prompts:
                 # Nothing comes back to confirm it.
                 self.opening_clear = ClearAttempt(
-                    self.clear_text,
+                    name,
                     TransportError("this family sends no prompt to confirm a clear"),
                 )
                 return
@@ -325,10 +326,10 @@ class SerialTransport(Transport):
                 raise TransportError(NO_ANSWER)
         except BaseException as error:
             if attempted:
-                self.opening_clear = ClearAttempt(self.clear_text, error)
+                self.opening_clear = ClearAttempt(name, error)
             self.close()
             raise
-        self.opening_clear = ClearAttempt(self.clear_text)
+        self.opening_clear = ClearAttempt(name)
         self.opened_with = framing.clear_byte
         self.just_cleared = True
 
@@ -339,10 +340,14 @@ class SerialTransport(Transport):
         return bool(self.settings.framing.prompts)
 
     @property
-    def clear_text(self) -> str:
-        """The clear as the audit log names it: ``<clear byte 0x03>`` for Ctrl-C."""
-        clear_byte = self.settings.framing.clear_byte
-        return "<no clear byte>" if clear_byte is None else _clear_name(clear_byte)
+    def clear_text(self) -> str | None:
+        """The clear as the audit log names it: ``<clear byte 0x03>`` for Ctrl-C.
+        None for a family that can't clear: no clear byte, or no prompt to confirm
+        one (``clear`` refuses both), so ``SequenceContext.clear`` sends nothing."""
+        framing = self.settings.framing
+        if framing.clear_byte is None or not framing.prompts:
+            return None
+        return _clear_name(framing.clear_byte)
 
     def poison(self, reason: str) -> None:
         """Refuse all I/O, giving ``reason``, until clear() gets its ``=>`` or the
