@@ -614,6 +614,12 @@ class SequenceContext:
         # hold, and a write is refused.
         self._remote_at_start: RemoteMode = self.unit.remote
         self._took_back = False
+        # The worker's count of identities lost (``_unidentify``) as the caller's
+        # sequence began, and why the driver last voided one (``identity_stale``):
+        # an approved call (route prompt or arming) that loses its identity during
+        # its sequence, however, writes nothing more, as it never reopens.
+        self._losses_at_sequence: int | None = None
+        self._identity_voided: str | None = None
         # The op ID of an intent the commit's second check refused (final review
         # F4): the refusal's audit event names it (backlog 2's M2).
         self._refused_op_id: str | None = None
@@ -883,7 +889,14 @@ class SequenceContext:
         until a fresh ``*IDN?`` reply is accepted: ``query(IDN_ENTRY)`` in this item,
         or the worker's identify at the next. The identity record goes with its
         profile, and so does the remembered snapshot; ``reason`` is a note on the
-        result. The connection's generation stays."""
+        result. The connection's generation stays.
+
+        An approved call (route prompt or arming) writes nothing more in this item,
+        even once ``*IDN?`` matches again: as such a call never reopens
+        (``InstrumentWorker._stale``), it is never carried onto what is in effect a
+        new connection. Its reads still go. The same holds however the identity is
+        lost during its sequence (``_check_identity_kept``)."""
+        self._identity_voided = reason
         self._worker._unidentify()
         state = self.unit
         state.snapshot = None
@@ -1146,11 +1159,33 @@ class SequenceContext:
         """The driver's ``before_write`` for a set form about to go, rendered: one
         the caller's sequence sends, not a framing's or the worker's own, the writes
         ``_count_write`` counts. Then, for every set, the identity again, since what
-        the hook read may have voided it."""
+        the hook read may have voided it, and an approved call's stale identity
+        (``identity_stale``)."""
         if not (self._worker_io or self._framing):
             self._worker._driver.before_write(self, form)
         # What the hook read may have voided the identity (a meter's power-on bit).
         self._check_identity(form, "set")
+        self._check_identity_kept(form)
+
+    def _check_identity_kept(self, form: Form) -> None:
+        """An approved call (route prompt or arming) whose identity was lost during
+        its sequence, any way (``identity_stale``, an ``*IDN?`` reply refused by the
+        driver or the instrument, a lost connection), writes nothing more, even
+        once it matches again: such a call never reopens (``_stale``), so it is never
+        carried onto what is in effect a new connection. Clean-up isn't refused."""
+        if (
+            self.authority.route not in ("prompt", "arming")
+            or self._cleaning
+            or self._stage != "sequence"
+            or self._losses_at_sequence is None
+            or self._worker._identity_losses == self._losses_at_sequence
+        ):
+            return
+        why = self._identity_voided or "it was lost"
+        raise Refused(
+            f"{form.wire} wasn't sent: {self.unit.name}'s identity went stale during"
+            f" this approved call ({why}), so it writes nothing more; a new call may"
+        )
 
     def _read(
         self, entry_id: str, text: str, form: Form, deadline_s: float | None = None
@@ -1716,6 +1751,8 @@ class InstrumentWorker:
         self._identified = False
         self._on_connect_done = False
         self._notes_queued: int | None = None
+        # How many times an identity was lost (``_unidentify``), on any connection.
+        self._identity_losses = 0
         # The last device node and USB path seen, for reports while it's absent; and
         # when the device last answered without a fault (wall time).
         self._node: str | None = None
@@ -2684,6 +2721,7 @@ class InstrumentWorker:
             else:
                 self._prepare(item, ctx)
             ctx._stage = "sequence"
+            ctx._losses_at_sequence = self._identity_losses
             ctx.check_cancelled()
             if refusal := self._frozen_refusal(item):
                 raise refusal
@@ -3314,6 +3352,7 @@ class InstrumentWorker:
         reply is accepted."""
         self.state.identity = None
         self._identified = False
+        self._identity_losses += 1  # an approved call's sequence checks it
         self._stand_untested(None)
 
     def _close(self) -> None:

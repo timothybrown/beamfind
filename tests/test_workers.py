@@ -3038,7 +3038,9 @@ async def test_only_the_clear_goes_out_before_identity(make_bench):
 async def test_invalidated_identity_refuses_writes_until_it_matches_again(make_bench):
     """Once a driver marks the connection's identity stale (a meter's power-on
     bit), the remembered snapshot goes and no set goes out until *IDN? matches
-    again through the worker's identity check: in the same item, or at the next."""
+    again through the worker's identity check: in the same item, or at the next.
+    (A call that may reopen, route none: an approved call never writes again in
+    that item, test_an_approved_call_never_writes_across_a_stale_identity.)"""
     bench, port, _ = meter_bench(make_bench)
     await bench.run(lambda ctx: None, writes=False)
     worker = bench.worker
@@ -3054,7 +3056,7 @@ async def test_invalidated_identity_refuses_writes_until_it_matches_again(make_b
         ctx.send("function.vdc")
         ctx.identity_stale("and again")
 
-    await bench.run(power_cycled)
+    await bench.run(power_cycled, authority=READER)
     assert outcomes == [(None, None)]
     assert port.lines_sent()[-3:] == ["*IDN?", "*IDN?", "VDC"]
     assert not worker._identified
@@ -3069,7 +3071,7 @@ async def test_invalidated_identity_refuses_writes_until_it_matches_again(make_b
         ctx.send("function.vdc")
 
     with pytest.raises(Refused, match="identity hasn't been checked"):
-        await bench.run(other_meter)
+        await bench.run(other_meter, authority=READER)
     assert port.lines_sent()[-1] == "*IDN?"
 
 
@@ -3233,3 +3235,56 @@ async def test_a_refused_opening_identity_closes_the_link_and_says_so(make_bench
     assert bench.worker.state.identity is None and not bench.worker._identified
     assert bench.worker.state.health is Health.ABSENT
     assert port.lines_sent() == ["\x03", "*IDN?"]
+
+
+async def test_an_approved_call_never_writes_across_a_stale_identity(make_bench):
+    """Once an approved call (the prompt's or an arming grant's) finds the identity
+    void, it writes nothing more in that item, even after *IDN? matches again: as
+    such a call never reopens, it is never carried onto what is in effect a new
+    connection. Reads still go."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+
+    def power_cycled(ctx):
+        ctx.identity_stale("the meter was power-cycled")
+        ctx.query(IDN_ENTRY)
+        assert ctx.query("function") == "VDC"
+        ctx.send("function.vdc")
+
+    with pytest.raises(Refused, match="approved call"):
+        await bench.run(power_cycled)
+    assert port.lines_sent()[-2:] == ["*IDN?", "FUNC?"]
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", False)
+    # The next call may write: the identity matched again in the last one.
+    await bench.run(lambda ctx: ctx.send("function.vdc"))
+    assert port.lines_sent()[-2:] == ["FUNC?", "VDC"]
+
+
+@pytest.mark.parametrize("loss", ["mismatch", "refusal"])
+async def test_an_approved_call_never_writes_after_losing_identity_any_way(
+    make_bench, loss
+):
+    """However an approved call loses the identity mid-item (an *IDN? reply the
+    driver refuses, or one the meter refuses), it writes nothing more in that item,
+    even once *IDN? matches again."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    matching = port.lines["*IDN?"]
+
+    def lost(ctx):
+        if loss == "mismatch":
+            port.lines["*IDN?"] = "FAKE, OTHER, 1234567, 1.0\r\n=>\r\n"
+            with pytest.raises(ToolError, match="refuses the identity"):
+                ctx.query(IDN_ENTRY)
+        else:
+            port.lines["*IDN?"] = "!>\r\n"
+            with pytest.raises(InstrumentRefused):
+                ctx.query(IDN_ENTRY)
+        port.lines["*IDN?"] = matching
+        ctx.query(IDN_ENTRY)
+        ctx.send("function.vdc")
+
+    with pytest.raises(Refused, match="approved call"):
+        await bench.run(lost)
+    assert port.lines_sent()[-2:] == ["*IDN?", "*IDN?"]
+    assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", False)
