@@ -1269,6 +1269,21 @@ async def test_bench_file_edit_adds_a_serial_unit(tmp_path):
         removed = edited(await edit(client, "meter", before=shown))
         assert "baud: 19200 → (absent)" in removed["changes"]
         assert 'current_jack: "mA" → (absent)' in removed["changes"]
+
+        # A meter has no outputs, so the meter driver refuses a limits table, and
+        # the edit adding one is refused with nothing written.
+        before = path.read_bytes()
+        result = await edit(
+            client,
+            "meter",
+            after={
+                **METER,
+                "driver": "fluke45",
+                "limits": {"CH1": {"volts": 5.0, "amps": 0.1}},
+            },
+        )
+        assert result.is_error and "has no limits" in text(result), text(result)
+        assert path.read_bytes() == before
     assert "meter" not in load_bench(path).units
 
 
