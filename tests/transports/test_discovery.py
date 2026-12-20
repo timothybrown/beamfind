@@ -586,7 +586,7 @@ def test_sysfs_usb_is_the_functions_on_its_root(scope_bench, writes):
     assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
 
 
-CABLE = {"vid": "0403", "pid": "6001", "usb_serial": "1234567"}  # an FTDI cable
+CABLE = {"vid": "0403", "pid": "6001", "usb_serial": "A1B2C3D4"}  # an FTDI cable
 HUB_IDS = {"hub": ("05e3", "0610"), "root hub": ("1d6b", "0002")}
 
 
