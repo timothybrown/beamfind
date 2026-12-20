@@ -1267,4 +1267,6 @@ async def run_timer(
         except Exception:
             log.exception("%s: the service timer's round failed", book.unit)
             delay = RETRY_S
-        await wakeup.wait(delay)
+        # The event loop's clock stops during suspend. Recheck the book's
+        # suspend-counting clock within a second of resuming.
+        await wakeup.wait(min(delay, 1.0))

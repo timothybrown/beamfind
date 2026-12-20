@@ -7,7 +7,7 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
-from beamfind.generator.timer import TIMER_LABEL, TimerBook
+from beamfind.generator.timer import TIMER_LABEL, TimerBook, Wakeup
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
@@ -234,6 +234,31 @@ def due(app, clock):
     turn_on(book, "start", 1)
     clock.sleep(1)
     return book
+
+
+async def test_the_timer_sends_off_promptly_after_resume(bench, clock, monkeypatch):
+    app = bench()
+    sim = app.sims["afg"]
+    async with running(app):
+        await settle(app)
+        book = app.drivers["afg"].timer
+        sim.panel_channel_on_off()
+        waiting = threading.Event()
+        wait = Wakeup.wait
+
+        async def observe(wakeup, timeout):
+            waiting.set()
+            await wait(wakeup, timeout)
+
+        monkeypatch.setattr(Wakeup, "wait", observe)
+        turn_on(book, "start", 10)
+        await wait_for(waiting.is_set)
+        assert sim.output_on
+        # Suspend advances the deadline clock without waking the event loop.
+        clock.sleep(10)
+        await wait_for(lambda: not sim.output_on, timeout=2)
+        await settle(app)
+        assert book.pending_op("CH1") is None
 
 
 async def test_a_due_timer_turns_off_a_leased_quarantined_generator_with_a_sessionless_stamp(
