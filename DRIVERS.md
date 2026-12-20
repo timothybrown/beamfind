@@ -439,7 +439,8 @@ For each accepted identity, the `untested(identity)` classmethod checks the pars
 against that row's `bench_checked`. For an unchecked pair it builds a notice from `family_label`,
 `checked_text` and `untested_sentence`. Check that the notice appears on the first delivered
 result and stays visible in `bench_status` and the unit's status on that connection. See
-`tests/instruments/test_tek_mso2000_base.py` for an example. The instance hook
+`test_notice_in_three_places_only` in `tests/scope/test_status.py` for an example, and
+`tests/instruments/test_tek_mso2000_base.py` for a family's own notice tests. The instance hook
 `connection_notes(identity)` adds first-result notes on each connection, such as Keithley's Output
 Recall warning, even on checked units.
 
