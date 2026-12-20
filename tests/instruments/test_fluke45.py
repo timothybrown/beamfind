@@ -941,7 +941,9 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
 
         rig.sim._secondary = not_understood
         result = await rig.query("FUNC1?")
-        assert rig.driver.remembered.secondary.on is None
+        # Read as unknown; the remembered "off" stands until it reads again.
+        assert rig.driver._last_read.secondary.on is None
+        assert rig.driver.remembered.secondary.on is False
         assert any("bit 5" in n for n in result.errors), result.errors
     # An execution error with no expected refusal before it is reported.
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
@@ -1110,3 +1112,29 @@ async def test_a_power_cycle_inside_a_change_ends_it_quietly(tmp_path):
         lines = rig.since(count)
         assert lines[lines.index("RATE M") + 1 :] == ["*ESR?"], lines
         assert rig.worker.state.identity is None
+
+
+async def test_an_unreadable_field_keeps_its_last_known_value(tmp_path):
+    # Held; one read finds RATE? unreadable. The rate stays as last read, so the
+    # user taking the panel back and changing the rate is a takeover, and the next
+    # change is refused with no setter sent.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        rate = rig.sim._queries["RATE?"]
+
+        def unreadable(t):
+            raise sim_module._command_error()
+
+        rig.sim._queries["RATE?"] = unreadable
+        await rig.query("FUNC1?")
+        rig.sim._queries["RATE?"] = rate
+        assert rig.driver.remembered.rate is not None
+        assert rig.worker.takeovers() == 0
+        PANEL.take_back(rig.sim)
+        PANEL.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+        assert rig.worker.takeovers() == 1

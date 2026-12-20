@@ -223,6 +223,7 @@ class Fluke45Family(MeterDriver):
         # The trigger type the comparison read, in that sequence.
         self._trigger: tuple[SequenceContext, int | None] | None = None
         self._read_in: SequenceContext | None = None  # read ``remembered`` in it
+        self._last_read: MeterConfiguration | None = None  # that read, as it came
         # Wrote in it, and ``remembered`` not read back since: until it is, a
         # difference can't be ruled out (``_compare`` fails closed).
         self._unread: SequenceContext | None = None
@@ -632,9 +633,10 @@ class Fluke45Family(MeterDriver):
         self._trigger = (ctx, trigger)
         fresh = self._configuration(ctx, trigger)
         changed = _differences(self.remembered, fresh)
-        unread, self._unread = self._unread, None
-        self.remembered = fresh
-        self._read_in = ctx
+        unread = self._unread
+        # A read-back still owed stays owed while any of it came back unknown.
+        self._unread = unread if _incomplete(fresh) else None
+        self._remember(ctx, fresh)
         unit = self.unit.name
         if changed:
             detail = (
@@ -778,12 +780,23 @@ class Fluke45Family(MeterDriver):
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The comparison set as read now (once per sequence, unless written since),
-        which becomes the remembered configuration."""
-        if self._read_in is not ctx:
-            self.remembered = self._configuration(ctx, self._number(ctx, "trigger"))
-            self._read_in = ctx
-            self._unread = None
-        return self.remembered.model_dump(mode="json")
+        what couldn't be read unknown; it becomes the remembered configuration
+        (``_remember``)."""
+        if self._read_in is not ctx or self._last_read is None:
+            fresh = self._configuration(ctx, self._number(ctx, "trigger"))
+            self._remember(ctx, fresh)
+            if not _incomplete(fresh):
+                self._unread = None
+        return self._last_read.model_dump(mode="json")
+
+    def _remember(self, ctx: SequenceContext, fresh: MeterConfiguration) -> None:
+        """A read becomes the remembered configuration, except that a field read as
+        unknown keeps its last known value (``_merged``): a change made on it
+        while it couldn't be read is still a difference once it reads again. The
+        read as it came is kept for this sequence's snapshot, unknowns and all."""
+        self.remembered = _merged(self.remembered, fresh)
+        self._last_read = fresh
+        self._read_in = ctx
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """A reading query isn't sent until the stream is stopped (``check_wire``)."""
@@ -890,6 +903,54 @@ def _real(text: str | None) -> float | None:
     except ValueError:
         return None
     return value if value is not None and math.isfinite(value) else None
+
+
+def _incomplete(read: MeterConfiguration) -> bool:
+    """Whether a field of the comparison set that every state answers read as
+    unknown: the functions, the autorange flag, the rate, the trigger type, the
+    modifiers and the format (not the range, which moves with autorange, nor the
+    modifiers' values or the REL base, which a profile may not read)."""
+    return None in (
+        read.primary.function,
+        read.primary.autorange,
+        read.secondary.on,
+        read.rate,
+        read.trigger,
+        read.modifiers,
+        read.format,
+    )
+
+
+def _merged(old: MeterConfiguration, new: MeterConfiguration) -> MeterConfiguration:
+    """``new``, with each field it has unknown taken from ``old``."""
+
+    def kept(before, after):
+        return before if after is None else after
+
+    primary = new.primary.model_copy(
+        update={
+            name: kept(getattr(old.primary, name), getattr(new.primary, name))
+            for name in ("function", "range_code", "autorange")
+        }
+    )
+    return new.model_copy(
+        update={
+            "primary": primary,
+            "secondary": old.secondary if new.secondary.on is None else new.secondary,
+            **{
+                name: kept(getattr(old, name), getattr(new, name))
+                for name in (
+                    "rate",
+                    "trigger",
+                    "modifiers",
+                    "format",
+                    "hold_threshold",
+                    "db_ref",
+                    "rel_base",
+                )
+            },
+        }
+    )
 
 
 def _differences(old: MeterConfiguration, new: MeterConfiguration) -> list[str]:
