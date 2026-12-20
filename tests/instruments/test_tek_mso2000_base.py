@@ -675,12 +675,18 @@ async def test_conflicting_filter_readings_leave_the_codes_intact(
         ),
         # A binary block shorter than its declared size.
         pytest.param(lambda reply: reply[:-11] + reply[-1:], id="short-block"),
+        # A populated calibration field that cannot be parsed as a number.
+        pytest.param(with_field("XINCR", b"garbled XINCR"), id="xincr"),
         # An empty calibration number.
         pytest.param(with_field("YMULT", b""), id="ymult"),
+        # A nonnumeric point offset must fail before conversion checks for zero.
+        pytest.param(with_field("PT_OFF", b"zero"), id="pt-off"),
         # A unit without its quotes.
         pytest.param(with_field("XUNIT", b"s"), id="xunit"),
         # An encoding word split by spaces.
         pytest.param(with_field("ENCDG", b"B I N"), id="encdg"),
+        # A quoted word must fail before the composition readback is compared.
+        pytest.param(with_field("COMPOSITION", b'"COMPOSITE_YT"'), id="composition"),
     ],
 )
 async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
@@ -759,6 +765,7 @@ async def test_an_ascii_transfer_of_the_wrong_length_ends_all_io(
     ("name", "value"),
     [
         ("BYT_OR", b"LSB"),  # Byte order is immaterial at width one.
+        ("BN_FMT", b"RP"),  # The transfer preserves RP for conversion to reject.
         ("XINCR", b"9.9000E+37"),  # A sentinel is valid NR3.
         ("XUNIT", b'"Hz"'),  # A quoted unit the conversion refuses.
     ],
