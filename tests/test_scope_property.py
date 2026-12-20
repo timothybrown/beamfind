@@ -286,20 +286,21 @@ class History(Observer):
             # through its own branch, which counts only what the meter accepted.
             if ctx.unit.name == "meter":
                 return meter(ctx, text, transaction)
-            if ctx.unit.name == "supply":
-                if (
-                    ctx.authority.session == session.token
-                    and transaction["kind"] == "set"
-                    and not (ctx._worker_io or ctx._framing)
-                ):
-                    self.history.other_writes.append(
-                        (
-                            clock.wall(),
-                            ctx.unit.name,
-                            session.public_id,
-                            ctx._item.label,
-                        )
+            if (
+                ctx.unit.name == "supply"
+                and ctx.authority.session == session.token
+                and transaction["kind"] == "set"
+                and not (ctx._worker_io or ctx._framing)
+            ):
+                self.history.other_writes.append(
+                    (
+                        clock.wall(),
+                        ctx.unit.name,
+                        session.public_id,
+                        ctx._item.label,
                     )
+                )
+            if ctx.unit.name != "scope":
                 return transact(ctx, text, **transaction)
             name = self._owner(ctx)
             sequence = self.history.sequences[name]
@@ -1706,6 +1707,30 @@ def test_watch_observes_a_completion_during_a_long_advance(machine):
     (result,) = machine.observer.history.results
     assert result.warnings == (COUNT_ZERO_WARNING,)
     machine.safety()
+
+
+def test_a_generator_identity_check_cannot_claim_a_scope_command(monkeypatch):
+    identifying, received = threading.Event(), threading.Event()
+    transact = SequenceContext._transact
+
+    def overlap(ctx, text, **transaction):
+        # Hold the generator's identity transaction inside the observer
+        # until the scope receives its first command.
+        if ctx.unit.name == "afg" and text == "*IDN?":
+            identifying.set()
+            assert received.wait(srv.WAIT_S)
+        if ctx.unit.name == "scope":
+            assert identifying.wait(srv.WAIT_S)
+            reply = transact(ctx, text, **transaction)
+            received.set()
+            return reply
+        return transact(ctx, text, **transaction)
+
+    monkeypatch.setattr(SequenceContext, "_transact", overlap)
+    with started_machine(ScopeNoTrouble) as bench:
+        assert identifying.is_set() and received.is_set()
+        assert bench.app.workers["afg"].state.identity is not None
+        bench.observer.check()
 
 
 def test_recovery_does_not_spend_the_parallel_supply_deadline():
