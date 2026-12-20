@@ -417,7 +417,13 @@ async def test_none_arms_no_timer(tmp_path):
     turn_on(book, "op-2", 60)
     turn_on(book, "op-3", "none")
     assert standing(book) == []
-    for bad in (0, -1, math.nan, math.inf, True, "never", None):
+    # 1 s to 60,000 s, or "none": both ends are inside, just past either isn't.
+    for good in (1, 1.0, 60_000, 60_000.0):
+        assert book.plan(["CH1"], good).timer_s == good
+    for bad in (0, 0.5, 0.999, 60_000.001, 60_001, -1, math.nan, math.inf):
+        with pytest.raises(ValueError, match="1 to 60000"):
+            book.plan(["CH1"], bad)
+    for bad in (True, "never", None):
         with pytest.raises(ValueError):
             book.plan(["CH1"], bad)
     with pytest.raises(ValueError):

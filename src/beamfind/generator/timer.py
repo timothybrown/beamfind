@@ -78,6 +78,9 @@ log = logging.getLogger(__name__)
 TIMER_DETAIL = "service_timer"
 # How often a due turn-off is tried again until the channel reads off.
 RETRY_S = 10.0
+# The timers a commit may arm, in seconds, inclusive, besides "none".
+MIN_TIMER_S = 1.0
+MAX_TIMER_S = 60_000.0
 # The timer's item's deadline: bench_safe's own.
 TIMER_ITEM_S = 30.0
 # The item's label, and the label of its sessionless stamp.
@@ -115,7 +118,10 @@ def _describe(error: BaseException) -> str:
     return str(error) or type(error).__name__
 
 
-def _check_timer(timer_s: object) -> float | str:
+def _check_timer(timer_s: object, *, bounded: bool = True) -> float | str:
+    """``timer_s`` checked: ``"none"``, or seconds from ``MIN_TIMER_S`` to
+    ``MAX_TIMER_S`` inclusive. A journaled one (``bounded`` False) need only be a
+    positive number: it is history, and a timer it armed stands whatever it was."""
     if timer_s == NO_TIMER and isinstance(timer_s, str):
         return NO_TIMER
     if (
@@ -123,9 +129,11 @@ def _check_timer(timer_s: object) -> float | str:
         or not isinstance(timer_s, int | float)
         or not math.isfinite(timer_s)
         or timer_s <= 0
+        or (bounded and not MIN_TIMER_S <= timer_s <= MAX_TIMER_S)
     ):
         raise ValueError(
-            f'a timer is a positive number of seconds or "none", not {timer_s!r}'
+            f"a timer is {MIN_TIMER_S:.0f} to {MAX_TIMER_S:.0f} seconds, or"
+            f' "none", not {timer_s!r}'
         )
     return timer_s
 
@@ -258,7 +266,7 @@ def _plan_from_detail(found: object) -> TimerPlan:
     if not isinstance(channels, list):
         raise BadTimerDetail(f"its timer detail has no channel list ({channels!r})")
     channels = _check_channels(channels)
-    timer_s = _check_timer(found.get("timer_s"))
+    timer_s = _check_timer(found.get("timer_s"), bounded=False)
     wall = found.get("deadline_wall")
     if timer_s == NO_TIMER:
         wall = None
@@ -408,7 +416,7 @@ class TimerBook:
 
     def plan(self, channels: Iterable[str], timer_s: float | str) -> TimerPlan:
         """The timer of a commit about to be made on ``channels``; ValueError for a
-        timer that isn't a positive number of seconds or ``"none"``."""
+        timer that isn't 1 to 60,000 seconds or ``"none"``."""
         channels = _check_channels(channels)
         timer_s = _check_timer(timer_s)
         if timer_s == NO_TIMER:
