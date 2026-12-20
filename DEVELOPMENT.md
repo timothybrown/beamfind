@@ -63,7 +63,7 @@ explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
 The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test opts in with `meter=True`. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
 
-Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench and separates meter traffic from scope commands. It has no rule driving the meter or independent meter safety check.
+Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench, meter included, and separates meter traffic from scope commands. One rule drives the meter there, in short random episodes of its calls and of changes at its panel, power switch, lead and link. `tests/meter_check.py` checks the meter's safety rules (K1 to K6) independently of the meter's code, over that machine's logs and those of every meter rig and meter App test, and `tests/test_meter_check.py` shows it failing each rule.
 
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
