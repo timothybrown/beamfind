@@ -1022,15 +1022,23 @@ class TimerItem:
                     book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
                 )
             sync_notices(ctx, book)
-        if any(a.result == "off" for a in self.attempts):
-            problem = book.write_end_record()
-            if problem is not None:
-                ctx.note(problem)
-                self.attempts = [
-                    replace(a, detail=problem) if a.result == "off" else a
-                    for a in self.attempts
-                ]
+            # Once the item's OFFs are done, also when one raised: an end
+            # verified earlier in the item is never lost to a later failure.
+            self._write_end_record(ctx)
         return list(self.attempts)
+
+    def _write_end_record(self, ctx: SequenceContext) -> None:
+        """The end record, if a channel read off; what stopped it goes in the
+        notes and on each such attempt. It never raises."""
+        if not any(a.result == "off" for a in self.attempts):
+            return
+        problem = self.book.write_end_record()
+        if problem is not None:
+            ctx.note(problem)
+            self.attempts = [
+                replace(a, detail=problem) if a.result == "off" else a
+                for a in self.attempts
+            ]
 
 
 def timer_item(

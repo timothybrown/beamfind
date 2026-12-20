@@ -927,3 +927,36 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
     ]
     assert len(submit.calls) == 1
     assert [e["channel"] for e in log3.events[-1][2]["ended"]] == ["CH1", "CH2"]
+
+    # A later channel's lost reply doesn't lose the earlier channel's verified
+    # end: the record is still written, once the item's OFFs are done.
+    log3.events.clear()
+    turn_on(book, "op-3", 60)
+    turn_on(book, "op-4", 60, channels=("CH2",))
+    clock3.sleep(60)
+    attempts, _ = await fire(book, FakeCtx(), log3, ["off", TimeoutError("lost")])
+    assert [(a.channel, a.result) for a in attempts] == [
+        ("CH1", "off"),
+        ("CH2", "failed"),
+    ]
+    assert log3.kinds() == ["started", "OFF", "read", "OFF", "stimulus", "end record"]
+    restarted = make_book(state, clock3, channels=("CH1", "CH2"))
+    journal = Journal(state)
+    for op_id, channel in (("op-3", "CH1"), ("op-4", "CH2")):
+        plan = restarted.plan([channel], 60)
+        journal.intent(
+            op_id,
+            session=None,
+            label="afg_output_on",
+            unit="afg",
+            generation=1,
+            effect=Effect.ENERGIZE,
+            route="prompt",
+            grant_id=None,
+            channels=[channel],
+            values={},
+            detail=plan.detail(),
+        )
+        journal.outcome(op_id, "done", {})
+    restarted.restore_from(journal)
+    assert standing(restarted) == [] and standing(restarted, "CH2") == ["op-4"]
