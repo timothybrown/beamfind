@@ -496,6 +496,35 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
         await run_due(book, submit=submit, stamps=FakeStamps(log), turn_off=None)
     assert len(submit.calls) == 1
     assert [c.channel for c in book.claim_due()] == ["CH1", "CH2"]
+    for channel in ("CH1", "CH2"):
+        book.release(channel)
+
+    # The caller stops waiting before the worker runs the item; then the item
+    # runs, and takes up a channel that has come due since. That claim is let go
+    # too, so the channel's timer still fires.
+    later = make_book(tmp_path / "later", clock, channels=("CH1", "CH2"))
+    (tmp_path / "later").mkdir()
+    turn_on(later, "L1", 1)
+    turn_on(later, "L2", 5, channels=("CH2",))
+    clock.sleep(1)
+    queued = []
+
+    async def never_waits(fn, **kwargs):
+        queued.append(fn)
+        raise asyncio.CancelledError
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_due(
+            later,
+            submit=never_waits,
+            stamps=FakeStamps(Log()),
+            turn_off=FakeTurnOff(Log(), ["on", "on"]),
+        )
+    clock.sleep(4)
+    attempts = queued[0](FakeCtx())  # CH2 came due; neither reads off
+    assert [(a.channel, a.result) for a in attempts] == [("CH1", "on"), ("CH2", "on")]
+    clock.sleep(RETRY_S)
+    assert [c.channel for c in later.claim_due()] == ["CH1", "CH2"]
 
     # The unit's published notices follow the book, with no item needed: from
     # start-up, at the deadline, when the item never runs, on a replacement and

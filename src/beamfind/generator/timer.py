@@ -954,8 +954,9 @@ def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
 
 class TimerItem:
     """The timer's worker item for the ``claims`` due on one unit together, and
-    any that come due before it finishes its OFFs (added to ``claims``). For
-    each, unless its operation is no longer the channel's earliest due
+    any that come due before it finishes its OFFs (added to ``claims``, and
+    released by the item itself as it ends, since its caller may have stopped
+    waiting before it ran). For each, unless its operation is no longer the channel's earliest due
     obligation, it turns that channel off, by the emergency route where the
     worker delegated identity. A read of off after an OFF ends the channel's
     obligations; anything else is tried again in ``RETRY_S``, recorded once, here,
@@ -981,6 +982,7 @@ class TimerItem:
         self.turn_off = turn_off
         self.ran = False
         self.attempts: list[TimerAttempt] = []
+        self.taken: list[Claim] = []  # claims it took itself, and releases
 
     def __call__(self, ctx: SequenceContext) -> list[TimerAttempt]:
         self.ran = True
@@ -995,7 +997,9 @@ class TimerItem:
                 if index == len(self.claims):
                     # Any channel that came due while this item waited or ran is
                     # turned off here too, before the end record's disk wait.
-                    self.claims.extend(book.claim_due())
+                    taken = book.claim_due()
+                    self.taken.extend(taken)
+                    self.claims.extend(taken)
                     if index == len(self.claims):
                         break
                 claim = self.claims[index]
@@ -1047,15 +1051,19 @@ class TimerItem:
                     TimerAttempt(claim.channel, claim.op_id, reading, detail)
                 )
         finally:
-            if started:
-                # Dated as the last OFF's send began; None if none went out.
-                stamps.record_stimulus(
-                    book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
-                )
-            sync_notices(ctx, book)
-            # Once the item's OFFs are done, also when one raised: an end
-            # verified earlier in the item is never lost to a later failure.
-            self._write_end_record(ctx)
+            try:
+                if started:
+                    # Dated as the last OFF's send began; None if none went out.
+                    stamps.record_stimulus(
+                        book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
+                    )
+                sync_notices(ctx, book)
+                # Once the item's OFFs are done, also when one raised: an end
+                # verified earlier in the item is never lost to a later failure.
+                self._write_end_record(ctx)
+            finally:
+                for claim in self.taken:
+                    book.release(claim.channel)
         return list(self.attempts)
 
     def _write_end_record(self, ctx: SequenceContext) -> None:
@@ -1089,9 +1097,9 @@ async def run_due(
     """Submit one timer item for every due obligation of ``book``'s unit, on the
     safe route (``TIMER_AUTHORITY``, ``Priority.SAFE``, past a quarantine), and
     say how each went. One that fails, or whose item never runs, is tried again
-    in ``RETRY_S``; one the item didn't reach, at the next wake. Every claim,
-    those the item took up as it ran included, is released, even if this is
-    cancelled, so none is left never to fire."""
+    in ``RETRY_S``; one the item didn't reach, at the next wake. Its own claims
+    are released here, even if this is cancelled, and those the item took up as
+    it ran by the item, whenever it runs, so none is left never to fire."""
     claims = book.claim_due()
     if not claims:
         return []
@@ -1120,5 +1128,5 @@ async def run_due(
             if c.channel not in reached
         ]
     finally:
-        for claim in item.claims:
+        for claim in claims:
             book.release(claim.channel)
