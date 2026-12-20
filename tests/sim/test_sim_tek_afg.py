@@ -1233,6 +1233,40 @@ def test_block_length_protects_binary_whitespace_and_semicolons(afg, end):
     assert afg.errors() == ["0"]
 
 
+@pytest.mark.parametrize("cut", [26, 1000])
+def test_a_block_cut_short_swallows_later_messages_until_its_length(afg, cut):
+    # The stricter guess: a block cut short keeps reading across messages.
+    afg.send("TRACe:DEFine EMEMory,1000")
+    afg.send("SOURce1:FUNCtion SIN")
+    afg.sim.panel_channel_on_off()
+    before = afg.sim.edit
+    block = b"TRACe:DATA EMEMory,#42000" + b"\x00\x01" * 1000
+    afg.port.write(block[:cut])
+    owed = len(block) - cut
+    # *IDN? and OFF become samples, with no reply and no effect.
+    sent = 0
+    for message in (b"*IDN?\n", b"OUTPut1 OFF\n"):
+        afg.port.write(message)
+        sent += len(message)
+        afg.clock.sleep(0.5)
+        assert afg.idle()
+        assert afg.sim.output_on and afg.sim.edit == before
+    # The bytes that complete the block are samples too. Then it is handled
+    # as one message, and the AFG answers again.
+    afg.port.write(block[cut : cut + owed - sent])
+    assert afg.sim.output_on
+    assert afg.ask("*IDN?") == IDN
+
+
+def test_a_power_cycle_ends_a_block_cut_short(afg):
+    afg.port.write(b"TRACe:DATA EMEMory,#42000\x00\x01")
+    afg.sim.power_cycle()
+    afg.clock.sleep(30)
+    afg.reopen()
+    afg.errors()
+    assert afg.ask("*IDN?") == IDN
+
+
 def test_arbitrary_waveform_define_upload_copy_play(afg):
     # Run 4 and 2026-12-09: define 1000 points, upload a block of 14-bit
     # big-endian codes, play edit memory, copy it to USER1 and play that.
@@ -1335,7 +1369,7 @@ def test_the_link_assumptions_live_with_the_afg():
     by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
     assert "0x55" in by_name["Raw requests"]
     assert "EIO" in by_name["Read errors"]
-    for name in ("Raw requests", "Read errors"):
+    for name in ("Raw requests", "Read errors", "Blocks cut short"):
         assert "Not yet settled" in by_name[name]
 
 

@@ -348,6 +348,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " Settled on the bench (2026-12-09 and 2026-12-13)."
     ),
     (
+        "Blocks cut short: assume a block that ends before its declared length"
+        " stays open across messages. The AFG takes every later byte, *IDN? and"
+        " OFF included, as block data, with no reply and no effect, until the"
+        " length is reached; the whole is then handled as one message. Only a"
+        " power cycle ends it. The bench never cut an upload. Not yet settled"
+        " on the bench."
+    ),
+    (
         "Waveform refusals: assume 2 to 131072 points initialized to 8191."
         " Refuse a byte count mismatch with -104, including excess bytes apart"
         " from a final LF or CR LF. After a block, treat a semicolon as data"
@@ -868,6 +876,31 @@ def _recognise(words: list[str]) -> tuple[_Command, int | None]:
     raise LookupError(words)
 
 
+def _block_open(text: str) -> bool:
+    """Whether ``text`` ends inside a definite-length block, as
+    ``_split_units`` finds blocks: one cut short still owes bytes."""
+    i, quote = 0, ""
+    while i < len(text):
+        char = text[i]
+        if quote:
+            quote = "" if char == quote else quote
+        elif char in "\"'":
+            quote = char
+        elif char == "#" and i + 1 < len(text) and text[i + 1] in "123456789":
+            digits = int(text[i + 1])
+            length = text[i + 2 : i + 2 + digits]
+            if not length or (len(length) < digits and length.isdigit()):
+                return True  # the length itself is still coming
+            if length.isdigit() and len(length) == digits:
+                end = i + 2 + digits + int(length)
+                if end > len(text):
+                    return True
+                i = end
+                continue
+        i += 1
+    return False
+
+
 def _split_units(text: str) -> list[str]:
     """``text`` split at semicolons outside quoted strings and definite-length
     blocks (``#<n><length><bytes>``), whose bytes may be anything."""
@@ -1053,6 +1086,7 @@ class SimTekAFG:
         self._line_ready_at = self.clock()
         self._current = 0  # the read request the port is waiting on
         self._unanswered_query = False
+        self._cut_block = ""  # a message that ended inside a block
         self._queue(-500)
 
     def switch_off(self) -> None:
@@ -1229,7 +1263,13 @@ class SimTekAFG:
                 self._queue(-410)
             # Latin-1 keeps every byte of a block; the terminator, if any, is
             # whitespace the parser strips, outside any block.
-            text = message.decode("latin-1")
+            text = self._cut_block + message.decode("latin-1")
+            self._cut_block = ""
+            if _block_open(text):
+                # Everything up to the block's length is its data.
+                self._cut_block = text
+                self._unanswered_query = False
+                return
             response = None
             queried = False
             for unit in _parse(text):
