@@ -1691,13 +1691,16 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             "Turn every output off",
             "Turn every output on the bench off at once, without asking. This skips"
             " the meter, which has no output-off tool. For instruments with outputs,"
-            " it jumps every queue and goes past any lease. It clears quarantined"
-            " or wedged instruments first. If one stops answering partway, it"
-            " clears it and tries once more. It checks each instrument separately"
-            " so one failure doesn't stop the others. It ends every arming grant."
-            " Earlier calls are refused at their point of no return. Reports"
+            " it jumps every queue and goes past any lease. It tries to clear"
+            " quarantined or wedged instruments first. If an instrument stops"
+            " answering during a normal attempt and time remains, Beamfind may"
+            " retry once on the emergency route. Emergency attempts get no retry."
+            " It checks each instrument separately so one failure doesn't stop"
+            " the others. It ends every arming grant. Earlier energizing calls"
+            " that haven't committed yet are refused at that check. Reports"
             " each output as off, on or unknown, with the readings behind it: unknown"
-            " is never reported as off. Use it whenever something looks wrong.",
+            " is never reported as off. Check every reported output."
+            " Use it whenever something looks wrong.",
             _bench_safe,
             NoArgs,
             BenchSafeResult,

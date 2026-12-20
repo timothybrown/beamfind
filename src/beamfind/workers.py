@@ -3410,8 +3410,16 @@ class InstrumentWorker:
         if error is not None and stage in ("open", "identify"):
             self._close()  # any failure while opening or identifying closes it
             if stage == "identify" and gone is None and ctx._gone is None:
+                from beamfind.instruments.base import ToolError
+
+                if isinstance(error, ToolError):
+                    label = getattr(self._driver, "instrument_label", "unit")
+                    detail = "\n".join(error.lines(instrument=label))
+                    reason = f"{type(error).__name__}: {detail}"
+                else:
+                    reason = _describe(error)
                 self._unreachable(
-                    f"its identity check failed during {item.label}: {_describe(error)}"
+                    f"its identity check failed during {item.label}: {reason}"
                 )
                 if tried is None and isinstance(error, TransportError):
                     tried = "closed the transport; the next call opens it again"

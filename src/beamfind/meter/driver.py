@@ -92,8 +92,8 @@ DISPLAY_ONLY_WITH_FUNCTION = (
 class ConfigureArgs(ToolInput):
     """meter_configure's settings, each optional. At most one function change: a
     ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
-    order: ``wires``, ``range`` or ``autorange``, ``rate``, the modifiers, then
-    ``trigger``."""
+    order: ``wires``, any ``DBCLR`` to clear or switch dB modes, ``range`` or
+    ``autorange``, ``rate``, the remaining modifiers, then ``trigger``."""
 
     display: Display = "primary"
     function: FunctionName | None = None
@@ -489,9 +489,11 @@ class MeterDriver(Driver):
         """Change the meter's measurement settings.
         Check the wiring first. Resistance, continuity and diode tests pass
         current through the circuit. Choose at most one function on one display or
-        clear_secondary. Other settings follow in order, starting with wires
-        for resistance, then range or autorange, rate, modifiers and trigger
-        (type 1, 2 or 3). A primary function change can clear the secondary.
+        clear_secondary. A primary function change can clear the secondary.
+        Next come wires for resistance, then DBCLR if you set db to off or
+        switch between dB and dB power. DBCLR also clears REL and MIN MAX
+        and can restore autorange. Then come range or autorange, rate, the
+        remaining modifiers and trigger (type 1, 2 or 3).
         On the DMM4020 profile, DC or AC current entry needs a declared 10 A
         jack and no recorded or unreadable mismatch. The primary changes
         before the probe, so a wrong declaration can switch the mA path.
@@ -518,7 +520,8 @@ class MeterDriver(Driver):
         Check the wiring and both displays first. Each call needs approval.
         Never recall a setup at the panel during a call, even in remote.
         Choose a function, a clear (secondary, rel, minmax or db), a primary
-        range or autorange, or a rate. A function can include a rate, and a
+        range or autorange, or a rate. Clearing db also clears REL and
+        MIN MAX and can restore autorange. A function can include a rate, and a
         primary function can also include a range or autorange.
         Give expect for both displays (off for an unused secondary), jack as
         declared, wiring_mismatch (true for a recorded or unreadable mismatch)

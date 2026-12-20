@@ -290,7 +290,7 @@ class Fluke45Family(MeterDriver):
     # In remote, the DMM4020 ignores every key but SHIFT and the S keys, and S1
     # then SHIFT gives the panel back (the bench); a real Fluke 45's is SHIFT
     # (F45 p. 5-29).
-    local_key = "S1, then SHIFT (on a real Fluke 45, SHIFT alone)"
+    local_key = "SHIFT (on the DMM4020, S1 first may recall setup 1)"
     predicates = frozenset(
         {*CURRENT_PATH_PREDICATES, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
     )
@@ -982,10 +982,16 @@ class Fluke45Family(MeterDriver):
             key = "Choose trigger type 2 or 3 at the panel (DMM4020 p. 4-10)."
         elif state.trigger not in TRIGGER_TYPES:
             key = None
-        elif ctx.unit.profile == FLUKE45_PROFILE:
-            key = "SHIFT (on a meter emulating a Fluke 45, S1 then SHIFT)"
         else:
-            key = "S1, then SHIFT"
+            keys = (
+                "SHIFT on a physical Fluke 45, S1 then SHIFT in emulation"
+                if ctx.unit.profile == FLUKE45_PROFILE
+                else "S1 then SHIFT"
+            )
+            key = (
+                f"Use bench_release. After the call, press {keys} for local control."
+                " S1 may recall setup 1. Keep current measurement out of slot 1."
+            )
         return state, self._last_esr, key
 
     def _changed_during_read(self, ctx: SequenceContext, changed: list[str]) -> None:
@@ -1758,7 +1764,7 @@ class Fluke45Family(MeterDriver):
         self, ctx: SequenceContext, step: _Step, sent: list[str], expected: Displays
     ) -> str | None:
         """Send one step and read it back: its own setting, and both displays,
-        which the next step was judged by (an S key recalls a setup even in
+        which the next step was judged by (an S key may recall a setup even in
         remote). None if it did what it was expected to, else why the call
         stops."""
         try:
@@ -1910,7 +1916,7 @@ class Fluke45Family(MeterDriver):
             steps.append(
                 step(Wires(args.wires), "function.wires", {"n": args.wires}, None)
             )
-        # DBCLR also clears REL and MIN MAX, which gives autorange back (p. 4-19):
+        # DBCLR also clears REL and MIN MAX (p. 4-19), which can restore autorange:
         # it goes before the range step, so nothing it resets is set earlier.
         clear, enter = self._db_switch(args, modifiers, db_ref)
         if clear:

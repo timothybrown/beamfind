@@ -754,6 +754,18 @@ async def test_safe_prints_report(bench_app, short_socket_path, capsys, conditio
         assert sim.master is False and sim.live() == set()
 
 
+def test_safe_with_no_outputs_reports_nothing_checked(monkeypatch, capsys):
+    report = {"all_off": False, "units": {}, "notes": []}
+    monkeypatch.setattr(cli, "_ask", lambda *args, **kwargs: report)
+    for options in ([], ["--json"]):
+        code, out, err = run(capsys, "safe", *options)
+        assert code == 1
+        assert "no outputs were checked" in err
+        assert "on or unknown" not in err
+        if options:
+            assert json.loads(out) == report
+
+
 async def test_safe_json(bench_app, short_socket_path, capsys):
     async with serving(bench_app, short_socket_path):
         await settle(bench_app)

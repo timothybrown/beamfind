@@ -82,7 +82,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 |---|---|---|
 | PASSIVE | Reads data. [Connection setup](#protections-the-instrument-enforces-itself) may run first and install requested caps. | Always allowed |
 | CONFIGURE | Changes settings or turns outputs off. Includes meter tests that pass current and the [10 A exceptions](#using-the-meter) | Unmarked |
-| ENERGIZE | Changes a meter's current path outside the exceptions, turns an output on, changes what a live output delivers, or makes that possible later (recalling a setup, loosening a protection, taking a unit back after you took over its panel) | Only through a marked tool: you approve every call |
+| ENERGIZE | Changes a meter's current path outside the exceptions, turns an output on, changes what a live output delivers, or makes that possible later (recalling a setup, loosening a protection, taking a unit back after you took over its panel) | You approve the call or an [arming grant](#arming-one-approval-for-a-bounded-envelope) in a prompt. Armed calls within the grant run without another prompt. `meter_current_path` always prompts. |
 | DESTRUCTIVE | Overwrites or resets something, such as a saved setup slot | Only through a marked tool: you approve every call |
 | FORBIDDEN | Calibration, firmware, remote key presses, front-panel lockout and similar | Never sent |
 
@@ -116,7 +116,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
   - **Connection setup tries to install requested caps.** Turn-offs skip cap setup. A later call, even a read such as `supply_status`, can run it and install a cap that lowers an off channel's voltage setpoint. A panel takeover, combined mode, a live or unreadable channel or a failed cap write can leave a requested cap uninstalled.
   - **Before relying on a cap**, check that channel in `supply_status`. Confirm that `vlimit_on` is `true` and `vlimit` is at or below your chosen maximum voltage. An unknown reading confirms nothing.
   - **Before switching the master on**, `supply_output_on` checks every requested cap, installs any it needs and keeps tighter active caps. If it can't verify the requested protection, it refuses to turn on.
-- **A dead-man timer on every output-on, unless you approve none.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The approval prompt shows it. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
+- **A dead-man timer on every output-on, unless you approve none.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The direct turn-on prompt shows it. Under an arming grant the timer must end within the grant. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
 - **A crash or dropped connection doesn't turn off outputs by itself.** A running timer is the backstop. An output with no timer can stay on.
 
 ### Turning off is never blocked
@@ -166,7 +166,7 @@ On the 2230 today, every form that could energize is either refused or sent only
 These are the rules the project is developed under. Adapt them to your bench.
 
 - **Know the stop action before you turn anything on.** On a Keithley supply, if the display shows REM, press Menu first to return the panel to local. Then press Output once, but only if some channel's display shows readings rather than OFF; with the outputs off, every channel's display shows OFF. The key toggles, so pressed with the outputs off it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once. With Output Recall on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut. Keep Output Recall off and check the outputs after power-up (Keithley Series 2200 user manual, pp. 7, 16 and 20).
-- **Approve every output-on yourself, at the bench or within reach of it.** Read the prompt: the channels, volts, amps and timer in the arguments are what will happen.
+- **Approve turn-ons yourself, at the bench or within reach of it.** Check the channels, volts, amps and timer in the turn-on prompt. If you approve an arming grant instead, check its channels, limits and duration. Armed calls within those bounds run without another prompt. A grant never covers `meter_current_path`, which always prompts.
 - **Never let an agent answer its own approval prompts.** Don't give an agent control of the terminal or desktop where Claude Code runs while it can reach the bench.
 - **Choose limits for the wiring and load.** A disconnected channel can have a 0 V limit. Use `"none"` only if the channel's full rating is safe for that quantity.
 - **Use the [limits tools](#changing-limits-through-beamfind) for changes through Claude.** Lower freely with `supply_limits_lower`. Check the load and the proposed changes before approving `supply_limits_raise`, including any cap it would loosen or remove. Never ask Claude to edit the file or restart the service to change limits.
@@ -424,7 +424,7 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
 
 - **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
 - **Wiring, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
-- **To remove an instrument**, turn off its outputs and verify them. Check that `before` matches its entire entry in `bench_file_read`. Until the restart, a removed instrument can still be read and turned off. To change a serial, cable IDs or driver, remove the instrument and add it again.
+- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. If it has outputs, turn them off and verify them first. Until the restart, you can still read the instrument and turn off any outputs it has. A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change a serial, cable IDs or driver, remove the instrument and add it again.
 
 Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
@@ -501,8 +501,10 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, declared jack, last probe and any mismatch. The last reading is saved. This call takes no new sample. |
 | `meter_read` | PASSIVE | Readings, validity, time, possible age and any reason the series ended early |
-| `meter_configure` | CONFIGURE | One function change at most, then wires, range or autorange, rate, modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
+| `meter_configure` | CONFIGURE | At most one function change, then wire mode, any `DBCLR`, range or autorange, rate, the remaining modifiers and trigger. Compare `sent`, `stopped` and the settings read back. |
 | `meter_current_path` | ENERGIZE, marked | A change that can open or close the circuit. Each call needs approval, even under a grant. |
+
+`meter_configure` sends `DBCLR` for `db="off"` or to switch between dB and dB power. `meter_current_path` sends it for `clear="db"`. It also clears REL and MIN MAX (DMM4020 manual, p. 4-19, Fluke 45 *Users Manual*, p. 5-23). If either held the range fixed, the simulator restores autorange. Check the range on the meter even if the call stopped early.
 
 #### Take a reading
 
@@ -518,8 +520,10 @@ Entering current on either display can close a circuit. Leaving can open it. A p
 
 **The DMM4020 profile has two 10 A exceptions** for DC and AC current. They also apply to the 8808A on that profile. Entering or leaving combined AC+DC current always needs approval.
 
-1. With `10A` declared and no recorded or unreadable mismatch, `meter_configure` can enter current on the primary **before probing**. A wrong declaration can already have switched the mA path. With `10A` declared, the marked tool also probes after primary DC or AC entry. Entering on the secondary needs the same declaration, no recorded or unreadable mismatch and a successful probe **before** the change.
+1. **Unmarked entry** through `meter_configure` needs `10A` declared and no recorded or unreadable mismatch. The primary can start measuring current **before the probe**. A wrong declaration can switch the mA circuit. Secondary entry also needs a primary measuring DC or AC current and a probe confirming 10 A **before the change**.
 2. Leaving current without approval needs a successful probe **before** the change, even when clearing the secondary. A successful probe suffices for leaving alone, regardless of the declaration or a past mismatch. If a step both leaves and enters current, both rules apply.
+
+**Marked entry** through `meter_current_path` needs your approval in the prompt and can proceed without a probe. On this profile, it probes only after the meter accepts a change to DC or AC current on the primary with `10A` declared. It never probes for secondary entry.
 
 The probe needs a primary DC or AC current function in the same call, with REL and MIN MAX off. It tries a range available only on the 10 A jack, reads the range and function, and attempts to restore the previous range or autorange. `command_set` never probes. Range and rate changes on this profile are ordinary settings even in current. Switching mA ranges briefly broke the circuit on the bench (about 4 ms).
 
@@ -531,7 +535,7 @@ With current on, no tool sends `FIXED`, `REL`, `RELSET`, `MIN`, `MAX`, `MINSET`,
 
 #### Panel access and power cycles
 
-**Never recall a stored setup at the panel during a Beamfind call.** On meters with S keys, setup recalls still work in remote. A recall in the moment before a setting can change the current path after Beamfind checked it. For local control on the checked DMM4020, use S1 then SHIFT only after the call ends. On a physical Fluke 45 use SHIFT (LOCAL) in remote (p. 5-29).
+**Never recall a stored setup at the panel during a Beamfind call.** A recall just before a setting can change the current path after Beamfind checked it. Use `bench_release` to hand the panel back. On the DMM4020 we tested, only SHIFT and the S keys worked in remote. S1 showed the key icon with the panel still locked, then SHIFT restored local control. S1 may recall setup 1, so keep setups that measure current out of slot 1. On a physical Fluke 45 use SHIFT (LOCAL) in remote (p. 5-29).
 
 After a power cycle or a change of emulation mode, recheck the leads and `meter_status`. A physical Fluke 45 can load a stored power-up configuration (pp. 3-19 to 3-20). When Beamfind sees the power-on flag it invalidates the identity and remembered settings. It checks identity again before proceeding. An approved change encountering that flag at the start needs a new call. If the meter was held in remote, Beamfind treats this as a panel takeover. Reads remain available and further settings need approval of `bench_reclaim` first.
 

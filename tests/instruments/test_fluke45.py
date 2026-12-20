@@ -169,6 +169,8 @@ async def test_model_outside_table_refused_nothing_written(tmp_path):
         with pytest.raises(Exception):  # noqa: B017 - the unit isn't usable
             await rig.run(lambda ctx: ctx.send("trigger", {"type": 1}), writes=True)
         assert rig.health is not Health.OK and rig.worker.state.identity is None
+        reason = rig.worker.state.health_reason
+        assert "meter: meter" in reason and "unit:" not in reason, reason
         # The opening clear and *IDN? alone: the setter never went out.
         assert rig.lines and set(rig.lines) == {"*IDN?"}, rig.lines
 
@@ -2158,6 +2160,7 @@ async def test_a_rate_goes_beside_a_secondary_current_entry(tmp_path):
             profile="dmm4020",
         )
         assert result.sent == ["ADC2", "RATE F"], result.sent
+        assert result.probe is None
         assert result.stopped is None
 
 
