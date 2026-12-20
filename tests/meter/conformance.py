@@ -50,6 +50,15 @@ power, and the texts of an ordinary direct setting and query):
 - ``reads_never_lock_the_panel``: direct queries, even while a session holds the
   meter and across a power cycle, never send the remote command, and the panel
   stays usable.
+- ``a_lost_prompt_recovers_once_and_names_the_menu``: a dropped line is ambiguous;
+  recovery sends the clear, then ``*IDN?``, never the lost command again. Both
+  answered: the meter stays OK and the error says the panel may be in a menu (a
+  takeover while held). With the menu still open: the meter is absent, and the
+  reason names the menu, the power switch and the RS-232 settings.
+- ``the_meter_is_never_quarantined_or_wedged``: a meter switched off, a reply with
+  no prompt and a bad ``*ESR?`` reply leave it OK or absent, never quarantined or
+  wedged; nothing it does keeps a restart waiting, and once back the next call
+  opens it again.
 
 What it assumes, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
@@ -80,6 +89,7 @@ from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.meter.driver import MeterDriver
 from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.serial import SerialTransport
 from beamfind.workers import (
     TAKEN_BACK,
@@ -532,6 +542,76 @@ async def check_reads_never_lock_the_panel(
         panel.change(rig.sim)  # the panel answers its keys
 
 
+async def check_a_lost_prompt_recovers_once_and_names_the_menu(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    # One line dropped, the menu closed by the time recovery runs: OK, with the
+    # menu advice, and while held a takeover.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        await rig.query(panel.query)
+        start = len(rig.sim.log)
+        panel.drop_line(rig.sim)
+        with pytest.raises(AmbiguousIO) as caught:
+            await rig.query(panel.query)
+        notes = " ".join(getattr(caught.value, "__notes__", ()))
+        assert "may be in a menu" in notes and "close it" in notes, notes
+        # The lost line, then the clear, then *IDN?: the lost one isn't sent again
+        # (what follows is the worker's hand-back, after the takeover).
+        traffic = [
+            e.detail.get("text", "<clear>")
+            for e in rig.sim.log[start:]
+            if e.kind in ("clear", "line")
+        ]
+        assert traffic[:3] == [caught.value.command, "<clear>", rig.wire("common.idn")]
+        assert rig.health is Health.OK
+        assert rig.worker.takeovers() == 1
+    # The menu still open: Ctrl-C answers, *IDN? doesn't, and the meter is absent.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        panel.open_menu(rig.sim)
+        with pytest.raises(AmbiguousIO):
+            await rig.query(panel.query)
+        assert rig.health is Health.ABSENT
+        reason = rig.worker.state.health_reason or ""
+        for words in ("menu", "power switch", "RS-232"):
+            assert words in reason, reason
+        panel.close_menu(rig.sim)
+        assert (await rig.query(panel.query)).reply.strip()
+        assert rig.health is Health.OK
+
+
+async def check_the_meter_is_never_quarantined_or_wedged(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    never = (Health.QUARANTINED, Health.WEDGED)
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        # Switched off: absent, and absent again while it stays off.
+        panel.switch_off(rig.sim)
+        for _ in range(2):
+            with pytest.raises(Exception):  # noqa: B017 - it isn't there
+                await rig.query(panel.query)
+            assert rig.health is Health.ABSENT, rig.worker.state.health_reason
+            assert rig.driver.busy_reasons(rig.worker.state) == []
+        panel.switch_on(rig.sim)
+        assert (await rig.query(panel.query)).reply.strip()
+        assert rig.health is Health.OK
+        # A reply with no prompt, and an *ESR? reply that isn't a number.
+        panel.drop_line(rig.sim)
+        with pytest.raises(AmbiguousIO):
+            await rig.query(panel.query)
+        assert rig.health is Health.OK
+        esr = rig.wire("common.esr")
+        original = rig.sim._queries[esr]
+        rig.sim._queries[esr] = lambda t: "garbled"
+        with pytest.raises(AmbiguousIO, match="not a number"):
+            await rig.query(panel.query)
+        rig.sim._queries[esr] = original
+        assert rig.health not in never
+        assert (await rig.query(panel.query)).reply.strip()
+        assert rig.health is Health.OK
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_and_unknown_jacks": check_refuses_limits_and_unknown_jacks,
@@ -547,6 +627,12 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
         check_a_power_cycle_reidentifies_before_any_write
     ),
     "reads_never_lock_the_panel": check_reads_never_lock_the_panel,
+    "a_lost_prompt_recovers_once_and_names_the_menu": (
+        check_a_lost_prompt_recovers_once_and_names_the_menu
+    ),
+    "the_meter_is_never_quarantined_or_wedged": (
+        check_the_meter_is_never_quarantined_or_wedged
+    ),
 }
 
 

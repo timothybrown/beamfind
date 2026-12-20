@@ -27,7 +27,8 @@ read (``live_predicates``).
 The session: the connect sequence (``on_connect``: ``*ESR?``, ``PRINT 0``, LOCS),
 the start of every sequence (``_start``: ``*ESR?``'s power-on bit, read in one
 place, then the comparison with what Beamfind last set or read, and REMS for a
-change), and the hand-back's LOCS.
+change), the hand-back's LOCS, and the one recovery attempt (``recover``: Ctrl-C,
+then ``*IDN?``; otherwise the meter is absent, never quarantined).
 """
 
 import math
@@ -51,6 +52,8 @@ from beamfind.meter.types import DisplayState, MeterConfiguration
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
 from beamfind.transports.base import (
+    AmbiguousIO,
+    DeviceGone,
     InstrumentRefused,
     Transport,
     TransportError,
@@ -59,6 +62,7 @@ from beamfind.transports.serial import LineFraming, SerialTransport, open_serial
 from beamfind.workers import (
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
+    Health,
     SequenceContext,
 )
 
@@ -127,6 +131,15 @@ LISTEN_S = 1.0  # a stream at the slowest rate (2.5 a second) shows within this
 STREAM_STEPS = (
     "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
     " in its own mode), then try again"
+)
+
+MENU_STEPS = (
+    "the panel may be in a menu, which drops command lines: close it and try again"
+)
+GONE_STEPS = (
+    "if a panel menu is open, close it; check the meter is switched on (its power"
+    " switch); check its RS-232 settings (baud, data bits, parity, stop bits, flow"
+    " control) match the bench file. The next call opens the link again"
 )
 
 # What a sequence is, for its start (``Fluke45Family._start``).
@@ -693,7 +706,7 @@ class Fluke45Family(MeterDriver):
             ),
         )
 
-    # Writes and errors
+    # Writes, errors and recovery
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
         """A write of the caller's may change what the comparison reads: forget it,
@@ -739,6 +752,49 @@ class Fluke45Family(MeterDriver):
         return [
             f"{unit}'s *ESR? showed {what}" for bit, what in ERROR_BITS if bits & bit
         ]
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """The one recovery attempt after ambiguous I/O: Ctrl-C, then ``*IDN?``,
+        through the worker's identity check. The command that met it is never sent
+        again. Both answered: OK, and the result says the panel may be in a menu;
+        while a session held the meter in remote before this call, that counts as
+        a takeover. Anything else raises DeviceGone, naming the panel menu, the
+        power switch and the RS-232 settings: the meter is then absent, and the
+        next call opens it again. It raises nothing else and never quarantines or
+        wedges the meter, which bench_safe never visits and which mustn't block
+        bench_restart."""
+        unit = self.unit.name
+        self.forget()
+        self._read_in = None
+        step = "Ctrl-C"
+        try:
+            ctx.clear()
+            step = "*IDN?"
+            ctx.query(IDN_ENTRY)
+            transport = ctx.transport
+            if transport is None or transport.poisoned:
+                raise TransportError("the link is still out of step")
+        except Exception as e:  # every failure is DeviceGone
+            if step == "Ctrl-C":
+                what = f"{unit} didn't answer Ctrl-C"
+            else:
+                what = f"{unit} answered Ctrl-C but not *IDN?"
+            gone = DeviceGone(
+                f"{what} after {error.command or 'a command'} lost its answer"
+                f" ({type(e).__name__}: {e}): {GONE_STEPS}"
+            )
+            raise gone from e
+        ctx.note(
+            f"{unit} lost the answer to {error.command or 'a command'}, which wasn't"
+            f" sent again; Ctrl-C and *IDN? then answered: {MENU_STEPS}"
+        )
+        if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
+            ctx.report_takeover(
+                f"{unit} dropped a line while a session held it in remote, as an"
+                " open panel menu does",
+                remote="unknown",
+            )
+        return Health.OK
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """An ``*IDN?`` reply that begins with the command itself shows the meter
