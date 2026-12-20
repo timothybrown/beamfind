@@ -86,6 +86,7 @@ from beamfind.arming import (
 )
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
+from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
@@ -525,11 +526,17 @@ class BenchSafeResult(ToolResult):
     units: dict[str, SafeReport]
 
     def summary(self) -> str:
+        # The outputs no turn-off reaches, such as a generator's fixed outputs,
+        # which stay live whatever the rest read; named only where there are any.
+        fixed = {
+            name: r.cannot_switch for name, r in self.units.items() if r.cannot_switch
+        }
         return _summary(
             self,
             lambda: {
                 "all_off": self.all_off,
                 "outputs": {name: r.outputs for name, r in self.units.items()},
+                **({"cannot_switch": fixed} if fixed else {}),
                 # Then each unit's notes too, labelled (``_labelled``): the first
                 # result on a connection carries its one-time notes in its unit's
                 # report.
@@ -1155,8 +1162,26 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
         notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]
     if isinstance(error, ToolError):
         errors = list(error.errors)
+    cannot_switch: list[str] = []
+    driver = app.drivers[name]
+    if isinstance(driver, GeneratorDriver):
+        # A generator's fixed outputs stay live however its outputs stand, and
+        # its panel is the way to stop what bench_safe couldn't reach.
+        try:
+            cannot_switch = list(driver.fixed_outputs().values())
+            stop = driver.panel_stop()
+        except Exception:
+            log.exception("%s: couldn't list its fixed outputs", name)
+        else:
+            if not any(stop in text for text in [*errors, *notes]):
+                notes.append(f"If {name}'s output may be on: {stop}")
     return SafeReport(
-        unit=name, outputs=outputs, details=details, errors=errors, notes=notes
+        unit=name,
+        outputs=outputs,
+        details=details,
+        cannot_switch=cannot_switch,
+        errors=errors,
+        notes=notes,
     )
 
 
