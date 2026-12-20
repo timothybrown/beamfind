@@ -1031,6 +1031,9 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     }
     raised = await r.client.call_tool("wave_limits_raise", first)
     assert not raised.is_error, text(raised)
+    state = r.app.workers["wave"].state
+    assert state.snapshot["channels"][ch]["live"] == "off"
+    assert r.app.drivers["wave"].busy_reasons(state) == []
     events = _track_grants(r)
     after = before | {ch: unbounded | {"load": r.adapter.panel_load}}
     status = await r.client.call_tool("wave_status", {"after": after})

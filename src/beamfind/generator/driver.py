@@ -1269,8 +1269,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             deadline_s=30,
         )
 
-    def _check_load_change(self, ctx: SequenceContext) -> None:
-        outputs = self._read_outputs(ctx)
+    def _check_load_change(self, outputs: dict[str, OutputState]) -> None:
         problems = [
             f"{ch} is {state}" for ch, state in outputs.items() if state != "off"
         ]
@@ -1298,16 +1297,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         load_changed = any(before[ch]["load"] != after[ch]["load"] for ch in before)
         if load_changed:
-            self._check_load_change(ctx)
+            self._check_load_change(self._read_outputs(ctx))
         yield_to_turn_off(ctx)
         pending = prepare_limits(call, unit, "limits_raise", before, after, change)
 
         def recheck() -> str | None:
             self.identify(ctx)
+            outputs = self._read_outputs(ctx)
             if before != {ch: self.policy(ch) for ch in self.unit.limits}:
                 return "The limits changed after the intent was written."
             if load_changed:
-                self._check_load_change(ctx)
+                self._check_load_change(outputs)
             return None
 
         cleared = tuple(app.hand_raised.get(unit, ()))
