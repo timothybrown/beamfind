@@ -367,10 +367,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " on the bench."
     ),
     (
-        "DBCLR: the sim clears dB and dB power. It also clears REL and MIN/MAX,"
-        " restoring autorange if either held the range fixed. This is the stricter"
-        " guess because the range can then change with the signal. Not yet settled"
-        " on the bench."
+        "DBCLR: clearing dB also clears dB power, REL and MIN/MAX (p. 4-19)."
+        " What happens to the range afterwards is the sim's stricter guess. It"
+        " restores autorange if REL or MIN/MAX held the range fixed, so the"
+        " range can change with the signal. Not yet settled on the bench."
     ),
     (
         "RELCLR and MMCLR: clearing the last modifier that fixed the range restores"
@@ -602,7 +602,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " current follows AC. Autorange picks the lowest of those ranges that holds"
         " the value, so 2 A (DC 5, AC 3) at small currents in the 10 A jack, and the"
         " secondary display keeps to the same ranges. Moving the lead leaves a fixed"
-        " range as it is, and readings follow the inputs whatever the jack. A new sim"
+        " range as it is, and readings follow the inputs whatever the jack. For the"
+        " range of a held reading after the lead moves, the sim guesses by reading"
+        " the held sample again through the jack in use now. A new sim"
         " has no lead in either jack. Not yet settled on the bench."
     ),
     (

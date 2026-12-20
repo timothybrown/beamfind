@@ -419,6 +419,7 @@ def test_each_complete_line_gets_one_prompt():
     assert meter.write(b"\x03") == b"=>\r\n"
     assert meter.line("N?") == ["?>"]  # the *ID was dropped
     assert meter.ask("*IDN?") == IDENTITY
+    # SIM_ASSUMPTIONS "Link guesses" covers settings surviving Ctrl-C.
     assert meter.ask("RATE?") == "M"
     assert meter.write(b"\x03\r\n") == b"=>\r\n=>\r\n"  # run 1, Ctrl-C then CR LF
     [clear] = [e for e in meter.sim.log if e.kind == "clear"][:1]
@@ -437,6 +438,8 @@ def test_each_complete_line_gets_one_prompt():
 def test_prompts_replies_and_status_bits():
     # Runs 1 and 2. Each error drops the rest of its line. Only queries
     # that ran count toward the limit (SIM_ASSUMPTIONS "Query count").
+    # See SIM_ASSUMPTIONS "Parsing" for extra and missing arguments, and
+    # "Link guesses" for a setting before an error on the same line.
     meter = Meter()
     assert meter.esr() == POWER_ON
     assert meter.esr() == 0
@@ -639,7 +642,9 @@ def test_modifiers_fix_the_active_range_and_report_their_values():
     assert meter.line("DB") == ["=>"]
     assert meter.ask("MOD?") == "11"
     assert meter.line("DBPOWER") == ["=>"]  # reference 1: 2 ohms
-    meter.expect("DBCLR")  # Clearing MIN/MAX here is a stricter guess.
+    # DBCLR clears MIN/MAX too (p. 4-19). The return to autorange is the
+    # guess in SIM_ASSUMPTIONS "DBCLR".
+    meter.expect("DBCLR")
     assert meter.ask("MOD?") == "0" and meter.ask("AUTO?") == "1"
     assert meter.line("DBREF 5") == ["=>"]
     assert meter.line("DBPOWER") == ["!>"]  # 50 ohms: no audio power
@@ -1076,6 +1081,7 @@ def test_triggered_readings_wait_for_a_trigger_and_clear_drops_the_queue(trigger
     assert meter.ask("VAL?") == "+50.000E-3 VDC"
     meter.expect("VDC")
     assert meter.line("VAL?", within=8.0) == []
+    # SIM_ASSUMPTIONS "Link guesses" extends Ctrl-C to a waiting VAL?.
     assert meter.write(b"\x03") == b"=>\r\n"
     meter.expect("TRIGGER 1")
     assert meter.ask("TRIGGER?") == "1"
@@ -1087,6 +1093,8 @@ def test_triggered_readings_wait_for_a_trigger_and_clear_drops_the_queue(trigger
     for seconds in (2.7, 0.1, 0.1):
         meter.check_time("*TRG", seconds)
     meter.expect("TRIGGER 3")
+    # SIM_ASSUMPTIONS "Trigger guesses" gives the first trigger after the
+    # switch from type 2 the full 2.7 s. The bench saw 0.46 s here.
     meter.check_time("*TRG", 2.7)
     meter.check_time("*TRG", 0.46)
     meter.expect("TRIGGER 3")
@@ -1200,6 +1208,8 @@ def test_print_streams_and_survives_reset_and_power_cycle():
 def test_power_up_settings_and_bit_7(model):
     # DMM4020 runs 1 and 2. The Fluke 45 uses its stored setup and leaves
     # the status registers alone on *RST (F45 pp. 3-19, 3-20, 5-20, 5-21).
+    # See SIM_ASSUMPTIONS "Reset guesses" and "Power cycle guesses" for
+    # the settings and registers the runs didn't check and the queued lines.
     meter = Meter(model=model)
     factory = {"FUNC1?": "VDC", "AUTO?": "1", "TRIGGER?": "1"}
     if model == "45":
@@ -1341,6 +1351,7 @@ def test_rems_ignores_panel_until_s1_then_shift():
 def test_menu_drops_lines_but_ctrl_c_answers():
     # Run 2: while a panel menu was open, lines were dropped with no reply, no
     # prompt and no error bit, and nothing ran when it closed; Ctrl-C answered.
+    # See SIM_ASSUMPTIONS "Link guesses" for Ctrl-C leaving settings alone.
     meter = Meter()
     meter.esr()
     meter.sim.open_menu()
