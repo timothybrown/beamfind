@@ -9,7 +9,7 @@ Reopening and a USBTMC clear both left the requests in place on the bench.
 import math
 from dataclasses import dataclass, field
 
-from beamfind.transports.base import DeadlineExceeded, TransportError
+from beamfind.transports.base import AmbiguousIO, DeadlineExceeded, TransportError
 from beamfind.transports.usbtmc import (
     EOM,
     MAV,
@@ -66,15 +66,29 @@ class TekAFGTransport(UsbtmcTransport):
     clear_budget_s = 5.0
     _partial: _PartialReply | None = None
     _line_ready_by = 0.0
+    _failed_write_only = False
 
     def open(self) -> None:
         self._attach_port()
         self._partial = None
+        self._failed_write_only = False
         try:
             self._resync(float("inf"), opening=True)
         except BaseException:
             self.close()
             raise
+
+    def send(self, command: str, deadline: float) -> None:
+        try:
+            super().send(command, deadline)
+        except AmbiguousIO:
+            # A failed set on an aligned link queued no read. Keep the
+            # drain if an earlier query could still have a reply open.
+            self._failed_write_only = "?" not in command and self._partial is None
+            raise
+        if "?" in command:
+            # Until receive tracks the bytes itself we have no header.
+            self._partial = _PartialReply(from_start=False)
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
         self._partial = _PartialReply(max_bytes, check_attributes=True)
@@ -145,6 +159,9 @@ class TekAFGTransport(UsbtmcTransport):
 
     def _drain(self, port: KernelPort, end: float, opening: bool) -> None:
         """Finish an earlier reply before any probe can interrupt it."""
+        if self._failed_write_only:
+            self._failed_write_only = False
+            return
         # A previous descriptor may have consumed the header. Even a valid
         # block prefix can just be the next few bytes of waveform samples.
         reply = self._partial or _PartialReply(from_start=not opening)

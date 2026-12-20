@@ -157,6 +157,26 @@ def test_clear_cannot_shorten_the_wait_for_a_delayed_probe():
     assert link.ask("*IDN?") == IDN
 
 
+def test_clear_after_a_short_off_write_leaves_time_to_retry():
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    link.port.short_write_next = 0
+    with pytest.raises(AmbiguousIO, match="short write"):
+        t.send("OUTPut1 OFF", link.deadline)
+    assert link.device.output_on and t.poisoned
+    deadline = link.clock.now + 1
+    first = len(link.port.writes)
+    t.clear(deadline)
+    t.send("OUTPut1 OFF", deadline)
+    t.send("OUTPut1?", deadline)
+    assert t.receive(LINE, deadline) == b"0"
+    assert link.port.writes[first:] == [PROBE, b"OUTPut1 OFF\n", b"OUTPut1?\n"]
+    assert link.clock.now < deadline
+
+
 def test_clear_drains_an_open_long_reply(monkeypatch):
     link = Link()
     t = link.transport
