@@ -404,7 +404,12 @@ _SEND_REQUEST_GATE = (
     "            )\n"
 )
 _REQUEST_IDENTITY = '        self._check_identity(form, "set")\n'
-_REQUEST_VERIFIED = _REQUEST_IDENTITY + "        self._check_verified(form)\n"
+_REQUEST_RENDER = "        text = self._render(form, args)\n"
+_REQUEST_VERIFIED = (
+    _REQUEST_IDENTITY
+    + _REQUEST_RENDER
+    + "        self._check_verified(form, text, entry_id)\n"
+)
 
 # The worker's gates for background items and ctx.poison (Plan 2's arm watch): the
 # machines schedule none and poison nothing, so regressions judge them.
@@ -888,7 +893,7 @@ MUTANTS = (
         "request sends a form that answers without the bench's verification, where"
         " the catalog sends only verified forms",
         None,
-        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY),),
+        ((_WORKERS, _REQUEST_VERIFIED, _REQUEST_IDENTITY + _REQUEST_RENDER),),
         (f"{_WORKER_TESTS}::test_unverified_request_is_refused",),
         "assert unverified_sent == []",
     ),
@@ -2362,8 +2367,8 @@ MUTANTS = (
         (
             (
                 _WORKERS,
-                "if query is None and not (self._worker_io or self._framing):",
-                'if query is None and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
+                'if kind == "set" and not (self._worker_io or self._framing):',
+                'if kind == "set" and not self._worker_io and (not self._framing or text == "HEADer OFF"):',
             ),
         ),
         tests=("tests/scope/test_setups.py::test_header_off_takes_no_lease",),

@@ -122,16 +122,17 @@ class OutputAudit:
             initialize(sim, *args, **kwargs)
             self.sims[sim] = (0, 0)
 
-        def observed(ctx, text, query, deadline_s=None):
+        def observed(ctx, text, **transaction):
             # Never stop a send because the audit cannot classify it. The
             # independent pass over received will fail on an unknown form.
+            query = transaction["kind"] != "set"
             try:
-                command = None if query is not None else _energizing(text)
+                command = None if query else _energizing(text)
             except CommandRefused:
                 command = None
             if command is None:
-                reply = transact(ctx, text, query, deadline_s)
-                if ctx in self.configure and query is not None:
+                reply = transact(ctx, text, **transaction)
+                if ctx in self.configure and query:
                     self.configure[ctx][2][text] = reply.strip()
                 return reply
             sim = ctx.transport._port.device
@@ -139,7 +140,7 @@ class OutputAudit:
             before = len(sim.transitions)
             channels = self._permit(sim, ctx, command)
             try:
-                return transact(ctx, text, query, deadline_s)
+                return transact(ctx, text, **transaction)
             finally:
                 # A transaction refused before delivery has no slot to lend
                 # the next send. Extra intake always needs its own evidence.

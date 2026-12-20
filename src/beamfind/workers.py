@@ -158,8 +158,10 @@ from beamfind.leases import LeaseHeld
 from beamfind.limits import ChannelPolicy
 from beamfind.transports.base import (
     AmbiguousIO,
+    ClearAttempt,
     DeadlineExceeded,
     DeviceGone,
+    InstrumentRefused,
     ReplyContract,
     ReplyKind,
     Transport,
@@ -395,6 +397,15 @@ class UnitState:
     remote: RemoteMode = "unknown"
     remote_since: float | None = None
 
+    @property
+    def profile(self) -> str | None:
+        """The identified model's profile, which a catalog verified per profile
+        judges this unit's queries by (``Catalog.unverified``): its row's
+        ``profile``, a family's own field. None until an identity is accepted on
+        the connection, or for a row without one."""
+        identity = self.identity
+        return None if identity is None else getattr(identity.row, "profile", None)
+
 
 class UnitUnavailable(Exception):
     """The unit can't take the call now; ``state`` is the unit's state."""
@@ -542,6 +553,11 @@ def _reply_bytes(form: Form, reply: bytes) -> bytes:
     block's payload and a line's LF; bare bytes come as read, up to the end of the
     message, so their one trailing LF, which ends the message, is removed here."""
     return reply.removesuffix(b"\n") if form.reply is ReplyKind.BINARY else reply
+
+
+def _reply(form: Form) -> ReplyContract:
+    """The reply a query or a request reads: its form's contract."""
+    return ReplyContract(form.reply, form.max_bytes, form.deadline_s)
 
 
 def _find[E: BaseException](error: BaseException | None, kind: type[E]) -> E | None:
@@ -757,23 +773,33 @@ class SequenceContext:
         with worker._lock:
             return worker._takeover_why
 
+    @property
+    def remote_at_start(self) -> RemoteMode:
+        """The unit's remote mode as this item began: ``"held"`` means a session
+        held it in remote before this item, not a hold this call claimed."""
+        return self._remote_at_start
+
     def record_remote(self, mode: RemoteMode) -> None:
         """Record the unit's remote mode; ``remote_since`` changes only with it."""
         if mode not in ("local", "held", "unknown"):
             raise ValueError(f"a remote mode is local, held or unknown, not {mode!r}")
         self._worker._record_remote(mode)
 
-    def report_takeover(self, detail: str) -> None:
+    def report_takeover(self, detail: str, *, remote: RemoteMode = "local") -> None:
         """The user took the panel back (its local key or the power switch): the
         worker's ``on_taken_back`` ends the unit's leases and grants and records it,
-        the unit is in local mode, and a standing notice says so. From here this
-        item never keeps remote for a hold.
+        the unit's remote mode is ``remote`` (local by default; unknown where the
+        driver can't read whether the panel is still locked), and a standing notice
+        says so. From here this item never keeps remote for a hold. ``"held"`` is
+        refused: a takeover never leaves the unit held in remote.
 
         In a bench_safe item, ``on_taken_back`` and the notice wait until the item
         has answered, still on the worker's thread and before its next item:
         bench_safe never waits on the leases (ruling R73, M1)."""
+        if remote == "held":
+            raise ValueError("a takeover never leaves the unit held in remote")
         self._took_back = True
-        self.record_remote("local")
+        self.record_remote(remote)
         log.warning("%s: %s: %s", self.unit.name, TAKEN_BACK, detail)
         if self.authority.route == "safe":
             if self._deferred_takeover is None:
@@ -805,6 +831,65 @@ class SequenceContext:
         error = AmbiguousIO("read", self._last_sent or "", reason)
         self._note_fault(error)
         raise error
+
+    def clear(self) -> None:
+        """Send the transport's own clear (such as a serial meter's Ctrl-C), audited
+        under the name it gives (``clear_text``), the attempt and its result, a
+        failed or unanswered one included. The clear is bounded by the transport's
+        ``clear_budget_s`` within the sequence's deadline. It's the one thing that
+        may go out before identity is checked, and in recovery; clean-up never
+        sends it. A transport that doesn't describe its clear is refused, with
+        nothing sent. A clear that fails raises, and an ambiguous one leaves the
+        transport poisoned, so recovery runs as after any ambiguous I/O."""
+        if self._closed:
+            raise RuntimeError("the sequence has ended; nothing was cleared")
+        if self._cleaning:
+            raise Refused("clean-up never clears the device")
+        transport = self.transport
+        if transport is None:
+            raise TransportError("the transport isn't open; nothing was cleared")
+        text = getattr(transport, "clear_text", None)
+        budget = getattr(transport, "clear_budget_s", None)
+        if (
+            not isinstance(text, str)
+            or not text
+            or isinstance(budget, bool)
+            or not isinstance(budget, int | float)
+            or not (math.isfinite(budget) and budget > 0)
+        ):
+            raise Refused(
+                f"{self.unit.name}'s transport doesn't describe a clear it sends, so"
+                " nothing was sent"
+            )
+        deadline = min(self.deadline, self._worker._clock() + budget)
+        self._sent = True
+        self._skip_errors = False
+        self._in_flight = text
+        try:
+            transport.clear(deadline)
+        except DeadlineExceeded:
+            self._in_flight = None  # nothing was sent, so nothing is audited
+            raise
+        except BaseException as e:
+            self._note_fault(e)
+            self._audit(text, None, [_describe(e)])
+            raise
+        self._in_flight = None
+        self._audit(text, None, [])
+
+    def identity_stale(self, reason: str) -> None:
+        """The instrument reported something that voids the connection's identity,
+        such as a serial meter's power-on bit. Nothing is written on the connection
+        until a fresh ``*IDN?`` reply is accepted: ``query(IDN_ENTRY)`` in this item,
+        or the worker's identify at the next. The identity record goes with its
+        profile, and so does the remembered snapshot; ``reason`` is a note on the
+        result. The connection's generation stays."""
+        self._worker._unidentify()
+        state = self.unit
+        state.snapshot = None
+        state.snapshot_at = None
+        state.off_verified = False
+        self.note(reason)
 
     @contextmanager
     def framing(self) -> Iterator[None]:
@@ -929,7 +1014,7 @@ class SequenceContext:
         self._check_identity(form, "set")
         text = self._render(form, args)
         self._before_write(form)
-        self._transact(text, None)
+        self._transact(text, kind="set", form=form, expect=self._set_reply(form))
 
     def query(
         self,
@@ -946,8 +1031,9 @@ class SequenceContext:
         form = self._form(entry_id, "query")
         self._check_cleanup(form)
         self._check_identity(form, "query")
-        self._check_verified(form)
-        return self._read(entry_id, self._render(form, args), form, deadline_s)
+        text = self._render(form, args)
+        self._check_verified(form, text, entry_id)
+        return self._read(entry_id, text, form, deadline_s)
 
     def query_bytes(
         self,
@@ -971,8 +1057,11 @@ class SequenceContext:
             )
         self._check_cleanup(form)
         self._check_identity(form, "query")
-        self._check_verified(form)
-        reply = self._transact(self._render(form, args), form, deadline_s)
+        text = self._render(form, args)
+        self._check_verified(form, text, entry_id)
+        reply = self._transact(
+            text, kind="query", form=form, expect=_reply(form), deadline_s=deadline_s
+        )
         assert reply is not None
         return _reply_bytes(form, reply)
 
@@ -1001,8 +1090,11 @@ class SequenceContext:
             )
         self._check_cleanup(form)
         self._check_identity(form, "set")
-        self._check_verified(form)
-        reply = self._transact(self._render(form, args), form, deadline_s)
+        text = self._render(form, args)
+        self._check_verified(form, text, entry_id)
+        reply = self._transact(
+            text, kind="request", form=form, expect=_reply(form), deadline_s=deadline_s
+        )
         assert reply is not None
         return _reply_bytes(form, reply)
 
@@ -1036,8 +1128,6 @@ class SequenceContext:
                 " or a set form that answers)"
             )
         self._check_identity(form, parsed.kind)
-        if parsed.kind == "query":
-            self._check_verified(form)
         if form.effect in MARKED_EFFECTS and self.op_id is None:
             raise Refused(
                 f"{parsed.text!r} is {form.effect.name}: it is sent only after the"
@@ -1046,9 +1136,10 @@ class SequenceContext:
         self._check_not_framed(form)
         text = self._render(form, parsed.args)
         if parsed.kind == "query":
+            self._check_verified(form, text, entry.id)
             return self._read(entry.id, text, form)
         self._before_write(form)
-        self._transact(text, None)
+        self._transact(text, kind="set", form=form, expect=self._set_reply(form))
         return None
 
     def _before_write(self, form: Form) -> None:
@@ -1068,7 +1159,13 @@ class SequenceContext:
         it was sent (DeadlineExceeded: nothing went out) leaves the identity as it
         was, so clean-up can still return the instrument to local."""
         try:
-            reply = self._transact(text, form, deadline_s)
+            reply = self._transact(
+                text,
+                kind="query",
+                form=form,
+                expect=_reply(form),
+                deadline_s=deadline_s,
+            )
         except DeadlineExceeded:
             raise
         except BaseException:
@@ -1319,10 +1416,16 @@ class SequenceContext:
             " on this connection"
         )
 
-    def _check_verified(self, form: Form) -> None:
+    def _check_verified(self, form: Form, text: str, entry_id: str) -> None:
         """A query, or a set form that answers, goes out only once the bench has
-        verified it, where the catalog requires that: a blank record isn't one."""
-        if (reason := self._worker._catalog.unverified(form)) is not None:
+        verified it, where the catalog requires that: a blank record isn't one. A
+        form verified per profile is judged by ``text``, as rendered, against this
+        unit's identified profile (``UnitState.profile``); before one is known only
+        the identity query goes, on any profile's record."""
+        reason = self._worker._catalog.unverified(
+            form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY
+        )
+        if reason is not None:
             raise Refused(reason)
 
     def _check_not_identity(self, entry_id: str) -> None:
@@ -1351,72 +1454,108 @@ class SequenceContext:
             reason = for_unit(e.reason, self.unit.name) if e.catalog else e.reason
             raise Refused(reason) from e
 
+    def _set_reply(self, form: Form) -> ReplyContract | None:
+        """What a set reads after it is sent: the prompt, on a transport whose every
+        line gets one (its ``prompt_dialect``, as a serial meter's link has), within
+        the form's read limits; else nothing, as a USBTMC set reads nothing."""
+        if getattr(self.transport, "prompt_dialect", False) is True:
+            return ReplyContract(ReplyKind.PROMPT, form.max_bytes, form.deadline_s)
+        return None
+
     def _transact(
-        self, text: str, query: Form | None, deadline_s: float | None = None
+        self,
+        payload: str,
+        *,
+        kind: Literal["set", "query", "request"],
+        form: Form,
+        expect: ReplyContract | None,
+        deadline_s: float | None = None,
     ) -> bytes | None:
-        """Send ``text``; for ``query`` (a query, or a request: a set form that
-        answers) read its reply by that form's contract, with ``deadline_s`` in place
-        of its read deadline if given; audit it once either way."""
+        """Send ``payload``, the text rendered from ``form``; read the reply
+        ``expect`` describes, if any, with ``deadline_s`` in place of its read
+        deadline if given; audit it once either way. ``kind`` is what it is: a set
+        (``send``, a direct set), a query, or a request (a set form that answers).
+        Only a set counts as the caller's write (``_count_write``).
+
+        A prompt (a serial meter's line) bounds the send and the read by one line
+        deadline: the earlier of the sequence's and the read deadline from now.
+        Every other reply keeps the sequence's deadline for both. A set read to its
+        prompt counts once it was carried out (``=>``), or once the reply was lost
+        (ambiguous: it may have run); one the instrument refused (``?>`` or ``!>``:
+        InstrumentRefused, not carried out) doesn't count, isn't a fault, and leaves
+        the link usable."""
         if self._closed:
-            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
+            raise RuntimeError(f"the sequence has ended; {payload!r} wasn't sent")
         transport = self.transport
         if transport is None:
-            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
+            raise TransportError(f"the transport isn't open; {payload!r} wasn't sent")
         if transport.poisoned:  # nothing is sent, so nothing is audited
             if self._cleaning:
-                raise _SkippedCleanup(f"{text!r} wasn't sent")
+                raise _SkippedCleanup(f"{payload!r} wasn't sent")
             raise TransportError(
-                f"the transport needs recovery after ambiguous I/O; {text!r} wasn't sent"
+                "the transport needs recovery after ambiguous I/O;"
+                f" {payload!r} wasn't sent"
             )
-        deadline = self._io_deadline(text)
+        deadline = self._io_deadline(payload)
+        contract = expect
+        if contract is not None and deadline_s is not None:
+            contract = replace(contract, deadline_s=deadline_s)
+        if contract is not None and contract.kind is ReplyKind.PROMPT:
+            deadline = min(deadline, self._worker._clock() + contract.deadline_s)
         self._sent = True
         self._skip_errors = False
-        self._in_flight = text
+        self._in_flight = payload
         self._send_wall = self._worker._wall()
         try:
-            transport.send(text, deadline)
+            transport.send(payload, deadline)
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
             if self._sent_writes is None:
                 raise
             raise DeadlineExceeded(
-                f"deadline passed before sending {text!r}"
+                f"deadline passed before sending {payload!r}"
             ) from error
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(query, text, uncertain=True)
-            self._audit(text, None, [_describe(e)])
+            self._count_write(kind, payload, uncertain=True)
+            self._audit(payload, None, [_describe(e)])
             raise
-        self._count_write(query, text)
-        if query is None:
+        if contract is None:
+            self._count_write(kind, payload)
             self._in_flight = None
-            self._audit(text, None, [])
+            self._audit(payload, None, [])
             return None
-        contract = ReplyContract(
-            query.reply,
-            query.max_bytes,
-            query.deadline_s if deadline_s is None else deadline_s,
-        )
         try:
             reply = transport.receive(contract, deadline)
+        except InstrumentRefused as e:
+            self._in_flight = None
+            self._audit(payload, None, [_describe(e)])
+            raise
         except BaseException as e:
             self._note_fault(e)
-            self._audit(text, None, [_describe(e)])
+            self._count_write(kind, payload, uncertain=True)
+            self._audit(payload, None, [_describe(e)])
             raise
+        self._count_write(kind, payload)
         self._in_flight = None
-        self._audit(text, reply, [])
+        self._audit(payload, reply, [])
         return reply
 
     def _count_write(
-        self, query: Form | None, text: str, *, uncertain: bool = False
+        self,
+        kind: Literal["set", "query", "request"],
+        text: str,
+        *,
+        uncertain: bool = False,
     ) -> None:
-        """A set form counts as the caller's write, unless the worker sent it. The
+        """A set counts as the caller's write, unless the worker sent it or a
+        framing did; a query or a request never does. The
         last one counted dates the call's stimulus: the moment its send began, for
         every call. An energizing write always counts (``_check_not_framed``), so
         the stimulus is never dated before it, and a stray trigger between a call's
         preparation writes and that write comes before it."""
-        if query is None and not (self._worker_io or self._framing):
+        if kind == "set" and not (self._worker_io or self._framing):
             self._wrote = True
             self._write_wall = self._send_wall
             if self._sent_writes is not None:
@@ -2408,6 +2547,8 @@ class InstrumentWorker:
                 if ambiguous is not None:
                     self._escalate(item, ctx, ambiguous)
                     result, error, ran = self._attempt(item, ctx)
+                if isinstance(error, InstrumentRefused):
+                    error = self._instrument_refusal(error)
                 stage = ctx._stage
                 self._record_stop(item, error, ctx._notes, ctx._refused_op_id)
                 if item.op_id is not None:
@@ -2523,6 +2664,17 @@ class InstrumentWorker:
             return item.fn(ctx), None, ran
         except BaseException as e:  # noqa: BLE001 - handed to the caller
             return None, e, ran
+
+    def _instrument_refusal(self, error: InstrumentRefused) -> Refused:
+        """A line the instrument refused (``?>`` or ``!>``) that the sequence didn't
+        handle: a plain refusal for the caller, not a transport fault. It wasn't
+        carried out, so it counted as no write, and the link is still in step."""
+        refused = Refused(
+            f"{self.unit.name} refused {error.command!r} ({error.prompt}, {error.kind}),"
+            " so it wasn't carried out; the link is still usable"
+        )
+        refused.__cause__ = error
+        return refused
 
     def _stale(
         self, item: _Item, ctx: SequenceContext, error: BaseException | None
@@ -2867,11 +3019,13 @@ class InstrumentWorker:
         try:
             transport.open()
         except BaseException:
+            self._audit_opening_clear(transport)
             try:
                 transport.close()
             except Exception as e:  # noqa: BLE001 - the open's own error matters more
                 log.warning("%s: closing a failed open: %s", self.unit.name, e)
             raise
+        self._audit_opening_clear(transport)
         self._transport = transport
         self._link = self._read_link(transport)
         self._unidentify()
@@ -2905,6 +3059,24 @@ class InstrumentWorker:
             )
             self._close()
             raise
+
+    def _audit_opening_clear(self, transport: Transport) -> None:
+        """Audit the clear the transport's ``open()`` sent by itself, if it reports
+        one (``opening_clear``): as the worker's own command, answered or not,
+        without sending another. A transport that sends none reports none."""
+        attempt = getattr(transport, "opening_clear", None)
+        if not isinstance(attempt, ClearAttempt):
+            return
+        errors = [] if attempt.error is None else [_describe(attempt.error)]
+        try:
+            self._journal.audit(None, self.unit.name, attempt.text, None, errors)
+        except JournalError as e:
+            log.error(
+                "%s: the audit log couldn't record %r: %s",
+                self.unit.name,
+                attempt.text,
+                e,
+            )
 
     def _startup_wait(self) -> float:
         """Before the first query after the service started, once (a reopen doesn't

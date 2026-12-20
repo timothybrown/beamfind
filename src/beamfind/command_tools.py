@@ -107,7 +107,8 @@ from beamfind.instruments.base import (
     ToolResult,
     ToolSpec,
 )
-from beamfind.workers import Refused, SequenceContext
+from beamfind.transports.base import InstrumentRefused
+from beamfind.workers import IDN_ENTRY, Refused, SequenceContext
 
 if TYPE_CHECKING:
     from beamfind.app import App
@@ -183,10 +184,16 @@ def _internal(kind: Kind, form: Form) -> str | None:
 
 
 def classify(
-    catalog: Catalog, entry: Entry, kind: Kind, form: Form
+    catalog: Catalog,
+    entry: Entry,
+    kind: Kind,
+    form: Form,
+    profile: str | None = None,
 ) -> tuple[Status, str | None, DirectTool | None]:
     """A form's status for command_search, why it isn't executable, and the
-    direct-command tool that sends it if it is."""
+    direct-command tool that sends it if it is. A query verified per profile is
+    judged on the unit's ``profile`` (any profile before one is known): executable
+    if any of its texts is verified there; the hit lists which."""
     for reason in (entry.refused, form.refused):
         if reason is not None:
             return "refused", reason, None
@@ -199,18 +206,28 @@ def classify(
             f"it is {form.effect.name}: {_no_tool(kind, form.effect)}",
             None,
         )
-    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+    if kind == "query" and (
+        unverified := catalog.unverified(form, None, profile, any_profile=True)
+    ):
         return "unverified", unverified, None
     return "executable", None, tool
 
 
 def check_form(
-    tool: DirectTool, catalog: Catalog, parsed: ParsedCommand, unit: str | None = None
+    tool: DirectTool,
+    catalog: Catalog,
+    parsed: ParsedCommand,
+    unit: str | None = None,
+    *,
+    profile: str | None = None,
 ) -> None:
     """Refuse (ToolError) a parsed command that ``tool`` doesn't send: a refused or
     internal form (a raw form and a set form that answers always are), one of the
     wrong kind or effect class (naming the tool that sends it, if any), or an
-    unverified query where the catalog requires verification."""
+    unverified query where the catalog requires verification. A query verified per
+    profile is judged by the exact text it renders to, on the unit's ``profile``;
+    before one is known, on any profile, and the worker judges it again when it
+    sends it."""
     entry, kind, form = parsed.entry, parsed.kind, parsed.form
 
     def refuse(reason: str) -> None:
@@ -240,8 +257,27 @@ def check_form(
             f"it is {form.effect.name}, and {tool} sends only {want_effect.name}"
             f" {want_kind} forms: {instead}"
         )
-    if kind == "query" and (unverified := catalog.unverified(form)) is not None:
+    if kind == "query" and (
+        unverified := catalog.unverified(
+            form,
+            _rendered(parsed),
+            profile,
+            any_profile=profile is None or parsed.entry.id == IDN_ENTRY,
+        )
+    ):
         refuse(unverified)
+
+
+def _rendered(parsed: ParsedCommand) -> str | None:
+    """The text a query verified per profile renders to, which its verification
+    names; None for any other form, or one whose arguments render refuses (the
+    caller's own render refuses it then)."""
+    if not parsed.form.verified_by_profile:
+        return None
+    try:
+        return render(parsed.form, parsed.args)
+    except CommandRefused, ValueError, TypeError:
+        return None
 
 
 def _refused_text(e: CommandRefused, unit: str) -> str:
@@ -252,11 +288,17 @@ def _refused_text(e: CommandRefused, unit: str) -> str:
 
 
 def _prepared(
-    tool: DirectTool, catalog: Catalog, unit: str, text: str, driver: Driver
+    tool: DirectTool,
+    catalog: Catalog,
+    unit: str,
+    text: str,
+    driver: Driver,
+    profile: str | None = None,
 ) -> tuple[ParsedCommand, str]:
-    """The command parsed with the unit's catalog, checked for ``tool`` and by the
-    unit's driver (``check_parsed``: what its model lacks, such as a channel), and the
-    text that will be sent; ToolError (nothing sent) otherwise."""
+    """The command parsed with the unit's catalog, checked for ``tool`` (on the
+    unit's identified ``profile``) and by the unit's driver (``check_parsed``: what
+    its model lacks, such as a channel), and the text that will be sent; ToolError
+    (nothing sent) otherwise."""
     try:
         parsed = parse(catalog, text)
     except CommandRefused as e:
@@ -270,7 +312,7 @@ def _prepared(
             unit=unit,
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
-    check_form(tool, catalog, parsed, unit)
+    check_form(tool, catalog, parsed, unit, profile=profile)
     driver.check_parsed(parsed)
     try:
         sent = render(parsed.form, parsed.args)
@@ -367,6 +409,15 @@ class FormHit(BaseModel):
         description="Why it is refused while each of its live-state conditions holds"
     )
     verified_on_bench: str | None
+    verified_by_profile: dict[str, list[str]] | None = Field(
+        default=None,
+        exclude_if=lambda records: records is None,
+        description=(
+            "Where the bench verified a query per profile: each profile's exact"
+            " texts that may be sent; only those go out, on the unit's identified"
+            " profile"
+        ),
+    )
 
 
 class SearchHit(BaseModel):
@@ -519,7 +570,11 @@ def _changes(before: dict | None, after: dict | None) -> dict[str, list]:
 
 
 def _hit(
-    catalog: Catalog, entry: Entry | None, found: IndexEntry, unit: str
+    catalog: Catalog,
+    entry: Entry | None,
+    found: IndexEntry,
+    unit: str,
+    profile: str | None = None,
 ) -> SearchHit:
     if entry is None:
         return SearchHit(
@@ -536,7 +591,7 @@ def _hit(
     for kind, form in (("set", entry.set), ("query", entry.query)):
         if form is None:
             continue
-        status, reason, tool = classify(catalog, entry, kind, form)
+        status, reason, tool = classify(catalog, entry, kind, form, profile)
         forms.append(
             FormHit(
                 kind=kind,
@@ -548,6 +603,14 @@ def _hit(
                 args=list(form.args),
                 refused_while=[for_unit(r, unit) for r in form.refuse_when.values()],
                 verified_on_bench=form.verified_on_bench,
+                verified_by_profile=(
+                    {
+                        name: sorted(records)
+                        for name, records in sorted(form.verified_by_profile.items())
+                    }
+                    if form.verified_by_profile
+                    else None
+                ),
             )
         )
     return SearchHit(
@@ -592,8 +655,9 @@ async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
         )
     by_header = {entry.header: entry for entry in catalog.entries}
     descriptions = {header: entry.description for header, entry in by_header.items()}
+    profile = app.workers[unit].state.profile
     hits = [
-        _hit(catalog, by_header.get(found.header), found, unit)
+        _hit(catalog, by_header.get(found.header), found, unit, profile)
         for found in search_index(index, args.query, args.limit, descriptions)
     ]
     # The catalog's notes, once, with any hit that has forms from it (Task 13b).
@@ -624,7 +688,7 @@ def _query_sequence(
             # What the framing read may make the query unsafe to send (the 2230
             # gives none to a query naming CH2 in series or parallel).
             driver.before_query(ctx, parsed)
-            reply = ctx.direct(parsed)
+            reply = _direct(ctx, unit, parsed, sent)
             errors = driver.collect_errors(ctx)
         assert reply is not None  # a query's
         return QueryResult(
@@ -637,6 +701,27 @@ def _query_sequence(
         )
 
     return sequence
+
+
+def _direct(
+    ctx: SequenceContext, unit: str, parsed: ParsedCommand, sent: str
+) -> str | None:
+    """Send the command. One the instrument refuses (``?>`` or ``!>``: it wasn't
+    carried out, and the link is still in step) is a plain refusal, not a transport
+    fault; the instrument's errors read after the call say why."""
+    try:
+        return ctx.direct(parsed)
+    except InstrumentRefused as e:
+        raise ToolError(
+            f"{_shown(parsed.text)} was refused by {unit} ({e.prompt}, {e.kind}), so it"
+            " wasn't carried out",
+            unit=unit,
+            command=sent,
+            next_step=(
+                "nothing changed from it, and the link is still usable; check the"
+                f" command and the unit's state; {SEARCH_FIRST}"
+            ),
+        ) from e
 
 
 def _after(
@@ -682,7 +767,7 @@ def _set_sequence(
             else:
                 ctx.check_cancelled()
             driver.before_direct(ctx, parsed)
-            reply = ctx.direct(parsed)
+            reply = _direct(ctx, unit, parsed, sent)
             errors = driver.collect_errors(ctx)
             after = _after(ctx, driver, parsed, sent)
             if live:
@@ -718,7 +803,12 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
     app = call.app
     unit = _unit(app, args.unit)
     parsed, sent = _prepared(
-        "command_query", app.catalogs[unit], unit, args.command, app.drivers[unit]
+        "command_query",
+        app.catalogs[unit],
+        unit,
+        args.command,
+        app.drivers[unit],
+        app.workers[unit].state.profile,
     )
     return await app.workers[unit].submit(
         _query_sequence(app.drivers[unit], unit, parsed, sent),
@@ -733,7 +823,12 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
     app = call.app
     unit = _unit(app, args.unit)
     parsed, sent = _prepared(
-        "command_set", app.catalogs[unit], unit, args.command, app.drivers[unit]
+        "command_set",
+        app.catalogs[unit],
+        unit,
+        args.command,
+        app.drivers[unit],
+        app.workers[unit].state.profile,
     )
     return await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=False),
@@ -748,7 +843,12 @@ async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
     app = call.app
     unit = _unit(app, args.unit)
     parsed, sent = _prepared(
-        "command_live", app.catalogs[unit], unit, args.command, app.drivers[unit]
+        "command_live",
+        app.catalogs[unit],
+        unit,
+        args.command,
+        app.drivers[unit],
+        app.workers[unit].state.profile,
     )
     result = await app.workers[unit].submit(
         _set_sequence(app.drivers[unit], unit, parsed, sent, live=True),

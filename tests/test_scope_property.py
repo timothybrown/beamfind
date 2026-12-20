@@ -140,23 +140,23 @@ class History(Observer):
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
 
-        def observed(ctx, text, query, deadline_s=None):
+        def observed(ctx, text, **transaction):
             if ctx.unit.name == "supply":
                 if (
                     ctx.authority.session == session.token
-                    and query is None
+                    and transaction["kind"] == "set"
                     and not (ctx._worker_io or ctx._framing)
                 ):
                     self.history.other_writes.append(
                         (clock.wall(), "supply", session.public_id, ctx._item.label)
                     )
-                return transact(ctx, text, query, deadline_s)
+                return transact(ctx, text, **transaction)
             name = self._owner(ctx)
             sequence = self.history.sequences[name]
             previous = self.command
             wall, order = clock.wall(), self.order()
             try:
-                return transact(ctx, text, query, deadline_s)
+                return transact(ctx, text, **transaction)
             finally:
                 if self.command is not previous:
                     seq = self.command["seq"]
