@@ -658,18 +658,6 @@ def test_2230_step_still_refuses_exponents(cat, text):
 # The coverage matrix (tools/coverage.py)
 
 
-def test_coverage_lists_every_entry_once(cat, capsys):
-    from tools.coverage import main
-
-    assert main([str(CATALOG)]) == 0
-    rows = [
-        line for line in capsys.readouterr().out.splitlines() if line.startswith("| `")
-    ]
-    assert sorted(row.split("`")[1] for row in rows) == sorted(
-        e.header for e in cat.entries
-    )
-
-
 def test_coverage_states_each_form(cat, tmp_path):
     from tools.coverage import form_status
 

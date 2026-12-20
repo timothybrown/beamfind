@@ -11,6 +11,7 @@ from pydantic import ValidationError
 
 from beamfind.catalog.model import Argument, Catalog, is_request
 from beamfind.catalog.scpi import CommandRefused, parse, render
+from beamfind.instruments.loader import load_drivers
 
 MINI = Path(__file__).with_name("mini.json")
 
@@ -507,3 +508,22 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
         assert _hard_coded_unit_tools(load_catalog(path)) == [], path.name
         checked += 1
     assert checked >= 2
+
+
+@pytest.mark.parametrize(
+    "driver", load_drivers(None).values(), ids=lambda driver: driver.model
+)
+def test_coverage_lists_every_entry_once(driver, capsys):
+    from beamfind.catalog.model import load_catalog
+    from tools.coverage import main
+
+    path = driver.catalog_path()
+    cat = load_catalog(path)
+    assert main([str(path)]) == 0
+    rows = [
+        line for line in capsys.readouterr().out.splitlines() if line.startswith("| `")
+    ]
+    assert sorted(row.split("`")[1] for row in rows) == sorted(
+        e.header for e in cat.entries
+    )
+    assert not [row for row in rows if "unverified" in row]
