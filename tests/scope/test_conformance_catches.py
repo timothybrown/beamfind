@@ -199,6 +199,25 @@ class ScalesBeforeTheProbeCheck(TekMSO2000Family):
         return super().channel_set(ctx, ch, change)
 
 
+class KeepsTheFirstStop(TekMSO2000Family):
+    """Transfers no more points than its first record had: a longer record
+    comes as a slice of it, whose preamble agrees with the slice."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        raw = super().waveform_read(ctx, ch, width=width)
+        points = len(raw.codes) // width
+        first = getattr(self, "first_points", None)
+        if first is None:
+            self.first_points = points
+        elif points > first:
+            return dataclasses.replace(
+                raw,
+                codes=raw.codes[: first * width],
+                preamble=raw.preamble | {"NR_PT": str(first)},
+            )
+        return raw
+
+
 class _Busy:
     """A hook's context with its busy marker replaced by ``busy``."""
 
@@ -256,6 +275,11 @@ class MarksTooBriefly(TekMSO2000Family):
             ScalesBeforeTheProbeCheck,
             "probe_ratio_refused_when_not_settable",
             "channel_set wrote ['CH1:SCAle 1.000000E+00'] before refusing",
+        ),
+        (
+            KeepsTheFirstStop,
+            "waveform_read_and_to_waveform",
+            "carried 125000 bytes, not the whole record's 1250000 points",
         ),
         (
             TransfersUnmarked,

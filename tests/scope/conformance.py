@@ -79,7 +79,10 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   either width and calibrates: one code for each ``width`` bytes sent, codes of
   ``width`` bytes, a positive step, finite volts, and the same volts at either width to within one 1-byte
   level; and a known block, whose codes a wrong byte order or sign would change,
-  decodes exactly at either width, whatever the record held.
+  decodes exactly at either width, whatever the record held. The transfer
+  carries the whole record, at either width: as many codes as the timebase's
+  actual record length, and again, at width 1, after the record length is set to
+  another of the row's.
 - ``waveform_read_is_marked_busy``: at either width, the read sets the unit's busy
   marker once, naming the channel, and clears it; inside it are the last
   on-check and the transfer (the one message whose reply carries the record) and
@@ -1123,6 +1126,7 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
         ch = channels(rig)[0]
         await _a_record(rig, ch)
         read = {}
+        raws = []
         for width in (1, 2):
             raw = await rig.call("waveform_read", ch, width=width)
             assert isinstance(raw, RawWaveform)
@@ -1135,8 +1139,12 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             assert wf.codes.dtype.itemsize == width
             assert np.isfinite(wf.volts()).all()
             read[width] = wf
+            raws.append(raw)
             _check_byte_order(rig.driver, raw)
         assert rig.health is Health.OK
+        timebase = await rig.call("timebase_get")
+        for raw in raws:
+            _check_the_whole_record(raw, timebase)
         # The same record at either width: the same volts, to within one level of
         # the 1-byte codes (a 2-byte decode in the wrong byte order is far off).
         one, two = read[1], read[2]
@@ -1147,6 +1155,20 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
             f"the 2-byte record's volts differ from the 1-byte one's by up to"
             f" {gap.max()} V; one 1-byte level is {abs(one.y_mult)} V"
         )
+        # Another record length, so a transfer range left from the last read
+        # can't pass for the whole record.
+        lengths = rig.row.record_lengths
+        other = [n for n in lengths if n != timebase.record_length_nominal]
+        if other:
+            await rig.call(
+                "timebase_set", TimebaseChange(record_length_nominal=other[-1])
+            )
+            await _a_record(rig, ch)
+            timebase = await rig.call("timebase_get")
+            assert timebase.record_length_nominal == other[-1], timebase
+            raw = await rig.call("waveform_read", ch, width=1)
+            _check_the_whole_record(raw, timebase)
+            assert rig.health is Health.OK
 
 
 async def check_waveform_read_is_marked_busy(family, make_sim, tmp_path, **_) -> None:
@@ -1229,6 +1251,18 @@ def _busy_records(journal: Journal) -> list[str]:
         for record in journal.recent_audit(10_000)
         if record["type"] in ("busy", "busy_cleared")
     ]
+
+
+def _check_the_whole_record(raw: RawWaveform, timebase: Timebase) -> None:
+    """``raw`` carries the whole record the timebase reads: a code for each of its
+    actual points, ``raw.width`` bytes each."""
+    points = timebase.record_length_actual
+    assert points, f"the record length didn't read: {timebase}"
+    carried, odd = divmod(len(raw.codes), raw.width)
+    assert (carried, odd) == (points, 0), (
+        f"width {raw.width}: the transfer carried {len(raw.codes)} bytes, not the"
+        f" whole record's {points} points of {raw.width} bytes"
+    )
 
 
 async def check_to_waveform_marks_rails_and_sentinels_invalid(
