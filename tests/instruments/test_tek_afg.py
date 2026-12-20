@@ -762,3 +762,12 @@ async def test_a_timer_stop_read_off_ends_its_obligation_despite_a_later_fault(
         assert not r.adapter.is_on(r.sim)
         assert book.pending_op(r.channel) is None
         assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"
+
+
+@pytest.mark.anyio
+async def test_endpoints_at_the_minimum_swing_around_a_hidden_offset(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure", amplitude=0.020, offset=0.0014)
+        result = await r.tool("configure", high=0.011, low=-0.009)
+        assert result.after.settings["high"] == pytest.approx(0.011)
+        assert result.after.settings["low"] == pytest.approx(-0.009)

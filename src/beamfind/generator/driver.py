@@ -359,8 +359,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"The {mode} source is external or unknown. Select an internal source first."
             )
 
-    def _check_errors(self, ctx: SequenceContext) -> None:
-        errors = self.read_errors(ctx, False)
+    def _check_errors(
+        self, ctx: SequenceContext, errors: list[InstrumentError] | None = None
+    ) -> None:
+        if errors is None:
+            errors = self.read_errors(ctx, False)
         if errors:
             reason = (
                 "The generator refused the setting."
@@ -466,7 +469,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
             }
             side_effects = moved & {"amplitude", "offset", "high", "low"}
             unexpected = moved - side_effects
-            for name in self._off_order(changes, current):
+            order = self._off_order(changes, current)
+            # The display can hide which end goes first at the smallest swing.
+            # Either order keeps every step between the old and new ends, so
+            # one the generator refused, changing nothing, is tried the other way.
+            swappable = {"high", "low"} <= changes.keys()
+            index = 0
+            while index < len(order):
+                name = order[index]
+                index += 1
                 value = changes[name]
                 self.require_off(channel, current.output)
                 self.require_basis(current)
@@ -476,7 +487,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 previous = current.settings
                 self._forget(ctx, channel)
                 expected = self.write_setting(ctx, channel, name, value, previous)
-                self._check_errors(ctx)
+                errors = self.read_errors(ctx, False)
+                if swappable and errors and all(e.kind == "refusal" for e in errors):
+                    swappable = False
+                    current = self._channel(ctx, channel)
+                    if not moved_settings(row, previous, current.settings):
+                        other = "low" if name == "high" else "high"
+                        order.remove(other)
+                        order.insert(index - 1, other)
+                        index -= 1
+                        continue
+                self._check_errors(ctx, errors)
                 current = self._channel(ctx, channel)
                 moved = moved_settings(row, previous, current.settings) - {name}
                 side_effects.update(moved & expected)
