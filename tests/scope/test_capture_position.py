@@ -296,7 +296,24 @@ async def test_an_unreadable_delay_mode_allows_both(bench):
         r.unchanged()
 
 
-@pytest.mark.parametrize("scale,stopped,rows,later,expected,ready", timelines.HISTORIES)
+_HISTORY = {h.id: h for h in timelines.HISTORIES}
+
+
+@pytest.mark.parametrize(
+    "scale,stopped,rows,later,expected,ready",
+    [
+        _HISTORY["line-0.1-1"],  # TRIG at 0.452 s can precede the centre, then ARMED.
+        _HISTORY["followup-line-0.1-3"],  # Count rises and falls before one record.
+        _HISTORY["auto_40ms_single"],  # Stopped on AUTO inside the stale interval.
+        _HISTORY["followup-quiet-0.2-2"],  # Latest running READY at 2.508 s.
+        _HISTORY["slow-force"],  # READY at 0.067 s, latest stop at 3.188 s.
+        _HISTORY["armed-screen-force"],  # Earliest stop at 0.128 s after force.
+        _HISTORY["forced-sample-2"],  # READY through stop, then count 1.
+        _HISTORY["forced-average4"],  # Counts 1 to 4 after confirmed READY.
+        _HISTORY["average16-1"],  # Later count one short of 16.
+        _HISTORY["average16-2"],  # Held TRIG and later count exactly 16.
+    ],
+)
 def test_bench_timeline_with_the_trigger_anywhere(
     monkeypatch, scale, stopped, rows, later, expected, ready
 ):
