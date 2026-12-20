@@ -643,8 +643,9 @@ class Driver:
 
     ``simulator(unit, state_file, kill_after, stall_after)`` builds the unit's
     simulated device (for a serial driver, the instrument at the cable's far end);
-    ``kill_after`` and ``stall_after`` are test-only (Task 14). A function assigned
-    to it is stored as a staticmethod.
+    ``kill_after`` and ``stall_after`` are test-only (Task 14). A builder that also
+    takes a keyword ``clock`` gets the App's monotonic clock, so the device keeps the
+    App's time. A function assigned to it is stored as a staticmethod.
     """
 
     model: ClassVar[str]

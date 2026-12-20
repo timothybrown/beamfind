@@ -1549,14 +1549,17 @@ async def test_startup_records_an_added_unit_quietly(tmp_path, session):
         }
 
 
-async def test_app_simulates_a_serial_unit(tmp_path, session):
+@pytest.mark.parametrize("driver", ["serialmeter", "fluke45"])
+async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
     """A unit on a serial driver runs simulated: its driver's simulator builds the
-    instrument at the cable's far end, once, and each open puts a SerialTransport
-    and a simulated serial port at the unit's line settings around it, with the
-    family's stream test from its framing, as its own open_transport passes it: a
-    meter streaming PRINT readings has them set aside as stream lines, never taken
-    as a reply."""
-    path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
+    instrument at the cable's far end, once, on the App's own clock, and each open
+    puts a SerialTransport and a simulated serial port at the unit's line settings
+    around it, with the family's stream test from its framing, as its own
+    open_transport passes it: a meter streaming PRINT readings has them set aside as
+    stream lines, never taken as a reply. The tests' serial driver and the shipped
+    meter family alike."""
+    table = SERIAL_UNIT_TABLE.replace('driver = "serialmeter"', f'driver = "{driver}"')
+    path = write_bench(tmp_path, EXAMPLE.read_text() + table)
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir()
     (folder / "serialmeter.py").write_text(SERIAL_DROP_IN)
@@ -1566,17 +1569,14 @@ async def test_app_simulates_a_serial_unit(tmp_path, session):
     unit = app.config.units["meter"]
     assert built.state.serial == unit.instrument_serial
     assert built.state.line_settings == app.drivers["meter"].line_settings_for(unit)
-    # The same meter on the App's fake clock, streaming every reading at rate M
-    # (one every 50 ms, from about 5.5 s after the rate changes), as PRINT 1 left
-    # it.
-    meter = SimDMM4020(
-        serial=unit.instrument_serial,
-        line_settings=built.state.line_settings,
-        clock=app.monotonic,
-    )
+    # The meter the App built streams every reading at rate M (one every 50 ms, from
+    # about 5.5 s after the rate changes), as PRINT 1 left it: on the App's fake
+    # clock, so the readings come as the App's time passes.
+    meter = built
     meter.turn("rate", "M")
     meter.turn("print_rate", 1)
-    app.sims["meter"] = meter
+    panel = [event.t for event in meter.log if event.origin == "panel"]
+    assert panel and set(panel) == {app.monotonic()}  # the App's time, not the host's
     async with running(app, session):
         await settle(app)
         worker = app.workers["meter"]

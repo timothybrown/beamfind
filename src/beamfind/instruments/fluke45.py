@@ -26,6 +26,7 @@ read (``live_predicates``).
 
 import re
 import time
+from collections.abc import Callable
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
@@ -98,15 +99,18 @@ def _simulator(
     state_file: object,
     kill_after: str | None,
     stall_after: str | None,
+    *,
+    clock: Callable[[], float] = time.monotonic,
 ) -> SimDMM4020:
     """The DMM4020 at the cable's far end, answering ``*IDN?`` with the bench file's
-    serial, at the unit's line settings. ``state_file`` is unused: the simulated
-    meter keeps no state between processes. ``kill_after`` and ``stall_after`` are
-    the simulated USB devices' test faults, which a serial meter doesn't have;
-    they're left unused."""
+    serial, at the unit's line settings, on ``clock`` (the App passes its own).
+    ``state_file`` is unused: the simulated meter keeps no state between processes.
+    ``kill_after`` and ``stall_after`` are the simulated USB devices' test faults,
+    which a serial meter doesn't have; they're left unused."""
     return SimDMM4020(
         serial=unit.instrument_serial,
         line_settings=Fluke45Family.line_settings_for(unit),
+        clock=clock,
     )
 
 

@@ -2010,11 +2010,14 @@ def reading_line(line: str) -> bool:
     return re.fullmatch(r"[+-][0-9.]+E[+-][0-9]+( \S+)?", line) is not None
 
 
-def _simulated_meter(unit, state_file, kill_after, stall_after):
-    """The meter at the cable's far end, at the unit's line settings."""
+def _simulated_meter(
+    unit, state_file, kill_after, stall_after, *, clock=time.monotonic
+):
+    """The meter at the cable's far end, at the unit's line settings, on ``clock``."""
     return SimDMM4020(
         serial=unit.instrument_serial,
         line_settings=SerialMeter.line_settings_for(unit),
+        clock=clock,
     )
 
 

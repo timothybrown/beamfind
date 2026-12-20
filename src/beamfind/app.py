@@ -124,6 +124,7 @@ App is built once, before the first is accepted (Design 5.1).
 """
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -397,7 +398,8 @@ class App:
         stall_after: str | None,
     ) -> SimDevice | SimLineDevice:
         """The unit's simulated device, built once (it reads a state file that
-        exists, but writes nothing until it is used)."""
+        exists, but writes nothing until it is used), on the App's clock if its
+        builder takes one."""
         build = type(driver).simulator
         if build is None:
             raise ConfigError(
@@ -409,7 +411,14 @@ class App:
             if self._sim_state_dir is None
             else self._sim_state_dir / f"{unit.name}.json"
         )
-        return build(unit, state_file, kill_after, stall_after)
+        # A builder that takes a clock gets the App's, so the device keeps the
+        # same time as the worker and the simulated port around it.
+        options = (
+            {"clock": self.monotonic}
+            if "clock" in inspect.signature(build).parameters
+            else {}
+        )
+        return build(unit, state_file, kill_after, stall_after, **options)
 
     # Starting and stopping
 
