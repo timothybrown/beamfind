@@ -358,7 +358,9 @@ class Fluke45Family(MeterDriver):
         characters, a reading), a reply over its cap (the transport's
         ContractViolation, as its cut lines can't be seen), or a ``!>`` while the
         stream filter is on (it may have set a line of the reply aside) leaves the
-        secondary unknown, so the forms that depend on it refuse."""
+        secondary unknown, so the forms that depend on it refuse. A reply that
+        answers names a function only as exactly one printable line holding a
+        mnemonic the family knows."""
         try:
             reply = ctx.query("function.query", {"n": display})
         except ContractViolation:
@@ -371,8 +373,10 @@ class Fluke45Family(MeterDriver):
                 if self._stream_stopped:
                     return "off"
             return None
-        text = reply.strip()
-        return text if text in FUNCTIONS else None
+        # Known only as exactly one printable line naming a function: an extra
+        # line, a control character or a name the family doesn't know is unknown.
+        text = reply.strip(" ")
+        return text if text.isprintable() and text in FUNCTIONS else None
 
     # The start of every sequence: the power-on bit, then the comparison
 

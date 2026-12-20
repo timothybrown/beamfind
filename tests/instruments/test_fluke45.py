@@ -928,6 +928,21 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
     meter._stream_stopped = False
     assert meter._function(answering(InstrumentRefused("FUNC2?", "!>")), 2) is None
     meter._stream_stopped = True
+    # A reply that answers is known only as exactly one printable line naming a
+    # function; any other shape is unknown, on either display.
+    for display in (1, 2):
+        assert meter._function(answering("VAC"), display) == "VAC"
+        for reply in (
+            "VAC\n",  # a blank line after it
+            "VAC\n ",
+            "VAC\n\x1b",  # a control line after it
+            "VAC\nVDC",  # two lines
+            "VAC\x0b",  # a control character on its line
+            "\x1bVAC",
+            "vac",  # not a mnemonic the meter sends
+            "",
+        ):
+            assert meter._function(answering(reply), display) is None, reply
     with pytest.raises(AmbiguousIO):
         meter._function(answering(AmbiguousIO("read", "FUNC2?", "no prompt")), 2)
     # Through the worker, on the comparison's route: no secondary is "off", and
