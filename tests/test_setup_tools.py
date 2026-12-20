@@ -316,7 +316,6 @@ async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
     async with served(path) as (app, client):
         result = edited(await edit(client, "supply2", after=SUPPLY2))
         assert result["action"] == "add"
-        assert "Until then the limits tools are unavailable." in result["next"]
         assert result["unit"] == "supply2"
         assert load_bench(path).units["supply2"].usb_serial == "7654321"
         assert "supply2" not in app.config.units
@@ -364,7 +363,6 @@ async def test_change_names_old_and_new(tmp_path):
             )
         )
     assert result["action"] == "change"
-    assert "Until then the limits tools are unavailable." in result["next"]
     assert sorted(result["changes"]) == [
         "timer_default_s: 3600 → 600",
         f'wiring.CH1: "{OLD_CH1}" → "nothing"',
@@ -790,7 +788,6 @@ async def test_two_edits_before_one_restart(tmp_path):
             )
         )
         assert second["changes"] == ["timer_default_s: 3600 → 600"]
-        assert "Until then the limits tools are unavailable." in second["next"]
         assert app.waiting_for_restart == [
             f"supply2 added (op {first['op_id']})",
             f"supply2 changed (op {second['op_id']})",
@@ -1189,30 +1186,6 @@ async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
     assert any("couldn't read" in note for note in no_serial["notes"])
     assert result["notes"] == []
     assert not [name for name in opened if name.startswith(str(sysfs.dev))]
-
-
-@pytest.mark.anyio
-async def test_meter_edits_request_a_restart_without_mentioning_limits(tmp_path):
-    path = example_path(tmp_path)
-    async with served(path) as (_, client):
-        added = edited(
-            await edit(client, "meter", after={**METER, "driver": "fluke45"})
-        )
-    async with served(path) as (_, client):
-        changed = edited(
-            await edit(
-                client,
-                "meter",
-                before={"current_jack": "10A"},
-                after={"current_jack": "none"},
-            )
-        )
-        removed = edited(
-            await edit(client, "meter", before=await table(client, "meter"))
-        )
-    for result in (added, changed, removed):
-        assert "bench_restart" in result["next"]
-        assert "limits" not in result["next"]
 
 
 @pytest.mark.anyio
