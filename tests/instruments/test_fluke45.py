@@ -1968,6 +1968,27 @@ async def test_compare_and_touch_hold_end_as_asked(tmp_path):
         assert result.stopped and "MOD?" in result.stopped, result.stopped
 
 
+async def test_a_declared_mismatch_confirmed_by_the_probe_carries_on(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("mA")
+        await rig.configure(function="ADC")  # records the mismatch
+        rig.sim.turn("function", "VDC")
+        result = await rig.current_path(
+            expect={"primary": "VDC", "secondary": "off"},
+            function="ADC",
+            rate="F",
+            current_path="enters",
+            jack="10A",
+            wiring_mismatch=True,
+            profile="dmm4020",
+        )
+        assert result.stopped is None, result.stopped
+        assert result.probe.outcome == "mismatch"
+        assert result.sent == ["ADC", "RATE F"], result.sent
+        assert any("mismatch" in note for note in result.notes), result.notes
+        assert (await rig.jack()).mismatch.state == "recorded"
+
+
 def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
     ten_amp = meter_unit(FAMILY, current_jack="10A")
     good = jack_record.Record.against(ten_amp, 1.0).as_json()

@@ -2048,7 +2048,15 @@ class Fluke45Family(MeterDriver):
                         and profile == DMM4020_PROFILE
                     ):
                         probe = self._probe(ctx)
-                        if probe.outcome != "10A":
+                        if probe.outcome == "mismatch" and recorded:
+                            # The approval said a mismatch was recorded: the probe
+                            # confirms it (recorded again), and the call goes on.
+                            ctx.note(
+                                f"the probe after {step.text} confirmed the wiring"
+                                " mismatch this call was approved with, so it went"
+                                " on"
+                            )
+                        elif probe.outcome != "10A":
                             stopped = _joined(
                                 stopped,
                                 f"the probe after {step.text} didn't confirm the 10 A"
