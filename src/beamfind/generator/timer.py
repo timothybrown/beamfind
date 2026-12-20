@@ -382,10 +382,17 @@ class ChannelTurnOff(Protocol):
     """The class's turn-off of one channel, in the turn-off orders: OFF, then the
     verifying read, which it returns. ``emergency`` asks for the route of a unit
     whose identity the worker delegated (bench_safe's ``emergency_off``): clear,
-    identify, then OFF."""
+    identify, then OFF. It calls ``sending()`` just before each send of OFF, so
+    the item knows that OFF may have gone out, ambiguously or not, and when its
+    send began; with no call, no OFF went out, and a read of off ends nothing."""
 
     def __call__(
-        self, ctx: SequenceContext, channel: str, *, emergency: bool
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        *,
+        emergency: bool,
+        sending: Callable[[], None],
     ) -> Reading: ...
 
 
@@ -821,7 +828,8 @@ class TimerItem:
     """The timer's worker item for ``claim``: unless its operation is no longer
     the channel's earliest due obligation, it turns that channel off, by the
     emergency route where the worker delegated identity, stamped as a sessionless
-    stimulus whatever happens to the OFF. A read of off ends the obligations and
+    stimulus whatever happens to the OFF: dated as the last OFF's send began, or
+    None if no OFF went out. A read of off after an OFF ends the obligations and
     then writes the end record; anything else is tried again in ``RETRY_S``,
     recorded once, here, against its operation and the connection it ran on.
     ``ran`` says whether the worker ran it."""
@@ -849,26 +857,36 @@ class TimerItem:
             return TimerAttempt(claim.channel, claim.op_id, "stale")
         stamps.sessionless_started(book.unit, label=TIMER_LABEL)
         reading: Reading = "unknown"
-        try:
+        detail = None
+        mark: OffMark | None = None
+        sent_wall: float | None = None
+
+        def sending() -> None:
+            nonlocal mark, sent_wall
             mark = book.before_off(claim.channel)
+            sent_wall = book.wall()
+
+        try:
             got = self.turn_off(
-                ctx, claim.channel, emergency=ctx.identity_delegated
+                ctx, claim.channel, emergency=ctx.identity_delegated, sending=sending
             )
             reading = got if got in ("off", "on") else "unknown"
+            if reading == "off" and mark is None:
+                reading, detail = "unknown", "it read off, but no OFF was sent"
             if reading == "off":
                 book.verified_off(claim.channel, mark)
         finally:
             if reading != "off":
                 book.attempt_failed(claim.channel, claim.op_id, connection)
-            # Dated as the turn-off ends: never before its OFF went out.
+            # Dated as the last OFF's send began; None if none went out.
             stamps.record_stimulus(
-                book.unit, label=TIMER_LABEL, stimulus_wall=book.wall()
+                book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
             )
             sync_notices(ctx, book)
         problem = book.write_end_record() if reading == "off" else None
         if problem is not None:
             ctx.note(problem)
-        return TimerAttempt(claim.channel, claim.op_id, reading, problem)
+        return TimerAttempt(claim.channel, claim.op_id, reading, problem or detail)
 
 
 def timer_item(

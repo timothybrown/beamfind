@@ -81,17 +81,32 @@ class FakeStamps:
 
 class FakeTurnOff:
     """Sends OFF to one channel and reads it back: each call takes the next of
-    ``readings``; an exception there is raised after the OFF, as a lost reply."""
+    ``readings``. An exception there is raised after the OFF, as a lost reply;
+    ``("before", error)`` raises before any OFF, as a link that can't be cleared;
+    ``("unsent", reading)`` returns a reading with no OFF sent; ``("slow",
+    reading)`` takes 2 s on ``clock`` between the OFF and its read."""
 
-    def __init__(self, log: Log, readings: list) -> None:
+    def __init__(self, log: Log, readings: list, clock=None) -> None:
         self.log = log
         self.readings = list(readings)
+        self.clock = clock
 
-    def __call__(self, ctx, channel: str, *, emergency: bool) -> str:
-        self.log.add("OFF", channel, emergency)
+    def __call__(self, ctx, channel: str, *, emergency: bool, sending=None) -> str:
         reading = self.readings.pop(0)
+        kind = None
+        if isinstance(reading, tuple):
+            kind, reading = reading
+        if kind == "before":
+            raise reading
+        if kind == "unsent":
+            return reading
+        if sending is not None:
+            sending()
+        self.log.add("OFF", channel, emergency)
         if isinstance(reading, BaseException):
             raise reading
+        if kind == "slow":
+            self.clock.sleep(2)
         self.log.add("read", channel, reading)
         return reading
 
@@ -146,8 +161,8 @@ def earliest(book: TimerBook, channel="CH1") -> str | None:
     return None if found is None else found.op_id
 
 
-async def fire(book, ctx, log, readings):
-    turn_off = FakeTurnOff(log, readings)
+async def fire(book, ctx, log, readings, clock=None):
+    turn_off = FakeTurnOff(log, readings, clock)
     submit = FakeSubmit(ctx)
     attempts = await run_due(
         book, submit=submit, stamps=FakeStamps(log), turn_off=turn_off
@@ -690,9 +705,23 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         assert "end record" not in log.kinds()
         book.on_connection()
 
+    # The stamp closes with no stimulus when no OFF went out: a link that
+    # couldn't be cleared, or a route that read off without sending OFF, which
+    # ends nothing.
+    started = ("started", "afg", "service timer")
+    for reading in (("before", ConnectionError("no link")), ("unsent", "off")):
+        log.events.clear()
+        [attempt] = (await fire(book, FakeCtx(), log, [reading]))[0]
+        assert attempt.result in ("failed", "unknown")
+        assert log.events == [started, ("stimulus", "afg", "service timer", None)]
+        assert standing(book) == ["op-1"]
+        book.on_connection()
+
     # Read off: the record comes after the OFF and the read, and is written with
-    # no lock held that a turn-off needs.
+    # no lock held that a turn-off needs. The stimulus is dated as the OFF's send
+    # began, not after its read.
     log.events.clear()
+    sent = clock.wall()
     seen = []
 
     def write(path, value):
@@ -704,9 +733,11 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
         t.write_json_atomic(path, value)
 
     book._write = write
-    await fire(book, FakeCtx(), log, ["off"])
+    await fire(book, FakeCtx(), log, [("slow", "off")], clock)
     kinds = log.kinds()
     assert kinds == ["started", "OFF", "read", "stimulus", "end record"]
+    assert log.events[3] == ("stimulus", "afg", "service timer", sent)
+    assert clock.wall() == sent + 2
     assert seen == [[]]
     restarted = make_book(tmp_path, clock)
     journal = Journal(tmp_path)
