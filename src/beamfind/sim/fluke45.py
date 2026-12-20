@@ -589,9 +589,18 @@ SIM_ASSUMPTIONS: list[str] = [
         " run 2)."
     ),
     (
+        "Emulated DC current at S: in Fluke 45 mode the DMM4020 offered only codes"
+        " 1 and 2 on the mA jack (0.1 and 1 µA per count) and only 3 and 4 on the"
+        " 10 A jack (10 and 100 µA per count). Settled on the bench (2026-12-20)."
+    ),
+    (
         "Emulation guesses: the switch otherwise resets the meter as *RST does and"
         " holds the first reading back 5.5 s. An 8808A switches the same way; a Fluke"
-        " 45 has no switch. It can't be made in REMS. Not yet settled on the bench."
+        " 45 has no switch. It can't be made in REMS. For DC current the sim assumes"
+        " the full scales, shunts and autoranging of native AC current. At M and F"
+        " it keeps the jack restrictions seen at S and shows one digit fewer."
+        " AC current keeps its native ranges at all rates. Not yet settled on the"
+        " bench."
     ),
     (
         "Current jacks: in DC current with the lead in the 10 A jack, RANGE 5 and 6"
@@ -1680,10 +1689,14 @@ class SimDMM4020:
             return abs(values[0])
         return values[0]
 
+    def _range_key(self, function: str) -> str:
+        """Emulated DC current shares the four native AC ranges and jack split."""
+        return "AAC" if self.state.emulating and function == "ADC" else function
+
     def _spans_of(self, function: str) -> tuple[Span, ...]:
         if function in FIXED_RANGE:
             return (FIXED_SPANS[function],)
-        return self._spans[self.state.rate][function]
+        return self._spans[self.state.rate][self._range_key(function)]
 
     def _codes(self, function: str) -> tuple[int, ...]:
         """The range codes RANGE takes in ``function``: on a DMM4020, in a current
@@ -1691,7 +1704,7 @@ class SimDMM4020:
         codes = tuple(range(1, len(self._spans_of(function)) + 1))
         if function in CURRENTS and not self._fluke45:
             ten_amp = self.state.lead == "10A"
-            shunts = SHUNTS[function]
+            shunts = SHUNTS[self._range_key(function)]
             codes = tuple(
                 code for code in codes if (shunts[code - 1] == "A") == ten_amp
             )
@@ -1973,7 +1986,7 @@ class SimDMM4020:
             return True, None
         code = self._primary_range(t)
         if not self._fluke45:
-            return True, SHUNTS[state.function][code - 1]
+            return True, SHUNTS[self._range_key(state.function)][code - 1]
         if state.autorange and self._quantity(state.function, t) == 0:
             return True, "hunt"
         return True, FLUKE45_INPUTS[code - 1]

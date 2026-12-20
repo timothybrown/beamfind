@@ -1493,6 +1493,74 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert reading.modifiers == 4 and reading.may_be_arbitrarily_old
 
 
+@pytest.mark.parametrize(
+    ("function", "rate", "counts"),
+    [
+        ("ADC", "S", [1e-7, 1e-6, 1e-5, 1e-4]),
+        ("ADC", "M", [None] * 4),
+        ("ADC", "F", [None] * 4),
+        ("AAC", "S", [None] * 4),
+        ("AAC", "M", [None] * 4),
+        ("AAC", "F", [None] * 4),
+    ],
+)
+async def test_emulation_current_resolution(tmp_path, function, rate, counts):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.emulation_switch()
+        rig.sim.turn("function", function)
+        rig.sim.turn("rate", rate)
+        for code, count in enumerate(counts, 1):
+            rig.sim.move_lead("mA" if code <= 2 else "10A")
+            rig.sim.turn("range", code)
+            [reading] = (await rig.read()).readings
+            assert reading.range_code == code and reading.validity == "ok"
+            assert reading.resolution == count
+
+
+async def test_emulation_settled_uses_ten_microamps_on_range_three(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.emulation_switch()
+        for code, count in ((2, 1e-5), (5, 0.01)):
+            rig.sim.turn("range", code)
+            [volts] = (await rig.read()).readings
+            assert volts.function == "VDC" and volts.resolution == count
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        rig.sim.turn("range", 3)
+        rig.sim.set_input("amps_dc", 0.1)
+
+        def vary(n):
+            if n == 2:
+                rig.sim.set_input("amps_dc", 0.10004)
+            if n == 3:
+                rig.sim.set_input("amps_dc", 0.10001)
+
+        rig.after_reply("common.esr", vary)
+        result = await rig.read(mode="settled")
+        # Four counts apart in the first window, exactly three in the next.
+        assert result.settled and result.samples == 4
+        assert result.tolerance == 3e-5
+        rig.sim.turn("rate", "M")
+        result = await rig.read(mode="settled", timeout_s=3)
+        assert result.partial and result.settled is None and result.tolerance is None
+        assert "resolution" in result.reason
+
+
+async def test_physical_fluke45_keeps_its_current_resolution(tmp_path):
+    # F45 pp. 3-6, 3-7 and 5-25.
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
+    ) as rig:
+        rig.sim.move_lead("10A")
+        for function in ("ADC", "AAC"):
+            rig.sim.turn("function", function)
+            rig.sim.turn("range", 3)
+            for rate, count in (("S", 1e-4), ("M", 1e-3), ("F", 1e-2)):
+                rig.sim.turn("rate", rate)
+                [reading] = (await rig.read()).readings
+                assert reading.range_code == 3 and reading.resolution == count
+
+
 async def test_the_fluke45_underload_spelling(tmp_path):
     # The top ohms range below its lower limit (F45 pp. 3-7, A-7).
     async with meter_rig(

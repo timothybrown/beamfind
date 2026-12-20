@@ -1204,7 +1204,7 @@ class Fluke45Family(MeterDriver):
                     if side.function == "OHMS"
                     else None,
                     modifiers=state.modifiers,
-                    resolution=_resolution(ctx.unit.profile, state, side),
+                    resolution=_resolution(ctx.unit.identity, state, side),
                 )
             )
         return readings, _sampling_reference(before, state)
@@ -2540,11 +2540,16 @@ _F45_M = {
     "AAC": (-6, -5, -3),
     "OHMS": (-2, -1, 0, 1, 2, 3, 5),
 }
+# DMM4020 in Fluke 45 mode (bench, 2026-12-20). Only DC at S was measured.
+_EMULATED_CURRENT_S = {"ADC": (-7, -6, -5, -4)}
 
 
 def _resolution(
-    profile: str | None, state: MeterConfiguration, side: DisplayState
+    identity: Identity | None, state: MeterConfiguration, side: DisplayState
 ) -> float | None:
+    if identity is None or not isinstance(identity.row, MeterModelRow):
+        return None
+    profile = identity.row.profile
     rate, code, function = state.rate, side.range_code, side.function
     if rate is None or code is None or function is None or state.modifiers != 0:
         return None
@@ -2553,7 +2558,12 @@ def _resolution(
             return 0.01 if function == "CONT" else 0.0001
         table, shift = _DMM_S, 0 if rate == "S" else 1
     elif profile == FLUKE45_PROFILE:
-        table, shift = (_F45_S if rate == "S" else _F45_M), 1 if rate == "F" else 0
+        if identity.firmware == "2.5 D2.0" and function in DC_AC_CURRENT:
+            if rate != "S":
+                return None
+            table, shift = _EMULATED_CURRENT_S, 0
+        else:
+            table, shift = (_F45_S if rate == "S" else _F45_M), 1 if rate == "F" else 0
     else:
         return None
     # No reliable count size for frequency or for a range we cannot map.

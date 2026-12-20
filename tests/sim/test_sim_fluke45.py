@@ -1408,6 +1408,25 @@ def test_menu_drops_lines_but_ctrl_c_answers():
     assert [d["text"] for d in dropped] == ["VAC", "OHMS"]
 
 
+@pytest.mark.parametrize(("jack", "offered"), [("mA", (1, 2)), ("10A", (3, 4))])
+def test_emulation_dc_current_ranges_at_s(jack, offered):
+    meter = Meter()
+    meter.sim.emulation_switch()
+    meter.sim.move_lead(jack)
+    meter.expect("ADC", "RATE S")
+    readings = ("+0.0000E-3", "+0.000E-3", "+0.00000E+0", "+0.0000E+0")
+    for code in range(1, 7):
+        if code in offered:
+            meter.expect(f"RANGE {code}")
+            assert meter.ask("RANGE1?") == str(code)
+            assert meter.ask("MEAS1?") == f"{readings[code - 1]} ADC"
+        else:
+            meter.expect(f"RANGE {code}", prompt="!>")
+    meter.expect("AUTO")
+    meter.clock.sleep(6.0)
+    assert int(meter.ask("RANGE1?")) in offered
+
+
 def test_emulation_switch_and_fluke45_range_codes():
     # Run 2. The emulated identity keeps its own firmware. Both directions
     # select manual range 5. A subsequent *RST restores autorange.
@@ -1769,6 +1788,7 @@ SETTLED_BY = {
     "Remote guesses:": None,
     "Panel menu:": "2026-12-13 run 2",
     "Emulation switch:": "2026-12-13 run 2",
+    "Emulated DC current at S:": "2026-12-20",
     "Emulation guesses:": None,
     "Current jacks:": "2026-12-13 run 3",
     "Current jack guesses:": None,
