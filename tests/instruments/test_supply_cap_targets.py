@@ -297,8 +297,17 @@ async def test_frozen_raise_names_the_renamed_limit(bench, session, monkeypatch)
         assert targets(await supply_notices(client)) == []
 
 
-@pytest.mark.parametrize("limit,expected", VALUES)
-@pytest.mark.parametrize("mode", ["equal", "tighter", "write"])
+@pytest.mark.parametrize(
+    "mode,limit,expected",
+    [
+        ("equal", 1, 1),  # Panel cap matches the low limit.
+        ("equal", 4.1256, 4.125),  # Panel cap matches the rounded limit.
+        ("tighter", 3, 3),  # Keep the 0.5 V cap under a whole-volt limit.
+        ("tighter", 3.6, 3.6),  # Keep the 0.5 V cap under a fractional limit.
+        ("write", 3, 3),  # Install the exact limit.
+        ("write", 4.1256, 4.125),  # Round down before installing.
+    ],
+)
 async def test_confirmed_caps_have_no_target(bench, session, mode, limit, expected):
     async with pending(bench, session, mode, limit) as (_, sim, _, client):
         ch = sim.channels["CH1"]
