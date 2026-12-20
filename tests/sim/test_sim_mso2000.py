@@ -2485,7 +2485,15 @@ def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offs
     assert "222," in scope.events()[1]
 
 
-@pytest.mark.parametrize("case", ["damaged", "extra", "query", "reset"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "damaged",  # A damaged saved offset clips and replay continues.
+        "extra",  # An explicit write fails and drops the following position.
+        "query",  # A trailing query sees the restored offset.
+        "reset",  # A trailing reset clears the restored offset.
+    ],
+)
 def test_restored_offsets_follow_message_order(scope, case):
     scope.port.set_timeout(30000)
     scope.events()
