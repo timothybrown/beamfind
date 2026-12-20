@@ -848,11 +848,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _clear_link(self, ctx: SequenceContext) -> None:
         """The family's transport clear. Only a clear that ends in step unpoisons
         the link; one that fails raises, and nothing more is sent."""
-        transport = ctx.transport
-        if transport is None:
-            raise ToolError("the transport isn't open", unit=self.unit.name)
         try:
-            transport.clear(ctx.deadline)
+            ctx.clear()
         finally:
             self._quiet_generation = None
         # Cleared, the link no longer needs the panel, whatever the outputs read.

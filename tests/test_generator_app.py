@@ -9,7 +9,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Health
 from tests.conftest import FakeClock
-from tests.test_server import running, settle
+from tests.test_server import connected, new_session, running, settle, text
 
 pytestmark = pytest.mark.anyio
 
@@ -78,3 +78,57 @@ async def test_the_simulated_generator_uses_its_family_transport(
         assert probes and set(probes) == {b"*IDN?\n"}
         assert sent[len(probes)][0] == b"*IDN?\n"
         assert port.clear_calls == port.stb_calls == 0
+
+
+async def test_recover_and_emergency_off_use_the_audited_clear(
+    bench, clock, monkeypatch
+):
+    app = bench()
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        worker = app.workers["afg"]
+        transport = worker._transport
+        port = transport._port
+        budgets = []
+        clear = transport.clear
+
+        def clearing(deadline):
+            budgets.append(deadline - clock.monotonic())
+            return clear(deadline)
+
+        monkeypatch.setattr(transport, "clear", clearing)
+        port.fail_attributes_next = True
+        failed = await client.call_tool("afg_status")
+        assert failed.is_error
+        assert worker.state.health is Health.OK
+        assert worker.state.snapshot["channels"]["CH1"]["live"] == "off"
+
+        app.sims["afg"].panel_channel_on_off()
+        write = port.write
+
+        def slow_failure(message):
+            # An ambiguous OFF with less than a clear budget left.
+            if message == b"OUTPut1 OFF\n":
+                monkeypatch.setattr(port, "write", write)
+                clock.sleep(28)
+                raise TimeoutError("lost write")
+            return write(message)
+
+        monkeypatch.setattr(port, "write", slow_failure)
+        safe = await client.call_tool("bench_safe")
+        assert not safe.is_error, text(safe)
+        report = safe.structured_content["units"]["afg"]
+        audit = [r for r in app.journal.recent_audit(100) if r["type"] == "command"]
+        clears = [
+            i for i, r in enumerate(audit) if r["command"] == transport.clear_text
+        ]
+        assert len(clears) == 2
+        for i in clears:
+            assert audit[i - 1]["errors"] and not audit[i]["errors"]
+            assert audit[i + 1]["command"] == "*IDN?"
+        assert budgets == pytest.approx([transport.clear_budget_s] * 2)
+        assert report["outputs"] == {"CH1": "off"}
+        note = next(n for n in report["notes"] if "escalated" in n)
+        assert transport.clear_text in note
+        assert "USBTMC clear" not in note and "master" not in note

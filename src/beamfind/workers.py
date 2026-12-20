@@ -852,7 +852,8 @@ class SequenceContext:
         """Send the transport's own clear (such as a serial meter's Ctrl-C), audited
         under the name it gives (``clear_text``), the attempt and its result, a
         failed or unanswered one included. The clear is bounded by the transport's
-        ``clear_budget_s`` within the sequence's deadline. It's the one thing that
+        ``clear_budget_s`` within the sequence's deadline. An escalation with less
+        time left gets that budget for its emergency clear. It's the one thing that
         may go out before identity is checked, and in recovery; clean-up never
         sends it. A transport that doesn't describe its clear is refused, with
         nothing sent. A clear that fails raises, and an ambiguous one leaves the
@@ -877,7 +878,13 @@ class SequenceContext:
                 f"{self.unit.name}'s transport doesn't describe a clear it sends, so"
                 " nothing was sent"
             )
-        deadline = min(self.deadline, self._worker._clock() + budget)
+        end = self._worker._clock() + budget
+        if self._escalated and not self._recovering and self.deadline < end:
+            # A late ambiguous write can leave less time than the clear needs
+            # to establish that the link is usable. Give the emergency clear
+            # its full budget and keep the time left for the stop itself.
+            self.deadline = max(end, self.deadline + budget)
+        deadline = min(self.deadline, end)
         self._sent = True
         self._skip_errors = False
         self._in_flight = text
@@ -2917,17 +2924,19 @@ class InstrumentWorker:
 
     def _escalate(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> None:
         """Ruling R76 (D3): the same bench_safe item tries once more, on the
-        emergency route, within what is left of its own deadline. The ordinary
+        emergency route, within what is left of its own deadline plus any
+        extra time needed for the audited clear. The ordinary
         recovery is skipped: the unit is quarantined, as a recovery with no evidence
         would leave it, and the next attempt is delegated, so the driver's
         emergency_off clears the device, identifies it, then turns every output off
         and verifies it. A verified off ends the quarantine, as after any bench_safe
         on a quarantined unit; anything less leaves it quarantined."""
         ctx._escalated = True
+        clear = getattr(self._transport, "clear_text", None) or "a link clear"
         message = (
             f"{item.label} met ambiguous I/O on its healthy route ({_describe(error)}),"
-            " so it escalated once to its emergency route: a USBTMC clear, the"
-            " identity check, then the master off, verified"
+            f" so it escalated once to its emergency route with {clear},"
+            " an identity check, then turn-off and verification"
         )
         log.warning("%s: %s", self.unit.name, message)
         ctx.note(message)
@@ -3208,9 +3217,9 @@ class InstrumentWorker:
             )
 
     def _startup_wait(self) -> float:
-        """Before the first query after the service started, once (a reopen doesn't
-        wait again), wait for what the earlier run may have left running. Returns the
-        time waited.
+        """After the transport's own opening probes and before the worker's
+        first query, wait once for what the earlier run may have left running.
+        Returns the time waited.
 
         - A busy marker for this unit (``Journal.busy_until``), which a run leaves
           only if it died inside ``SequenceContext.busy`` or couldn't journal the
