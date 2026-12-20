@@ -88,6 +88,29 @@ def test_clear_resyncs_one_request_behind():
     assert link.ask("*IDN?") == IDN
 
 
+def test_another_clear_never_requests_the_previous_probe(monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    t.poison("connection state unknown")
+    t.clear(link.deadline)
+    assert link.port.read_calls == 0
+    assert link.port.writes == [PROBE, PROBE]
+    assert link.ask("*IDN?") == IDN
+
+    # If collection failed, the late probe still belongs to raw bulk-IN.
+    empty = RawReadTimeout(errno.ETIMEDOUT, "no bulk-IN data")
+    fault = OSError(errno.EIO, "collection failed")
+    raw = Mock(side_effect=[empty, fault, (b"TEK", False), empty, empty])
+    monkeypatch.setattr(link.port, "read_raw", raw)
+    with pytest.raises(TransportError, match="collection failed"):
+        t.clear(link.deadline)
+    reads = link.port.read_calls
+    with pytest.raises(TransportError, match="before EOM"):
+        t.clear(link.deadline)
+    assert t.poisoned and link.port.read_calls == reads
+
+
 def test_clear_resyncs_two_behind(monkeypatch):
     link = Link()
     t = link.transport
@@ -175,6 +198,78 @@ def test_clear_after_a_short_off_write_leaves_time_to_retry():
     assert t.receive(LINE, deadline) == b"0"
     assert link.port.writes[first:] == [PROBE, b"OUTPut1 OFF\n", b"OUTPut1?\n"]
     assert link.clock.now < deadline
+
+
+@pytest.mark.parametrize("split", [False, True])
+@pytest.mark.parametrize("rate", [131072, 65536])
+def test_clear_drains_a_slow_waveform_transfer(rate, split, monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.rate = rate
+    link.device.panel_channel_on_off()
+    t.send("TRACe:DEFine EMEMory,131072", link.deadline)
+    t.send(WAVEFORM, link.deadline)
+    if split:
+        # The first transfer can fit while the next is still in flight.
+        read = link.port.read
+        monkeypatch.setattr(
+            link.port, "read", lambda size: read(4096 if size > 262153 else size)
+        )
+    with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+        t.receive(ReplyContract(ReplyKind.BLOCK, 262153, 0.1), link.deadline)
+    reads = link.port.read_calls
+    first = link.port.write_calls
+    assert link.device.reply_open
+    deadline = link.clock.now + 5
+    t.clear(deadline)
+    assert link.port.read_calls == reads and link.port.write_calls == first + 1
+    assert not link.device.reply_open and not link.device.requests_behind
+    t.send("OUTPut1 OFF", deadline)
+    assert link.ask("OUTPut1?") == b"0"
+
+
+@pytest.mark.parametrize("fault", ["lost", "failed_stop", "port"])
+def test_clear_resumes_a_waveform_without_a_saved_header(fault):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    link.device.edit = (9000,) * 131072
+    if fault == "port":
+        link.port.write((WAVEFORM + "\n").encode("ascii"))
+    else:
+        t.send(WAVEFORM, link.deadline)
+    assert link.port.read(8192).startswith(b"#6262144")
+    if fault == "failed_stop":
+        with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+            t.send("OUTPut1 OFF", link.clock.now + 0.1)
+    else:
+        t.poison("lost the first piece of the waveform")
+    assert link.device.reply_open
+    t.clear(link.clock.now + 5.5)
+    assert not link.device.reply_open and not link.device.requests_behind
+    t.send("OUTPut1 OFF", link.deadline)
+    assert link.ask("OUTPut1?") == b"0"
+
+
+def test_clear_reserves_time_for_status_before_requesting_a_continuation():
+    link = Link()
+    t = link.transport
+    t.open()
+    t.send(WAVEFORM, link.deadline)
+    assert link.port.read(64).startswith(b"#42000")
+    t.poison("stopped between transfers")
+    reads = link.port.stb_calls
+    first = link.port.write_calls
+    with pytest.raises(TransportError, match="budget"):
+        t.clear(link.clock.now + 2)
+    assert t.poisoned and link.port.stb_calls == reads
+    assert link.port.write_calls == first
+    t.clear(link.deadline)
+    assert link.ask("*IDN?") == IDN
 
 
 def test_clear_drains_an_open_long_reply(monkeypatch):
@@ -336,6 +431,42 @@ def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeyp
             t.clear(link.deadline)
         assert t.poisoned and port.write_calls == before + 1
         assert port.read_calls == 0
+
+
+def test_open_collects_a_slow_transfer_requested_before_reopening():
+    link = Link()
+    link.device.rate = 131072
+    link.device.edit = (9000,) * 131072
+    old = link.port_for_device()
+    old.write((WAVEFORM + "\n").encode("ascii"))
+    old.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        old.read(262153)
+    old.close()
+
+    link.transport.open()
+    assert not link.device.reply_open and not link.device.requests_behind
+    assert link.port.read_calls == 0
+    assert link.ask("*IDN?") == IDN
+
+
+def test_open_budgets_for_a_stalled_status_read(monkeypatch):
+    link = Link()
+    t = link.transport
+
+    def stalled():
+        # The kernel's control timeout ignores the descriptor timeout.
+        link.clock.sleep(5)
+        raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
+
+    monkeypatch.setattr(link.device, "stb", stalled)
+    start = link.clock.now
+    with pytest.raises(TransportError, match="status byte stalled"):
+        t.open()
+    assert link.clock.now - start <= t.clear_budget_s
+    assert t.poisoned and not link.port.writes
+    with pytest.raises(TransportError, match="not open"):
+        t.send("OUTPut1 OFF", link.deadline)
 
 
 def test_open_resyncs_before_returning(monkeypatch):
