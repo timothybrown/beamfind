@@ -25,12 +25,12 @@ from beamfind.transports.usbtmc import (
 # common.idn, pinned to the verified catalog form by the transport tests.
 _IDN = "*IDN?"
 _PROBE = (_IDN + "\n").encode("ascii")
+_IDN_MAX = 256
 # The largest reply seen on the bench, including its block header and LF.
 # On a new connection the original request and header may both be lost.
 _MAX_REPLY = 262153
-# The full waveform took 0.82 s. The successful resync waited 0.5 s for
-# each raw identity transfer (usually there within 10 ms).
-_WAVEFORM_MS = 1200
+# The successful resync waited 0.5 s for each raw identity transfer
+# (usually there within 10 ms).
 _PROBE_MS = 500
 # READ_STB's control transfer ignores the descriptor timeout. The interrupt
 # endpoint can then take the descriptor's own timeout as well.
@@ -47,9 +47,9 @@ class _PartialReply:
     limit: int = _MAX_REPLY
     data: bytearray = field(default_factory=bytearray)
     from_start: bool = True
-    request_pending: bool = False
-    check_attributes: bool = False
-    raw_only: bool = False
+    # A timeout can leave a transfer pending. Other I/O errors can also
+    # mean the request never arrived. A probe must only be collected raw.
+    state: Literal["idle", "pending", "uncertain", "attributes", "probe"] = "idle"
 
     def remaining(self) -> int:
         cap = min(self.limit, _MAX_REPLY)
@@ -101,18 +101,28 @@ class TekAFGTransport(UsbtmcTransport):
             self._partial = _PartialReply(from_start=False)
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
-        self._partial = _PartialReply(max_bytes, check_attributes=True)
+        self._partial = _PartialReply(max_bytes)
         self._line_ready_by = self._clock() + _SLOW_LINE_S
-        try:
-            reply = self._read_into(port, self._partial.data, max_bytes, end)
-        except TimeoutError:
-            # Unlike a deadline between reads, a timed-out read has sent
-            # a request. Its transfer can still be coming.
-            self._partial.request_pending = True
-            raise
+        reply = self._read_into(port, self._partial.data, max_bytes, end)
         self._partial = None
         self._line_ready_by = 0.0
         return reply
+
+    def _read_transfer(self, port: KernelPort, data: bytearray, size: int) -> bool:
+        reply = self._partial
+        assert reply is not None and data is reply.data
+        before = len(data)
+        reply.state = "uncertain"
+        try:
+            eom = super()._read_transfer(port, data, size)
+        except OSError as error:
+            if len(data) > before:
+                reply.state = "attributes"  # only MSG_IN_ATTR failed
+            elif isinstance(error, TimeoutError):
+                reply.state = "pending"
+            raise
+        reply.state = "idle"
+        return eom
 
     def clear(self, deadline: float) -> None:
         self._refuse_class_request("clear")
@@ -150,7 +160,7 @@ class TekAFGTransport(UsbtmcTransport):
                     self.poisoned = False
                     self._why = ""
                     return
-                self._finish(port, end, _PartialReply(raw_only=True), transfer)
+                self._finish(port, end, _PartialReply(state="probe"), transfer)
         except OSError as error:
             raise TransportError(f"AFG resync failed: {_describe(error)}") from error
 
@@ -188,28 +198,38 @@ class TekAFGTransport(UsbtmcTransport):
         if reply is None:
             queued = self._raw(port, end, MIN_TIMEOUT_MS)
             if queued is not None:
-                late = _PartialReply(raw_only=self._last_send == "probe")
+                late = _PartialReply(
+                    state="probe" if self._last_send == "probe" else "idle"
+                )
                 self._finish(port, end, late, queued)
             return
-        if not reply.from_start and not reply.data and not reply.request_pending:
-            self._drain_unknown(port, end, reply)
-            return
         left = reply.remaining()
-        # MSG_IN_ATTR itself may have failed after the last read.
-        if reply.check_attributes and reply.data and port.transfer_attributes() & EOM:
+        if reply.state == "attributes":
+            if port.transfer_attributes() & EOM:
+                return
+            reply.state = "idle"
+        if reply.state == "idle":
+            if reply.data:
+                # The preceding transfer completed without EOM. No next
+                # request went out, so nothing can arrive by waiting.
+                self._finish(port, end, reply, None)
+            elif not reply.from_start:
+                self._drain_unknown(port, end, reply)
             return
-        reply.check_attributes = False
-        if reply.request_pending and reply.limit > 4096:
-            wait_ms = self._drain_ms(end)
-        elif reply.raw_only:
-            wait_ms = _PROBE_MS
-        elif reply.data:
-            wait_ms = _WAVEFORM_MS
+        if reply.state == "probe":
+            queued = self._raw(port, end, _PROBE_MS, left)
+        elif reply.state == "uncertain" and (reply.data or not reply.from_start):
+            # We know the reply needs another transfer. Either request
+            # can supply it, just as on a reopened descriptor.
+            queued = self._request_raw(port, end, reply)
         else:
-            wait_ms = MIN_TIMEOUT_MS
-        queued = self._raw(port, end, wait_ms, left)
-        if queued is not None or reply.data or reply.raw_only:
-            self._finish(port, end, reply, queued)
+            wait_ms = self._drain_ms(end) if reply.limit > 4096 else MIN_TIMEOUT_MS
+            queued = self._raw(port, end, wait_ms, left)
+            if queued is None:
+                if reply.data or not reply.from_start:
+                    raise TransportError("AFG raw read timed out before EOM")
+                return  # No first transfer. The probe spends any held request.
+        self._finish(port, end, reply, queued)
 
     def _drain_unknown(
         self, port: KernelPort, end: float, reply: _PartialReply
@@ -242,13 +262,15 @@ class TekAFGTransport(UsbtmcTransport):
         left = reply.remaining()
         if left <= 0:
             raise TransportError("AFG reply reached its length before EOM")
+        reply.state = "uncertain"
         port.set_timeout(self._drain_ms(end))
-        reply.request_pending = True
-        port.request_read(left)
+        # Even a request for the last few samples may end up answering
+        # *IDN?. Give it room for that reply. Still cap the drain at left.
+        port.request_read(max(left, _IDN_MAX))
+        reply.state = "pending"
         transfer = self._raw(port, end, self._drain_ms(end), left)
         if transfer is None:
             raise TransportError("AFG raw read timed out before EOM")
-        reply.request_pending = False
         return transfer
 
     def _finish(
@@ -259,27 +281,18 @@ class TekAFGTransport(UsbtmcTransport):
         queued: tuple[bytes, bool] | None,
     ) -> None:
         self._partial = reply
-        reply.request_pending = False
         while True:
             if queued is not None:
                 chunk, eom = queued
                 reply.data += chunk
-            elif reply.raw_only:
+            elif reply.state == "probe":
                 raise TransportError("AFG raw read timed out before EOM")
             else:
                 left = reply.remaining()
                 if left <= 0:
                     raise TransportError("AFG reply reached its length before EOM")
-                port.set_timeout(self._remaining_ms(end))
-                reply.request_pending = True
-                chunk = port.read(left)
-                reply.request_pending = False
-                if not chunk:
-                    raise TransportError("zero-length read draining the AFG reply")
-                reply.data += chunk
-                reply.check_attributes = True
-                eom = port.transfer_attributes() & EOM
-                reply.check_attributes = False
+                port.set_timeout(self._drain_ms(end))
+                eom = self._read_transfer(port, reply.data, left)
             left = reply.remaining()
             if left < 0 or (left == 0 and not eom):
                 raise TransportError("AFG reply exceeded its declared length")
@@ -287,7 +300,7 @@ class TekAFGTransport(UsbtmcTransport):
                 self._partial = None
                 return
             if queued is not None:
-                if reply.raw_only:
+                if reply.state == "probe":
                     queued = self._raw(port, end, _PROBE_MS, left)
                 else:
                     queued = self._request_raw(port, end, reply)

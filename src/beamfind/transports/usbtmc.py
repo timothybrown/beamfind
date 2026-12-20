@@ -475,16 +475,20 @@ class UsbtmcTransport(Transport):
             port.set_timeout(_timeout_ms(remaining))
             # One more than the cap allows, so a reply that fits exactly is told
             # apart from one that runs over.
-            chunk = port.read(max_bytes - len(data) + 1)
-            if not chunk:
-                detail = "zero-length read: an empty transfer, or a late reply"
-                raise self._ambiguous("read", detail)
-            data += chunk
-            if port.transfer_attributes() & EOM:
+            if self._read_transfer(port, data, max_bytes - len(data) + 1):
                 return bytes(data)
             if len(data) > max_bytes:
                 detail = f"over {max_bytes} bytes with no end of message"
                 raise self._ambiguous("read", detail)
+
+    def _read_transfer(self, port: KernelPort, data: bytearray, size: int) -> bool:
+        """Issue one request, append the transfer and report EOM."""
+        chunk = port.read(size)
+        if not chunk:
+            detail = "zero-length read: an empty transfer, or a late reply"
+            raise self._ambiguous("read", detail)
+        data += chunk
+        return bool(port.transfer_attributes() & EOM)
 
 
 def _refused(why: str, request: str) -> str:

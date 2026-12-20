@@ -51,6 +51,13 @@ class Link:
         self.transport.send(command, self.deadline)
         return self.transport.receive(LINE, self.deadline)
 
+    def stop_and_verify(self, deadline):
+        assert self.device.output_on
+        self.transport.send("OUTPut1 OFF", deadline)
+        self.transport.send("OUTPut1?", deadline)
+        assert self.transport.receive(LINE, deadline) == b"0"
+        assert self.clock.now < deadline
+
 
 def test_clear_resyncs_one_request_behind():
     link = Link()
@@ -193,11 +200,8 @@ def test_clear_after_a_short_off_write_leaves_time_to_retry():
     deadline = link.clock.now + 1
     first = len(link.port.writes)
     t.clear(deadline)
-    t.send("OUTPut1 OFF", deadline)
-    t.send("OUTPut1?", deadline)
-    assert t.receive(LINE, deadline) == b"0"
+    link.stop_and_verify(deadline)
     assert link.port.writes[first:] == [PROBE, b"OUTPut1 OFF\n", b"OUTPut1?\n"]
-    assert link.clock.now < deadline
 
 
 @pytest.mark.parametrize("split", [False, True])
@@ -228,6 +232,79 @@ def test_clear_drains_a_slow_waveform_transfer(rate, split, monkeypatch):
     assert not link.device.reply_open and not link.device.requests_behind
     t.send("OUTPut1 OFF", deadline)
     assert link.ask("OUTPut1?") == b"0"
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+@pytest.mark.parametrize("failure", ["first", "next", "drain"])
+def test_clear_after_a_waveform_read_error(failure, accepted, monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    t.send(WAVEFORM, link.deadline)
+    read = link.port.read
+    first = True
+
+    def failed_collection(size):
+        nonlocal first
+        if first and failure != "first":
+            first = False
+            data = read(8192)
+            if failure == "drain":
+                link.clock.sleep(0.2)  # expire between transfers
+            return data
+        # An I/O error alone cannot tell us if the request got through.
+        if accepted:
+            link.device.on_read_request(size)
+        raise OSError(errno.EIO, "bulk-IN collection failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(link.port, "read", failed_collection)
+        if failure == "drain":
+            with pytest.raises(AmbiguousIO, match="before EOM"):
+                t.receive(ReplyContract(ReplyKind.BLOCK, 262153, 0.1), link.deadline)
+            with pytest.raises(TransportError, match="EIO"):
+                t.clear(link.deadline)
+        else:
+            with pytest.raises(AmbiguousIO, match="EIO"):
+                t.receive(ReplyContract(ReplyKind.BLOCK, 262153), link.deadline)
+    assert t.poisoned
+    assert link.device.reply_open == (accepted or failure != "first")
+    deadline = link.clock.now + 2
+    t.clear(deadline)
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
+
+
+@pytest.mark.parametrize("accepted", [True, False])
+def test_retry_after_a_failed_raw_continuation(accepted, monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    t.send(WAVEFORM, link.deadline)
+    assert link.port.read(8192).startswith(b"#6262144")
+    t.poison("lost the header")
+    request = link.port.request_read
+
+    def fail_request(size):
+        if accepted:
+            request(size)
+        raise OSError(errno.EIO, "request failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(link.port, "request_read", fail_request)
+        with pytest.raises(TransportError, match="request failed"):
+            t.clear(link.deadline)
+    assert t.poisoned and link.device.reply_open
+    deadline = link.clock.now + 2
+    t.clear(deadline)
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
 
 
 @pytest.mark.parametrize("fault", ["lost", "failed_stop", "port"])
@@ -304,6 +381,7 @@ def test_clear_drains_an_open_long_reply(monkeypatch):
 
     # Stop between ordinary reads. The already-read bytes count against
     # both the contract and the block's own length, even during recovery.
+    link.device.panel_channel_on_off()
     t.send(WAVEFORM, link.deadline)
     read = link.port.read
     with monkeypatch.context() as patch:
@@ -320,11 +398,16 @@ def test_clear_drains_an_open_long_reply(monkeypatch):
     with monkeypatch.context() as patch:
         raw = Mock(wraps=link.port.read_raw)
         continuation = Mock(wraps=read)
+        attributes = Mock(wraps=link.port.transfer_attributes)
         patch.setattr(link.port, "read_raw", raw)
         patch.setattr(link.port, "read", continuation)
-        t.clear(link.deadline)
-        assert raw.call_args_list[0].args == (262153 - 8192,)
+        patch.setattr(link.port, "transfer_attributes", attributes)
+        deadline = link.clock.now + 2
+        t.clear(deadline)
+        raw.assert_called_once()  # only the final empty probe
         continuation.assert_called_once_with(262153 - 8192)
+        attributes.assert_called_once()  # EOM for the continuation
+    link.stop_and_verify(deadline)
     assert link.ask("*IDN?") == IDN
 
     # A block that reaches its declared length without EOM can't authorize a probe.
@@ -434,7 +517,7 @@ def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeyp
 
 
 @pytest.mark.parametrize("rate", [131072, 65536])
-@pytest.mark.parametrize("pending", [262153, 65536, None])
+@pytest.mark.parametrize("pending", [262153, 262144, 65536, None])
 def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending):
     link = Link()
     link.device.rate = rate
@@ -458,10 +541,7 @@ def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending)
     assert link.port.read_calls == 0
     assert link.port.writes == [PROBE] * (1 if pending is None else 2)
     assert link.ask("*IDN?") == IDN
-    t.send("OUTPut1 OFF", deadline)
-    t.send("OUTPut1?", deadline)
-    assert t.receive(LINE, deadline) == b"0"
-    assert link.clock.now < deadline
+    link.stop_and_verify(deadline)
 
 
 def test_open_budgets_for_a_stalled_status_read(monkeypatch):

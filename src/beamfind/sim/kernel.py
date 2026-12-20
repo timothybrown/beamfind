@@ -88,6 +88,11 @@ SIM_ASSUMPTIONS = [
         " waveform, even if the host fails to collect the first transfer."
         " Not yet settled on the bench."
     ),
+    (
+        "Read errors: allow EIO before or after the AFG accepts a request."
+        " Assume an accepted request can still deliver its whole transfer"
+        " after the failed read. Not yet settled on the bench."
+    ),
 ]
 
 
