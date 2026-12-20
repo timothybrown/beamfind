@@ -39,14 +39,23 @@ class _AFGRow(GeneratorModelRow):
             return "load must be whole ohms with at most three significant digits"
         return None
 
-    def readback_errors(self, amplitude: float, offset: float) -> tuple[float, float]:
+    def readback_errors(
+        self, signal: Mapping[str, Setting | None]
+    ) -> tuple[Decimal, Decimal] | None:
         # Run 1 showed four significant digits, down to 0.1 mVpp and 1 mV.
-        # Assume half a step of uncertainty in each. High and low can be
-        # derived from the same rounded readings and cannot narrow the bounds.
-        return (
-            float(_step(amplitude, *_PRECISION["amplitude"]) / 2),
-            float(_step(offset, *_PRECISION["offset"]) / 2),
-        )
+        amplitude, offset = signal["amplitude"], signal["offset"]
+        amp_error = _step(amplitude, *_PRECISION["amplitude"]) / 2
+        offset_error = _step(offset, *_PRECISION["offset"]) / 2
+        # High and low can contradict these readings, but cannot narrow the
+        # bounds. Run 1 saw the endpoints rounded again from the display.
+        half, center = Decimal(str(amplitude)) / 2, Decimal(str(offset))
+        for key, nominal in (("high", center + half), ("low", center - half)):
+            endpoint = signal.get(key)
+            if endpoint is not None:
+                error = offset_error + amp_error / 2 + _step(endpoint, 4, 3) / 2
+                if abs(Decimal(str(endpoint)) - nominal) > error:
+                    return None
+        return amp_error, offset_error
 
 
 # Quick Start pp. 1, 21 and 59 give the channel, swing and fixed source.
@@ -560,10 +569,13 @@ class TekAFGFamily(GeneratorDriver):
             amplitude, offset = after["amplitude"], after["offset"]
             if amplitude is None or offset is None:
                 return False
-            amp_error, offset_error = AFG2021.readback_errors(amplitude, offset)
+            errors = AFG2021.readback_errors(after)
+            if errors is None:
+                return False
+            amp_error, offset_error = errors
             half = Decimal(str(amplitude)) / 2
             nominal = Decimal(str(offset)) + (half if name == "high" else -half)
-            error = Decimal(str(offset_error)) + Decimal(str(amp_error)) / 2
+            error = offset_error + amp_error / 2
             target = Decimal(str(value))
             return (
                 abs(nominal - target) <= error

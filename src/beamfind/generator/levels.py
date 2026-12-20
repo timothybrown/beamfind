@@ -55,9 +55,11 @@ class GeneratorModelRow(ModelRow):
         """A family may restrict which in-range resistances the display retains."""
         return None
 
-    def readback_errors(self, amplitude: float, offset: float) -> tuple[float, float]:
-        """Maximum rounding errors in the displayed amplitude and offset, in volts."""
-        return 0, 0
+    def readback_errors(
+        self, signal: Mapping[str, Setting | None]
+    ) -> tuple[Decimal, Decimal] | None:
+        """Amplitude and offset rounding errors in volts, or None for conflicting readings."""
+        return Decimal(0), Decimal(0)
 
 
 @dataclass(frozen=True)
@@ -118,9 +120,12 @@ def peaks(
     rating = Fraction(str(row.open_peak_v)) * display
     margin = 0
     if readback:
-        amp_error, offset_error = row.readback_errors(amplitude, offset)
-        half_error = Fraction(str(amp_error)) / 2
-        margin = Fraction(str(offset_error))
+        errors = row.readback_errors(signal)
+        if errors is None:
+            return None
+        amp_error, offset_error = errors
+        half_error = Fraction(amp_error) / 2
+        margin = Fraction(offset_error)
         # Could any signal matching both readings fit the physical window?
         # Even a completely uncertain offset cannot make a wider swing fit.
         if max(0, abs(center) - margin) + max(0, half - half_error) > rating:

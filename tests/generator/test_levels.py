@@ -82,7 +82,7 @@ def test_levels_compare_at_the_rows_resolution():
     before = {"offset": -0.3, "high": 0.6, "frequency": 50, "phase": None}
     after = {"offset": -0.302, "high": 0.6008, "frequency": 50.0001, "phase": 0}
     assert moved_settings(row, before, after) == {"offset", "frequency"}
-    signal = dict(shape="sine", amplitude=1.001, unit="Vpp", load="high_z")
+    signal = {"shape": "sine", "amplitude": 1.001, "unit": "Vpp", "load": "high_z"}
     positive = peaks(ROW, signal | {"offset": -0.25}, "high_z")
     negative = peaks(ROW, signal | {"offset": 0.25}, "high_z")
     assert positive == Levels(-0.7505, 0.2505)

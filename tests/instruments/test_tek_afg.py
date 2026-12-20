@@ -310,11 +310,13 @@ async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("offset", [10, 5])
+@pytest.mark.parametrize("offset", [10, 5, 1])
 async def test_impossible_display_levels_never_earn_a_write(tmp_path, offset):
     async with generator_rig(ADAPTER, tmp_path) as r:
         if offset == 10:
             await r.tool("configure")
+        # At 50 Ω even 1 V offset, though within the physical rating, is
+        # impossible with the observed endpoints of a centred 1 Vpp sine.
         before = r.writes
         r.tap.rewrite = lambda m: (
             (lambda _: f"{offset}\n".encode())
