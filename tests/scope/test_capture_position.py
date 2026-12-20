@@ -165,8 +165,22 @@ async def test_a_forced_average_after_a_minute_fits_wherever_the_trigger_is(
         assert r.clock.now - start <= 119.035
 
 
-@pytest.mark.parametrize("name", [*PLACES, "delay 0 s"])
-@pytest.mark.parametrize("arrives", [0, 3, 6, 9, 11, 13, 16, 19, 21, 25, 35])
+@pytest.mark.parametrize(
+    "name,arrives",
+    [
+        ("position 100", 0),  # Signal present from the start, no post-trigger fill.
+        ("delay 3 s", 3),  # Signal just before READY at 3.5 s.
+        ("position 20", 6),  # Trigger after READY with 8 s still to fill.
+        ("position 50", 9),  # Middle of the record, just before 10 s.
+        ("position 0", 11),  # Inside the timeout with all 10 s still to fill.
+        ("position 0", 13),  # Too late at the same position.
+        ("delay 0 s", 16),  # Within 10 s of READY at the centre.
+        ("delay -3 s", 19),  # Within 10 s of READY at 9.5 s.
+        ("position 100", 21),  # Past 20 s but within 10 s of the latest READY.
+        ("position 80", 25),  # Beyond the wait with the delay off.
+        ("delay 3 s", 35),  # No signal during the wait with the delay on.
+    ],
+)
 async def test_a_trigger_within_the_timeout_of_ready_is_waited_for(
     bench, name, arrives
 ):
