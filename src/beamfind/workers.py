@@ -512,12 +512,12 @@ class TransportFault:
     def hub(self) -> str | None:
         return None if self.usb_path is None else hub_path(self.usb_path)
 
-    def lines(self) -> list[str]:
+    def lines(self, *, instrument: str = "unit") -> list[str]:
         where = self.usb_path or "unknown"
         if self.hub is not None:
             where += f" (hub {self.hub})"
         return [
-            f"unit: {self.unit}",
+            f"{instrument}: {self.unit}",
             f"device node: {self.node or 'unknown'}",
             f"USB path: {where}",
             f"command in flight: {self.command or 'none'}",
@@ -3429,7 +3429,8 @@ class InstrumentWorker:
             self._end_quarantine_if_verified(item)
         else:
             fault = self._fault(ctx, command, tried, where)
-            ctx._notes.extend(fault.lines())
+            label = getattr(self._driver, "instrument_label", "unit")
+            ctx._notes.extend(fault.lines(instrument=label))
             if error is not None:
                 _attach(error, fault)
         with self._lock:

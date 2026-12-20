@@ -270,6 +270,16 @@ class Fluke45Family(MeterDriver):
     vid = None
     catalog_file = "fluke45.json"
     family_label = "Fluke 45 dialect"
+    instructions_paragraph = (
+        "Meter: bench_safe skips the meter. It has no output-off tool. Check the"
+        " leads with the user. Never wire both current jacks or recall a setup during"
+        " a call. Resistance, continuity and diode tests pass current without a"
+        " prompt. Use _status before _configure. Entering or leaving current can"
+        " close or open the circuit. Use _current_path when required, never an"
+        " arming grant. On the DMM4020 profile a declared 10 A jack can allow entry"
+        " before the probe checks it. Stop on a wiring mismatch. After a power"
+        " cycle, check the settings again."
+    )
     checked_text = "a DMM4020 on firmware 2.5 D2.0"
     untested_sentence = (
         "Readings should work; watch the first resistance, continuity, diode and"
@@ -375,6 +385,7 @@ class Fluke45Family(MeterDriver):
             identity=identity,
             sentence=f"{cls.untested_sentence} {RANGE_TABLE_SENTENCE}",
             model_name="Fluke 45",
+            instrument=cls.instrument_label,
         )
 
     # Direct commands
@@ -783,7 +794,7 @@ class Fluke45Family(MeterDriver):
             unit = self.unit.name
             raise ToolError(
                 f"{unit}'s trigger type couldn't be read (TRIGGER?), so the change"
-                " wasn't sent: the panel couldn't be locked for it",
+                " wasn't sent: Beamfind couldn't tell whether to take remote control",
                 unit=unit,
                 next_step="nothing was changed; try again",
             )
@@ -891,10 +902,12 @@ class Fluke45Family(MeterDriver):
         if why is None:
             what = (
                 f"{TAKEN_BACK}: {unit} is the user's at its panel (its local key, a"
-                " panel change or its power switch), so nothing was written"
+                " panel change or its power switch), so no requested setting was written"
             )
         else:
-            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was written"
+            what = (
+                f"{TREATED_AS_TAKEN_BACK} ({why}), so no requested setting was written"
+            )
         return ToolError(
             what,
             unit=unit,
@@ -1697,8 +1710,8 @@ class Fluke45Family(MeterDriver):
         if judged.effect is Effect.FORBIDDEN:
             raise ToolError(
                 f"{step.text} is refused on every route: trigger types 4 and 5 listen"
-                " on the rear trigger input, which nothing here drives; nothing was"
-                " sent",
+                " on the rear trigger input, which nothing here drives. No requested"
+                " setting was sent",
                 unit=unit,
                 next_step="use trigger type 1, 2 or 3",
             )
@@ -1707,7 +1720,7 @@ class Fluke45Family(MeterDriver):
                 f"{step.text} wasn't judged: a display's function couldn't be read"
                 f" just now (primary {state.primary or 'unknown'}, secondary"
                 f" {state.secondary or 'unknown'}), so whether it changes the"
-                " current path can't be told; nothing was sent"
+                " current path can't be told; no requested setting was sent"
                 + (f". {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""),
                 unit=unit,
                 next_step=(
@@ -1720,7 +1733,7 @@ class Fluke45Family(MeterDriver):
         what = (
             f"{step.text} would change {unit}'s current path ({why}"
             + (f"; {unmet}" if unmet else "")
-            + "), so nothing was sent"
+            + "), so no requested setting was sent"
         )
         next_step = f"use {unit}_current_path, which asks the user"
         if (
@@ -1805,18 +1818,19 @@ class Fluke45Family(MeterDriver):
             form = None
         if form is None:
             raise ToolError(
-                f"{unit} has no command for that ({entry}); nothing was sent",
+                f"{unit} has no command for that ({entry}); no requested setting was sent",
                 unit=unit,
             )
         lacks = ON_FLUKE45 if profile == FLUKE45_PROFILE else ON_DMM4020
         if profile not in PROFILES:
             raise ToolError(
-                f"{unit}'s profile isn't identified, so nothing was sent", unit=unit
+                f"{unit}'s profile isn't identified, so no requested setting was sent",
+                unit=unit,
             )
         if lacks in form.refuse_when:
             raise ToolError(
                 f"{form.wire.split('{')[0]} wasn't sent:"
-                f" {for_unit(form.refuse_when[lacks], unit)}; nothing was sent",
+                f" {for_unit(form.refuse_when[lacks], unit)}",
                 unit=unit,
             )
         threshold = (args or {}).get("threshold")
@@ -1828,7 +1842,7 @@ class Fluke45Family(MeterDriver):
         ):
             raise ToolError(
                 f"HOLDTHRESH {threshold} wasn't sent:"
-                f" {form.refuse_when[HOLD_BEYOND_PROFILE]}; nothing was sent",
+                f" {form.refuse_when[HOLD_BEYOND_PROFILE]}",
                 unit=unit,
             )
         return _Step(op, entry, args, render(form, args or {}), check)
@@ -1849,7 +1863,7 @@ class Fluke45Family(MeterDriver):
             if entry not in {e.id for e in self._catalog().entries}:
                 raise ToolError(
                     f"{self.unit.name}'s secondary display can't show {function};"
-                    " nothing was sent",
+                    " no requested setting was sent",
                     unit=self.unit.name,
                 )
         return self._step(
@@ -2037,7 +2051,7 @@ class Fluke45Family(MeterDriver):
                 raise ToolError(
                     "dB power needs a reference impedance of 2, 4, 8 or 16 ohms"
                     f" (DBREF 1 to 4, p. 4-19), and {unit}'s reference {found}, so"
-                    " it would refuse DBPOWER; nothing was sent",
+                    " it would refuse DBPOWER; no requested setting was sent",
                     unit=unit,
                     next_step="give db_ref 1 to 4 in the same call",
                 )
@@ -2047,8 +2061,8 @@ class Fluke45Family(MeterDriver):
         if modifiers is None:
             raise ToolError(
                 f"{unit}'s modifiers (MOD?) couldn't be read just now, so whether"
-                f" {enter[0]} needs DBCLR first (p. 4-19) isn't known; nothing was"
-                " sent",
+                f" {enter[0]} needs DBCLR first (p. 4-19) isn't known; no requested"
+                " setting was sent",
                 unit=unit,
                 next_step=f"read {unit}_status, then try again",
             )
@@ -2066,7 +2080,7 @@ class Fluke45Family(MeterDriver):
             raise ToolError(
                 f"switching {unit} between dB and dB power needs DBCLR first"
                 f" (p. 4-19), which also clears {' and '.join(lost)}, on now;"
-                " nothing was sent",
+                " no requested setting was sent",
                 unit=unit,
                 next_step=(
                     f"ask for {' and '.join(lost)} in the same call to set it"
@@ -2118,7 +2132,7 @@ class Fluke45Family(MeterDriver):
                         f"{unit}_current_path wasn't sent: expect says primary"
                         f" {expect.primary}, secondary {expect.secondary}, but {unit}"
                         f" reads primary {displays.primary or 'unknown'}, secondary"
-                        f" {displays.secondary or 'unknown'}; nothing was sent.{tail}",
+                        f" {displays.secondary or 'unknown'}.{tail}",
                         unit=unit,
                         next_step="check the meter's state, then call again with expect as read",
                     )
@@ -2129,8 +2143,8 @@ class Fluke45Family(MeterDriver):
                 path = reckon_path(displays, final, [step.op for step in steps])
                 if path is None:
                     raise ToolError(
-                        f"{unit}_current_path wasn't sent: by the server's reckoning it"
-                        f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
+                        f"{unit}_current_path wasn't sent: this change leaves the"
+                        f" meter's current path untouched.{tail}",
                         unit=unit,
                         next_step=f"use {unit}_configure, which needs no approval",
                     )
@@ -2152,8 +2166,7 @@ class Fluke45Family(MeterDriver):
                     wrong.append(f"profile is {profile!r}, not {args.profile!r}")
                 if wrong:
                     raise ToolError(
-                        f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
-                        f" was sent.{tail}",
+                        f"{unit}_current_path wasn't sent: {'; '.join(wrong)}.{tail}",
                         unit=unit,
                         next_step="call again with the right values, if the change is still wanted",
                     )

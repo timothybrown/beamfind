@@ -12,7 +12,7 @@ from typing import Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from beamfind.instruments.base import ModelRow, ToolInput, ToolResult
+from beamfind.instruments.base import SUMMARY_MAX, ModelRow, ToolInput, ToolResult
 from beamfind.workers import Health
 
 # One of a meter's displays. A family with channels later adds its own names.
@@ -163,7 +163,36 @@ class StatusArgs(ToolInput):
     pass
 
 
-class MeterStatus(ToolResult):
+def _last_reading(reading: Reading) -> str:
+    value = reading.validity
+    if reading.value is not None:
+        value = f"{reading.value} {reading.unit or '(scale unknown)'}"
+    text = f" Last {reading.display} reading: {value}."
+    if reading.may_be_arbitrarily_old:
+        text += " This value may be arbitrarily old."
+    return text
+
+
+class MeterResult(ToolResult):
+    """Keep warnings in the text alongside the full structured result."""
+
+    def _summary(self, message: str) -> str:
+        text = " ".join([message, *self.notes])
+        return text if len(text) <= SUMMARY_MAX else text[: SUMMARY_MAX - 1] + "…"
+
+    def settings_summary(
+        self, sent: list[str], stopped: str | None, probes: list[ProbeRecord]
+    ) -> str:
+        message = "Meter changes stopped." if stopped else "Meter settings checked."
+        message += " Requested settings sent: " + (", ".join(sent) or "none") + "."
+        for probe in probes:
+            message += f" Jack probe: {probe.outcome} ({probe.detail})."
+        if stopped and not any(stopped in note for note in self.notes):
+            message += f" {stopped}"
+        return self._summary(message)
+
+
+class MeterStatus(MeterResult):
     model: str | None
     firmware: str | None
     serial: str | None
@@ -181,6 +210,27 @@ class MeterStatus(ToolResult):
     local_key: str | None
     last_reading: Reading | None
     last_secondary: Reading | None
+
+    def summary(self) -> str:
+        config = self.configuration
+        secondary = "off" if config.secondary.on is False else config.secondary.function
+        message = (
+            f"Meter {self.model or 'model unknown'} ({self.health.value}, {self.remote})."
+            f" Primary: {config.primary.function or 'unknown'}."
+            f" Secondary: {secondary or 'unknown'}."
+            f" Declared jack: {self.jack.declared or 'unknown'}."
+            f" Wiring mismatch: {self.jack.mismatch.state}."
+        )
+        if self.last_reading is None:
+            message += " No reading saved."
+        else:
+            message += _last_reading(self.last_reading)
+            if self.last_secondary:
+                message += _last_reading(self.last_secondary)
+            message += f" Reply read at Unix time {self.last_reading.read_at}."
+        if self.notice and self.notice not in self.notes:
+            message += f" {self.notice}"
+        return self._summary(message)
 
 
 class ReadArgs(ToolInput):
@@ -204,7 +254,7 @@ class Statistics(_Record):
     mean: float | None
 
 
-class ReadResult(ToolResult):
+class ReadResult(MeterResult):
     mode: ReadMode
     partial: bool
     reason: str | None
@@ -215,3 +265,12 @@ class ReadResult(ToolResult):
     tolerance: float | None
     statistics: dict[Display, Statistics]
     readings: list[Reading]
+
+    def summary(self) -> str:
+        message = f"Meter {self.mode} read returned {self.samples} sample{'s' if self.samples != 1 else ''}."
+        if self.reason:
+            message += f" {self.reason}"
+        for r in self.readings[-2:]:
+            if r.sample_index == self.samples:
+                message += _last_reading(r)
+        return self._summary(message)

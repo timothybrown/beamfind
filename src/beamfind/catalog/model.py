@@ -636,7 +636,7 @@ class Catalog(_Model):
         shown = form.wire if text is None else text
         if profile is None and not any_profile:
             return (
-                f"{shown} is verified on the bench per profile, and the unit's profile"
+                f"{shown} is verified on the bench per profile, and the profile"
                 " isn't known until its identity is checked on this connection"
             )
         for name in sorted(by_profile) if profile is None else [profile]:

@@ -459,9 +459,8 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
     """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
     DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
     destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
-    command_search, Task 20). Every shipped driver's tools too: a bench with a meter,
-    which the example bench doesn't have, lists its four, only the current path's
-    marked."""
+    command_search). Every shipped driver's tools too: a meter lists four
+    tools, with only the current path marked."""
     tools = await _listed_by_effect(app, mode)
     meter = App(
         BenchConfig(units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path)
@@ -490,6 +489,13 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
         "supply_set_live",
         "supply_setup_save",
     }
+    bench = load_bench(ROOT / "deploy" / "bench.example.toml")
+    mixed = App(bench.model_copy(update={"state_dir": tmp_path / "mixed"}))
+    async with Client(server=build_server(mixed), mode=mode) as client:
+        all_tools = {t.name: t for t in (await client.list_tools()).tools}
+    assert {n for n, t in all_tools.items() if (t.meta or {}).get(REQUIRES)} == {
+        n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)
+    } | {"meter_current_path"}
     assert tools["bench_status"].meta == {ALWAYS: True}
     assert tools["command_search"].meta == {ALWAYS: True}
 
@@ -688,6 +694,11 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     # Every driver the package ships, together, within the budget.
     every = load_drivers(None).values()
     assert Keithley2230 in every
+    assert Fluke45Family in every
+    meter = Fluke45Family.instructions_paragraph.strip()
+    assert 0 < len(meter) <= INSTRUCTIONS_PARAGRAPH_LIMIT
+    assert "bench_safe" in meter and "current_path" in meter
+    assert instructions_for(every).count(meter) == 1
     assert len(instructions_for(every)) < 4096
 
 
@@ -889,6 +900,12 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert "bench_file_read" in unmarked
     assert "bench_restart" in unmarked
     assert "bench_scan" in unmarked
+    assert {n for n in unmarked if n.startswith("meter_")} == {
+        "meter_configure",
+        "meter_read",
+        "meter_status",
+    }
+    assert specs["meter_current_path"].marked
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
@@ -986,7 +1003,8 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     its result is validated on a test catalog in test_command_tools."""
     from tests.test_app_swap import from_file, write_bench
 
-    app = from_file(write_bench(tmp_path))
+    meter = FIXTURE.with_name("meter.toml").read_text()
+    app = from_file(write_bench(tmp_path, FIXTURE.read_text() + "\n" + meter))
     async with running(app, session), Client(server=build_server(app), mode=mode) as c:
         with app.capture_store.stage() as stage:
             stage.add_channel(
@@ -1029,6 +1047,20 @@ async def test_every_tools_result_matches_its_listed_output_schema(
             "capture_window": await c.call_tool(
                 "capture_window",
                 {"capture_id": record.id, "channel": "CH1", "start_s": 0, "stop_s": 1},
+            ),
+            "meter_status": await c.call_tool("meter_status"),
+            "meter_read": await c.call_tool("meter_read"),
+            "meter_configure": await c.call_tool("meter_configure", {"rate": "M"}),
+            "meter_current_path": await c.call_tool(
+                "meter_current_path",
+                {
+                    "function": "ADC",
+                    "expect": {"primary": "VDC", "secondary": "off"},
+                    "current_path": "enters",
+                    "jack": "none",
+                    "wiring_mismatch": False,
+                    "profile": "dmm4020",
+                },
             ),
             "supply_status": await c.call_tool("supply_status"),
             "supply_configure": await c.call_tool(
@@ -1149,6 +1181,10 @@ async def test_every_tools_result_matches_its_listed_output_schema(
     for name, result in results.items():
         assert not result.is_error, (name, text(result))
         jsonschema.validate(result.structured_content, tools[name].output_schema)
+    for name in ("meter_status", "meter_read", "meter_configure", "meter_current_path"):
+        assert "meter" in text(results[name]).lower()
+        assert not re.search(r"\bunit\b", text(results[name]), re.IGNORECASE)
+    assert results["meter_current_path"].structured_content["sent"] == ["ADC"]
     # The search result carries effect names ("ENERGIZE"), which the schema allows.
     effects = {
         form["effect"]

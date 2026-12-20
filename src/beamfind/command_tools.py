@@ -719,7 +719,7 @@ def _direct(
             command=sent,
             next_step=(
                 "nothing changed from it, and the link is still usable; check the"
-                f" command and the unit's state; {SEARCH_FIRST}"
+                f" command and {unit}'s state; {SEARCH_FIRST}"
             ),
         ) from e
 
@@ -889,7 +889,7 @@ _FRAMED = (
 DESCRIPTIONS = {
     "command_search": (
         "Find a unit's commands by words (case ignored; words under"
-        f" {MIN_WORD} letters or digits are left out) in its programmer manual's index"
+        f" {MIN_WORD} letters or digits are left out) in its manual's index"
         " of commands and in the catalog's descriptions of them. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
         " in the manual, the catalog's own description (null if the command isn't in"
@@ -909,7 +909,8 @@ DESCRIPTIONS = {
     ),
     "command_set": (
         "Send one CONFIGURE command from a unit's catalog: it changes a setting and"
-        " never energizes anything. Refused for forms of any other class, while a"
+        " never turns an output on. A meter can pass measuring current."
+        " Refused for forms of any other class, while a"
         " live-state condition of its form holds (such as an output being on:"
         " command_search lists them), and above the bench file's limits or the"
         " instrument's own cap; the reason names the tool to use, if one does it."

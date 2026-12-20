@@ -1689,13 +1689,13 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_safe",
             "Turn every output off",
-            "Turn every output on the bench off at once, without asking. It jumps"
-            " every queue, goes past any lease, reaches quarantined and wedged units"
-            " (clearing them first; a unit that stops answering partway is cleared and"
-            " tried once more in the same call), and ends every arming grant. Each"
-            " unit is turned off and checked on its own, so one failing doesn't stop"
-            " the others;"
-            " calls made before it are refused at their point of no return. Reports"
+            "Turn every output on the bench off at once, without asking. This skips"
+            " the meter, which has no output-off tool. For instruments with outputs,"
+            " it jumps every queue and goes past any lease. It clears quarantined"
+            " or wedged instruments first. If one stops answering partway, it"
+            " clears it and tries once more. It checks each instrument separately"
+            " so one failure doesn't stop the others. It ends every arming grant."
+            " Earlier calls are refused at their point of no return. Reports"
             " each output as off, on or unknown, with the readings behind it: unknown"
             " is never reported as off. Use it whenever something looks wrong.",
             _bench_safe,

@@ -50,7 +50,6 @@ from beamfind.instruments.base import (
     DriverServices,
     ToolError,
     ToolInput,
-    ToolResult,
     equipment_class,
     tool,
 )
@@ -60,6 +59,7 @@ from beamfind.meter.types import (
     Display,
     MeterConfiguration,
     MeterModelRow,
+    MeterResult,
     MeterStatus,
     ProbeRecord,
     ReadArgs,
@@ -139,7 +139,7 @@ class ConfigureArgs(ToolInput):
         raise ValueError("say what to change: no setting was given")
 
 
-class ConfigureResult(ToolResult):
+class ConfigureResult(MeterResult):
     """The settings before the call and after it, each read back; every command
     sent, in order; each probe of the current jack; and, if the call stopped before
     its last step, why (``stopped``)."""
@@ -149,6 +149,9 @@ class ConfigureResult(ToolResult):
     sent: list[str] = Field(default_factory=list)
     probes: list[ProbeRecord] = Field(default_factory=list)
     stopped: str | None = None
+
+    def summary(self) -> str:
+        return self.settings_summary(self.sent, self.stopped, self.probes)
 
 
 class ExpectedDisplays(ToolInput):
@@ -215,7 +218,7 @@ class CurrentPathArgs(ToolInput):
         return self
 
 
-class CurrentPathResult(ToolResult):
+class CurrentPathResult(MeterResult):
     """The settings before and after, each read back; every command sent, in order;
     what the call did to the current path; the probe after an entry, if one ran;
     the commit's op ID; and, if it stopped before its last step, why."""
@@ -227,6 +230,10 @@ class CurrentPathResult(ToolResult):
     probe: ProbeRecord | None = None
     op_id: str | None = None
     stopped: str | None = None
+
+    def summary(self) -> str:
+        probes = [self.probe] if self.probe else []
+        return self.settings_summary(self.sent, self.stopped, probes)
 
 
 # The class's own methods: its policy, which a family doesn't override.
@@ -243,6 +250,7 @@ class MeterDriver(Driver):
 
     models: ClassVar[tuple[MeterModelRow, ...]]
     current_jacks: ClassVar[frozenset[str]]
+    instrument_label = "meter"
     output_bearing = False
 
     # A family supplies a sample (both displays in one transaction) and the
@@ -365,7 +373,7 @@ class MeterDriver(Driver):
         """A meter has no outputs: refuse ``limits``, which would have nothing to
         bound. Its ``current_jack`` must be one of the family's words, since which
         jack the current lead is in decides what a current function does."""
-        where = f"unit {unit.name}"
+        where = f"meter {unit.name}"
         if unit.limits:
             raise ConfigError(
                 f"{where}: a meter has no outputs, so its bench file entry has no"
@@ -413,9 +421,11 @@ class MeterDriver(Driver):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
         """Read the meter's settings and its last reading.
-        The last sample is from the last read call on this connection. Its time
-        is when Beamfind read it. The wire mode is only what Beamfind last sent.
-        Null means unknown or unavailable. This leaves the panel alone."""
+        The last sample is what Beamfind kept from a read call, with the time
+        it read the reply. Check the declared jack against the wiring. A past
+        probe cannot tell where the lead is now. Wire mode is the last setting
+        Beamfind sent. Null means unknown or unavailable. This takes no new
+        sample and does not put the meter in remote."""
         if self.status_details is None or self.jack_status is None:
             raise self._not_built("status")
         return await self._passive(call, "status", self._status)
@@ -457,13 +467,14 @@ class MeterDriver(Driver):
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
         """Take a reading from the meter.
-        Fresh requests a new measurement. Latest reads the display, which can
-        be arbitrarily old in trigger types 2 to 5. Times are when Beamfind read
-        the replies. Settled waits for three consecutive primary readings within
-        three counts on one range. Burst takes count fresh samples and reports
-        statistics per display. Both stop starting samples after timeout_s,
-        within a 60 second call. A change of settings can end the series early.
-        No mode changes settings or locks the panel."""
+        Fresh requests a new measurement. Latest reads the display. In trigger
+        types 2 to 5 the displayed value can be arbitrarily old. Check
+        may_be_arbitrarily_old even for fresh readings with Hold or MIN MAX.
+        Times say when Beamfind read the reply. Settled looks for three primary
+        readings within three counts on one range. Burst requests count fresh
+        samples and reports statistics by display. Both use timeout_s within a
+        60 second call. Check partial and reason before using the results.
+        Reading takes no remote control and changes no measurement settings."""
         if self.read_sample is None:
             raise self._not_built("read")
         return await self._passive(
@@ -475,20 +486,19 @@ class MeterDriver(Driver):
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
         """Change the meter's measurement settings.
-        At most one function change per call (a function on a display, or
-        clear_secondary); the rest follow in this order: wires (resistance only),
-        range or autorange, rate, the modifiers, trigger (types 1 to 3). Every step
-        is judged before anything is sent, in the state it will run in; a step that
-        would switch the meter into or out of current measurement (or, on the
-        Fluke 45 profile, change the range or rate while current is on) is
-        refused with nothing sent, naming the current-path tool, or the panel
-        where no tool can do it. The exceptions: entering DC or AC current on the
-        primary when the bench file declares the 10 A jack and no wiring mismatch
-        is recorded (the jack is probed right after, and a mismatch it finds is
-        recorded), and leaving DC or AC current, or entering it on the secondary,
-        once a probe in the same call confirms the 10 A jack. Each step is read
-        back, with both displays; one that doesn't match stops the call and says
-        what was sent. Reports the settings before and after, read back."""
+        Check the wiring first. Resistance, continuity and diode tests pass
+        current through the circuit. Choose one function on one display or
+        clear_secondary. Other settings follow in order, starting with wires
+        for resistance, then range or autorange, rate, modifiers and trigger
+        (type 1, 2 or 3). A primary function change can clear the secondary.
+        On the DMM4020 profile, DC or AC current entry needs a declared 10 A
+        jack and no recorded mismatch to use this tool. The primary changes
+        before the probe, so a wrong declaration can switch the mA path.
+        Secondary entry and leaving DC or AC current need a successful 10 A
+        probe in this call while the primary measures DC or AC current.
+        Other current path changes need approval. On the Fluke 45 profile
+        this includes range and rate changes with current on either display.
+        Check sent, stopped and the settings read back before continuing."""
         return await self._submit(
             call, "configure", lambda ctx: self.configure_in(ctx, args)
         )
@@ -503,21 +513,20 @@ class MeterDriver(Driver):
         self, call: CallContext, args: CurrentPathArgs
     ) -> CurrentPathResult:
         """Switch the meter into or out of current measurement, which can open or close the circuit it is wired into.
-        Do one thing: a function change (display and function, which may add a
-        range or autorange and a rate), a clear (secondary, rel, minmax or db), a
-        range or autorange, or a rate. Say what it does: expect (each display's
-        function now, from the status), current_path (enters, leaves, changes
-        function, changes range or changes rate), jack (the bench file's
-        current_jack), wiring_mismatch (whether the status shows a mismatch
-        recorded) and profile (dmm4020 or fluke45). Each is checked against a fresh
-        read and the bench file before anything is sent, and refused with the right
-        value if it is wrong; a change that leaves the current path alone is
-        refused, naming the configure tool. changes function means one current
-        function left for another; adding a current function beside another is
-        enters, and clearing one is leaves. After entering DC or AC current on the
-        primary with the 10 A jack declared (DMM4020 profile), it probes the jack:
-        a mismatch it finds is recorded, and the call stops unless it was approved
-        with wiring_mismatch true; it never probes before the user approves."""
+        Check the wiring and both displays first. Each call needs approval.
+        Choose a function, a clear (secondary, rel, minmax or db), a primary
+        range or autorange, or a rate. A function can include a rate, and a
+        primary function can also include a range or autorange.
+        Give expect for both displays (off for an unused secondary), jack as
+        declared, wiring_mismatch (true for a recorded or unreadable mismatch)
+        and profile (dmm4020 or fluke45). Beamfind checks these and current_path
+        before sending the requested settings. Use enters or leaves even when
+        another current function stays on. Use changes function when one
+        current function replaces another, including a secondary cleared by a
+        primary change. Otherwise use changes range or changes rate.
+        On the DMM4020 profile with 10 A declared, the probe runs after primary
+        DC or AC current entry. A confirmed mismatch stops further settings
+        unless approved with wiring_mismatch true. Check sent and stopped."""
         return await self._submit(
             call, "current_path", lambda ctx: self.current_path_in(ctx, args)
         )

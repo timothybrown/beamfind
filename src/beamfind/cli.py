@@ -329,7 +329,8 @@ def _parser() -> argparse.ArgumentParser:
         parents=[common],
         help="turn every output off (bench_safe)",
         description="Turn every output on the bench off at once (bench_safe) and"
-        " print each unit's report. Exits 0 only if every output read off.",
+        " print each report. This skips the meter, which has no output-off tool."
+        " Exits 0 only if every output read off.",
     )
     safe.add_argument("--json", action="store_true", help="print the whole result")
     safe.set_defaults(run=_safe)

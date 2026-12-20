@@ -187,6 +187,7 @@ def test_unchecked_firmware_gets_the_standard_notice():
             checked="a DMM4020 on firmware 2.5 D2.0",
             identity=identity,
             sentence=DESIGN_SENTENCE,
+            instrument="meter",
         )
 
 
@@ -198,7 +199,7 @@ def test_fluke45_profile_notice_names_the_range_table():
     ):
         notice = FAMILY.untested(meter.check_identity(reply))
         assert notice is not None
-        assert f"this unit is model Fluke 45 on firmware {firmware}." in notice
+        assert f"this meter is model Fluke 45 on firmware {firmware}." in notice
         assert DESIGN_SENTENCE in notice
         assert "Range names come from the Fluke 45 manual's table" in notice
         assert (
@@ -1728,6 +1729,7 @@ async def test_a_direct_set_that_changes_the_current_path_is_refused_naming_the_
         start = len(sim.log)
         failed, said = await call("command_set", {"unit": "meter", "command": "VDC"})
         assert failed and "meter_configure, which runs the probe" in said, said
+        assert "meter: meter" in said and "unit:" not in said
         sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
         assert "VDC" not in sent and sim.state.function == "ADC", sent
 
@@ -1817,6 +1819,7 @@ async def test_the_current_path_tool_is_refused_after_a_power_cycle(tmp_path):
             },
         )
         assert failed and "approved call never goes on" in said, said
+        assert "meter: meter" in said and "unit:" not in said
         sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
         assert "*IDN?" in sent and "ADC" not in sent, sent
         assert sim.state.function == "VDC"

@@ -117,7 +117,7 @@ def _parse(text: str, unit: UnitConfig, jacks: Collection[str] | None) -> Record
             raise TypeError(f"its {key} is {value!r}")
     record = Record(**{key: data[key] for key in _KEYS})
     if record.unit != unit.name:
-        raise ValueError(f"its unit is {record.unit!r}, not {unit.name!r}")
+        raise ValueError(f"its meter name is {record.unit!r}, not {unit.name!r}")
     if not IDN_FIELD.fullmatch(record.instrument_serial):
         raise ValueError(f"its instrument_serial is {record.instrument_serial!r}")
     if not record.current_jack.strip() or (

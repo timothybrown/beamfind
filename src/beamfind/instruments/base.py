@@ -150,10 +150,10 @@ class ToolError(Exception):
         self.errors: list[str] = list(errors)
         self.next_step = next_step
 
-    def lines(self) -> list[str]:
+    def lines(self, *, instrument: str = "unit") -> list[str]:
         lines = [self.what]
         for label, value in (
-            ("unit", self.unit),
+            (instrument, self.unit),
             ("command", self.command),
             ("tried", self.tried),
         ):
@@ -279,6 +279,7 @@ def untested_notice(
     identity: Identity,
     sentence: str,
     model_name: str | None = None,
+    instrument: str = "unit",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -288,13 +289,13 @@ def untested_notice(
     sentence (a bare "45"): it names the model in the notice in place of the row's
     ``idn_model``. None, the default, uses ``idn_model``."""
     so_far = (
-        "hasn't been checked on any unit yet"
+        f"hasn't been checked on any {instrument} yet"
         if checked is None
         else f"has been checked only with {checked}"
     )
     model = identity.row.idn_model if model_name is None else model_name
     return (
-        f"{UNTESTED} Beamfind's {family} driver {so_far}; this unit is"
+        f"{UNTESTED} Beamfind's {family} driver {so_far}; this {instrument} is"
         f" model {model} on firmware {identity.firmware}. {sentence} If it"
         " works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
@@ -654,6 +655,7 @@ class Driver:
     idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
+    instrument_label: ClassVar[str] = "unit"  # in notices and error reports
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]
@@ -1011,6 +1013,7 @@ class Driver:
             checked=cls.checked_text,
             identity=identity,
             sentence=cls.untested_sentence,
+            instrument=cls.instrument_label,
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -1355,7 +1358,7 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
     """The framework's rules for a unit on ``cls``, which no driver overrides: the
     cable and line fields its transport needs and no others, and the wiring keys
     the driver declares. ConfigError naming each field."""
-    where = f"unit {unit.name}"
+    where = f"{cls.instrument_label} {unit.name}"
     given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
     if cls.transport_kind == "serial":
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
