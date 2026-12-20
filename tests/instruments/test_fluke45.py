@@ -1785,8 +1785,9 @@ async def test_a_direct_leave_with_no_current_primary_is_refused_end_to_end(tmp_
 
 
 async def test_a_fluke45_range_change_in_current_is_refused_end_to_end(tmp_path):
-    # On the Fluke 45 profile a range change in a current function goes only at
-    # the panel: command_set refuses it and sends nothing of it.
+    # On the Fluke 45 profile a range change in a current function is marked:
+    # command_set refuses it and sends nothing of it (meter_current_path, which
+    # asks the user, makes it).
     async with meter_app(tmp_path, model="45", current_jack="10A") as (_, sim, call):
         sim.move_lead("10A")
         sim.turn("function", "ADC")
