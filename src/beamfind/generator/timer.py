@@ -91,8 +91,11 @@ TIMER_LABEL = "service timer"
 TIMER_AUTHORITY = Authority(None, "timer", "safe")
 # How every standing notice of the timer begins, so the item can replace them.
 NOTICE_PREFIX = "Service timer:"
-# The end record's file name in the state directory, per generator unit.
+# The end record's file name in the state directory, per generator unit, and the
+# pattern that finds every unit's: an instrument moved to another unit name keeps
+# its ends.
 END_RECORD = "timer-ended-{unit}.json"
+END_RECORDS = "timer-ended-*.json"
 
 Reading = Literal["off", "on", "unknown"]
 Result = Literal["stale", "off", "on", "unknown", "failed"]
@@ -307,17 +310,18 @@ def _plan_from_detail(found: object) -> TimerPlan:
 
 def replay(
     operations: Sequence[Mapping[str, Any]],
-    ended: Mapping[tuple[str, str], str],
+    ended: Mapping[tuple[str, str], str | Iterable[str]],
     *,
     clock_now: float,
     wall_now: float,
 ) -> Replayed:
     """The obligations standing after ``operations`` (``Journal.operations()``,
     oldest first), keyed by instrument serial and channel. Each operation's
-    ``seq`` is its place in ``operations``. ``ended`` is the end record: for each
-    serial and channel, every obligation at or before the operation it names
-    ends, if that operation armed a timer on that serial and channel; one that
-    didn't ends nothing, and is reported. Deadlines are put back on the
+    ``seq`` is its place in ``operations``. ``ended`` is the end records: for
+    each serial and channel, the operations they name (from every unit's record,
+    since an instrument can move to another unit name). Every obligation at or
+    before the newest of them that armed a timer on that serial and channel
+    ends; one that didn't ends nothing, and is reported. Deadlines are put back on the
     clock from their wall times, as of ``clock_now`` and ``wall_now``. A deadline
     later than its own timer from now can't be one a commit made, so it is brought
     in to that, the earlier, safer time."""
@@ -361,17 +365,21 @@ def replay(
                 places.setdefault(key, {})[op_id] = seq
             standing[key] = _apply(standing.get(key, []), own, seq, status)
     for (serial, channel), obligations in standing.items():
-        op_id = ended.get((serial, channel))
-        if op_id is None or not obligations:
+        named = ended.get((serial, channel))
+        if named is None or not obligations:
             continue
-        through = places.get((serial, channel), {}).get(op_id)
-        if through is None:
-            questionable.append(
-                f"the end record names operation {op_id} for {serial} {channel},"
-                " which isn't one of its timers: it ends nothing"
-            )
-            continue
-        standing[serial, channel] = [o for o in obligations if o.seq > through]
+        armed = places.get((serial, channel), {})
+        through = None
+        for op_id in sorted([named] if isinstance(named, str) else set(named)):
+            if op_id not in armed:
+                questionable.append(
+                    f"the end record names operation {op_id} for {serial}"
+                    f" {channel}, which isn't one of its timers: it ends nothing"
+                )
+            elif through is None or armed[op_id] > through:
+                through = armed[op_id]
+        if through is not None:
+            standing[serial, channel] = [o for o in obligations if o.seq > through]
     return Replayed(standing, problems, questionable)
 
 
@@ -814,9 +822,21 @@ class TimerBook:
         self, operations: Sequence[Mapping[str, Any]] | None, why: str | None
     ) -> list[str]:
         problems: list[str] = []
-        ended, problem = self._read_end_record()
-        if problem is not None:
-            problems.append(problem)
+        ended: Ended = {}
+        named: dict[tuple[str, str], set[str]] = {}
+        try:
+            paths = sorted(self.path.parent.glob(END_RECORDS))
+        except OSError as e:
+            paths = [self.path]
+            problems.append(f"the end records couldn't be listed ({_describe(e)})")
+        for path in paths:
+            entries, problem = self._read_end_record(path)
+            if problem is not None:
+                problems.append(problem)
+            if path.name == self.path.name:
+                ended = entries
+            for key, op_id in entries.items():
+                named.setdefault(key, set()).add(op_id)
         if operations is None:
             reason = why or "the journal couldn't be read"
             with self._lock:
@@ -825,7 +845,7 @@ class TimerBook:
                     channel.unreadable = reason
             return problems
         keyed, bad, questionable = replay(
-            operations, ended, clock_now=self.clock(), wall_now=self.wall()
+            operations, named, clock_now=self.clock(), wall_now=self.wall()
         )
         problems.extend(questionable)
         with self._lock:
@@ -851,18 +871,19 @@ class TimerBook:
                     channel.unreadable = reason
         return problems
 
-    def _read_end_record(self) -> tuple[Ended, str | None]:
-        """The end record's entries; a missing file has none, and one that can't be
+    @staticmethod
+    def _read_end_record(path: Path) -> tuple[Ended, str | None]:
+        """An end record's entries; a missing file has none, and one that can't be
         read is taken as empty, which errs toward one extra OFF."""
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
+            data = json.loads(path.read_text(encoding="utf-8"))
         except FileNotFoundError:
             return {}, None
-        except (OSError, ValueError) as e:
-            return {}, f"{self.path.name} couldn't be read ({_describe(e)})"
+        except (OSError, ValueError, RecursionError) as e:
+            return {}, f"{path.name} couldn't be read ({_describe(e)})"
         found = data.get("ended") if isinstance(data, dict) else None
         if not isinstance(found, list):
-            return {}, f"{self.path.name} isn't an end record"
+            return {}, f"{path.name} isn't an end record"
         entries: Ended = {}
         for entry in found:
             if isinstance(entry, dict) and all(

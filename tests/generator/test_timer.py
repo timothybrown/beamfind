@@ -127,14 +127,16 @@ class FakeSubmit:
         return fn(self.ctx)
 
 
-def make_book(tmp_path, clock, *, serial=SERIAL, channels=("CH1",), log=None, **kw):
+def make_book(
+    tmp_path, clock, *, serial=SERIAL, channels=("CH1",), log=None, unit="afg", **kw
+):
     def write(path, value):
         if log is not None:
             log.add("end record", path.name, value)
         t.write_json_atomic(path, value)
 
     return TimerBook(
-        "afg",
+        unit,
         serial,
         channels,
         tmp_path,
@@ -670,6 +672,18 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
             assert book.write_end_record() is None
         for serial in (SERIAL, OTHER_SERIAL):
             book = make_book(tmp_path, clock, serial=serial)
+            assert book.restore(journal.operations()) == []
+            assert standing(book) == []
+        # A's instrument comes back under another unit name: its end follows it.
+        book = make_book(tmp_path, clock, unit="gen")
+        assert book.restore(journal.operations()) == []
+        assert standing(book) == []
+        journal_op(journal, book, "C", 60, None)
+        turn_on(book, "C", 60, status=None)
+        assert book.verified_off("CH1", book.before_off("CH1")) is True
+        assert book.write_end_record() is None
+        for unit in ("afg", "gen"):
+            book = make_book(tmp_path, clock, unit=unit)
             assert book.restore(journal.operations()) == []
             assert standing(book) == []
         return
