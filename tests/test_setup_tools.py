@@ -216,17 +216,28 @@ async def test_bench_scan_with_no_units(tmp_path):
     assert device["driver"] == "keithley2230" and device["unit"] is None
 
 
+NO_USBTMC = (
+    "No USB instruments were found. Check that each instrument is on and plugged in"
+    " by USB. If one is still missing, the lab machine's USB instrument driver"
+    " (usbtmc) may not be loaded."
+)
+
+
 @pytest.mark.anyio
-async def test_bench_scan_on_an_empty_bus(tmp_path):
+async def test_bench_scan_on_an_empty_bus(tmp_path, monkeypatch):
     result = await scan(write_bench(tmp_path), FakeSysfs(tmp_path / "sys"))
     assert result["devices"] == []
-    assert result["notes"] == [
-        (
-            "No USB instruments were found. Check that each instrument is on and"
-            " plugged in by USB. If one is still missing, the lab machine's USB"
-            " instrument driver (usbtmc) may not be loaded."
-        )
-    ]
+    assert result["notes"] == [NO_USBTMC]
+    # A USB-serial cable alone says nothing about usbtmc: the note and the count of
+    # USB instruments stay.
+    sysfs = FakeTtys(tmp_path / "cable" / "sys")
+    sysfs.add_cable("ttyUSB0", "3-2.4", serial="A1B2C3D4")
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", tmp_path / "dev")  # never /dev
+    result = await scan(write_bench(tmp_path), sysfs)
+    assert (result["devices"], len(result["serial_ports"])) == ([], 1)
+    assert result["notes"] == [NO_USBTMC]
+    summary = setup_tools.ScanResult.model_validate(result).summary()
+    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port;")
 
 
 @pytest.mark.anyio

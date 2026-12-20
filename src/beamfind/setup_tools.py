@@ -223,9 +223,7 @@ class ScanResult(ToolResult):
         ports = len(self.serial_ports)
         if not count and not ports:
             return " ".join(self.notes)
-        parts = []
-        if count or not ports:
-            parts.append(f"Found {count} USB instrument{'s' if count != 1 else ''}.")
+        parts = [f"Found {count} USB instrument{'s' if count != 1 else ''}."]
         if ports == 1:
             parts.append(
                 "Found 1 USB-serial port; Beamfind can't tell what's behind it."
@@ -380,7 +378,9 @@ def _scan(app: App) -> ScanResult:
     devices = [_scanned_device(app, node) for node in nodes]
     ports = _scanned_serial_ports(app, app.scan_root, DEV_ROOT)
     result = ScanResult(devices=devices, serial_ports=ports, notes=notes)
-    if not devices and not ports:
+    # USB-serial cables say nothing about usbtmc, so they never stand in for a USB
+    # instrument here.
+    if not devices:
         result.notes.append(
             "No USB instruments were found. Check that each instrument is on and"
             " plugged in by USB. If one is still missing, the lab machine's USB"
