@@ -67,14 +67,20 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   reads as not settable, and ``require_probe_ratio`` and a ``channel_set`` giving
   a ratio both refuse with a ToolError having written nothing: the call's traffic
   is queries only, and the channel reads afterwards as it did before.
-- ``waveform_read_preconditions``: an off channel, a channel the model lacks
-  (with nothing sent) and, with the channel on and a record taken, a width of 3
-  are refused (a ToolError, or ValueError for the width), the unit stays healthy
-  (no query went unanswered), and the next read works; and a channel turned off at the
-  panel between any two messages of a read (one exchange ended, the next not yet
-  sent), except just after an on-check, leaves no query unanswered: the check
-  before the next query about its record refuses the read (cleanup after the
-  last such query may end well).
+- ``waveform_read_preconditions``: an off channel is refused (a ToolError) after
+  its on-check alone, nothing else sent; every channel-taking hook
+  (``CHANNEL_HOOKS``) refuses a channel the model lacks with a ToolError naming
+  it, nothing sent; and, on a model of the family's with fewer channels than its
+  catalog can name (identified as that row's), so do those hooks and every direct
+  command naming such a channel, by an infix or an argument (``before_query`` for
+  a query, ``direct_snapshot`` for a set, or ``check_parsed`` before either),
+  while the same command naming the model's own last channel is taken. With the
+  channel on and a record taken, a width of 3 is refused (a ToolError, or
+  ValueError), the unit stays healthy (no query went unanswered), and the next
+  read works; and a channel turned off at the panel between any two messages of a
+  read (one exchange ended, the next not yet sent), except just after an
+  on-check, leaves no query unanswered: the check before the next query about
+  its record refuses the read (cleanup after the last such query may end well).
 - ``waveform_read_and_to_waveform``: a record of a channel that is on transfers at
   either width and calibrates: one code for each ``width`` bytes sent, codes of
   ``width`` bytes, a positive step, finite volts, and the same volts at either width to within one 1-byte
@@ -113,9 +119,12 @@ to widen when a family can't:
   next message finds it off. A query about an off channel's record may go
   unanswered, so a hang (the unit's health) shows a missing check.
 - The read's on-checks are the very messages ``channel_on`` sends: the SELECT
-  sweep knows them by their text.
+  sweep knows them by their text, and an off channel's read sends them alone.
 - The probe type is read by the very messages ``probe_ratio_settable`` sends.
 - A record comes in one reply, the only one of a read as long as its codes.
+- ``*IDN?``'s reply is the four fields maker, model, serial and firmware, and the
+  family identifies a model by its maker and model; channels in the catalog are
+  named by a ``CH{x}`` infix or an argument whose values are ``CH<n>``.
 - A record is had by ``channel_set(enabled=True)``, then ``arm_single``, forced
   once ``trigger_state`` reads ``ready``, ending within 30 s of the fake clock.
 - The setters: a channel takes 0.1234 V/div to within 2 % and coupling ``ac``; the
@@ -156,6 +165,7 @@ import asyncio
 import dataclasses
 import itertools
 import math
+import re
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
@@ -167,12 +177,12 @@ from conftest import FakeClock, make_unit_config
 
 from beamfind import app as app_module
 from beamfind.app import App
-from beamfind.catalog.model import load_catalog
-from beamfind.catalog.scpi import render
+from beamfind.catalog.model import ArgType, Argument, Catalog, Entry, Form, load_catalog
+from beamfind.catalog.scpi import ParsedCommand, parse, render
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
-from beamfind.scope.driver import ScopeDriver, Unsupported
+from beamfind.scope.driver import ScopeDriver, ScopeModelRow, Unsupported
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -205,6 +215,17 @@ CALLABLE_OPTIONAL = (
     "acquisition_counter",
     "record_triggered",
 )
+
+# The hooks that take a channel, with the rest of their arguments.
+CHANNEL_HOOKS: tuple[tuple[str, tuple, dict[str, Any]], ...] = (
+    ("channel_get", (), {}),
+    ("channel_set", (ChannelChange(enabled=True),), {}),
+    ("channel_on", (), {}),
+    ("probe_ratio_settable", (), {}),
+    ("require_probe_ratio", (), {}),
+    ("waveform_read", (), {"width": 1}),
+)
+_CHANNEL_VALUE = re.compile(r"CH([0-9]+)", re.IGNORECASE)
 
 type MakeSim = Callable[..., SimDevice]
 type ChannelOff = Callable[[SimDevice, str], None]
@@ -1021,20 +1042,24 @@ async def check_waveform_read_preconditions(
     async with scope_rig(family, make_sim, tmp_path) as rig:
         names = channels(rig)
         ch = names[0]
+        _, on_check = await rig.counted("channel_on", ch)
+        assert on_check, "channel_on sent nothing"
+        # A record taken, then the channel off: the record is still there.
+        await _a_record(rig, ch)
         await rig.call("channel_set", ch, ChannelChange(enabled=False))
         with pytest.raises(ToolError):
             await rig.call("waveform_read", ch, width=1)
         assert rig.health is Health.OK
-        beyond = f"CH{len(names) + 1}"
-        with pytest.raises(ToolError):
-            await rig.call("waveform_read", beyond, width=1)
-        assert rig.sent == [], "nothing is sent for a channel it lacks"
-        # The whole call: nothing but the sequence's start and the family's error
-        # read after it.
-        assert rig.traffic == [*rig.sequence_start, *error_read], (
-            f"the call sent {rig.traffic}, not only {rig.sequence_start} and the"
-            f" error read {error_read}"
+        # Refused on the on-check alone: nothing set up, nothing else asked.
+        assert rig.sent == on_check, (
+            f"{ch} is off, so the read is refused after its on-check {on_check}"
+            f" alone, but it sent {rig.sent}"
         )
+        assert rig.traffic == [*rig.sequence_start, *on_check, *error_read], (
+            f"the call sent {rig.traffic}, not only {rig.sequence_start}, the"
+            f" on-check {on_check} and the error read {error_read}"
+        )
+        await _check_channels_beyond(rig, error_read)
         # Width 3 with the channel on and a record to read, so nothing else
         # refuses it.
         await _a_record(rig, ch)
@@ -1047,6 +1072,177 @@ async def check_waveform_read_preconditions(
         assert rig.health is Health.OK
         assert await rig.call("channel_get", ch) != ChannelSettings()
         await _check_the_channel_going_off(rig, ch, channel_off, error_read)
+    await _check_a_smaller_model(family, make_sim, tmp_path, error_read)
+
+
+async def _check_channels_beyond(rig: ScopeRig, error_read: Sequence[str]) -> None:
+    """Each channel-taking hook refuses the channel after the model's last,
+    nothing sent."""
+    beyond = f"CH{rig.row.analog_channels + 1}"
+    for hook, args, kwargs in CHANNEL_HOOKS:
+        await _refused_before_io(
+            rig, error_read, hook, beyond, rig.call(hook, beyond, *args, **kwargs)
+        )
+
+
+async def _refused_before_io(
+    rig: ScopeRig,
+    error_read: Sequence[str],
+    what: str,
+    beyond: str,
+    call: Awaitable[Any],
+) -> None:
+    """``call``, of a hook naming ``beyond``, a channel the model lacks, refuses
+    it with a ToolError naming it, having sent nothing."""
+    try:
+        await call
+    except ToolError as e:
+        refusal = str(e)
+    except Exception as e:  # any other end is the failure
+        raise AssertionError(
+            f"{what} for {beyond}, which the model lacks, ended in {e!r}, not a refusal"
+        ) from e
+    else:
+        raise AssertionError(f"{what} took {beyond}, which the model lacks")
+    assert rig.sent == [], (
+        f"{what} sent {rig.sent} for {beyond}: nothing is sent for a channel it lacks"
+    )
+    # The whole call: nothing but the sequence's start and the family's error
+    # read after it.
+    assert rig.traffic == [*rig.sequence_start, *error_read], (
+        f"the call sent {rig.traffic}, not only {rig.sequence_start} and the"
+        f" error read {error_read}"
+    )
+    assert beyond in refusal, f"{what}'s refusal doesn't name {beyond}: {refusal!r}"
+
+
+async def _check_a_smaller_model(
+    family, make_sim: MakeSim, tmp_path: Path, error_read: Sequence[str]
+) -> None:
+    """On a model with fewer channels than the catalog can name, identified as
+    that row's (``identifies_as``), the channel-taking hooks and every direct
+    command naming a channel after its last are refused before any I/O, and the
+    same command naming its own last channel is taken. A family whose catalog
+    names no channel beyond any of its models has none to refuse here: the
+    catalog refuses them."""
+    catalog = load_catalog(family.catalog_path())
+    forms = _channel_forms(catalog)
+    most = max((top for *_, top in forms), default=0)
+    smaller = [row for row in family.models if row.analog_channels < most]
+    if not smaller:
+        return
+    row = min(smaller, key=lambda row: row.analog_channels)
+    n = row.analog_channels
+    async with scope_rig(family, make_sim, tmp_path, initialize=False) as rig:
+        rig.tap.rewrite = identifies_as(row)
+        await rig.initialize()
+        assert rig.health is Health.OK, rig.worker.state.health_reason
+        assert rig.row == row
+        await _check_channels_beyond(rig, error_read)
+        for entry, kind, form, top in forms:
+            hook = "before_query" if kind == "query" else "direct_snapshot"
+            # Each channel after the model's last that the catalog can name.
+            for k in range(n + 1, top + 1):
+                lacking = _parsed(catalog, entry, kind, form, k)
+                what = f"{hook} of {lacking.text!r}"
+                try:
+                    rig.driver.check_parsed(lacking)
+                except ToolError as e:  # refused before it is queued: no I/O
+                    assert f"CH{k}" in str(e), (
+                        f"check_parsed's refusal of {lacking.text!r} doesn't name"
+                        f" CH{k}: {e}"
+                    )
+                else:
+                    await _refused_before_io(
+                        rig, error_read, what, f"CH{k}", rig.call(hook, lacking)
+                    )
+            if top <= n:
+                continue
+            own = _parsed(catalog, entry, kind, form, n)
+            # The model's own last channel is taken.
+            rig.driver.check_parsed(own)
+            await rig.call(hook, own)
+        assert rig.health is Health.OK
+
+
+def identifies_as(
+    row: ScopeModelRow,
+) -> Callable[[str], Callable[[bytes], bytes] | None]:
+    """A ``DeviceTap.rewrite`` under which the device answers ``*IDN?`` as
+    ``row``'s maker and model, its serial and firmware as they were."""
+
+    def reply(data: bytes) -> bytes:
+        fields = data.decode("latin-1").split(",", 3)
+        assert len(fields) == 4, f"*IDN? read {data!r}, not four fields"
+        return ",".join([row.idn_maker, row.idn_model, *fields[2:]]).encode("latin-1")
+
+    def rewrite(text: str) -> Callable[[bytes], bytes] | None:
+        return reply if text.strip().upper() == "*IDN?" else None
+
+    return rewrite
+
+
+def _channel_forms(catalog: Catalog) -> list[tuple[Entry, str, Form, int]]:
+    """Each form a direct command may name a channel in, by a ``CH{x}`` infix or
+    an argument whose values are channels, with the last channel it can name:
+    every set or query form that is neither refused nor the driver's own."""
+    found = []
+    for entry in catalog.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None or entry.refused or form.refused or form.internal:
+                continue
+            tops = [
+                entry.infixes[name][1]
+                for name in entry.infixes
+                if f"CH{{{name}}}" in form.wire
+            ]
+            for arg in form.args:
+                tops += [
+                    int(m[1])
+                    for m in map(_CHANNEL_VALUE.fullmatch, arg.values or [])
+                    if m
+                ]
+            if tops:
+                found.append((entry, kind, form, max(tops)))
+    return found
+
+
+def _parsed(
+    catalog: Catalog, entry: Entry, kind: str, form: Form, k: int
+) -> ParsedCommand:
+    """``form`` naming channel ``k`` in each place it names one, with plain values
+    for its other arguments, as the direct-command tools parse it."""
+    args: dict[str, Any] = {
+        name: k for name in entry.infixes if f"CH{{{name}}}" in form.wire
+    }
+    for arg in form.args:
+        if arg.optional:
+            continue
+        values = [value.upper() for value in arg.values or []]
+        args[arg.name] = f"CH{k}" if f"CH{k}" in values else _plain_value(arg)
+    assert k in args.values() or f"CH{k}" in args.values(), (
+        f"{form.wire} can't name CH{k}: {args}"
+    )
+    parsed = parse(catalog, render(form, args))
+    assert (parsed.entry.id, parsed.kind) == (entry.id, kind), (parsed, entry.id, kind)
+    return parsed
+
+
+def _plain_value(arg: Argument) -> Any:
+    """A value ``arg`` takes, for a command whose channel is what's checked."""
+    match arg.type:
+        case ArgType.NUMBER | ArgType.INT:
+            value = 1 if arg.min is None else max(arg.min, 1)
+            value = value if arg.max is None else min(arg.max, value)
+            return int(value) if arg.type is ArgType.INT else float(value)
+        case ArgType.BOOL:
+            return True
+        case ArgType.STRING:
+            return "x"
+        case _:
+            assert arg.values, arg
+            return arg.values[0]
 
 
 async def _check_the_channel_going_off(

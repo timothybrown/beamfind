@@ -199,6 +199,29 @@ class ScalesBeforeTheProbeCheck(TekMSO2000Family):
         return super().channel_set(ctx, ch, change)
 
 
+class AsksBeforeTheOnCheck(TekMSO2000Family):
+    """Reads the acquisition mode before it checks that the channel is on."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        ctx.query("acquire.mode")
+        return super().waveform_read(ctx, ch, width=width)
+
+
+class ChannelGetAsksFirst(TekMSO2000Family):
+    """Reads the run state before it checks the channel is the model's."""
+
+    def channel_get(self, ctx, ch):
+        ctx.query("acquire.state")
+        return super().channel_get(ctx, ch)
+
+
+class LooseDirectChannels(TekMSO2000Family):
+    """Lets a direct command name any channel the catalog does."""
+
+    def _direct_channels(self, ctx, parsed):
+        pass
+
+
 class KeepsTheFirstStop(TekMSO2000Family):
     """Transfers no more points than its first record had: a longer record
     comes as a slice of it, whose preamble agrees with the slice."""
@@ -275,6 +298,21 @@ class MarksTooBriefly(TekMSO2000Family):
             ScalesBeforeTheProbeCheck,
             "probe_ratio_refused_when_not_settable",
             "channel_set wrote ['CH1:SCAle 1.000000E+00'] before refusing",
+        ),
+        (
+            AsksBeforeTheOnCheck,
+            "waveform_read_preconditions",
+            "alone, but it sent ['ACQuire:MODe?', 'SELect:CH1?']",
+        ),
+        (
+            ChannelGetAsksFirst,
+            "waveform_read_preconditions",
+            "channel_get sent ['ACQuire:STATE?'] for CH5",
+        ),
+        (
+            LooseDirectChannels,
+            "waveform_read_preconditions",
+            "took CH3, which the model lacks",
         ),
         (
             KeepsTheFirstStop,
@@ -491,8 +529,10 @@ class PutsTheSourceBack(TekMSO2000Family):
 
     def waveform_read(self, ctx, ch, *, width):
         self._channel(ctx, ch)
-        if width not in (1, 2) or not self.channel_on(ctx, ch):
+        if width not in (1, 2):
             return super().waveform_read(ctx, ch, width=width)
+        if not self.channel_on(ctx, ch):  # its on-check alone, as the Tek's
+            raise ToolError(f"{ch} is off; nothing was transferred", unit="scope")
         previous = ctx.query("data.source").strip().upper()
         raw = super().waveform_read(ctx, ch, width=width)
         ctx.send("data.source", {"source": previous})
