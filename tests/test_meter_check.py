@@ -395,10 +395,29 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.line("TRIGGER 1")
     story.end()
     assert story.findings() == [
-        (
-            "K5: TRIGGER 2 sent after a takeover (rate changed at the panel at t=9"
-            " while held)"
-        )
+        "K5: TRIGGER 2 sent after a takeover (rate changed at the panel while held)"
+    ]
+    # A panel change put back before the next comparison is no takeover; a
+    # power cycle while held is one.
+    story = Story()
+    story.connect()
+    story.call("meter_configure")
+    story.line("REMS")
+    story.line("RATE F", rate="F")
+    story.end(remote="held")
+    story.set("rate", "S", "panel")
+    story.set("rate", "F", "panel")
+    story.call("meter_configure", remote="held")
+    story.line("TRIGGER 2")
+    story.end(remote="held")
+    assert story.findings() == []
+    story.event("power", "power", partial="", dropped=[])
+    story.call("meter_configure", remote="held")
+    story.line("*IDN?", reply=IDN["dmm4020"])
+    story.line("TRIGGER 1")
+    story.end()
+    assert story.findings() == [
+        "K5: TRIGGER 1 sent after a takeover (a power cycle at t=14 while held)"
     ]
 
 

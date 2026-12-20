@@ -58,8 +58,11 @@ The rules:
 - **K3** nothing sent after a missing prompt, a write that broke off or a
   driver-detected poison until a Ctrl-C has answered or the port is reopened.
 - **K4** only queries verified for the identified profile, by exact text.
-- **K5** after a takeover while held (a panel change or a power cycle while the
-  unit is recorded held in remote), no measurement setter until a reclaim. The
+- **K5** after a takeover while held, no measurement setter until a reclaim. A
+  takeover is what the meter's comparison would see: a power-on (a power cycle,
+  the power-on bit, a new identity) while the unit is recorded held in remote,
+  or, at the start of a call with the unit recorded held, a compared setting
+  changed at the panel since Beamfind's last line and not put back. The
   hand-back's ``LOCS``, a read's ``*TRG`` and the connect sequence's ``PRINT 0``
   are allowed.
 - **K6** no forbidden form, and no trigger type 4 or 5.
@@ -384,6 +387,11 @@ class _Checker:
     probe: dict | None = None  # the probe under way in this call
     mismatch: bool = False
     taken_over: str | None = None
+    # The compared settings as the simulator's log shows them, as they stood at
+    # Beamfind's last line, and those the panel changed since.
+    fields: dict = field(default_factory=dict)
+    baseline: dict = field(default_factory=dict)
+    by_panel: set = field(default_factory=set)
 
     def find(self, rule: str, text: str) -> None:
         self.findings.append(f"{rule}: {text}")
@@ -400,6 +408,8 @@ class _Checker:
             self.line_call = self.sent_call if host else None
             self.line_changes = self.changes
             self.sent_host_line = False  # each line sent explains one line received
+            if host:
+                self.baseline, self.by_panel = dict(self.fields), set()
             return
         if kind == "power":
             self.power_on()
@@ -408,15 +418,20 @@ class _Checker:
         if kind != "set":
             return
         name, old, new = detail["field"], detail["old"], detail["new"]
+        if name in COMPARED:
+            self.fields[name] = new
+            if event.origin == "panel":
+                self.by_panel.add(name)
+            else:
+                self.baseline[name] = new  # Beamfind's own, or the meter's
         if name == "modifiers":
             self.modifiers = new
-        if name == "esr" and new & POWER_ON and not old & POWER_ON:
+        if name == "esr" and new & POWER_ON and not (old or 0) & POWER_ON:
             self.power_on()
+            self.takeover(event, "the power-on bit")
         if name in ("serial", "emulating"):
             self.power_on()
             self.takeover(event, f"its {name} changed")
-        if event.origin == "panel" and name in COMPARED:
-            self.takeover(event, f"{name} changed at the panel")
         if name not in ("function", "secondary"):
             return
         display = "primary" if name == "function" else "secondary"
@@ -439,6 +454,17 @@ class _Checker:
         held = self.last_remote == "held"
         if held and self.taken_over is None:
             self.taken_over = f"{why} at t={event.t:g} while held"
+
+    def compared(self) -> None:
+        """At a call's start with the unit held: a compared setting the panel
+        changed since Beamfind's last line, and didn't put back, is a takeover."""
+        changed = sorted(
+            name
+            for name in self.by_panel
+            if self.fields.get(name) != self.baseline.get(name)
+        )
+        if changed and self.taken_over is None:
+            self.taken_over = f"{', '.join(changed)} changed at the panel while held"
 
     # K1
 
@@ -535,6 +561,8 @@ class _Checker:
         route, label = detail["route"], detail["label"]
         approved = route == "prompt" and label == f"{self.unit}_current_path"
         self.call = _Call(label, route, approved=approved)
+        if "held" in (self.last_remote, detail["remote"]):
+            self.compared()
         self.last_remote = detail["remote"]
 
     def on_end(self, detail: dict) -> None:
