@@ -383,6 +383,7 @@ async def test_configure_reports_unwritten_changes_even_during_display_repair(tm
         (1, {"amplitude": 2}),
         (0.25, {"shape": "dc", "offset": 0.25}),
         (0.25, {"shape": "dc", "offset": -0.25}),
+        (0.25, {"shape": "dc", "low": -0.25, "high": 0.75}),
         (0.1236, {"amplitude": 0.2472}),
     ],
 )
@@ -404,6 +405,23 @@ async def test_configure_keeps_fractional_millivolt_limits(tmp_path, limit, ampl
         result = await r.tool("configure", amplitude=amplitude, offset=0)
         assert result.after.limits == f"CH1 −{limit} V to +{limit} V at High Z"
         assert r.sim.setup.amplitude / 2 > limit
+        assert any("wave_output_on would refuse" in n for n in result.notes)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize("both", [False, True])
+async def test_dc_checks_the_midpoint_of_the_written_endpoints(tmp_path, sign, both):
+    async with generator_rig(ADAPTER, tmp_path, limit=0.25) as r:
+        center = sign * 0.2504
+        if both:
+            changes = {"high": center + 0.5, "low": center - 0.5}
+        else:
+            # The other end stays at its initial -1 V or +1 V.
+            changes = {"high": 1.5008} if sign == 1 else {"low": -1.5008}
+        result = await r.tool("configure", shape="dc", **changes)
+        assert result.after.settings["offset"] == sign * 0.25
+        assert r.sim.setup.offset == pytest.approx(center)
         assert any("wave_output_on would refuse" in n for n in result.notes)
 
 

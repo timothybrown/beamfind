@@ -13,10 +13,12 @@ from beamfind.generator.levels import (
     GeneratorModelRow,
     Setting,
     SignedLimits,
+    contains,
     format_range,
     load_text,
     moved_settings,
     peaks,
+    requested_peaks,
     resolve_limits,
 )
 from beamfind.generator.types import (
@@ -397,6 +399,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 current = self.prepare_off(ctx, channel, before, changes)
             else:
                 current = self.display_basis(ctx, channel, before)
+            initial = current.settings
             # A display repair can change how levels read. Report unrelated
             # changes too, even when the caller requested no signal writes.
             moved = moved_settings(row, before.settings, current.settings) - {
@@ -429,9 +432,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f"read {current.settings[name]!r}. Check {self.unit.name}_status."
                     )
             notes = list(found)
-            if not current.within(
-                row, self.signed_limits(channel).limits, written=changes
-            ):
+            # Check both the readback and the values verified in this call.
+            # The latter can have more digits than the display retains.
+            limits = self.signed_limits(channel).limits
+            inside = current.within(row, limits)
+            if inside and changes.keys() & {"amplitude", "offset", "high", "low"}:
+                sent = requested_peaks(row, initial, changes, current.declared_load)
+                inside = contains(row, limits, sent, resolved=True)
+            if not inside:
                 why = (
                     "unknown" if current.peaks is None else f"outside {current.limits}"
                 )
