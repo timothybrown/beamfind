@@ -263,10 +263,13 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         story.line("AAC2", secondary="AAC")
         story.end()
 
+    # A probe right after an entry meets it, accepted or not; only an accepted
+    # one, read back in the same call, lets a leave go unmarked.
     def probe_never_read_back(story):
         story.call("meter_configure")
         story.line("ADC", function="ADC")
         story.probe(read_back=False)
+        story.line("VDC", function="VDC")
         story.end()
 
     def probe_across_calls(story):
@@ -280,6 +283,7 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         story.call("meter_configure")
         story.line("RANGE1?", reply="5")
         story.line("AUTO")
+        story.line("VDC", function="VDC")
         story.end()
 
     def fault_after_the_probe_went_out(story):
@@ -330,22 +334,20 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     ]
     assert broken(probe_never_read_back) == [
         (
-            "K1: ADC entered on the primary unmarked: its probe wasn't read back: AUTO"
-            " came next"
+            "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
+            " current primary came before it in the call with the function"
+            " unchanged since"
         )
     ]
     assert broken(probe_across_calls) == [
         (
-            "K1: ADC entered on the primary unmarked: no probe came right after it in"
-            " the call"
+            "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
+            " current primary came before it in the call with the function"
+            " unchanged since"
         )
     ]
-    assert broken(fault_after_the_probe_went_out) == [
-        (
-            "K1: ADC entered on the primary unmarked: no probe came right after it in"
-            " the call"
-        )
-    ]
+    # A probe whose read-back is lost is inconclusive, and still meets the entry.
+    assert broken(fault_after_the_probe_went_out) == []
     assert broken(a_range_line_with_no_probe_reads) == [
         (
             "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"

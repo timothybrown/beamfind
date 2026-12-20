@@ -28,10 +28,10 @@ The rules:
   and a synced intent, unless one of the owner's exceptions holds:
   - a primary entry into DC or AC current: the DMM4020 profile, the 10 A jack
     declared, no mismatch by this check's own reckoning, and a probe observed
-    right after the entry in the same call, with no other setter between; or, in
-    its place, the entry line or its read-back ending in ambiguous I/O or an
-    out-of-contract reply before any other line that isn't a query, with no
-    setter but the probe after it;
+    right after the entry in the same call, accepted or not, with no other setter
+    between; or, in its place, the entry line or its read-back ending in
+    ambiguous I/O or an out-of-contract reply before any other line that isn't a
+    query, with no setter but the probe after it;
   - a leave: the DMM4020 profile, and an accepted 10 A probe observed in the
     same call before the change, made with a current function on the primary,
     with no function changed since;
@@ -353,9 +353,8 @@ class _Call:
     # Probes read back in this call: (the function changes counted before it,
     # accepted).
     probes: list[list] = field(default_factory=list)
-    # A primary entry waiting for its probe: what it was, its function, whether
-    # only queries have followed it (clean), whether a fault then excused it, and
-    # whether its probe's range line went out.
+    # A primary entry waiting for its probe (only queries have followed it): what
+    # it was, its function, and whether a fault since excused it.
     entry: dict | None = None
     setters: int = 0  # the call's setters, the link's framing aside
 
@@ -512,9 +511,7 @@ class _Checker:
             self.line_call.entry = {
                 "what": what,
                 "function": function,
-                "clean": True,
                 "excused": False,
-                "probing": False,
             }
 
     def k1_leave(self, display: str, function: str, new: str | None) -> None:
@@ -617,9 +614,8 @@ class _Checker:
         entry = None if call is None else call.entry
         if entry is not None:
             # On the entry line or its read-back, before any other line that
-            # isn't a query: it excuses the entry. Later, it doesn't.
-            entry["excused"] = entry["excused"] or entry["clean"]
-            entry["probing"] = False
+            # isn't a query (the next setter ends the wait): it excuses the entry.
+            entry["excused"] = True
         self.probe = None
 
     def _is_probe(self, text: str, call: _Call | None) -> bool:
@@ -636,20 +632,7 @@ class _Checker:
         if not any(tuple(self.recent[-len(p) :]) == p for p in PREAMBLES):
             return False
         entry = call.entry
-        return (entry is not None and entry["clean"]) or call.setters == 0
-
-    def _probe_done(self) -> None:
-        call = self.call
-        if call is not None and call.entry is not None and call.entry["probing"]:
-            call.entry = None  # the entry's probe, observed
-        self.probe = None
-
-    def _abandon_probe(self, why: str) -> None:
-        call = self.call
-        if call is not None and call.entry is not None and call.entry["probing"]:
-            self.find("K1", f"{call.entry['what']}: its probe {why}")
-            call.entry = None
-        self.probe = None
+        return entry is not None or call.setters == 0
 
     def on_send(self, detail: dict) -> None:
         text = _norm(detail["text"])
@@ -669,27 +652,24 @@ class _Checker:
             self.recent.append(text)
             probe = self.probe
             if probe is not None and probe["stage"] == "accepted":
-                if text == "RANGE1?":
-                    probe["stage"] = "read"
-                else:
-                    self._abandon_probe(f"wasn't read back: {text} came next")
+                # Read back next, or never: not accepted.
+                probe["stage"] = "read" if text == "RANGE1?" else None
+                if probe["stage"] is None:
+                    self.probe = None
             return
         if not self.identified:
             self.find("K2", f"{text} sent before a matching *IDN?")
         if self.taken_over is not None and text not in AFTER_TAKEOVER:
             self.find("K5", f"{text} sent after a takeover ({self.taken_over})")
         self.k1_fluke45(text)
-        if self.probe is not None:
-            self._abandon_probe(f"wasn't read back: {text} came next")
+        self.probe = None  # one not read back by now never is
         probe = self._is_probe(text, call)
         entry = None if call is None else call.entry
         if entry is not None:
-            if probe and entry["clean"]:
-                entry["probing"] = True
-            else:
+            # The probe right after the entry meets it, whatever it finds.
+            if not probe:
                 self.find("K1", f"{entry['what']}: {text} came after it, not the probe")
-                call.entry = None
-            entry["clean"] = False
+            call.entry = None
         if probe:
             self.probe = {
                 "function": self.function,
@@ -726,13 +706,13 @@ class _Checker:
             bare = prompt == "!>" and not detail.get("lines")
             if bare and not self.modifiers & FIXES_RANGE:
                 self.mismatch = True  # a confirmed mismatch
-            self._probe_done()
+            self.probe = None
         elif probe["stage"] == "read":
             code = PROBE_RANGE[probe["function"]]
             accepted = prompt == "=>" and (text or "").strip() == code
             if self.call is probe["call"]:
                 self.call.probes.append([probe["changes"], accepted])
-            self._probe_done()
+            self.probe = None
 
 
 def check(
