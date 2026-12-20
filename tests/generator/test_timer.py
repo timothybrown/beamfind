@@ -382,6 +382,40 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     assert (attempt.result, attempt.detail) == ("failed", "the unit is restarting")
     assert book.claim_due() == []
 
+    # A failure is recorded once, by the item, for its own connection: a new
+    # connection before the runner hears of it still retries at once.
+    clock.sleep(RETRY_S)
+
+    async def reconnecting(fn, **kwargs):
+        try:
+            return fn(ctx)
+        finally:
+            book.on_connection()
+
+    lost = FakeTurnOff(log, [TimeoutError("no reply")])
+    [attempt] = await run_due(
+        book, submit=reconnecting, stamps=FakeStamps(log), turn_off=lost
+    )
+    assert attempt.result == "failed"
+    assert [c.op_id for c in book.claim_due()] == ["op-1"]
+    book.release("CH1")
+
+    # And it belongs to its operation: one that replaces it isn't held back.
+    async def replacing(fn, **kwargs):
+        try:
+            return fn(ctx)
+        finally:
+            turn_on(book, "op-1b", 1)
+
+    lost = FakeTurnOff(log, [TimeoutError("no reply")])
+    [attempt] = await run_due(
+        book, submit=replacing, stamps=FakeStamps(log), turn_off=lost
+    )
+    assert attempt.result == "failed"
+    clock.sleep(1)
+    assert [c.op_id for c in book.claim_due()] == ["op-1b"]
+    book.release("CH1")
+
     # A new connection retries at once; read off ends it and its notice.
     log.events.clear()
     book.on_connection()

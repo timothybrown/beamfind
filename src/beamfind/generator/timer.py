@@ -213,10 +213,12 @@ class OffMark:
 
 @dataclass(frozen=True)
 class Claim:
-    """A due obligation the App is about to submit the timer's item for."""
+    """A due obligation the App is about to submit the timer's item for, and the
+    book's connection count when it was claimed."""
 
     channel: str
     op_id: str
+    connection: int = 0
 
 
 @dataclass(frozen=True)
@@ -235,9 +237,9 @@ class TimerAttempt:
 @dataclass
 class _Channel:
     obligations: list[Obligation] = field(default_factory=list)
-    # On the clock: not tried again before this, after an attempt that didn't
-    # read off; None to try at once.
-    next_attempt: float | None = None
+    # After an attempt that didn't read off: its operation, and when on the clock
+    # that operation may be tried again. None to try at once.
+    retry: tuple[str, float] | None = None
     in_flight: bool = False
     # Why the journal couldn't be read at start, while no verified off has
     # followed; None otherwise.
@@ -441,6 +443,7 @@ class TimerBook:
         self._ended: Ended = {}
         self._dirty = False  # the end record in memory hasn't been written yet
         self._version = 0
+        self._connections = 0  # new connections counted (``on_connection``)
 
     # Commits
 
@@ -502,8 +505,6 @@ class TimerBook:
                 channel = self._channels[name]
                 before = channel.obligations
                 channel.obligations = _apply(before, None, seq, status)
-                if self._earliest(channel.obligations) != self._earliest(before):
-                    channel.next_attempt = None
             return True
 
     # Reading
@@ -624,7 +625,6 @@ class TimerBook:
                 return False
             ended = [o for o in found.obligations if o.seq <= mark.seq]
             found.obligations = [o for o in found.obligations if o.seq > mark.seq]
-            found.next_attempt = None
             if not ended:
                 return False
             newest = max(ended, key=lambda o: o.seq)
@@ -675,10 +675,10 @@ class TimerBook:
                 found = self._earliest(channel.obligations)
                 if found is None or found.deadline > now or channel.in_flight:
                     continue
-                if channel.next_attempt is not None and channel.next_attempt > now:
+                if self._retry_at(channel, found) > now:
                     continue
                 channel.in_flight = True
-                claims.append(Claim(name, found.op_id))
+                claims.append(Claim(name, found.op_id, self._connections))
         return claims
 
     def release(self, channel: str) -> None:
@@ -692,17 +692,28 @@ class TimerBook:
         found = self.earliest(channel)
         return found is not None and found.op_id == op_id and found.deadline <= now
 
-    def attempt_failed(self, channel: str) -> None:
-        """A due turn-off didn't read off: try again in ``RETRY_S``."""
+    @property
+    def connections(self) -> int:
+        """How many new connections ``on_connection`` has counted."""
         with self._lock:
-            if channel in self._channels:
-                self._channels[channel].next_attempt = self.clock() + RETRY_S
+            return self._connections
+
+    def attempt_failed(self, channel: str, op_id: str, connection: int) -> None:
+        """A due turn-off of ``op_id``'s obligation, made on the connection
+        ``connection`` counted (``connections``), didn't read off: that
+        operation is tried again in ``RETRY_S``. A failure from before a newer
+        connection changes nothing: the new one retries at once."""
+        with self._lock:
+            found = self._channels.get(channel)
+            if found is not None and connection == self._connections:
+                found.retry = (op_id, self.clock() + RETRY_S)
 
     def on_connection(self) -> None:
         """A new connection: a due turn-off is tried again at once."""
         with self._lock:
+            self._connections += 1
             for channel in self._channels.values():
-                channel.next_attempt = None
+                channel.retry = None
 
     def next_wake(self) -> float | None:
         """When, on the clock, the next turn-off comes due; None with none."""
@@ -712,9 +723,7 @@ class TimerBook:
                 found = self._earliest(channel.obligations)
                 if found is None or channel.in_flight:
                     continue
-                times.append(
-                    max(found.deadline, channel.next_attempt or found.deadline)
-                )
+                times.append(max(found.deadline, self._retry_at(channel, found)))
         return min(times, default=None)
 
     # Start-up
@@ -786,6 +795,14 @@ class TimerBook:
         return entries, None
 
     @staticmethod
+    def _retry_at(channel: _Channel, earliest: Obligation) -> float:
+        """With the lock held: when ``earliest`` may be tried again, -inf if at
+        once. A failure of another operation never holds it back."""
+        if channel.retry is None or channel.retry[0] != earliest.op_id:
+            return -math.inf
+        return channel.retry[1]
+
+    @staticmethod
     def _earliest(obligations: list[Obligation]) -> Obligation | None:
         return min(obligations, key=lambda o: (o.deadline, o.seq), default=None)
 
@@ -800,29 +817,49 @@ def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:
     )
 
 
-def timer_item(
-    book: TimerBook, claim: Claim, *, stamps: Stamps, turn_off: ChannelTurnOff
-) -> Callable[[SequenceContext], TimerAttempt]:
+class TimerItem:
     """The timer's worker item for ``claim``: unless its operation is no longer
     the channel's earliest due obligation, it turns that channel off, by the
     emergency route where the worker delegated identity, stamped as a sessionless
     stimulus whatever happens to the OFF. A read of off ends the obligations and
-    then writes the end record; anything else is tried again in ``RETRY_S``."""
+    then writes the end record; anything else is tried again in ``RETRY_S``,
+    recorded once, here, against its operation and the connection it ran on.
+    ``ran`` says whether the worker ran it."""
 
-    def run(ctx: SequenceContext) -> TimerAttempt:
+    def __init__(
+        self,
+        book: TimerBook,
+        claim: Claim,
+        *,
+        stamps: Stamps,
+        turn_off: ChannelTurnOff,
+    ) -> None:
+        self.book = book
+        self.claim = claim
+        self.stamps = stamps
+        self.turn_off = turn_off
+        self.ran = False
+
+    def __call__(self, ctx: SequenceContext) -> TimerAttempt:
+        self.ran = True
+        book, claim, stamps = self.book, self.claim, self.stamps
+        # The connection the worker opened for this item is counted by now.
+        connection = book.connections
         if not book.check(claim.channel, claim.op_id):
             return TimerAttempt(claim.channel, claim.op_id, "stale")
         stamps.sessionless_started(book.unit, label=TIMER_LABEL)
         reading: Reading = "unknown"
         try:
             mark = book.before_off(claim.channel)
-            got = turn_off(ctx, claim.channel, emergency=ctx.identity_delegated)
+            got = self.turn_off(
+                ctx, claim.channel, emergency=ctx.identity_delegated
+            )
             reading = got if got in ("off", "on") else "unknown"
             if reading == "off":
                 book.verified_off(claim.channel, mark)
         finally:
             if reading != "off":
-                book.attempt_failed(claim.channel)
+                book.attempt_failed(claim.channel, claim.op_id, connection)
             # Dated as the turn-off ends: never before its OFF went out.
             stamps.record_stimulus(
                 book.unit, label=TIMER_LABEL, stimulus_wall=book.wall()
@@ -833,7 +870,12 @@ def timer_item(
             ctx.note(problem)
         return TimerAttempt(claim.channel, claim.op_id, reading, problem)
 
-    return run
+
+def timer_item(
+    book: TimerBook, claim: Claim, *, stamps: Stamps, turn_off: ChannelTurnOff
+) -> TimerItem:
+    """The timer's worker item for ``claim`` (``TimerItem``)."""
+    return TimerItem(book, claim, stamps=stamps, turn_off=turn_off)
 
 
 async def run_due(
@@ -848,9 +890,10 @@ async def run_due(
     claims = book.claim_due()
     try:
         for claim in claims:
+            item = timer_item(book, claim, stamps=stamps, turn_off=turn_off)
             try:
                 attempt = await submit(
-                    timer_item(book, claim, stamps=stamps, turn_off=turn_off),
+                    item,
                     label=TIMER_LABEL,
                     authority=TIMER_AUTHORITY,
                     writes=True,
@@ -859,7 +902,10 @@ async def run_due(
                     allow_unhealthy=True,
                 )
             except Exception as e:  # noqa: BLE001 - reported, and tried again
-                book.attempt_failed(claim.channel)
+                if not item.ran:  # one that ran recorded its own failure
+                    book.attempt_failed(
+                        claim.channel, claim.op_id, claim.connection
+                    )
                 log.warning(
                     "%s: the service timer's turn-off of %s failed: %s",
                     book.unit,
