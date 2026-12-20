@@ -12,12 +12,13 @@ Each model speaks one of two profiles, which its row names:
   table, and an emulating meter may number its ranges its own way, so its notice
   says so.
 
-The link: 9600 8N1 by default (the bench file says), a line ending in CR LF, at
-most 50 bytes, and a prompt after every line (``=>`` done, ``?>`` not understood,
-``!>`` understood but not done). Ctrl-C clears it. ``PRINT`` makes a DMM4020 send
-readings unasked, and they mix into replies, so ``stream_line`` tells them apart
-and the transport sets them aside; ``check_identity`` does too, and drops the echo
-of ``*IDN?`` a meter with echo on sends first.
+The link: every line setting comes from the bench file (the bench's meter runs at
+9600 8N1); a line ends in CR LF, holds at most 50 bytes and gets a prompt (``=>``
+done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C clears it.
+``PRINT`` makes a DMM4020 send readings unasked, and they mix into replies, so
+``stream_line`` tells them apart and the transport sets them aside;
+``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
+sends first.
 
 Until the server can judge the current path, the catalog's state-dependent forms
 refuse whenever a current function is on either display, or the displays can't be

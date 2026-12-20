@@ -921,7 +921,7 @@
       "header": "RELSET",
       "page": "4-21",
       "group": "Function Modifier Commands and Queries",
-      "description": "Enters REL with the given base, autoranging stopped; or reads the base, refused outside REL. Its query is verified on the DMM4020 profile only.",
+      "description": "Enters REL with the given base, autoranging stopped; or reads the base. The manual has the query refused outside REL, but the bench answered it with REL off. Its query is verified on the DMM4020 profile only.",
       "pattern": "RELSET",
       "set": {
         "wire": "RELSET",
@@ -1341,7 +1341,7 @@
       "header": "PRINT",
       "page": "4-25",
       "group": "Miscellaneous Commands and Queries",
-      "description": "Sets the print-only mode's rate, one of Table 4-2's from 0 to 50000 (p. 4-5), which streams readings unasked; 0 stops it. A Fluke 45 lacks it.",
+      "description": "Sets the print-only mode's rate, one of Table 4-2's from 1 to 50000 (p. 4-5), which streams readings unasked; 0 stops it (the bench). A Fluke 45 lacks it.",
       "pattern": "PRINT",
       "set": {
         "wire": "PRINT",
