@@ -136,6 +136,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 """
 
 import asyncio
+import hashlib
 import logging
 import math
 import queue
@@ -175,6 +176,7 @@ from beamfind.transports.discovery import (
     hub_path,
     serial_matches,
 )
+from beamfind.transports.usbtmc import format_block
 
 if TYPE_CHECKING:
     from beamfind.instruments.base import Driver, Identity
@@ -1012,8 +1014,28 @@ class SequenceContext:
         item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form, and so
         is a framing (``_check_not_framed``). Once rendered, a write of the
         caller's (not a framing's) passes the driver's ``before_write``."""
+        self._send(entry_id, args, None)
+
+    def send_block(
+        self, entry_id: str, payload: bytes, args: dict | None = None
+    ) -> None:
+        """Send a set with a final binary argument, framing the bytes here."""
+        if not isinstance(payload, bytes):
+            raise TypeError("send_block takes bytes")
+        self._send(entry_id, args, payload)
+
+    def _send(self, entry_id: str, args: dict | None, block: bytes | None) -> None:
         self._yield_to_turn_off(entry_id, args)
         form = self._form(entry_id, "set")
+        if form.block_arg and block is None:
+            raise Refused(f"{form.wire} needs a block: use send_block")
+        if block is not None:
+            if not form.block_arg:
+                raise Refused(f"{form.wire} takes no block")
+            if self._worker_io or self._framing:
+                raise Refused("a block upload must be the caller's write")
+            if form.effect in MARKED_EFFECTS and self.op_id is None:
+                raise Refused(f"{form.wire} requires a commit before the upload")
         if is_request("set", form):
             raise Refused(
                 f"{form.wire} answers: send it with request, which reads the reply"
@@ -1028,7 +1050,10 @@ class SequenceContext:
         self._check_identity(form, "set")
         text = self._render(form, args)
         self._before_write(form)
-        self._transact(text, kind="set", form=form, expect=self._set_reply(form))
+        if block is None:
+            self._transact(text, kind="set", form=form, expect=self._set_reply(form))
+        else:
+            self._transact(block, kind="set", form=form, expect=None, block_header=text)
 
     def query(
         self,
@@ -1136,6 +1161,8 @@ class SequenceContext:
         for reason in (entry.refused, form.refused, form.internal):
             if reason is not None:
                 raise Refused(for_unit(reason, self.unit.name))
+        if form.block_arg:
+            raise Refused(f"{form.wire} needs a block: only the driver can send it")
         if form.raw or is_request(parsed.kind, form):  # internal once loaded
             raise Refused(
                 f"{form.wire}: only the driver's own sequences send it (a raw form,"
@@ -1522,14 +1549,15 @@ class SequenceContext:
 
     def _transact(
         self,
-        payload: str,
+        payload: str | bytes,
         *,
         kind: Literal["set", "query", "request"],
         form: Form,
         expect: ReplyContract | None,
         deadline_s: float | None = None,
+        block_header: str | None = None,
     ) -> bytes | None:
-        """Send ``payload``, the text rendered from ``form``; read the reply
+        """Send rendered text or a block after its rendered header. Read the reply
         ``expect`` describes, if any, with ``deadline_s`` in place of its read
         deadline if given; audit it once either way. ``kind`` is what it is: a set
         (``send``, a direct set), a query, or a request (a set form that answers).
@@ -1542,19 +1570,37 @@ class SequenceContext:
         (ambiguous: it may have run); one the instrument refused (``?>`` or ``!>``:
         InstrumentRefused, not carried out) doesn't count, isn't a fault, and leaves
         the link usable."""
+        # Keep the bytes out of every diagnostic, including the command in
+        # flight, partial-write reports and failures before the send.
+        if isinstance(payload, bytes):
+            if not form.block_arg or block_header is None:
+                raise Refused("binary data needs a rendered block form")
+            digest = hashlib.sha256(payload).hexdigest()
+            text = f"{block_header} <{len(payload)} bytes, sha256={digest}>"
+        else:
+            text = payload
         if self._closed:
-            raise RuntimeError(f"the sequence has ended; {payload!r} wasn't sent")
+            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
         transport = self.transport
         if transport is None:
-            raise TransportError(f"the transport isn't open; {payload!r} wasn't sent")
+            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
         if transport.poisoned:  # nothing is sent, so nothing is audited
             if self._cleaning:
-                raise _SkippedCleanup(f"{payload!r} wasn't sent")
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
             raise TransportError(
                 "the transport needs recovery after ambiguous I/O;"
-                f" {payload!r} wasn't sent"
+                f" {text!r} wasn't sent"
             )
-        deadline = self._io_deadline(payload)
+        if isinstance(payload, bytes):
+            send = getattr(transport, "send_bytes", None)
+            if send is None:
+                raise Refused("this transport cannot send binary blocks")
+            separator = "," if " " in block_header else " "
+            message = (block_header + separator).encode("ascii") + format_block(payload)
+        else:
+            send = transport.send
+            message = payload
+        deadline = self._io_deadline(text)
         contract = expect
         if contract is not None and deadline_s is not None:
             contract = replace(contract, deadline_s=deadline_s)
@@ -1562,42 +1608,42 @@ class SequenceContext:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
         self._sent = True
         self._skip_errors = False
-        self._in_flight = payload
+        self._in_flight = text
         self._send_wall = self._worker._wall()
         try:
-            transport.send(payload, deadline)
+            send(message, deadline)
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
             if self._sent_writes is None:
                 raise
             raise DeadlineExceeded(
-                f"deadline passed before sending {payload!r}"
+                f"deadline passed before sending {text!r}"
             ) from error
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(kind, payload, uncertain=True)
-            self._audit(payload, None, [_describe(e)])
+            self._count_write(kind, text, uncertain=True)
+            self._audit(text, None, [_describe(e)])
             raise
         if contract is None:
-            self._count_write(kind, payload)
+            self._count_write(kind, text)
             self._in_flight = None
-            self._audit(payload, None, [])
+            self._audit(text, None, [])
             return None
         try:
             reply = transport.receive(contract, deadline)
         except InstrumentRefused as e:
             self._in_flight = None
-            self._audit(payload, None, [_describe(e)])
+            self._audit(text, None, [_describe(e)])
             raise
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(kind, payload, uncertain=True)
-            self._audit(payload, None, [_describe(e)])
+            self._count_write(kind, text, uncertain=True)
+            self._audit(text, None, [_describe(e)])
             raise
-        self._count_write(kind, payload)
+        self._count_write(kind, text)
         self._in_flight = None
-        self._audit(payload, reply, [])
+        self._audit(text, reply, [])
         return reply
 
     def _count_write(
