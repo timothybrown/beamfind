@@ -235,6 +235,15 @@ def outside_limits(value: object, limits: LevelRange) -> str | None:
     return None
 
 
+def _range_exceeds(bound: Bound, ceiling: Bound) -> bool:
+    """Whether a grant's entry no longer fits a changed ceiling when either is a
+    signed range: the other kind, or a range outside it."""
+    return (
+        not isinstance(ceiling, LevelRange)
+        or outside_limits(bound, ceiling) is not None
+    )
+
+
 def _bound_json(limit: Bound) -> dict[str, float]:
     """A grant's entry as numbers, each kind by its own fields."""
     if isinstance(limit, LevelRange):
@@ -544,6 +553,7 @@ class Arming:
         values: dict[str, Bound],
         *,
         timer_s: float | str | None = None,
+        show: Callable[[dict[str, LevelRange]], list[str]] | None = None,
     ) -> str | None:
         """None if the grant covers these final values on ``unit``'s connection
         ``generation``, and the call's output timer, ``timer_s``, ends within the
@@ -555,7 +565,14 @@ class Arming:
 
         A channel the grant gives a signed range covers a call's signed range inside
         it, bounds included; any other kind of value is refused. A grant with a
-        range has ended once either of its clocks says so (``_left``)."""
+        range has ended once either of its clocks says so (``_left``).
+
+        ``show``, the unit's driver's lines for a grant's ranges at the declared
+        load in force now (``Driver.limit_lines``), must give exactly the lines the
+        grant was approved with (``Grant.shown``), or the grant doesn't cover the
+        call: a range approved at one load never bounds a call at another. It is
+        computed from memory alone, so it neither blocks nor does I/O. (The signed
+        limits in force bound every call at the App's gate, apart from this.)"""
         with self._lock:
             grant = self._grants.get(grant_id) if isinstance(grant_id, str) else None
             if grant is None:
@@ -612,6 +629,25 @@ class Arming:
                             f"{channel} {_number(stated)} {symbol} is above the grant's"
                             f" {_number(most)} {symbol}"
                         )
+            ranges = {
+                channel: limit
+                for channel, limit in limits.items()
+                if isinstance(limit, LevelRange)
+            }
+            if ranges and show is not None:
+                approved = grant.shown.get(unit)
+                try:
+                    now_shown = [f"{unit} {line}" for line in show(ranges)]
+                except Exception:  # noqa: BLE001 - any failure is a refusal
+                    now_shown = None
+                if now_shown != approved:
+                    was = "; ".join(approved or []) or "nothing"
+                    reads = "; ".join(now_shown) if now_shown else "nothing it shows"
+                    return (
+                        f"the user approved {was}, which now reads {reads}, as the"
+                        " generator's declared load changed since the grant: arm"
+                        " again"
+                    )
             if timer_s == NO_TIMER:
                 return NO_TIMER_UNDER_GRANT
             if timer_s is not None:
@@ -678,9 +714,11 @@ class Arming:
             log.info("arming: grant %s revoked: %s (%s)", grant.id, unit, reason)
 
     def revoke_exceeding(
-        self, unit: str, ceilings: Mapping[str, ChannelLimit], *, reason: str
+        self, unit: str, ceilings: Mapping[str, Bound], *, reason: str
     ) -> list[str]:
-        """End whole grants whose envelope exceeds a changed ceiling on this unit."""
+        """End whole grants whose envelope exceeds a changed ceiling on this unit: a
+        signed range not inside the new signed limits, bounds included, or an entry
+        of the other kind, ends its grant too."""
         with self._lock:
             ended = [
                 grant
@@ -688,7 +726,10 @@ class Arming:
                 if any(
                     name in ceilings
                     and (
-                        bound.volts > ceilings[name].volts
+                        _range_exceeds(bound, ceilings[name])
+                        if isinstance(bound, LevelRange)
+                        or isinstance(ceilings[name], LevelRange)
+                        else bound.volts > ceilings[name].volts
                         or bound.amps > ceilings[name].amps
                     )
                     for name, bound in grant.envelope.get(unit, {}).items()

@@ -1249,6 +1249,7 @@ class App:
                 generation,
                 values,
                 timer_s=timer_s,
+                show=lambda ranges: driver.limit_lines(ranges=ranges),
             )
             if reason is not None:
                 raise Refused(f"the arming grant doesn't cover this call: {reason}")

@@ -203,6 +203,13 @@ async def armed_range(app, session, high, low, timer_s=60):
     )
 
 
+def publish(app: App, policy: dict) -> None:
+    """Publish new limits for the generator's CH1, as a limits change does."""
+    afg = app.config.units["afg"].model_copy(update={"limits": {"CH1": policy}})
+    units = {**app.config.units, "afg": afg}
+    app.swap_unit("afg", app.config.model_copy(update={"units": units}))
+
+
 # The tests
 
 
@@ -253,7 +260,7 @@ async def test_bench_arm_takes_a_range_for_a_generator_and_volts_amps_for_a_supp
 
 def test_a_range_grant_covers_only_values_inside_it():
     clock = FakeClock()
-    arming = Arming(clock.monotonic)
+    arming = Arming(clock.monotonic, clock.monotonic)
 
     def covers(grant, high, low, timer_s=None, unit="afg"):
         values = {"CH1": LevelRange(high=high, low=low)}
@@ -325,18 +332,25 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
         app, session, "bench_arm", arm_args({"afg": {"CH1": whole}}, notes)
     )
     assert not granted.is_error, text(granted)
-    # At an armed call: inside the grant, but outside limits lowered since (the
-    # driver's resolver, which every gate reads), is refused all the same.
+    # At an armed call: inside the grant, but outside limits lowered since, is
+    # refused all the same, as each call reads the limits in force then.
     inside = await armed_range(app, session, 0.75, -0.5)
     assert not inside.is_error, text(inside)
-    driver = app.drivers["afg"]
-    driver.ceilings = lambda channel: LevelRange(high=0.5, low=-0.5)
-    try:
-        refused = await armed_range(app, session, 0.75, -0.5)
-    finally:
-        del driver.ceilings
+    publish(app, {"high": 0.5, "low": -0.5, "load": "high_z"})
+    refused = await armed_range(app, session, 0.75, -0.5)
     assert refused.is_error
     assert "0.75 V is above the bench file's high limit of 0.5 V" in text(refused)
+    lowered = await armed_range(app, session, 0.5, -0.5)
+    assert not lowered.is_error, text(lowered)
+    # A load changed since, with the same numbers: the user approved a range at
+    # High Z, so it covers no call at 50 Ω.
+    publish(app, {"high": 0.5, "low": -0.5, "load": 50})
+    refused = await armed_range(app, session, 0.5, -0.5)
+    assert refused.is_error
+    said = text(refused)
+    assert "declared load changed" in said and f"afg {LIMITS_LINE}" in said, said
+    assert "now reads afg CH1 −0.5 V to +1 V at 50 Ω" in said, said
+    publish(app, AFG_LIMITS["CH1"])
     # And outside the grant but inside the limits is refused by the grant.
     granted = await call(
         app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
@@ -345,9 +359,9 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     refused = await armed_range(app, session, 1.0, -0.5)
     assert refused.is_error
     assert "-0.5 V is below the grant's low of -0.25 V" in text(refused)
-    # Both refusals came at the commit's first check, before any intent.
-    [op] = app.journal.operations()
-    assert (op["route"], op["status"]) == ("arming", "done")
+    # Every refusal came at the commit's first check, before any intent.
+    ops = app.journal.operations()
+    assert [(op["route"], op["status"]) for op in ops] == [("arming", "done")] * 2
 
 
 async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
@@ -622,3 +636,36 @@ async def test_the_commit_path_journals_a_range_and_the_grants_shown_text(bench)
             deadline_s=30,
         )
     assert len(app.journal.operations()) == count
+
+
+def test_a_limits_change_ends_a_range_grant_it_leaves_outside():
+    clock = FakeClock()
+    arming = Arming(clock.monotonic, clock.monotonic)
+
+    def grant(session, unit, entry):
+        return arming.grant(session, "l", {unit: {"CH1": entry}}, 10, {unit: 1})
+
+    # New signed limits the range still lies inside, bounds included, keep it.
+    ranged = grant("g", "afg", LevelRange(**RANGE))
+    exact = {"CH1": LevelRange(high=1.0, low=-0.25)}
+    assert arming.revoke_exceeding("afg", exact, reason="lowered") == []
+    assert arming.active("g") == ranged
+    # Limits that leave it outside, at either bound, end it.
+    for high, low in ((0.5, -1.0), (2.0, 0.0)):
+        ranged = grant("g", "afg", LevelRange(**RANGE))
+        new = {"CH1": LevelRange(high=high, low=low)}
+        assert arming.revoke_exceeding("afg", new, reason="lowered") == [ranged.id]
+        assert arming.active("g") is None
+    # Limits of the other kind end it too.
+    ranged = grant("g", "afg", LevelRange(**RANGE))
+    other = {"CH1": ChannelLimit(volts=5, amps=1)}
+    assert arming.revoke_exceeding("afg", other, reason="lowered") == [ranged.id]
+    # A supply's grant is ended as before, and only by its own instrument's limits.
+    supply = grant("s", "supply", ChannelLimit(volts=5, amps=1))
+    assert arming.revoke_exceeding("afg", exact, reason="lowered") == []
+    assert arming.revoke_exceeding("supply", other, reason="lowered") == []
+    lower = {"CH1": ChannelLimit(volts=4, amps=1)}
+    assert arming.revoke_exceeding("supply", lower, reason="lowered") == [supply.id]
+    ranged = grant("g", "afg", LevelRange(**RANGE))
+    assert arming.revoke_exceeding("supply", exact, reason="lowered") == []
+    assert arming.active("g") == ranged
