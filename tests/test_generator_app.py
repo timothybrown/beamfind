@@ -411,3 +411,51 @@ async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
         fetch = await client.call_tool("scope_fetch")
         assert not fetch.is_error, text(fetch)
         assert fetch.structured_content["stimulus"] == ["afg", sent, TIMER_LABEL]
+
+
+@pytest.mark.parametrize("route", ["afg_output_off", "bench_safe", "emergency"])
+async def test_a_verified_stop_ends_the_timer_even_if_the_link_then_fails(
+    bench, clock, route, monkeypatch
+):
+    app = bench()
+    session = new_session()
+    sim = app.sims["afg"]
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        worker = app.workers["afg"]
+        book = app.drivers["afg"].timer
+        journal_op(app.journal, book, "start", 120, "done")
+        turn_on(book, "start", 120)
+        sim.panel_channel_on_off()
+        if route == "emergency":
+            worker._set_health(Health.QUARANTINED, "link fault")
+        step = []
+        handle = sim.handle
+        write = book._write
+
+        def receive(message):
+            if message == b"OUTPut1 OFF\n":
+                step.append("off")
+            if step and message == b"OUTPut1?\n":
+                step.append("verify")
+            if step and message == b"SYSTem:ERRor?\n":
+                sim.gone = True
+                return
+            handle(message)
+
+        def persist(path, record):
+            assert threading.current_thread() is worker._thread
+            step.append("end")
+            write(path, record)
+
+        monkeypatch.setattr(sim, "handle", receive)
+        monkeypatch.setattr(book, "_write", persist)
+        result = await client.call_tool("bench_safe" if route == "emergency" else route)
+        assert step == ["off", "verify", "end"]
+        assert book.pending_op("CH1") is None
+        assert not worker.state.off_verified
+        assert worker.state.snapshot["channels"]["CH1"]["live"] == "unknown"
+        assert result.is_error or result.structured_content["units"]["afg"][
+            "outputs"
+        ] == {"CH1": "unknown"}
+        assert json.loads(book.path.read_text())["ended"][0]["op_id"] == "start"

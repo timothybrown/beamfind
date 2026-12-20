@@ -950,23 +950,27 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.note(f"{ctx.unit.busy or 'the turn-off'} cleared the link first")
         if emergency:
             self.identify(ctx)
+        # The timer item takes its own marks and writes one record after all
+        # due channels. Other callers own the marks for this sequence.
+        book = None if timer_item else self.timer
+        marks = {}
+        verified = False
         readings: dict[str, OutputState] = {}
         read = lost = False
         try:
             with self.write_sequence(ctx, turning_off=True) as found:
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 for ch in channels:
-                    # Timer point, on the class's own routes only (not
-                    # ``timer_item``, whose item takes its own marks):
-                    # mark[ch] = book.before_off(ch), just before this OFF.
-                    # ``sending`` wraps the OFF alone.
+                    if book is not None:
+                        marks[ch] = book.before_off(ch)
                     with sending():
                         self.send_off(ctx, ch)
                 try:
                     for ch in self.unit.limits:
                         readings[ch] = self.output_now(ctx, ch)
-                        # Timer point, not on ``timer_item``: for a channel in
-                        # ``channels`` read off, book.verified_off(ch, mark[ch]).
+                        if book is not None and ch in marks and readings[ch] == "off":
+                            book.verified_off(ch, marks[ch])
+                            verified = True
                 finally:
                     self._record(ctx, readings, whole=True)
                 read = True
@@ -979,9 +983,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 raise
             ctx.note(f"the link failed after the turn-off read: {_described(error)}")
             lost = True
-        # Timer point, not on ``timer_item``: book.write_end_record() once,
-        # after every OFF and read, outside any lock; a problem it reports
-        # becomes a note. ``timer_item`` matters only once the timer is wired.
+        finally:
+            # A later read or cleanup can lose the link. The verified end
+            # still stands, even though the current output is now unknown.
+            if verified and book is not None and (problem := book.write_end_record()):
+                ctx.note(problem)
         if not lost and readings and all(v == "off" for v in readings.values()):
             ctx.unit.off_verified = True
         return SafeReport(
