@@ -580,18 +580,6 @@ def test_the_worker_gates_for_forms_that_answer_have_mutants():
         assert mutant.expect == expect, name
 
 
-def test_mutants_b_s_and_q_are_caught(monkeypatch, tmp_path, capsys):
-    """B, S and Q, run as the check runs them: a mutated copy, their regressions
-    in it."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    assert safety_mutants.main(["B", "S", "Q"]) == 0
-    out = capsys.readouterr().out
-    for name in ("B", "S", "Q"):
-        assert f"{name} (tests): CAUGHT" in out, name
-    for expect in ("identity_sent", "request_sent", "unverified_sent"):
-        assert f"'assert {expect} == []' failed in" in out, expect
-
-
 def test_the_worker_gates_for_background_items_have_mutants():
     """Plan 2's background items and ctx.poison (Task 4's review): E lets a
     background item send a marked form, G runs one on a unit that isn't ready, H
@@ -616,17 +604,6 @@ def test_the_worker_gates_for_background_items_have_mutants():
         assert mutant.expect == expect, name
 
 
-def test_the_background_mutants_are_caught(monkeypatch, tmp_path, capsys):
-    """E, G, H, P and W, run as the check runs them: a mutated copy, their
-    regressions in it."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    names = ["E", "G", "H", "P", "W"]
-    assert safety_mutants.main(names) == 0
-    out = capsys.readouterr().out
-    for name in names:
-        assert f"{name} (tests): CAUGHT" in out, name
-
-
 def test_every_mutant_judged_by_tests_names_its_assertion():
     """R79: tests judge a mutant only through the assertion it names, which is in
     the first test each group runs."""
@@ -637,35 +614,26 @@ def test_every_mutant_judged_by_tests_names_its_assertion():
             assert mutant.expect in path.read_text(), mutant.name
 
 
-def test_mutant_t_is_caught(monkeypatch, tmp_path, capsys):
-    """T, run as the check runs it: a mutated copy, the regression in it."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    assert safety_mutants.main(["T"]) == 0
-    out = capsys.readouterr().out
-    assert "T (tests): CAUGHT" in out
-    assert "CAUGHT after" in out and MCP_TIMER_TEST in out
-    assert "'assert refused.is_error' failed in" in out
-
-
-def test_mutants_i_and_l_are_caught(monkeypatch, tmp_path, capsys):
-    """I and L, run as the check runs them: a mutated copy, their regressions in
-    it (backlog 2)."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    assert safety_mutants.main(["I", "L"]) == 0
-    out = capsys.readouterr().out
-    assert "I (tests): CAUGHT" in out and "L (tests): CAUGHT" in out
-    assert "'assert on.is_error' failed in" in out
-    assert "'assert sim.clear_log == []' failed in" in out
-
-
-def test_mutant_k_is_caught(monkeypatch, tmp_path, capsys):
-    """K, run as the check runs it: a mutated copy, the driver's regression in it,
-    on each layout."""
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    assert safety_mutants.main(["K"]) == 0
-    out = capsys.readouterr().out
-    assert "K (tests): CAUGHT" in out
-    assert "'assert rig.sim.clear_log == []' failed in" in out
+def test_every_named_test_exists():
+    """Every node ID a mutant names is a file that defines its classes and its test
+    function, read without collecting anything, so a pytest run alone notices a
+    named test that was renamed or deleted. The mutation check runs the mutants
+    themselves; only the two runs below stay in pytest."""
+    missing = []
+    for mutant in safety_mutants.MUTANTS:
+        for group in mutant.groups:
+            for node in group:
+                path, *names = node.split("[")[0].split("::")
+                source = safety_mutants.REPO / path
+                text = source.read_text() if source.is_file() else ""
+                *classes, function = names
+                patterns = [rf"^\s*class {re.escape(name)}\b" for name in classes]
+                patterns.append(rf"^\s*(async\s+)?def {re.escape(function)}\(")
+                if not all(
+                    re.search(pattern, text, re.MULTILINE) for pattern in patterns
+                ):
+                    missing.append(f"{mutant.name}: {node}")
+    assert missing == []
 
 
 def test_mutant_supply_sign_is_caught(monkeypatch, tmp_path, capsys):
@@ -1038,15 +1006,6 @@ def test_each_limits_twin_requires_its_own_diagnostic(name, words):
     assert twin.edits == mutant.edits
     assert len(twin.groups) == 2
     assert words in twin.expect
-
-
-def test_the_file_first_mutant_is_caught_by_the_shared_id(
-    monkeypatch, tmp_path, capsys
-):
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
-    assert safety_mutants.main(["SETUP_LOWER_FILE_FIRST_AIMED"]) == 0
-    out = capsys.readouterr().out
-    assert out.count("before its intent was journaled") >= 2
 
 
 # The outer runner. Use small selections independent of the guards in MUTANTS.
