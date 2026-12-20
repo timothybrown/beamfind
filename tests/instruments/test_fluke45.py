@@ -10,6 +10,7 @@ verified queries (2026-12-13), not from the catalog: the catalog is what is
 checked. Pages are the DMM4020 Users Manual's (077-0364-02) unless marked F45.
 """
 
+import contextlib
 import itertools
 from dataclasses import dataclass
 from pathlib import Path
@@ -1178,3 +1179,30 @@ async def test_a_change_locks_the_panel_before_it_reads(tmp_path):
         count = len(rig.lines)
         await rig.set("*TRG")
         assert "REMS" not in rig.since(count), rig.since(count)
+
+
+async def test_a_recovery_keeps_a_held_meter_s_baseline(tmp_path):
+    # Local; a change takes remote, under a session's hold, and is read back.
+    # The worker's error read after it loses its prompt, and recovery answers.
+    # The rate changed at the panel after the user takes it back is a takeover,
+    # and the next change is refused with no setter sent.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+
+        def change(ctx):
+            with rig.driver.write_sequence(ctx):
+                rig.driver.snapshot(ctx)
+                ctx.send("trigger", {"type": 1})
+            rig.sim.next_line("ignore")  # the worker's error read is lost
+
+        with contextlib.suppress(AmbiguousIO):
+            await rig.run(change, writes=True)
+        assert rig.health is Health.OK
+        assert rig.worker.state.remote == "held"
+        assert rig.worker.takeovers() == 0
+        PANEL.take_back(rig.sim)
+        PANEL.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.since(count), rig.since(count)

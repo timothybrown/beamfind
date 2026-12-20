@@ -867,8 +867,9 @@ class Fluke45Family(MeterDriver):
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """The one recovery attempt after ambiguous I/O: Ctrl-C, then ``*IDN?``,
         through the worker's identity check. The command that met it is never sent
-        again. Either way, while a session held the meter in remote before this
-        call, it counts as a takeover. Both answered: OK, the result says the
+        again, and what was remembered is kept. While a session held the meter in
+        remote before this call, it counts as a takeover; when recovery fails,
+        also while one holds it now. Both answered: OK, the result says the
         panel may be in a menu, and the next sequence stops the stream again.
         Anything else raises DeviceGone, naming the panel menu, the
         power switch and the RS-232 settings: the meter is then absent, and the
@@ -876,7 +877,9 @@ class Fluke45Family(MeterDriver):
         wedges the meter, which bench_safe never visits and which mustn't block
         bench_restart."""
         unit = self.unit.name
-        self.forget()
+        # The baseline stays: a write not yet read back is still owed
+        # (``_unread``), so the next comparison judges it, and a panel change
+        # since is still a difference.
         self._read_in = None
         self._due = None
         step = "Ctrl-C"
@@ -899,7 +902,7 @@ class Fluke45Family(MeterDriver):
             # A meter held in remote that drops lines (a menu the user opened
             # after taking the panel back) counts as a takeover here too.
             with contextlib.suppress(Exception):
-                self._held_line_dropped(ctx)
+                self._held_line_dropped(ctx, now=True)
             raise gone from e
         ctx.note(
             f"{unit} lost the answer to {error.command or 'a command'}, which wasn't"
@@ -915,10 +918,12 @@ class Fluke45Family(MeterDriver):
         self._setup_due = True
         return Health.OK
 
-    def _held_line_dropped(self, ctx: SequenceContext) -> None:
+    def _held_line_dropped(self, ctx: SequenceContext, *, now: bool = False) -> None:
         """A takeover (remote unknown) when a session held the meter in remote
-        before this call and it isn't taken back already."""
-        if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
+        before this call (or, with ``now``, holds it now, as this call's own
+        change may have left it) and it isn't taken back already."""
+        held = ctx.remote_at_start == "held" or (now and ctx.unit.remote == "held")
+        if held and ctx.remote_hold() != "taken_back":
             ctx.report_takeover(
                 f"{self.unit.name} dropped a line while a session held it in"
                 " remote, as an open panel menu does",

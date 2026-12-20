@@ -127,8 +127,7 @@ class MeterDriver(Driver):
         # The stable configuration Beamfind last read (after its own changes, read
         # back), which the start of every sequence compares with a fresh read.
         # Every field is unknown (None) before the first read, and after a power
-        # cycle, a recovery, or a reconnect while no session held the meter in
-        # remote; a family keeps it across its own writes until they are read
+        # cycle or a reconnect while no session held the meter in remote; a family keeps it across its own writes until they are read
         # back. The worker's thread alone changes it.
         self.remembered = MeterConfiguration()
 

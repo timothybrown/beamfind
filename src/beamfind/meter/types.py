@@ -81,8 +81,8 @@ UNKNOWN_DISPLAY = DisplayState(on=None)
 class MeterConfiguration(_Record):
     """The configuration the class remembers: what Beamfind last set or read, which
     the start of each sequence compares with a fresh read. Unknown (None) before
-    the first read and after a power cycle, a recovery, or a reconnect while no
-    session held the meter in remote, until read again."""
+    the first read and after a power cycle or a reconnect while no session held
+    the meter in remote, until read again."""
 
     primary: DisplayState = UNKNOWN_DISPLAY
     secondary: DisplayState = UNKNOWN_DISPLAY
