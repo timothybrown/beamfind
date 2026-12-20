@@ -12,7 +12,6 @@ from beamfind.generator.levels import (
     GeneratorModelRow,
     Setting,
     SignedLimits,
-    contains,
     format_range,
     level,
     load_text,
@@ -418,12 +417,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         f"read {current.settings[name]!r}. Check {self.unit.name}_status."
                     )
             notes = list(found)
-            if not contains(row, self.signed_limits(channel).limits, current.peaks):
+            if not current.within(
+                row, self.signed_limits(channel).limits, written=changes
+            ):
                 why = (
                     "unknown" if current.peaks is None else f"outside {current.limits}"
                 )
                 notes.append(
-                    f"The peak bounds including readback rounding are {why}. "
+                    f"The peaks at the generator's resolution are {why}. "
                     f"{self.unit.name}_output_on would refuse."
                 )
             return ConfigureResult(

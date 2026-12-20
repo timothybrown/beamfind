@@ -83,7 +83,9 @@ def _scale(row: GeneratorModelRow, load: Load) -> Fraction:
     return resistance / (resistance + Fraction(str(row.source_ohms)))
 
 
-def at_load(row: GeneratorModelRow, volts: float, source: Load, target: Load) -> float:
+def at_load(
+    row: GeneratorModelRow, volts: float | Decimal, source: Load, target: Load
+) -> float:
     """Undo the display scale, then apply the divider at the actual load."""
     return float(Fraction(str(volts)) * _scale(row, target) / _scale(row, source))
 
@@ -147,12 +149,18 @@ def level(row: GeneratorModelRow, volts: float) -> Decimal:
     return ticks * step if ticks else Decimal(0)
 
 
-def contains(row: GeneratorModelRow, outer: Levels, inner: Levels | None) -> bool:
-    """Compare at the row's resolution unless a bound specifies finer detail."""
+def contains(
+    row: GeneratorModelRow,
+    outer: Levels,
+    inner: Levels | None,
+    *,
+    resolved: bool = False,
+) -> bool:
+    """Keep exact bounds for values already resolved by the instrument."""
 
     def within(value: float, ceiling: float) -> bool:
         bound = Decimal(str(ceiling))
-        if level(row, ceiling) != bound:
+        if resolved or level(row, ceiling) != bound:
             return Decimal(str(value)) <= bound
         return level(row, value) <= bound
 

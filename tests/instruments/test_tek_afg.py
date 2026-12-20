@@ -290,11 +290,34 @@ async def test_configure_reports_unwritten_changes_even_during_display_repair(tm
 
 
 @pytest.mark.anyio
-async def test_configure_keeps_fractional_millivolt_limits(tmp_path):
-    async with generator_rig(ADAPTER, tmp_path, limit=0.1236) as r:
-        result = await r.tool("configure", amplitude=0.2478, offset=0)
-        assert result.after.limits == "CH1 −0.1236 V to +0.1236 V at High Z"
-        assert r.sim.setup.amplitude / 2 == 0.1239
+@pytest.mark.parametrize(
+    "limit,settings",
+    [
+        (0.25, {"amplitude": 0.5, "offset": 0}),
+        (1, {"amplitude": 2}),
+        (0.25, {"shape": "dc", "offset": 0.25}),
+        (0.25, {"shape": "dc", "offset": -0.25}),
+        (0.1236, {"amplitude": 0.2472}),
+    ],
+)
+async def test_configure_accepts_peaks_at_the_limit(tmp_path, limit, settings):
+    async with generator_rig(ADAPTER, tmp_path, limit=limit) as r:
+        result = await r.tool("configure", **settings)
+        assert not any("output_on would refuse" in n for n in result.notes)
+        # The same decision must follow from a fresh read alone.
+        again = await r.tool("configure")
+        assert not any("output_on would refuse" in n for n in again.notes)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "limit,amplitude", [(0.1236, 0.2478), (0.25, 0.5002), (0.1236, 0.24722)]
+)
+async def test_configure_keeps_fractional_millivolt_limits(tmp_path, limit, amplitude):
+    async with generator_rig(ADAPTER, tmp_path, limit=limit) as r:
+        result = await r.tool("configure", amplitude=amplitude, offset=0)
+        assert result.after.limits == f"CH1 −{limit} V to +{limit} V at High Z"
+        assert r.sim.setup.amplitude / 2 > limit
         assert any("wave_output_on would refuse" in n for n in result.notes)
 
 
@@ -309,6 +332,8 @@ async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
             "outside" in note and "wave_output_on" in note for note in result.notes
         )
         assert (await r.tool("status")).channels["CH1"] == result.after
+        again = await r.tool("configure")
+        assert any("wave_output_on would refuse" in n for n in again.notes)
         # A legitimate maximum can read slightly beyond the rating after scaling.
         await r.tool("configure", amplitude=20)
         await r.run(lambda ctx: r.driver.set_load(ctx, "CH1", 1000))

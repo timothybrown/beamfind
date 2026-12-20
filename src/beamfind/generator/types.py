@@ -5,7 +5,15 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
 
-from beamfind.generator.levels import GeneratorModelRow, Levels, Load, Settings
+from beamfind.generator.levels import (
+    GeneratorModelRow,
+    Levels,
+    Load,
+    Settings,
+    at_load,
+    contains,
+    peaks,
+)
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -116,6 +124,33 @@ class ChannelStatus(BaseModel):
     cover: Levels | None = None
     timer: dict | None = None
     settings: Settings
+
+    def within(
+        self, row: GeneratorModelRow, bounds: Levels, *, written: Settings | None = None
+    ) -> bool:
+        """Compare the readings at the row's resolution, keeping coarser uncertainty."""
+        if self.peaks is None:
+            return False
+        errors = row.readback_errors(self.settings)
+        if errors is None:
+            return False
+        # A reading already resolved to a step or better needs no second
+        # rounding allowance at that step. A coarser display can conceal
+        # whole steps. Keep the full bounds in the report in either case.
+        amplitude, offset = errors
+        error = offset if self.settings["shape"] == "dc" else max(amplitude, offset)
+        step = at_load(row, 2 * error, self.settings["load"], self.declared_load)
+        signal = self.nominal_peaks if step <= row.resolution_v else self.peaks
+        if not contains(row, bounds, signal, resolved=True):
+            return False
+        # A verified setter can carry more digits than its reply. Check
+        # those too, without carrying them over to a later observation.
+        if not written:
+            return True
+        sent = peaks(row, self.settings | written, self.declared_load, readback=False)
+        if sent is not None and self.settings["shape"] != "dc":
+            sent = Levels(written.get("low", sent.low), written.get("high", sent.high))
+        return contains(row, bounds, sent, resolved=True)
 
 
 class GeneratorStatus(ToolResult):
