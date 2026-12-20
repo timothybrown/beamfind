@@ -187,18 +187,21 @@ def test_a_quoted_question_mark_leaves_the_pins_as_they_were():
 @pytest.mark.parametrize(
     ("given", "forced"),
     [
-        (":ACQ:STOPA RUNST;STATE 1", ":ACQ:STOPA RUNST;STATE 0"),
-        (":ACQ:STATE 1", ":ACQ:STATE 0"),
-        (":ACQUIRE:STATE RUN", ":ACQUIRE:STATE 0"),
+        # Relative run state after STOPA, short lock and alias headers.
+        (
+            ":ACQ:STOPA RUNST;STATE 1;:LOC NON;:ALI 1",
+            ":ACQ:STOPA RUNST;STATE 0;:LOC NONE;:ALI 0",
+        ),
+        # Already stopped, panel locked and long ALIAS without STATE.
+        (":ACQ:STATE 0;:LOC ALL;:ALIAS ON", ":ACQ:STATE 0;:LOC NONE;:ALIAS 0"),
+        # Long spellings including the optional alias STATE.
+        (
+            ":ACQUIRE:STATE RUN;:LOCK ALL;:ALIAS:STATE 1",
+            ":ACQUIRE:STATE 0;:LOCK NONE;:ALIAS:STATE 0",
+        ),
+        # Mixed case and the short compound alias header.
+        (":Acq:State 1;:ALI:STATE 1", ":Acq:State 0;:ALI:STATE 0"),
         (":ACQUIRE:STOPAFTER RUNSTOP;STATE ON", None),  # long STOPA isn't listed
-        (":Acq:State 1", ":Acq:State 0"),
-        (":ACQ:STATE 0;:LOC ALL", ":ACQ:STATE 0;:LOC NONE"),
-        (":ACQ:STATE 0;:LOCK ALL", ":ACQ:STATE 0;:LOCK NONE"),
-        (":ACQ:STATE 0;:LOC NON", ":ACQ:STATE 0;:LOC NONE"),
-        (":ACQ:STATE 0;:ALI 1", ":ACQ:STATE 0;:ALI 0"),
-        (":ACQ:STATE 0;:ALIAS ON", ":ACQ:STATE 0;:ALIAS 0"),
-        (":ACQ:STATE 0;:ALIAS:STATE 1", ":ACQ:STATE 0;:ALIAS:STATE 0"),
-        (":ACQ:STATE 0;:ALI:STATE 1", ":ACQ:STATE 0;:ALI:STATE 0"),
     ],
 )
 def test_forced_values_set_in_every_spelling(given, forced):
