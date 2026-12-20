@@ -40,6 +40,7 @@ from beamfind.instruments.base import (
     ToolSpec,
     check_driver,
     tool,
+    tool_effects,
 )
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
@@ -1742,7 +1743,13 @@ def test_suffix_marking_must_agree(tmp_path):
     )
     with pytest.raises(ConfigError, match="status") as caught:
         load_drivers(tmp_path)
-    assert "keithley2230" in str(caught.value)
+    # It names the first package driver with an unmarked status tool, beside it.
+    shipped = next(
+        model
+        for model, cls in load_drivers(None).items()
+        if tool_effects(cls).get("status") is Effect.PASSIVE
+    )
+    assert f"unmarked in the {shipped} driver" in str(caught.value)
     assert str(path) in str(caught.value)
     assert modules_from(tmp_path) == []
 

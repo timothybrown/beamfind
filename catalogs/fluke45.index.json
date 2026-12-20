@@ -1,0 +1,367 @@
+[
+  {
+    "header": "*CLS",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*ESE",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*ESR?",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*IDN?",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*OPC",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*RST",
+    "group": "Common Commands",
+    "page": "4-16"
+  },
+  {
+    "header": "*SRE",
+    "group": "Common Commands",
+    "page": "4-17"
+  },
+  {
+    "header": "*STB?",
+    "group": "Common Commands",
+    "page": "4-17"
+  },
+  {
+    "header": "*TRG",
+    "group": "Common Commands",
+    "page": "4-17"
+  },
+  {
+    "header": "*TST",
+    "group": "Common Commands",
+    "page": "4-17"
+  },
+  {
+    "header": "*WAI",
+    "group": "Common Commands",
+    "page": "4-17"
+  },
+  {
+    "header": "AAC",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "AAC2",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "AACDC",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "ADC",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "ADC2",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "AUTO",
+    "group": "Range and Measurement Rate Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "CLR2",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "COMP",
+    "group": "Compare Commands and Queries",
+    "page": "4-24"
+  },
+  {
+    "header": "COMPCLR",
+    "group": "Compare Commands and Queries",
+    "page": "4-24"
+  },
+  {
+    "header": "COMPHI",
+    "group": "Compare Commands and Queries",
+    "page": "4-24"
+  },
+  {
+    "header": "COMPLO",
+    "group": "Compare Commands and Queries",
+    "page": "4-24"
+  },
+  {
+    "header": "CONT",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "Call",
+    "group": "Save / Call System Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "DB",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "DBCLR",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "DBPOWER",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "DBREF",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "DIODE",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "DIODE2",
+    "group": "Function Commands and Queries",
+    "page": "F45 5-22"
+  },
+  {
+    "header": "FIXED",
+    "group": "Range and Measurement Rate Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "FORMAT",
+    "group": "Miscellaneous Commands and Queries",
+    "page": "4-25"
+  },
+  {
+    "header": "FREQ",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "FREQ2",
+    "group": "Function Commands and Queries",
+    "page": "4-17"
+  },
+  {
+    "header": "FUNC<n>?",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "HOLD",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "HOLDCLR",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "HOLDTHRESH",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-19"
+  },
+  {
+    "header": "LOCS",
+    "group": "Remote/Local Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "LWLS",
+    "group": "Remote/Local Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "MAX",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MAXSET",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MEAS<n>?",
+    "group": "Measurement Queries",
+    "page": "4-23"
+  },
+  {
+    "header": "MEAS?",
+    "group": "Measurement Queries",
+    "page": "4-23"
+  },
+  {
+    "header": "MIN",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MINSET",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MMCLR",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MNMX",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MNMXSET",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-20"
+  },
+  {
+    "header": "MOD?",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "OHMS",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "OHMS2",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "PRINT",
+    "group": "Miscellaneous Commands and Queries",
+    "page": "4-25"
+  },
+  {
+    "header": "RANGE",
+    "group": "Range and Measurement Rate Commands and Queries",
+    "page": "4-22"
+  },
+  {
+    "header": "RANGE<n>?",
+    "group": "Range and Measurement Rate Commands and Queries",
+    "page": "4-22"
+  },
+  {
+    "header": "RATE",
+    "group": "Range and Measurement Rate Commands and Queries",
+    "page": "4-22"
+  },
+  {
+    "header": "REL",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "RELCLR",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "RELSET",
+    "group": "Function Modifier Commands and Queries",
+    "page": "4-21"
+  },
+  {
+    "header": "REMS",
+    "group": "Remote/Local Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "RWLS",
+    "group": "Remote/Local Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "SERIAL?",
+    "group": "Miscellaneous Commands and Queries",
+    "page": "4-25"
+  },
+  {
+    "header": "Save",
+    "group": "Save / Call System Configuration Commands",
+    "page": "4-26"
+  },
+  {
+    "header": "TRIGGER",
+    "group": "Trigger Configuration Commands",
+    "page": "4-24"
+  },
+  {
+    "header": "VAC",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "VAC2",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "VACDC",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "VAL<n>?",
+    "group": "Measurement Queries",
+    "page": "4-23"
+  },
+  {
+    "header": "VAL?",
+    "group": "Measurement Queries",
+    "page": "4-23"
+  },
+  {
+    "header": "VDC",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "VDC2",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "WIRE<n>",
+    "group": "Function Commands and Queries",
+    "page": "4-18"
+  },
+  {
+    "header": "^C (CONTRL C)",
+    "group": "Miscellaneous Commands and Queries",
+    "page": "4-25"
+  }
+]

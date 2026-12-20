@@ -590,9 +590,9 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
 
 
 # The queries a shipped catalog leaves unverified on purpose, by model and header:
-# none yet. A meter catalog lists its COMP? here, which the bench hasn't verified on
-# either profile (test_coverage_lists_verification_per_profile).
-EXPECTED_UNVERIFIED: dict[str, set[str]] = {}
+# the meter's COMP? (its entry's header is COMP, with the set form), which the bench
+# hasn't verified on either profile (test_coverage_lists_verification_per_profile).
+EXPECTED_UNVERIFIED: dict[str, set[str]] = {"fluke45": {"COMP"}}
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,548 @@
+"""The Fluke 45 dialect family: its model table and profiles, identity, notices and
+catalog, and the meter class's conformance suite run against it.
+
+The family runs as the server runs it, through the class's conformance rig
+(``tests/meter/conformance.py``): a real InstrumentWorker over a SerialTransport
+around a SimSerialPort and ``SimDMM4020`` on one fake clock.
+
+The expected values come from the plan's effect table and the bench's lists of
+verified queries (2026-12-13), not from the catalog: the catalog is what is
+checked. Pages are the DMM4020 Users Manual's (077-0364-02) unless marked F45.
+"""
+
+import itertools
+from dataclasses import dataclass
+
+import pytest
+from meter.conformance import CHECKS, meter_rig, meter_unit, run_conformance
+
+from beamfind.catalog.model import ArgType, Form, load_catalog
+from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
+from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError, untested_notice
+from beamfind.instruments.fluke45 import (
+    CURRENT_OR_UNKNOWN,
+    ON_DMM4020,
+    ON_FLUKE45,
+    Fluke45Family,
+    stream_line,
+)
+from beamfind.instruments.loader import load_drivers
+from beamfind.sim import fluke45 as sim_module
+from beamfind.sim.fluke45 import SimDMM4020
+from beamfind.workers import Health
+
+pytestmark = pytest.mark.anyio
+
+FAMILY = Fluke45Family
+CATALOG = load_catalog(FAMILY.catalog_path())
+IDN = {
+    "DMM4020": "TEKTRONIX, DMM4020, 1234567, 2.5 D2.0",
+    "8808A": "FLUKE, 8808A, 1234567, 2.5 D2.0",
+    "45": "FLUKE, 45, 1234567, 1.0 D1.0",
+}
+DESIGN_SENTENCE = (
+    "Readings should work; watch the first resistance, continuity, diode and"
+    " current measurements, which act on the circuit, and say if a command is"
+    " refused."
+)
+
+
+def make_sim(*, clock, serial, line_settings, **options):
+    return SimDMM4020(
+        clock=clock, serial=serial, line_settings=line_settings, **options
+    )
+
+
+def driver(**overrides) -> Fluke45Family:
+    return FAMILY(meter_unit(FAMILY, **overrides))
+
+
+# --- The class's conformance suite ----------------------------------------------------
+
+
+@pytest.mark.parametrize("check", list(CHECKS))
+async def test_conformance(check, tmp_path):
+    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, only=check)
+
+
+# --- The model table, identity and notices ---------------------------------------------
+
+
+def test_models_map_to_profiles():
+    assert load_drivers(None)["fluke45"] is FAMILY
+    rows = {
+        (row.idn_maker, row.idn_model): (row.profile, row.pid, row.bench_checked)
+        for row in FAMILY.models
+    }
+    assert rows == {
+        ("TEKTRONIX", "DMM4020"): ("dmm4020", None, frozenset({"2.5 D2.0"})),
+        ("FLUKE", "8808A"): ("dmm4020", None, frozenset()),
+        ("FLUKE", "45"): ("fluke45", None, frozenset()),
+    }
+    meter = driver()
+    for model, reply in IDN.items():
+        identity = meter.check_identity(reply)
+        assert identity.row.idn_model == model
+        assert identity.serial == "1234567"
+
+
+async def test_model_outside_table_refused_nothing_written(tmp_path):
+    # Another make's Fluke 45 dialect meter, which the table doesn't list.
+    with pytest.raises(ToolError, match="model '8846A' isn't one this driver lists"):
+        driver().check_identity("FLUKE, 8846A, 1234567, 1.0")
+
+    class Other(SimDMM4020):
+        def _identity(self) -> str:
+            return "FLUKE, 8846A, 1234567, 1.0"
+
+    def other(**options):
+        return Other(**options)
+
+    async with meter_rig(FAMILY, other, tmp_path, initialize=False) as rig:
+        rig.worker.initialize()
+        with pytest.raises(Exception):  # noqa: B017 - the unit isn't usable
+            await rig.run(lambda ctx: ctx.send("trigger", {"type": 1}), writes=True)
+        assert rig.health is not Health.OK and rig.worker.state.identity is None
+        # The opening clear and *IDN? alone: the setter never went out.
+        assert rig.lines and set(rig.lines) == {"*IDN?"}, rig.lines
+
+
+def test_unchecked_firmware_gets_the_standard_notice():
+    meter = driver()
+    checked = meter.check_identity(IDN["DMM4020"])
+    assert FAMILY.untested(checked) is None
+    for reply in (
+        "TEKTRONIX, DMM4020, 1234567, 2.6 D2.0",  # a DMM4020 on other firmware
+        IDN["8808A"],  # a model not checked on the bench
+    ):
+        identity = meter.check_identity(reply)
+        assert FAMILY.untested(identity) == untested_notice(
+            family="Fluke 45 dialect",
+            checked="a DMM4020 on firmware 2.5 D2.0",
+            identity=identity,
+            sentence=DESIGN_SENTENCE,
+        )
+
+
+def test_fluke45_profile_notice_names_the_range_table():
+    meter = driver()
+    for reply, firmware in (
+        (IDN["45"], "1.0 D1.0"),  # a real Fluke 45 (F45 p. C-3)
+        ("FLUKE, 45, 1234567, 2.5 D2.0", "2.5 D2.0"),  # a DMM4020 in its 45 mode
+    ):
+        notice = FAMILY.untested(meter.check_identity(reply))
+        assert notice is not None
+        assert f"this unit is model Fluke 45 on firmware {firmware}." in notice
+        assert DESIGN_SENTENCE in notice
+        assert "Range names come from the Fluke 45 manual's table" in notice
+        assert (
+            "a meter emulating a Fluke 45 may number its ranges its own way" in notice
+        )
+
+
+async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
+    meter = driver()
+    # A meter with echo on repeats the line first; one streaming (PRINT) puts
+    # readings anywhere, in format 1 or 2, one display or two, overload included.
+    for reply in (
+        f"*IDN?\n{IDN['DMM4020']}",
+        f"+1.0123E-3 VDC\n{IDN['DMM4020']}\n+1E+9",
+        f"*IDN?\n+1.0E+0 VDC,+2.5E-3 ADC\n{IDN['DMM4020']}\n+1 E-9",
+    ):
+        assert meter.check_identity(reply).row.idn_model == "DMM4020"
+    for line in ("0", "1", "VDC", "FLUKE, 45, 1234567, 1.0 D1.0", "=>"):
+        assert not stream_line(line), line
+    # Two identities, or none, aren't one meter's.
+    for reply in (f"{IDN['DMM4020']}\n{IDN['8808A']}", "*IDN?\n+1E+0"):
+        with pytest.raises(ToolError, match="not one line naming maker"):
+            meter.check_identity(reply)
+    # Through the worker: echo on and readings streaming at rate M, as PRINT 1
+    # leaves them. The transport sets the readings aside and the family the echo.
+    async with meter_rig(
+        FAMILY,
+        lambda **o: make_sim(echo=True, **o),
+        tmp_path,
+        initialize=False,
+    ) as rig:
+        rig.sim.turn("rate", "M")
+        rig.sim.turn("print_rate", 1)
+        rig.clock.sleep(10.0)  # readings have begun
+        await rig.initialize()
+        assert rig.health is Health.OK, rig.worker.state.health_reason
+
+        def read_on(ctx):
+            rig.clock.sleep(1.0)  # twenty readings at rate M
+            ctx.query("common.stb")
+            return ctx.transport.take_unsolicited()
+
+        aside = await rig.run(read_on)
+        assert aside and {kind for kind, _ in aside} == {"stream"}, aside
+
+
+# --- The catalog ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Expected:
+    effect: Effect
+    status: str = "executable"  # or "internal" or "refused"
+    refuse_when: frozenset[str] = frozenset()
+
+
+def configure(*predicates: str) -> Expected:
+    return Expected(Effect.CONFIGURE, refuse_when=frozenset(predicates))
+
+
+CURRENT = CURRENT_OR_UNKNOWN
+INTERNAL = Expected(Effect.CONFIGURE, "internal")
+PASSIVE = Expected(Effect.PASSIVE)
+FORBIDDEN = Expected(Effect.FORBIDDEN, "refused")
+
+# Every form, by kind and wire, from the plan's effect table: a non-current function
+# or a range-affecting operation (RANGE, AUTO, FIXED, REL, RELSET, RELCLR, MIN, MAX,
+# MNMX, MNMXSET, MMCLR, DB, DBPOWER, DBCLR, MINSET, MAXSET) or a rate change refuses
+# while a current function is on or the state is unknown; the current mnemonics are
+# CONFIGURE and internal; SAVE is DESTRUCTIVE and CALL ENERGIZE, both internal; *RST
+# is internal and unused, ENERGIZE since it can leave a current function on; trigger
+# types 1-3, *TRG and the modifiers that leave the range alone are plain CONFIGURE.
+# A form a profile lacks refuses there (on_<profile>).
+SETS = {
+    "*CLS": INTERNAL,
+    "*ESE": configure(),
+    "*OPC": configure(),
+    "*RST": Expected(Effect.ENERGIZE, "internal"),
+    "*SRE": configure(),
+    "*TRG": configure(),
+    "AAC": INTERNAL,
+    "AAC{d}": INTERNAL,
+    "AACDC": INTERNAL,
+    "ADC": INTERNAL,
+    "ADC{d}": INTERNAL,
+    "CLR{d}": configure(CURRENT),
+    "CONT": configure(CURRENT),
+    "DIODE": configure(CURRENT),
+    "DIODE{d}": configure(CURRENT, ON_DMM4020),
+    "FREQ": configure(CURRENT),
+    "FREQ{d}": configure(CURRENT),
+    "OHMS": configure(CURRENT),
+    "OHMS{d}": configure(CURRENT),
+    "WIRE{n}": configure(CURRENT, ON_FLUKE45),
+    "VAC": configure(CURRENT),
+    "VAC{d}": configure(CURRENT),
+    "VACDC": configure(CURRENT),
+    "VDC": configure(CURRENT),
+    "VDC{d}": configure(CURRENT),
+    "DB": configure(CURRENT),
+    "DBCLR": configure(CURRENT),
+    "DBPOWER": configure(CURRENT),
+    "DBREF": configure(),
+    "HOLD": configure(),
+    "HOLDCLR": configure(),
+    "HOLDTHRESH": configure(),
+    "MAX": configure(CURRENT),
+    "MAXSET": configure(CURRENT),
+    "MIN": configure(CURRENT),
+    "MINSET": configure(CURRENT),
+    "MNMX": configure(CURRENT, ON_FLUKE45),
+    "MNMXSET": configure(CURRENT, ON_FLUKE45),
+    "MMCLR": configure(CURRENT),
+    "REL": configure(CURRENT),
+    "RELCLR": configure(CURRENT),
+    "RELSET": configure(CURRENT),
+    "AUTO": configure(CURRENT),
+    "FIXED": configure(CURRENT),
+    "RANGE": configure(CURRENT),
+    "RATE": configure(CURRENT),
+    "COMP": configure(),
+    "COMPCLR": configure(),
+    "COMPHI": configure(),
+    "COMPLO": configure(),
+    "TRIGGER": configure(),
+    "FORMAT": INTERNAL,
+    "PRINT": Expected(Effect.CONFIGURE, "internal", frozenset({ON_FLUKE45})),
+    "REMS": INTERNAL,
+    "LOCS": INTERNAL,
+    "RWLS": FORBIDDEN,
+    "LWLS": FORBIDDEN,
+    "SAVE": Expected(Effect.DESTRUCTIVE, "internal", frozenset({ON_FLUKE45})),
+    "CALL": Expected(Effect.ENERGIZE, "internal", frozenset({ON_FLUKE45})),
+}
+QUERIES = {
+    "*ESE?": PASSIVE,
+    "*ESR?": INTERNAL,  # reading it clears it
+    "*IDN?": PASSIVE,
+    "*OPC?": PASSIVE,
+    "*SRE?": PASSIVE,
+    "*STB?": PASSIVE,
+    "*TST?": FORBIDDEN,
+    "FUNC{n}?": PASSIVE,
+    "DBREF?": PASSIVE,
+    "HOLDTHRESH?": PASSIVE,
+    "MOD?": PASSIVE,
+    "RELSET?": PASSIVE,
+    "AUTO?": PASSIVE,
+    "RANGE{n}?": PASSIVE,
+    "RATE?": PASSIVE,
+    "MEAS?": Expected(Effect.PASSIVE, "internal"),
+    "MEAS{n}?": Expected(Effect.PASSIVE, "internal"),
+    "VAL?": PASSIVE,
+    "VAL{n}?": PASSIVE,
+    "COMP?": PASSIVE,
+    "TRIGGER?": PASSIVE,
+    "FORMAT?": PASSIVE,
+    "SERIAL?": PASSIVE,
+}
+# The set forms each profile lacks (Fluke 45: F45 ch. 5 has no 4-wire ohms, MIN MAX,
+# print mode, save or call; the DMM4020 has no secondary diode test).
+ABSENT = {
+    "dmm4020": {"DIODE{d}"},
+    "fluke45": {"WIRE{n}", "MNMX", "MNMXSET", "PRINT", "SAVE", "CALL"},
+}
+
+
+def forms(kind: str) -> dict[str, Form]:
+    return {
+        form.wire: form
+        for entry in CATALOG.entries
+        if (form := getattr(entry, kind)) is not None
+    }
+
+
+def status(form: Form) -> str:
+    if form.refused is not None:
+        return "refused"
+    return "internal" if form.internal is not None else "executable"
+
+
+def test_classes():
+    for kind, expected in (("set", SETS), ("query", QUERIES)):
+        found = forms(kind)
+        assert found.keys() == expected.keys(), kind
+        for wire, form in found.items():
+            assert (form.effect, status(form), frozenset(form.refuse_when)) == (
+                expected[wire].effect,
+                expected[wire].status,
+                expected[wire].refuse_when,
+            ), wire
+    # On both profiles, with no current function on: a set form is sent there
+    # unless the profile lacks it, and refused, naming why, if it does.
+    for profile, absent in ABSENT.items():
+        live = {
+            CURRENT: False,
+            ON_FLUKE45: profile == "fluke45",
+            ON_DMM4020: profile == "dmm4020",
+        }
+        for wire, form in forms("set").items():
+            parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
+            reason = refusal(parsed, live)
+            assert (reason is not None) is (wire in absent), (profile, wire, reason)
+        # A current function on, or a state not read, refuses every form that
+        # depends on it, on either profile.
+        for value in (True, None):
+            for wire, form in forms("set").items():
+                if CURRENT in form.refuse_when:
+                    parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
+                    assert refusal(parsed, {**live, CURRENT: value}) is not None, wire
+
+
+def test_forbidden_and_internal_forms_carry_their_reasons():
+    for kind in ("set", "query"):
+        for wire, form in forms(kind).items():
+            if form.effect is Effect.FORBIDDEN:
+                assert form.refused and form.refused.strip(), wire
+            reasons = [form.internal] if form.internal else []
+            reasons += (
+                [form.refuse_when[CURRENT]] if CURRENT in form.refuse_when else []
+            )
+            for reason in reasons:
+                # A reason names what to use instead, by the unit's own name.
+                assert "<unit>_" in reason or "bench_" in reason or "panel" in reason, (
+                    wire,
+                    reason,
+                )
+                assert "meter_" not in reason, (wire, reason)
+    for wire in ("AAC", "AAC{d}", "AACDC", "ADC", "ADC{d}"):
+        reason = forms("set")[wire].internal
+        assert "<unit>_configure" in reason and "<unit>_current_path" in reason, wire
+    for wire in ("MEAS?", "MEAS{n}?", "*ESR?"):
+        assert "<unit>_" in forms("query")[wire].internal, wire
+    # The direct tools refuse them, with that reason.
+    for text in ("ADC", "AAC2", "*RST", "SAVE 1", "CALL 1", "PRINT 0", "REMS"):
+        assert parse(CATALOG, text).form.internal, text
+    refused = {
+        form.wire: form.refused
+        for kind in ("set", "query")
+        for form in forms(kind).values()
+    }
+    for text in ("RWLS", "LWLS", "*TST?"):
+        with pytest.raises(CommandRefused) as caught:
+            parse(CATALOG, text)
+        assert refused[text] and refused[text] in str(caught.value), text
+
+
+async def test_state_dependent_forms_refuse_on_current_or_unknown(tmp_path):
+    # Read now, on the meter as it stands: the profile from the identity, and the
+    # current check only for a form that depends on it.
+    def live(text: str):
+        return lambda ctx: rig.driver.live_predicates(ctx, parse(CATALOG, text))
+
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        assert await rig.run(live("TRIGGER 1")) == {ON_FLUKE45: False, ON_DMM4020: True}
+        assert set(rig.lines) == {"*IDN?"}  # nothing read for it
+        assert (await rig.run(live("VDC")))[CURRENT] is False
+        assert rig.lines[-2:] == ["FUNC1?", "FUNC2?"]  # no secondary: refused, !>
+    # A current function on either display, or a display not read, refuses.
+    for setup in (
+        lambda sim: sim.turn("function", "ADC"),
+        lambda sim: (sim.turn("function", "VDC"), sim.turn("secondary", "AAC")),
+        lambda sim: sim.turn("function", "AACDC"),
+    ):
+        async with meter_rig(FAMILY, make_sim, tmp_path, initialize=False) as rig:
+            rig.sim.move_lead("mA")
+            setup(rig.sim)
+            await rig.initialize()
+            assert (await rig.run(live("RANGE 1")))[CURRENT] is True, rig.sim.state
+
+    # A display the meter names in a way the family doesn't know, or won't name
+    # (?>, not understood), is unknown, and unknown refuses.
+    def not_understood():
+        raise sim_module._command_error()
+
+    for secondary in (lambda: "PERIOD", not_understood):
+        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+            rig.sim._secondary = secondary
+            assert (await rig.run(live("REL")))[CURRENT] is True
+    # The Fluke 45 profile, on a real Fluke 45's identity.
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
+    ) as rig:
+        found = await rig.run(live("AUTO"))
+        assert found == {ON_FLUKE45: True, ON_DMM4020: False, CURRENT: False}
+
+
+def test_trigger_takes_one_to_three():
+    for value in (1, 2, 3):
+        parsed = parse(CATALOG, f"TRIGGER {value}")
+        assert render(parsed.form, {"type": value}) == f"TRIGGER {value}"
+    # Types 4 and 5 trigger from the rear input; none is outside the meter's own.
+    for value in (0, 4, 5):
+        with pytest.raises(CommandRefused):
+            parse(CATALOG, f"TRIGGER {value}")
+
+
+# The queries the bench answered on 2026-12-13, by profile, exactly; COMP? on
+# neither (the bench only saw it refused, with compare off).
+VERIFIED = {
+    "dmm4020": {
+        "*IDN?",
+        "SERIAL?",
+        "*ESR?",
+        "*STB?",
+        "*SRE?",
+        "*ESE?",
+        "*OPC?",
+        "FUNC1?",
+        "FUNC2?",
+        "RANGE1?",
+        "RANGE2?",
+        "AUTO?",
+        "RATE?",
+        "TRIGGER?",
+        "FORMAT?",
+        "MOD?",
+        "HOLDTHRESH?",
+        "DBREF?",
+        "RELSET?",
+        "VAL?",
+        "VAL1?",
+        "VAL2?",
+        "MEAS?",
+        "MEAS1?",
+        "MEAS2?",
+    },
+    "fluke45": {
+        "*IDN?",
+        "SERIAL?",
+        "*ESR?",
+        "*STB?",
+        "*OPC?",
+        "FUNC1?",
+        "FUNC2?",
+        "RANGE1?",
+        "AUTO?",
+        "RATE?",
+        "TRIGGER?",
+        "FORMAT?",
+        "MOD?",
+        "HOLDTHRESH?",
+        "DBREF?",
+        "VAL?",
+        "VAL1?",
+        "MEAS?",
+        "MEAS1?",
+    },
+}
+
+
+def query_texts() -> dict[str, Form]:
+    """Every text a query form renders to, each infix at each of its values."""
+    texts = {}
+    for entry in CATALOG.entries:
+        form = entry.query
+        if form is None or form.refused is not None:
+            continue
+        names = sorted(entry.infixes)
+        ranges = [
+            range(low, high + 1) for low, high in (entry.infixes[n] for n in names)
+        ]
+        for values in itertools.product(*ranges):
+            texts[render(form, dict(zip(names, values)))] = form
+    return texts
+
+
+def test_profile_verification_matches_the_bench_lists():
+    texts = query_texts()
+    assert "COMP?" in texts and "*TST?" not in texts  # refused, never sent
+    for profile, verified in VERIFIED.items():
+        sent = {
+            text
+            for text, form in texts.items()
+            if CATALOG.unverified(form, text, profile) is None
+        }
+        assert sent == verified, (profile, sorted(sent ^ verified))
+    # Only those profiles: a profile the table doesn't name verifies nothing.
+    assert {row.profile for row in FAMILY.models} == VERIFIED.keys()
+    for form in forms("query").values():
+        assert form.verified_by_profile.keys() <= VERIFIED.keys()
+        assert form.verified_on_bench is None
+
+
+def _longest(arg) -> object:
+    match arg.type:
+        case ArgType.INT:
+            return int(max(abs(arg.min), abs(arg.max)) * (1 if arg.min >= 0 else -1))
+        case ArgType.NUMBER:
+            return -1.2345678e-10
+        case ArgType.ENUM:
+            return max(arg.values, key=len)
+    raise AssertionError(f"no longest value for {arg}")
+
+
+def test_one_command_per_line_within_the_length_limit():
+    limit = FAMILY.line_framing.max_line_bytes
+    assert limit == 50
+    for entry in CATALOG.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None or form.refused is not None:
+                continue
+            infixes = {name: high for name, (_, high) in entry.infixes.items()}
+            args = {arg.name: _longest(arg) for arg in form.args}
+            text = render(form, infixes | args)
+            assert ";" not in text and len(text.encode("ascii")) <= limit, text
+            # And it parses back to its own entry, one command.
+            assert parse(CATALOG, text).entry is entry, text
+    # Several commands on one line are refused before anything is sent.
+    with pytest.raises(CommandRefused, match="one command per call"):
+        parse(CATALOG, "VDC;*IDN?")

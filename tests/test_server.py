@@ -34,6 +34,7 @@ import pytest
 from conftest import LIMITS_2220, WIRING_2220, FakeClock, make_unit_config
 from mcp import Client, MCPError
 from mcp_types import ImageContent, TextContent
+from meter.conformance import meter_unit
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from beamfind import __version__, command_tools, daemon
@@ -51,6 +52,7 @@ from beamfind.instruments.base import (
     ToolSpec,
     tool,
 )
+from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.keithley2230 import (
     OUTPUT_RECALL_NOTE,
     ConfigureResult,
@@ -423,12 +425,12 @@ async def raising_app(example_config, session, clock):
 # The tool list
 
 
-@pytest.mark.parametrize("mode", MODES)
-async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session):
-    """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
-    DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
-    destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
-    command_search, Task 20)."""
+async def _listed_by_effect(app: App, mode: str) -> dict:
+    """The app's tools as the server lists them, each checked against its spec:
+    requiresUserInteraction on exactly the ENERGIZE and DESTRUCTIVE tools;
+    readOnlyHint true on exactly the PASSIVE ones; no destructiveHint or
+    idempotentHint; alwaysLoad only on bench_status and command_search; the schemas
+    and description its spec gives."""
     async with Client(server=build_server(app), mode=mode) as c:
         tools = {t.name: t for t in (await c.list_tools()).tools}
     specs = {spec.name: spec for spec in app.registry.specs()}
@@ -447,6 +449,37 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
         assert listed.output_schema == spec.output_model.model_json_schema()
         assert listed.input_schema["type"] == listed.output_schema["type"] == "object"
         assert listed.description == spec.description
+    return tools
+
+
+@pytest.mark.parametrize("mode", MODES)
+async def test_every_tool_is_marked_and_hinted_by_its_effect(
+    mode, app, session, tmp_path
+):
+    """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
+    DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
+    destructiveHint or idempotentHint; alwaysLoad only on bench_status (and
+    command_search, Task 20). Every shipped driver's tools too: a bench with a meter,
+    which the example bench doesn't have, lists its four, only the current path's
+    marked."""
+    tools = await _listed_by_effect(app, mode)
+    meter = App(
+        BenchConfig(units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path)
+    )
+    on_meter = await _listed_by_effect(meter, mode)
+    assert {n for n in on_meter if n.startswith("meter_")} == {
+        "meter_configure",
+        "meter_current_path",
+        "meter_read",
+        "meter_status",
+    }
+    assert {n for n, t in on_meter.items() if (t.meta or {}).get(REQUIRES)} == {
+        "bench_arm",
+        "bench_file_edit",
+        "bench_reclaim",
+        "command_live",
+        "meter_current_path",
+    }
     assert {n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)} == {
         "bench_arm",
         "bench_file_edit",
