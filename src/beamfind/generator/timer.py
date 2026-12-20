@@ -531,6 +531,11 @@ class TimerBook:
             self.wall() + timer_s,
         )
 
+    def expired(self, plan: TimerPlan) -> bool:
+        """Whether ``plan``'s deadline has passed: the stop line the class checks
+        right before ON. Never for a timer of ``"none"``."""
+        return plan.deadline is not None and self.clock() >= plan.deadline
+
     def begin(self, op_id: str, plan: TimerPlan) -> None:
         """Record a commit's obligation as its commit returns, before anything it
         energizes is sent: uncertain until ``settle``."""

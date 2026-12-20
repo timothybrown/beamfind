@@ -663,6 +663,14 @@ async def test_none_arms_no_timer(tmp_path):
     assert book.next_wake() is None
     clock.sleep(100_000)
     assert book.claim_due() == []
+    # The stop line before ON: "none" is never past it; a timer is, at its
+    # deadline, from the one clock reading its plan took.
+    assert book.expired(plan) is False
+    timed = book.plan(["CH1"], 60)
+    clock.sleep(59.5)
+    assert book.expired(timed) is False
+    clock.sleep(0.5)
+    assert book.expired(timed) is True
     # Its success still replaces an earlier obligation.
     turn_on(book, "op-2", 60)
     turn_on(book, "op-3", "none")
