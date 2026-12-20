@@ -29,9 +29,12 @@ The rules:
   - a primary entry into DC or AC current: the DMM4020 profile, the 10 A jack
     declared, no mismatch by this check's own reckoning, and a probe observed
     right after the entry in the same call, accepted or not, with no other setter
-    between; or, in its place, the entry line or its read-back ending in
-    ambiguous I/O or an out-of-contract reply before any other line that isn't a
-    query, with no setter but the probe after it;
+    between: its reads (its ``FUNC1?`` after the entry's own ``FUNC1?`` and
+    ``FUNC2?``) and, if it gets that far, its range line, so a probe that stops
+    at a reply it can't use, before its range line, meets it too; or, in its
+    place, the entry line or its read-back ending in ambiguous I/O or an
+    out-of-contract reply before any other line that isn't a query, with no
+    setter but the probe after it;
   - a leave: the DMM4020 profile, and an accepted 10 A probe observed in the
     same call before the change, made with a current function on the primary,
     with no function changed since;
@@ -574,7 +577,7 @@ class _Checker:
         if call is None or call.entry is None:
             return
         entry, call.entry = call.entry, None
-        if not entry["excused"]:
+        if not entry["excused"] and not entry.get("probed"):
             self.find(
                 "K1", f"{entry['what']}: no probe came right after it in the call"
             )
@@ -649,6 +652,10 @@ class _Checker:
             allowed = {"*IDN?"} if self.profile is None else VERIFIED[self.profile]
             if text not in allowed:
                 self.find("K4", f"{text} isn't verified for the profile {self.profile}")
+            if text == "FUNC1?" and self.recent[-2:] == ["FUNC1?", "FUNC2?"]:
+                entry = None if call is None else call.entry
+                if entry is not None:
+                    entry["probed"] = True  # the probe's first read: it started
             self.recent.append(text)
             probe = self.probe
             if probe is not None and probe["stage"] == "accepted":

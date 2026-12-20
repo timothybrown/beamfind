@@ -346,8 +346,21 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
             " unchanged since"
         )
     ]
-    # A probe whose read-back is lost is inconclusive, and still meets the entry.
+    # A probe whose read-back is lost is inconclusive, and still meets the entry;
+    # so does one that stops at a reply it can't read, before its range line.
     assert broken(fault_after_the_probe_went_out) == []
+
+    def probe_stopped_at_a_garbled_read(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("FUNC2?", prompt="!>")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="garbled")
+        story.end()
+
+    assert broken(probe_stopped_at_a_garbled_read) == []
     assert broken(a_range_line_with_no_probe_reads) == [
         (
             "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"
