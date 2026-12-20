@@ -1,0 +1,92 @@
+"""The meter class's records: a reading, a display's state and the configuration the
+class remembers.
+
+Every field that wasn't read is None, which means unknown, never a default: a
+display whose state wasn't read isn't "off", and a range that wasn't read isn't the
+lowest. A reading's value is a number only when it is one: an overload or an
+underload is its validity, never a value.
+"""
+
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+# One of a meter's displays. A family with channels later adds its own names.
+Display = Literal["primary", "secondary"]
+# What a reading's value is: a measured number; beyond the range either way (the
+# meter's overload or underload text, never a number); or no reading at all (a
+# display with nothing on it).
+Validity = Literal["ok", "overload", "underload", "no_data"]
+# The trigger types a family's tools may set: 1 is the meter's own continuous
+# triggering, 2 and 3 a trigger from the host, without and with a settling delay.
+TriggerType = Literal[1, 2, 3]
+
+
+class _Record(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class Reading(_Record):
+    """One value from one display, with what the meter was doing when it gave it.
+
+    ``function`` is the display's function as its command mnemonic (``VDC``),
+    ``unit`` the unit the reply carried (format 2) or the function implies, and
+    ``range_code`` the display's range as the family's table numbers it; each None
+    when unknown. ``value`` is set exactly when ``validity`` is ``"ok"``. ``read_at``
+    is the wall time the reply was read; ``measured_at`` the wall time the meter took
+    the measurement, where the family can tell, else None."""
+
+    display: Display
+    function: str | None
+    unit: str | None
+    range_code: int | None
+    value: float | None = Field(allow_inf_nan=False)
+    validity: Validity
+    read_at: float
+    measured_at: float | None = None
+
+    @model_validator(mode="after")
+    def _value_only_when_ok(self) -> Self:
+        if (self.value is not None) != (self.validity == "ok"):
+            raise ValueError(
+                f"a reading has a value exactly when its validity is ok, not a value"
+                f" of {self.value!r} with validity {self.validity!r}"
+            )
+        return self
+
+
+class DisplayState(_Record):
+    """A display as last read: whether it is on (the secondary may be off), its
+    function, its range and whether it autoranges. None is unknown."""
+
+    on: bool | None
+    function: str | None = None
+    range_code: int | None = None
+    autorange: bool | None = None
+
+    @model_validator(mode="after")
+    def _off_has_nothing(self) -> Self:
+        if self.on is False and (
+            self.function is not None
+            or self.range_code is not None
+            or self.autorange is not None
+        ):
+            raise ValueError("a display that is off has no function or range")
+        return self
+
+
+UNKNOWN_DISPLAY = DisplayState(on=None)
+
+
+class MeterConfiguration(_Record):
+    """The configuration the class remembers: what Beamfind last set or read, which
+    the start of each sequence compares with a fresh read. Unknown (None) after a
+    reconnect, a direct set or a takeover, until read again."""
+
+    primary: DisplayState = UNKNOWN_DISPLAY
+    secondary: DisplayState = UNKNOWN_DISPLAY
+    rate: str | None = None
+    trigger: int | None = None
+    modifiers: int | None = None  # the meter's MOD? sum
+    format: int | None = None
+    read_at: float | None = None  # wall time of the read it comes from
