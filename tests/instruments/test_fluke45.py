@@ -1090,3 +1090,23 @@ async def test_a_recovery_stops_the_stream_again(tmp_path):
         await rig.query("FUNC1?")
         assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"], rig.since(count)
         assert stream_line((await rig.query("VAL?")).reply)
+
+
+async def test_a_power_cycle_inside_a_change_ends_it_quietly(tmp_path):
+    # The change went out; the meter was then switched off and on, and the
+    # sequence's own error read found bit 7. The meter powers up local, so the
+    # framing reads nothing back and sends no LOCS, and the call doesn't end in
+    # an error saying its change wasn't sent.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+
+        def change(ctx):
+            with rig.driver.write_sequence(ctx):
+                ctx.send("rate", {"speed": "M"})
+                rig.sim.power_cycle()
+                return rig.driver.collect_errors(ctx)
+
+        count = len(rig.lines)
+        await rig.run(change, writes=True)
+        lines = rig.since(count)
+        assert lines[lines.index("RATE M") + 1 :] == ["*ESR?"], lines
+        assert rig.worker.state.identity is None

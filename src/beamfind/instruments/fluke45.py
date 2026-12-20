@@ -425,10 +425,15 @@ class Fluke45Family(MeterDriver):
         """A change's framing ends: in remote under a session's hold, the meter
         stays there (recorded held); otherwise LOCS, recorded unknown before and
         local after. A read, a framing that never took remote on a meter not
-        held, and one whose meter the user took back send nothing (the worker's
-        hand-back gives the panel back then)."""
+        held, one whose meter the user took back (the worker's hand-back gives
+        the panel back then) and one whose meter powered up during it send
+        nothing."""
         frame, self._frame = self._frame, None
         entered, self._entered = self._entered, None
+        if not ctx.unit.identity:
+            # The body's error read found bit 7: the meter powered up local, and
+            # nothing goes before *IDN? again (the next sequence reads it all).
+            return
         if self._unread is ctx:
             self.snapshot(ctx)  # read back what this sequence wrote
         if frame is None or frame[0] is not ctx or frame[1] == "read":
