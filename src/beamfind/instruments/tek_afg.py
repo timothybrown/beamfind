@@ -7,7 +7,8 @@ Quick Start User Manual (071-2926-00). Readbacks were checked on 1.1.9.
 import math
 import re
 import struct
-from collections.abc import Mapping
+import time
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from itertools import permutations
@@ -360,6 +361,7 @@ def _pulse_fits(
 
 class TekAFGFamily(GeneratorDriver, WaveformHooks):
     model = "tek_afg"
+    sim_transport = TekAFGTransport
     models = (AFG2021,)
     vid = "0699"
     idn_padding = _SPACE
@@ -399,8 +401,10 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         state_file: Path | None,
         kill_after: str | None,
         stall_after: str | None,
+        *,
+        clock: Callable[[], float] = time.monotonic,
     ) -> SimTekAFG:
-        return SimTekAFG(serial=unit.instrument_serial)
+        return SimTekAFG(clock=clock, serial=unit.instrument_serial)
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:

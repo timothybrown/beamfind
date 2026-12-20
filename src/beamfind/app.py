@@ -1594,8 +1594,8 @@ def _sim_opener(
     open, on ``usb_path`` (its simulated USB link's, or None without one): for a
     serial driver, a SerialTransport over a SimSerialPort at the unit's line
     settings (``line_settings_for``), with the family's stream test from its
-    framing, as its own ``open_transport`` passes it; otherwise a UsbtmcTransport
-    over a SimKernelPort with the driver's ``stb_mode``. The simulator is this
+    framing, as its own ``open_transport`` passes it. USB drivers may choose a
+    UsbtmcTransport subclass over the simulated port. The simulator is this
     function's argument, so each unit's opener keeps its own (no loop variable for
     a lambda to capture late)."""
     if cls.transport_kind == "serial":
@@ -1613,9 +1613,10 @@ def _sim_opener(
 
         return open_serial
     stb_mode = cls.stb_mode
+    transport = getattr(cls, "sim_transport", UsbtmcTransport)
 
     def open_transport() -> Transport:
-        return UsbtmcTransport(
+        return transport(
             lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
             stb_mode,
             usb_path=usb_path,
