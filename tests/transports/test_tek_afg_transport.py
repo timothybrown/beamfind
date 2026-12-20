@@ -119,6 +119,44 @@ def test_clear_resyncs_two_behind(monkeypatch):
     assert link.ask("*IDN?") == IDN
 
 
+@pytest.mark.parametrize("query", ["OUTPut1?", "MMEMory:CDIRectory?"])
+def test_clear_waits_for_delayed_line_replies(query):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    # Run 1's output read took 977 ms. Even the probe can be delayed
+    # when the original query gets no answer at all.
+    t.send("SOURce1:AM:STATe ON", link.deadline)
+    t.send("SOURce1:FM:STATe ON", link.deadline)
+    t.send(query, link.deadline)
+    with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+        t.receive(LINE, link.clock.now + 0.1)
+    assert link.device.requests_behind == 1
+    t.clear(link.deadline)
+    assert link.device.requests_behind == 0 and not link.device.reply_pending()
+    t.send("OUTPut1 OFF", link.deadline)
+    assert link.ask("OUTPut1?") == b"0"
+    assert link.ask("*IDN?") == IDN
+
+
+def test_clear_cannot_shorten_the_wait_for_a_delayed_probe():
+    link = Link()
+    t = link.transport
+    t.open()
+    t.send("SOURce1:AM:STATe ON", link.deadline)
+    t.send("SOURce1:FM:STATe ON", link.deadline)
+    t.send("MMEMory:CDIRectory?", link.deadline)
+    with pytest.raises(AmbiguousIO):
+        t.receive(LINE, link.clock.now + 0.1)
+    with pytest.raises(TransportError, match="budget"):
+        t.clear(link.clock.now + 0.75)
+    assert t.poisoned and link.device.requests_behind == 1
+    t.clear(link.deadline)
+    assert link.ask("*IDN?") == IDN
+
+
 def test_clear_drains_an_open_long_reply(monkeypatch):
     link = Link()
     t = link.transport

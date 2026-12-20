@@ -6,6 +6,7 @@ Only the raw bulk-IN read lets a query spend a request without replacing it.
 Reopening and a USBTMC clear both left the requests in place on the bench.
 """
 
+import math
 from dataclasses import dataclass, field
 
 from beamfind.transports.base import DeadlineExceeded, TransportError
@@ -30,6 +31,9 @@ _MAX_REPLY = 262153
 # each raw identity transfer (usually there within 10 ms).
 _WAVEFORM_MS = 1200
 _PROBE_MS = 500
+# Run 1 measured 977 ms after switching from AM to FM. A held request
+# can still be waiting for a line, even the probe's, during that second.
+_SLOW_LINE_S = 1.0
 
 
 @dataclass
@@ -61,6 +65,7 @@ class TekAFGTransport(UsbtmcTransport):
     clear_text = f"AFG resync ({_IDN} with raw bulk-IN)"
     clear_budget_s = 5.0
     _partial: _PartialReply | None = None
+    _line_ready_by = 0.0
 
     def open(self) -> None:
         self._attach_port()
@@ -73,8 +78,10 @@ class TekAFGTransport(UsbtmcTransport):
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
         self._partial = _PartialReply(max_bytes, check_attributes=True)
+        self._line_ready_by = self._clock() + _SLOW_LINE_S
         reply = self._read_into(port, self._partial.data, max_bytes, end)
         self._partial = None
+        self._line_ready_by = 0.0
         return reply
 
     def clear(self, deadline: float) -> None:
@@ -95,11 +102,16 @@ class TekAFGTransport(UsbtmcTransport):
                 # _usable, and it never has an ordinary read after it.
                 self._remaining_ms(end)
                 self._write(port, _PROBE, _IDN, end)
-                transfer = self._raw(port, end, _PROBE_MS)
+                # Credit time already spent in the failed read and drain.
+                # A shorter caller deadline mustn't turn a late reply into
+                # evidence that the last probe found no request.
+                delay_ms = math.ceil((self._line_ready_by - self._clock()) * 1000)
+                transfer = self._raw(port, end, max(_PROBE_MS, delay_ms))
                 if transfer is None:
                     # The AFG now has one unread reply. The next command
                     # interrupts it (-410), including the worker's own *IDN?.
                     self._partial = None
+                    self._line_ready_by = 0.0
                     self.poisoned = False
                     self._why = ""
                     return
