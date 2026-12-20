@@ -16,6 +16,16 @@ from beamfind.journal import JournalError
 from beamfind.workers import SequenceContext
 
 
+def yield_to_turn_off(ctx: SequenceContext) -> None:
+    """Disk work has no command where optional_io could raise TurnOffFirst."""
+    if ctx.turn_off_waiting:
+        raise ToolError(
+            "a turn-off was waiting, so the limits weren't changed"
+            " and the bench file wasn't written",
+            unit=ctx.unit.name,
+        )
+
+
 @dataclass
 class FailedRaise:
     """Return a known failure so the worker journals the outcome we set.
@@ -59,6 +69,7 @@ class LimitsChange:
         app, unit = call.app, ctx.unit.name
         candidate = replace(self.candidate, check_cancelled=ctx.check_cancelled)
         revision = app.limits_revision[unit]
+        yield_to_turn_off(ctx)
         try:
             app.commit_bench(unit, candidate, op_id)
             outcome["file"] = "written"

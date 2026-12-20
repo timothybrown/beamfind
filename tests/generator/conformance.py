@@ -1076,7 +1076,66 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     assert all("?" in msg for msg in r.tap.received)
 
 
+async def limits_yield_to_a_waiting_turn_off_before_disk_work(r):
+    original = r.path.read_bytes()
+    after = r.before | {r.channel: r.before[r.channel] | {"high": 3}}
+    preview = await r.client.call_tool("wave_status", {"after": after})
+    raise_args = {
+        "before": r.before,
+        "after": after,
+        "change": preview.structured_content["change"],
+    }
+    lower_args = {"limits": {r.channel: {"high": 1}}}
+    worker = r.app.workers["wave"]
+    file = r.app.bench_file
+    steps = [
+        (file, "unchanged"),
+        (file, "prepare"),
+        (r.app.journal, "intent"),
+        (file, "commit"),
+    ]
+    calls = []
+
+    def track(obj, name):
+        fn = getattr(obj, name)
+
+        def record(*args, **kwargs):
+            calls.append((obj, name))
+            return fn(*args, **kwargs)
+
+        return record
+
+    with pytest.MonkeyPatch.context() as patch:
+        for obj, name in steps:
+            patch.setattr(obj, name, track(obj, name))
+        for tool, args in (
+            ("wave_limits_lower", lower_args),
+            ("wave_limits_raise", raise_args),
+        ):
+            # Simulate a stop waiting just before each successive disk operation.
+            for index in range(len(steps)):
+                calls.clear()
+                patch.setattr(
+                    worker, "_turn_off_waiting", lambda i=index: len(calls) >= i
+                )
+                result = await r.client.call_tool(tool, args)
+                assert (
+                    result.is_error
+                    and "a turn-off was waiting, so the limits weren't changed"
+                    in text(result)
+                )
+                assert calls == steps[:index]
+                assert (
+                    r.path.read_bytes() == original
+                    and not r.app.limits_revision["wave"]
+                )
+    operations = r.app.journal.operations()
+    assert len(operations) == 2
+    assert all(op["status"] == "failed" for op in operations)
+
+
 _LIMITS_CHECKS = (
+    limits_yield_to_a_waiting_turn_off_before_disk_work,
     limits_lower_accepts_a_live_peak_at_the_displayed_limit,
     limits_lower_tightens_publishes_and_ends_the_units_grants,
     limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_way,

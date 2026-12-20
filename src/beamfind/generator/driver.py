@@ -26,7 +26,11 @@ from beamfind.generator.levels import (
     requested_peaks,
     resolve_limits,
 )
-from beamfind.generator.limit_changes import FailedRaise, prepare_limits
+from beamfind.generator.limit_changes import (
+    FailedRaise,
+    prepare_limits,
+    yield_to_turn_off,
+)
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -1203,6 +1207,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
     ) -> LimitsResult:
+        yield_to_turn_off(ctx)
         call.app.check_writable_bench()
         unit = self.unit.name
         row = self._configured_row(self.unit)
@@ -1228,7 +1233,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     next_step=f"Turn it off with {unit}_output_off or narrow its levels "
                     f"first with {unit}_configure while off.",
                 )
+        yield_to_turn_off(ctx)
         pending = prepare_limits(call, unit, "limits_lower", before, after, change)
+        yield_to_turn_off(ctx)
         op_id = ctx.record_change("limits_lower", pending.record())
         outcome = {"file": "unchanged"}
         status = "unknown"
@@ -1277,6 +1284,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> LimitsResult | FailedRaise:
         app, unit = call.app, self.unit.name
+        yield_to_turn_off(ctx)
         app.check_writable_bench()
         before = self._complete_policies(args.before)
         after = self._complete_policies(args.after)
@@ -1291,6 +1299,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         load_changed = any(before[ch]["load"] != after[ch]["load"] for ch in before)
         if load_changed:
             self._check_load_change(ctx)
+        yield_to_turn_off(ctx)
         pending = prepare_limits(call, unit, "limits_raise", before, after, change)
 
         def recheck() -> str | None:
@@ -1301,6 +1310,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_load_change(ctx)
             return None
 
+        yield_to_turn_off(ctx)
         op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
         outcome = {"file": "unchanged"}
         try:
