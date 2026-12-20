@@ -156,10 +156,12 @@ async def test_unchecked_firmware_gets_the_standard_notice(tmp_path):
         first = await r.tool("status")
         notice = untested_notice(
             family="Tek AFG",
+            instrument="generator",
             checked="an AFG2021 on firmware 1.1.9",
             identity=r.worker.state.identity,
             sentence=r.driver.untested_sentence,
         )
+        assert "this generator" in notice
         assert notice in first.notes and notice in first.notices
         again = await r.tool("status")
         assert notice in again.notices and notice not in again.notes
