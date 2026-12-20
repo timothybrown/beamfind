@@ -1,0 +1,18 @@
+[units.meter]
+driver = "fluke45"
+usb_vid = "0403"
+usb_pid = "6001"
+usb_serial = "A1B2C3D4"
+instrument_serial = "1234567"
+baud = 9600
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+current_jack = "none"
+wiring_date = 2026-12-20
+
+[units.meter.wiring]
+volts = "nothing"
+current = "nothing"
+connector = "USB-serial cable only on the DB-9"
