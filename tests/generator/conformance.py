@@ -229,6 +229,15 @@ async def configure_while_off_reads_back_and_reports_side_effects(r):
     assert result.after == (await r.tool("status")).channels[r.channel]
 
 
+async def configure_stops_after_an_ignored_signal_setting(r):
+    await r.tool("configure")
+    before = len(r.writes)
+    r.tap.drop = lambda m: "?" not in m
+    with pytest.raises(ToolError, match="shape.*did not read back"):
+        await r.tool("configure", **r.adapter.change, amplitude=4)
+    assert len(r.writes) == before + 1
+
+
 async def configure_refuses_an_external_input(r):
     with pytest.raises(ToolError, match="external"):
         await r.tool("configure", frequency=1000, **r.adapter.external)
@@ -258,6 +267,7 @@ CHECKS = {
         status_reports_unknown_for_what_it_could_not_read,
         status_peaks_follow_the_declared_load_not_the_panel_setting,
         configure_while_off_reads_back_and_reports_side_effects,
+        configure_stops_after_an_ignored_signal_setting,
         configure_refuses_an_external_input,
         a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way,
     )

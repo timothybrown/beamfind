@@ -28,6 +28,10 @@ class GeneratorHooks(ABC):
         """Order the requested settings for the family's coupled controls while off."""
 
     @abstractmethod
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        """Does the fresh readback agree with the value sent, allowing for rounding?"""
+
+    @abstractmethod
     def write_setting(
         self,
         ctx: SequenceContext,

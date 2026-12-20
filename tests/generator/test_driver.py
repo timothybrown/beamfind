@@ -28,7 +28,7 @@ class ExampleFamily(GeneratorDriver):
     check_parsed = check_wire = live_predicates = check_limits = _no_io
     read_output = read_settings = read_limits = read_errors = _no_io
     check_setting = write_setting = set_load = set_vpp = _no_io
-    setting_order = _no_io
+    setting_order = setting_matches = _no_io
     panel_locked = release_panel = power_on = _no_io
     enter_write = leave_write = external_inputs = _no_io
 

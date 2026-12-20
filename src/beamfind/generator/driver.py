@@ -412,6 +412,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     raise ToolError(
                         f"{name} could not be read back. Check {self.unit.name}_status."
                     )
+                if not self.setting_matches(name, value, current.settings):
+                    raise ToolError(
+                        f"{name} did not read back as requested. Sent {value!r}, "
+                        f"read {current.settings[name]!r}. Check {self.unit.name}_status."
+                    )
             notes = list(found)
             if not contains(row, self.signed_limits(channel).limits, current.peaks):
                 why = (

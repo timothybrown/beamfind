@@ -170,6 +170,34 @@ async def test_configure_accepts_pi_but_no_larger_pm_deviation(tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize(
+    "name,value,readback",
+    [
+        ("frequency", 19999999.99986, 19999999.9999),
+        ("amplitude", 1.0015, 1.002),
+        ("offset", -0.1006, -0.101),
+        ("high", 0.5001, 0.5),
+        ("phase", 1.570796, 1.5708),
+        ("am_depth", 78.36, 78.4),
+        ("trigger_timer", 0.0123456, 0.01235),
+        ("am", True, True),
+        ("burst_cycles", "infinite", "infinite"),
+    ],
+)
+async def test_verify_each_setting_at_its_reply_precision(
+    tmp_path, name, value, readback
+):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure")
+        r.tap.drop = lambda m: "?" not in m
+        with pytest.raises(ToolError, match=f"{name}.*did not read back"):
+            await r.tool("configure", **{name: value})
+        r.tap.drop = None
+        result = await r.tool("configure", **{name: value})
+        assert result.after.settings[name] == readback
+
+
+@pytest.mark.anyio
 async def test_configure_infinite_and_finite_triggered_bursts(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
         result = await r.tool("configure", burst_cycles="infinite", burst=True)

@@ -8,7 +8,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from pathlib import Path
 from typing import Any
 
@@ -43,7 +43,10 @@ class _AFGRow(GeneratorModelRow):
         # Run 1 showed four significant digits, down to 0.1 mVpp and 1 mV.
         # Assume half a step of uncertainty in each. High and low can be
         # derived from the same rounded readings and cannot narrow the bounds.
-        return float(_step(amplitude, 4, 4) / 2), float(_step(offset, 4, 3) / 2)
+        return (
+            float(_step(amplitude, *_PRECISION["amplitude"]) / 2),
+            float(_step(offset, *_PRECISION["offset"]) / 2),
+        )
 
 
 # Quick Start pp. 1, 21 and 59 give the channel, swing and fixed source.
@@ -233,6 +236,36 @@ _FIELDS = {
     "trigger_output": _Field(
         "output.trigger.mode", "mode", {"TRIG": "trigger", "SYNC": "sync"}, None
     ),
+}
+
+# Reply precision from the run 1 setup, with the simulator's assumptions
+# beyond those readings. Each pair gives significant digits and decimal places.
+_PRECISION = {
+    "amplitude": (4, 4),
+    "offset": (4, 3),
+    "frequency": (12, 6),
+    **{f"sweep_{k}": (9, 6) for k in ("start", "stop", "center", "span")},
+    **{f"sweep_{k}": (4, 3) for k in ("time", "hold", "return")},
+    "pulse_period": (12, 11),
+    "pulse_width": (5, 12),
+    "pulse_leading": (4, 12),
+    "pulse_trailing": (4, 12),
+    "pulse_delay": (5, 12),
+    "burst_delay": (5, 12),
+    "trigger_timer": (4, 12),
+    "fm_deviation": (7, 2),
+    "fsk_frequency": (7, 2),
+    "fsk_rate": (4, 12),
+    **{f"{mode}_frequency": (4, 12) for mode in ("am", "fm", "pm", "pwm")},
+}
+_FIXED_PLACES = {
+    "phase": 5,
+    "pm_deviation": 5,
+    "pulse_duty": 3,
+    "ramp_symmetry": 1,
+    "am_depth": 1,
+    "pwm_deviation": 1,
+    "noise_level": 0,
 }
 
 # The bench saw a shape change reduce the frequency or drop a mode,
@@ -482,6 +515,37 @@ class TekAFGFamily(GeneratorDriver):
         if changes.get("shape") == "pulse" and shrinking("frequency"):
             first.append("frequency")
         return first + [name for name in changes if name not in first]
+
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        actual = after[name]
+        if actual == value:
+            return True
+        if type(value) is not float or type(actual) is not float:
+            return False
+        if name in _FIXED_PLACES:
+            return actual == round(value, _FIXED_PLACES[name])
+        if name in ("high", "low"):
+            # Run 1 saw the endpoint round again after rounding the amplitude
+            # and offset. Check both readings against their combined precision.
+            amplitude, offset = after["amplitude"], after["offset"]
+            if amplitude is None or offset is None:
+                return False
+            amp_error, offset_error = AFG2021.readback_errors(amplitude, offset)
+            half = Decimal(str(amplitude)) / 2
+            nominal = Decimal(str(offset)) + (half if name == "high" else -half)
+            error = Decimal(str(offset_error)) + Decimal(str(amp_error)) / 2
+            target = Decimal(str(value))
+            return (
+                abs(nominal - target) <= error
+                and abs(Decimal(str(actual)) - target)
+                <= error + _step(actual, 4, 3) / 2
+            )
+        if name in _PRECISION:
+            step = _step(value, *_PRECISION[name])
+            return Decimal(str(actual)) == Decimal(str(value)).quantize(
+                step, ROUND_HALF_UP
+            )
+        return False
 
     def write_setting(
         self,
