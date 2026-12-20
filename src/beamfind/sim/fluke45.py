@@ -282,7 +282,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Other identities: an 8808A answers FLUKE, 8808A, <serial>, 2.5 D2.0, its"
         " manual's form (p. 4-6) with the DMM4020's firmware, and a Fluke 45 answers"
-        " FLUKE, 45, <serial>, 1.0 D1.0, its manual's example. Neither model has"
+        " FLUKE, 45, <serial>, 1.0 D1.0, its manual's example (p. C-3). Neither model has"
         " been on the bench. Not yet settled on the bench."
     ),
     (
@@ -525,7 +525,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Fluke 45 reset: a Fluke 45's *RST loads its stored power-up setup, as its"
         " power-up does, and leaves the status registers as they were, so it sets no"
-        " bit 7 (the Fluke 45 manual, pp. 3-19, 5-20, 5-21). Not yet settled on the"
+        " bit 7 (the Fluke 45 manual, pp. 3-19, 5-20). Not yet settled on the"
         " bench."
     ),
     (
@@ -639,15 +639,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " yet settled on the bench."
     ),
     (
-        "Fluke 45 tables: a Fluke 45 has its own manual's tables. At rate S each range"
-        " code means another range than at M and F (its manual, p. 5-25), and a rate"
-        " change keeps the code. It has current codes 1 to 3 and 2-wire ohms only, no"
-        " WIRE2, WIRE4, PRINT, SAVE, CALL, MNMX or MNMXSET, HOLDTHRESH 1 to 3, no S"
-        " keys and no emulation switch. It accepts every current range in either jack."
-        " In a current function its autorange takes the 10 A input while the signal is"
-        " there and otherwise stays on the 100 mA input (p. 2-5); while the 100 mA"
-        " input holding the lead has no signal, the meter hunts between the inputs, and"
-        " the sim logs a break in its current path each time a hunt starts or ends. Its"
+        "Fluke 45 tables: some range codes differ at rate S and current uses"
+        " codes 1 to 3 (p. 5-25). HOLDTHRESH takes 1 to 3 (p. 5-23). The command"
+        " tables omit WIRE2, WIRE4, PRINT, SAVE, CALL, MNMX and MNMXSET (pp. 5-22"
+        " to 5-29). The sim has no S keys or emulation switch. It assumes a rate"
+        " change keeps the code and either jack accepts every current range."
+        " Autorange searches both inputs when the mA signal disappears and settles"
+        " on mA if neither has a signal (p. 2-5). The sim uses 10 A only with a"
+        " signal there and models a search with a silent mA lead. It logs a break"
+        " in the current path when a search starts or ends. Its"
         " top ohms range reads underload, +1 E-9, below 3.2 MΩ at S (p. A-7, where p."
         " 3-7 gives 3.125 MΩ) and 20 MΩ at M and F (p. 3-7), and no range reads past"
         " its full scale. A new one starts in its factory power-up setup (p. 3-20): DC"

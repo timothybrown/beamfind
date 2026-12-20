@@ -223,7 +223,7 @@ async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
     for reply in (f"{IDN['DMM4020']}\n{IDN['8808A']}", "*IDN?\n+1E+0"):
         with pytest.raises(ToolError, match="not one line naming maker"):
             meter.check_identity(reply)
-    # Through the worker: echo on (a Fluke 45's factory setting) and readings
+    # Through the worker: echo on (a Fluke 45's factory setting, F45 p. 5-2) and readings
     # streaming at rate M, as PRINT 1 leaves them. The transport sets the readings
     # aside and the family the echo; once identity shows the echo, the transport
     # drops it from every reply, so later replies are plain.
@@ -367,8 +367,9 @@ QUERIES = {
     "FORMAT?": PASSIVE,
     "SERIAL?": PASSIVE,
 }
-# The set forms each profile lacks (Fluke 45: F45 ch. 5 has no 4-wire ohms, MIN MAX,
-# print mode, save or call; the DMM4020 has no secondary diode test).
+# The set forms each profile lacks (F45 pp. 5-22 to 5-29). A Fluke 45 has
+# MIN and MAX and a panel print mode (p. 5-3), but no MNMX or PRINT command.
+# Only the Fluke 45 profile has the secondary diode test (p. 5-22).
 ABSENT = {
     "dmm4020": {"DIODE{d}"},
     "fluke45": {"WIRE{n}", "MNMX", "MNMXSET", "PRINT", "SAVE", "CALL"},
@@ -831,7 +832,7 @@ async def test_print_is_turned_off_at_connect_and_after_bit_7(tmp_path):
             assert text not in rig.lines
         result = await rig.query("FUNC1?")
         assert any("refused PRINT 0" in n for n in result.notes), result.notes
-    # The Fluke 45 profile has no PRINT: nothing streams, so readings go.
+    # The Fluke 45 profile has no PRINT. Here the line is quiet so readings go.
     async with meter_rig(
         FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
     ) as rig:

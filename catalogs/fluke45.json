@@ -87,7 +87,7 @@
       "header": "*IDN?",
       "page": "4-16",
       "group": "Common Commands",
-      "description": "Reads the identity: maker, model, serial number and firmware, four fields. Query only.",
+      "description": "Reads the maker, model, serial number and firmware (Fluke 45 example, F45 p. C-3). Query only.",
       "pattern": "*IDN",
       "query": {
         "wire": "*IDN?",
@@ -137,7 +137,7 @@
       "header": "*RST",
       "page": "4-16",
       "group": "Common Commands",
-      "description": "Resets the meter as at power-up. On a Fluke 45 it loads the stored power-up setup, which can hold any function (F45 pp. 5-20 to 5-21).",
+      "description": "Resets the meter as at power-up. On a Fluke 45 it loads the stored power-up setup, which may select current measurement (F45 pp. 3-19, 5-20).",
       "pattern": "*RST",
       "set": {
         "wire": "*RST",
@@ -503,7 +503,7 @@
       "header": "WIRE<n>",
       "page": "4-18",
       "group": "Function Commands and Queries",
-      "description": "Switches resistance between 2-wire (WIRE2) and 4-wire (WIRE4) measurement; only in resistance. A Fluke 45 measures 2-wire only. FUNC1? can't tell them apart (the bench).",
+      "description": "Switches resistance between 2-wire (WIRE2) and 4-wire (WIRE4) measurement; only in resistance. The Fluke 45 has no wire selection command (F45 pp. 5-22 to 5-29). FUNC1? can't tell them apart (the bench).",
       "pattern": "WIRE<n>",
       "infixes": {
         "n": [
@@ -659,7 +659,7 @@
       "header": "DBPOWER",
       "page": "4-19",
       "group": "Function Modifier Commands and Queries",
-      "description": "Shows the primary reading as power in watts; only in volts, with a reference impedance of 2, 4, 8 or 16 ohms.",
+      "description": "Shows the primary reading as power in watts; only in volts, with a reference impedance of 2, 4, 8 or 16 ohms (F45 p. 5-23).",
       "pattern": "DBPOWER",
       "set": {
         "wire": "DBPOWER",
@@ -736,7 +736,7 @@
       "header": "HOLDTHRESH",
       "page": "4-19",
       "group": "Function Modifier Commands and Queries",
-      "description": "Sets the Touch Hold threshold, 1 to 4 (0.01 %, 0.1 %, 1 %, 10 %), or reads it (p. 4-20). A Fluke 45 takes 1 to 3, and refuses 4.",
+      "description": "Sets the Touch Hold threshold, 1 to 4 (0.01 %, 0.1 %, 1 %, 10 %), or reads it (p. 4-20). A Fluke 45 takes 1 to 3 (F45 p. 5-23).",
       "pattern": "HOLDTHRESH",
       "set": {
         "wire": "HOLDTHRESH",
@@ -860,7 +860,7 @@
       "header": "MNMX",
       "page": "4-20",
       "group": "Function Modifier Commands and Queries",
-      "description": "Enters MIN MAX with the present reading as both, or shows the latest if in it; autoranging stops. A Fluke 45 lacks it.",
+      "description": "Enters MIN MAX with the present reading as both, or shows the latest if in it; autoranging stops. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
       "pattern": "MNMX",
       "set": {
         "wire": "MNMX",
@@ -879,7 +879,7 @@
       "header": "MNMXSET",
       "page": "4-20",
       "group": "Function Modifier Commands and Queries",
-      "description": "Enters MIN MAX with the given maximum, then minimum; autoranging stops. A Fluke 45 lacks it.",
+      "description": "Enters MIN MAX with the given maximum, then minimum; autoranging stops. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
       "pattern": "MNMXSET",
       "set": {
         "wire": "MNMXSET",
@@ -1072,7 +1072,7 @@
       "header": "RANGE",
       "page": "4-22",
       "group": "Range and Measurement Rate Commands and Queries",
-      "description": "Sets the primary display's range by its code, 1 to 7, from the function's table (DMM4020 p. 4-22; a Fluke 45's codes depend on the rate, F45 p. 5-25).",
+      "description": "Sets the primary display's range by its code, 1 to 7, from the function's table (DMM4020 p. 4-22; some Fluke 45 codes depend on the rate, F45 p. 5-25).",
       "pattern": "RANGE",
       "set": {
         "wire": "RANGE",
@@ -1417,7 +1417,7 @@
       "header": "PRINT",
       "page": "4-25",
       "group": "Miscellaneous Commands and Queries",
-      "description": "Sets the print-only mode's rate, one of Table 4-2's from 1 to 50000 (p. 4-5), which streams readings unasked; 0 stops it (the bench). A Fluke 45 lacks it.",
+      "description": "Sets the print-only mode's rate, one of Table 4-2's from 1 to 50000 (p. 4-5), which streams readings unasked; 0 stops it (the bench). The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
       "pattern": "PRINT",
       "set": {
         "wire": "PRINT",
@@ -1516,7 +1516,7 @@
       "header": "Save",
       "page": "4-26",
       "group": "Save / Call System Configuration Commands",
-      "description": "Saves the present settings in a slot, 1 to 6, over what it held. A Fluke 45 lacks it.",
+      "description": "Saves the present settings in a slot, 1 to 6, over what it held. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
       "pattern": "SAVE",
       "set": {
         "wire": "SAVE",
@@ -1540,7 +1540,7 @@
       "header": "Call",
       "page": "4-26",
       "group": "Save / Call System Configuration Commands",
-      "description": "Recalls the settings saved in a slot, 1 to 6, which can hold a current function and the link's settings. A Fluke 45 lacks it.",
+      "description": "Recalls the settings saved in a slot, 1 to 6, which can hold a current function and the link's settings. The Fluke 45 command tables omit this command (F45 pp. 5-22 to 5-29).",
       "pattern": "CALL",
       "set": {
         "wire": "CALL",

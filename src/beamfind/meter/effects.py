@@ -30,13 +30,13 @@ back: REL, MIN MAX and dB, set or cleared. DBCLR also clears dB power, REL and
 MIN MAX (DMM4020 Users Manual p. 4-19). On the Fluke 45 profile any of them, or a
 rate change, with a current function on either display needs the prompt: a real
 Fluke 45 moves between its current inputs by itself in autorange (Fluke 45 Users
-Manual p. 2-5), and its range codes depend on the rate (p. 5-25). On the DMM4020
-profile they are ordinary: the owner accepted the mA range relay's brief break
+Manual p. 2-5), and some range codes depend on the rate (p. 5-25). On the
+DMM4020 profile they are ordinary: the owner accepted the mA range relay's brief break
 (about 4 ms on the bench, 2026-12-13), and its range codes don't depend on the
 rate (DMM4020 p. 4-22).
 
 What the catalog alone decides (and the table repeats only as notes): ``*RST``
-is internal and unused, since it would leave a current function; ``SAVE`` is
+is internal and unused, since it can change the current path; ``SAVE`` is
 DESTRUCTIVE and ``CALL`` ENERGIZE, and no tool sends either; ``RWLS``, ``LWLS``
 and ``*TST?`` are FORBIDDEN.
 """

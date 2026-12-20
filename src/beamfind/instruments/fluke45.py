@@ -14,7 +14,7 @@ Each model speaks one of two profiles, which its row names:
 
 The link: every line setting comes from the bench file (the bench's meter runs at
 9600 8N1); a line ends in CR LF, holds at most 50 bytes and gets a prompt (``=>``
-done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C clears it.
+done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C requests a new prompt (F45 p. 5-20).
 ``PRINT`` makes a DMM4020 send readings unasked, and they mix into replies, so
 ``stream_line`` tells them apart and the transport sets them aside;
 ``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
@@ -152,7 +152,7 @@ CURRENT_PATH_PREDICATES = (
 ON_FLUKE45 = "on_fluke45_profile"
 ON_DMM4020 = "on_dmm4020_profile"
 HOLD_BEYOND_PROFILE = "hold_threshold_beyond_profile"
-FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold
+FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold (F45 p. 5-23)
 # MOD?'s bits (p. 4-21), and those that fix the range.
 MIN, MAX, HOLD, DB, DBPOWER, REL, COMP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
 MINMAX = MIN | MAX
@@ -223,7 +223,7 @@ type SequenceKind = Literal["read", "setting", "approved", "hand_back"]
 
 RANGE_TABLE_SENTENCE = (
     "Range names come from the Fluke 45 manual's table, and a meter emulating a"
-    " Fluke 45 may number its ranges its own way."
+    " Fluke 45 may number its ranges its own way (p. 5-25)."
 )
 
 # A reading as a meter streams it: a signed number with an exponent (``+1.0123E-3``,
@@ -933,7 +933,7 @@ class Fluke45Family(MeterDriver):
     ) -> MeterConfiguration:
         """Complete the display report without changing the comparison baseline.
         An out-of-domain code is unknown (DMM4020 pp. 4-19 to 4-25, Fluke 45
-        pp. 5-23 to 5-26).
+        pp. 5-23 to 5-28).
         """
 
         def known(code: int | None, low: int, high: int) -> int | None:
@@ -2079,8 +2079,8 @@ class Fluke45Family(MeterDriver):
         if lost:
             raise ToolError(
                 f"switching {unit} between dB and dB power needs DBCLR first"
-                f" (p. 4-19), which also clears {' and '.join(lost)}, on now;"
-                " no requested setting was sent",
+                " (DMM4020 p. 4-19, F45 p. 5-23), which also clears"
+                f" {' and '.join(lost)}, on now; no requested setting was sent",
                 unit=unit,
                 next_step=(
                     f"ask for {' and '.join(lost)} in the same call to set it"
@@ -2469,7 +2469,7 @@ _DMM_S = {
     "AAC": (-7, -6, -5, -4),
     "OHMS": (-3, -2, -1, 0, 1, 2, 3),
 }
-# Fluke 45 pp. 3-6, 3-7 and 5-25. Range codes change meaning with
+# Fluke 45 pp. 3-6, 3-7 and 5-25. Some range codes change meaning with
 # the rate. F uses M's ranges with one digit fewer.
 _F45_S = {
     "VDC": (-6, -5, -4, -3, -2),

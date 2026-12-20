@@ -354,7 +354,7 @@ def test_link_loss_discards_only_bytes_due_while_disconnected(unplug):
     [
         ("DMM4020", "TEKTRONIX, DMM4020, {}, 2.5 D2.0"),  # run 1
         ("8808A", "FLUKE, 8808A, {}, 2.5 D2.0"),  # 8808A manual p. 4-6
-        ("45", "FLUKE, 45, {}, 1.0 D1.0"),  # the Fluke 45 manual's example
+        ("45", "FLUKE, 45, {}, 1.0 D1.0"),  # F45 p. C-3
     ],
 )
 def test_identity_and_reading_units_per_model(model, identity):
@@ -1207,7 +1207,7 @@ def test_print_streams_and_survives_reset_and_power_cycle():
 @pytest.mark.parametrize("model", ["DMM4020", "45"])
 def test_power_up_settings_and_bit_7(model):
     # DMM4020 runs 1 and 2. The Fluke 45 uses its stored setup and leaves
-    # the status registers alone on *RST (F45 pp. 3-19, 3-20, 5-20, 5-21).
+    # the status registers alone on *RST (F45 pp. 3-19, 3-20, 5-20).
     # See SIM_ASSUMPTIONS "Reset guesses" and "Power cycle guesses" for
     # the settings and registers the runs didn't check and the queued lines.
     meter = Meter(model=model)
@@ -1412,9 +1412,9 @@ def test_emulation_switch_and_fluke45_range_codes():
     with pytest.raises(ValueError):
         Meter(model="45").sim.emulation_switch()
 
-    # F45 p. 5-25: at rate S each code means another range than at M and F; current
-    # codes 1 to 3; 2-wire ohms only; no PRINT, SAVE, CALL or MNMX; HOLDTHRESH 1 to
-    # 3. SIM_ASSUMPTIONS "Fluke 45 tables".
+    # Some codes differ at S and current uses codes 1 to 3 (F45 p. 5-25).
+    # HOLDTHRESH takes 1 to 3 (p. 5-23). See the command tables (pp. 5-22 to
+    # 5-29) and SIM_ASSUMPTIONS "Fluke 45 tables" for the missing commands.
     meter = Meter(model="45")
     meter.sim.set_input("volts_dc", 0.15)
     meter.line("RANGE 1")

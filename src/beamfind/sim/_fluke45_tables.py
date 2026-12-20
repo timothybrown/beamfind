@@ -30,7 +30,7 @@ INPUT_KINDS: tuple[InputKind, ...] = (
 SERIAL = "1234567"
 # Maker, model and firmware, per model: the DMM4020's from the bench (run 1); the
 # 8808A's form from its manual (p. 4-6) with the DMM4020's firmware; the Fluke 45's
-# from its manual's example.
+# from its manual's example (F45 p. C-3).
 IDENTITIES: dict[str, tuple[str, str, str]] = {
     "DMM4020": ("TEKTRONIX", "DMM4020", "2.5 D2.0"),
     "8808A": ("FLUKE", "8808A", "2.5 D2.0"),
@@ -112,8 +112,8 @@ DMM_SPANS: dict[str, dict[str, tuple[Span, ...]]] = {
     "M": _one_digit_fewer(_DMM_SLOW),
     "F": _one_digit_fewer(_DMM_SLOW),
 }
-# The Fluke 45's ranges per rate (F45 pp. 3-6, 3-7, 5-25): at S a code means another
-# range than at M and F. F shows one digit fewer than M (F45 p. 3-7).
+# The Fluke 45's ranges per rate (F45 pp. 3-6, 3-7, 5-25): some codes differ
+# at S. F shows one digit fewer than M for voltage (F45 p. 3-6).
 _F45_VOLTS_SLOW = (
     Span(0.1, -3, 3),
     Span(1.0, -3, 2),
@@ -245,7 +245,7 @@ SHUNTS: dict[str, tuple[str, ...]] = {
     "AACDC": ("mA", "mA", "A", "A"),
 }
 # The Fluke 45's input for each current range code: its 100 mA input for codes 1 and
-# 2, its 10 A input for code 3 (F45 p. 5-25).
+# 2, its 10 A input for code 3 (F45 pp. 3-4, 5-25).
 FLUKE45_INPUTS = ("mA", "mA", "A")
 
 RATES = ("S", "M", "F")  # p. 4-22
@@ -262,11 +262,11 @@ PRINT_RATES = frozenset(  # p. 4-5
 HOLD_THRESHOLDS = range(1, 5)  # p. 4-19
 FLUKE45_HOLD_THRESHOLDS = range(1, 4)  # F45 p. 5-23
 DB_REFS = range(1, 22)  # p. 4-19
-AUDIO_DB_REFS = range(1, 5)  # 2, 4, 8 and 16 ohms: dB power needs one (p. 4-19)
+AUDIO_DB_REFS = range(1, 5)  # 2, 4, 8 and 16 ohms: dB power needs one (p. 4-19, F45 p. 5-23)
 REGISTER = range(256)  # *ESE and *SRE (pp. 4-16, 4-17)
 SLOTS = range(1, 7)  # SAVE and CALL (p. 4-26)
 # The commands a Fluke 45 doesn't have: 2-wire ohms only, print-only mode set at the
-# panel, no setup slots and no MNMX (F45 pp. 5-22 to 5-29).
+# panel, no setup slots and no MNMX (F45 pp. 5-3, 5-22 to 5-29).
 FLUKE45_ABSENT = frozenset(
     {"PRINT", "SAVE", "CALL", "MNMX", "MNMXSET", "WIRE2", "WIRE4"}
 )
