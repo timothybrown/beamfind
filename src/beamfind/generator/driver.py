@@ -183,11 +183,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def signed_limits(self, channel: str) -> SignedLimits:
         return resolve_limits(self._configured_row(self.unit), self.policy(channel))
 
-    def limit_notices(self) -> list[str]:
+    def limit_notices(
+        self, *, policies: Mapping[str, ChannelPolicy] | None = None
+    ) -> list[str]:
         row = self._configured_row(self.unit)
         notices = []
         for channel in row.channels:
-            bounds = self.signed_limits(channel)
+            bounds = (
+                self.signed_limits(channel)
+                if policies is None
+                else resolve_limits(row, policies[channel])
+            )
             if bounds.none:
                 notices.append(
                     format_range(

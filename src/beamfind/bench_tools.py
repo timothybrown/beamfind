@@ -768,7 +768,14 @@ def _unit_status(
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
-        notices = [*state.notices, *driver.limit_notices()]
+        # A limits change replaces the configuration without moving the connection
+        # generation. Use one set of policies for every rendering of a signed range.
+        limits = _limits(driver)
+        notices = list(state.notices)
+        if isinstance(driver, GeneratorDriver):
+            notices.extend(driver.limit_notices(policies=limits))
+        else:
+            notices.extend(driver.limit_notices())
         frozen = app.frozen_notice()
         if frozen is not None:
             notices.append(frozen)
@@ -825,8 +832,8 @@ def _unit_status(
             if live == "on" and _timer_off(snapshot, channel)
         ],
         notices=notices,
-        limits=_limits(driver),
-        limit_lines=driver.limit_lines(),
+        limits=limits,
+        limit_lines=driver.limit_lines(policies=limits),
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
@@ -834,11 +841,11 @@ def _unit_status(
 
 
 def _limits(driver: Driver) -> dict[str, dict[str, float | str | bool]]:
-    """Each channel's limits as the driver reads them (``policy``), or none for a
-    driver whose units have no limits."""
+    """Read every channel's policy from the same configuration."""
     if driver.limits_model is None:
         return {}
-    return {channel: dict(driver.policy(channel)) for channel in driver.unit.limits}
+    unit = driver.unit
+    return {ch: dict(driver._read_policy(unit, ch)) for ch in unit.limits}
 
 
 def _lease_infos(entries: list[dict], problems: list[str]) -> list[LeaseInfo]:

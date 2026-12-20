@@ -33,7 +33,7 @@ from test_server import (
 )
 
 import beamfind.app as app_module
-from beamfind import daemon
+from beamfind import bench_tools, daemon
 from beamfind.app import App
 from beamfind.arming import EXPIRED, NO_SLEEP_CLOCK, NO_TIMER, Arming, LevelRange
 from beamfind.bench_tools import BenchStatus
@@ -484,6 +484,41 @@ async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
     mixed = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
     granted = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
     assert not granted.is_error, text(granted)
+
+
+@pytest.mark.parametrize("after", ["limits", "notices"])
+async def test_bench_status_uses_one_policy_during_a_load_change(
+    bench, monkeypatch, after
+):
+    app, _ = bench
+    driver = app.drivers["afg"]
+    before = AFG_LIMITS["CH1"] | {"high": "none"}
+    changed = before | {"load": 50}
+    publish(app, before)
+    (old_line,) = driver.limit_lines()
+    (new_line,) = driver.limit_lines(policies={"CH1": changed})
+
+    # Publish once between the reads that make up one instrument's status.
+    target, method = (
+        (bench_tools, "_limits") if after == "limits" else (driver, "limit_notices")
+    )
+    read = getattr(target, method)
+
+    def swap_after_read(*args, **kwargs):
+        captured = read(*args, **kwargs)
+        monkeypatch.setattr(target, method, read)
+        publish(app, changed)
+        return captured
+
+    monkeypatch.setattr(target, method, swap_after_read)
+    status = bench_tools._unit_status(app, "afg", {}, None)
+    assert driver.policy("CH1") == changed
+    assert status.limits["CH1"] in (before, changed)
+    expected = old_line if status.limits["CH1"] == before else new_line
+    assert status.limit_lines == [expected]
+    assert [line for line in status.notices if line in (old_line, new_line)] == [
+        expected
+    ]
 
 
 async def test_compact_bench_status_keeps_the_generators_limit_lines(bench):
