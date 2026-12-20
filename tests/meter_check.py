@@ -27,17 +27,27 @@ The rules:
   has, in the same call and before it, an approved ``<unit>_current_path`` call
   and a synced intent, unless one of the owner's exceptions holds:
   - a primary entry into DC or AC current: the DMM4020 profile, the 10 A jack
-    declared, no mismatch by this check's own reckoning (from the
-    confirmed-mismatch probes it saw), and a probe observed right after the
-    entry in the same call; or, in its place, the entry line or the read-back
-    right after it ending in ambiguous I/O or an out-of-contract reply, with the
-    call sending no setter after it;
-  - a leave: the DMM4020 profile, and an accepted 10 A probe (``=>`` and the
-    read-back) observed in the same call before the change, made with a current
-    function on the primary, with no function changed since;
+    declared, no mismatch by this check's own reckoning, and a probe observed
+    right after the entry in the same call, with no other setter between; or, in
+    its place, the entry line or its read-back ending in ambiguous I/O or an
+    out-of-contract reply before any other line that isn't a query, with no
+    setter but the probe after it;
+  - a leave: the DMM4020 profile, and an accepted 10 A probe observed in the
+    same call before the change, made with a current function on the primary,
+    with no function changed since;
   - a secondary entry: the DMM4020 profile, the 10 A jack declared, no mismatch
     by this check's reckoning, a current primary, and an accepted probe before
     the change in the same call.
+  A probe is known by its role and its lines, never by a range line alone: in a
+  ``<unit>_configure`` or ``<unit>_current_path`` call, on the DMM4020 profile in
+  DC or AC current on the primary, the 10 A-only range line (``RANGE 5`` or
+  ``RANGE 3``) right after the probe's reads (``FUNC1?``, ``MOD?``, ``AUTO?``,
+  then ``RANGE1?`` on a fixed range), either right after an entry or before any
+  other setter of the call. It is accepted when the meter takes the line
+  (``=>``) and ``RANGE1?``, sent next in the same call, reads it back. It
+  confirms a mismatch when the meter refuses the line with a bare ``!>`` (no
+  line before the prompt) and neither REL nor MIN MAX is on; only that records a
+  mismatch. A probe's state ends with its call.
   On the Fluke 45 profile, every range-affecting line and rate change sent while
   a current function is on either display needs the approval too.
   Only state changes that follow a line the host sent count: the simulator's
@@ -131,6 +141,14 @@ VERIFIED = {
     "fluke45": frozenset(_BOTH),
 }
 FORBIDDEN = frozenset({"RWLS", "LWLS", "*TST?"})
+# The link's framing, which is no step of a call's own.
+FRAMING = frozenset({"REMS", "LOCS", "PRINT 0"})
+# The probe's reads before its range line: the function, the modifiers, and the
+# range it will put back (its code too on a fixed range).
+PREAMBLES = (
+    ("FUNC1?", "MOD?", "AUTO?"),
+    ("FUNC1?", "MOD?", "AUTO?", "RANGE1?"),
+)
 # What a takeover allows before a reclaim: the hand-back, a read's trigger, and the
 # connect sequence's stream stop.
 AFTER_TAKEOVER = frozenset({"LOCS", "*TRG", "PRINT 0"})
@@ -252,7 +270,12 @@ class MeterLog:
             try:
                 reply = receive(contract, deadline)
             except InstrumentRefused as refused:
-                self.note("reply", prompt=refused.prompt, text=None)
+                self.note(
+                    "reply",
+                    prompt=refused.prompt,
+                    text=None,
+                    lines=[str(line) for line in refused.lines],
+                )
                 raise
             except AmbiguousIO, DeviceGone:
                 self.note("broke", phase="read")
@@ -323,11 +346,14 @@ class _Call:
     route: str
     approved: bool
     intent: bool = False
-    # Probes in this call: (the function changes counted before it, accepted).
+    # Probes read back in this call: (the function changes counted before it,
+    # accepted).
     probes: list[list] = field(default_factory=list)
-    # A primary entry waiting for its probe: (what, whether a fault ended it).
-    entry: list | None = None
-    setters_after_fault: int = 0
+    # A primary entry waiting for its probe: what it was, its function, whether
+    # only queries have followed it (clean), whether a fault then excused it, and
+    # whether its probe's range line went out.
+    entry: dict | None = None
+    setters: int = 0  # the call's setters, the link's framing aside
 
 
 @dataclass
@@ -354,7 +380,8 @@ class _Checker:
     line_host: bool = False  # the last line the meter received was the host's
     line_call: _Call | None = None
     line_changes: int = 0
-    probe_pending: list | None = None  # [function, changes, stage]
+    recent: list[str] = field(default_factory=list)  # queries since the last setter
+    probe: dict | None = None  # the probe under way in this call
     mismatch: bool = False
     taken_over: str | None = None
 
@@ -454,7 +481,13 @@ class _Checker:
             self.find("K1", f"{what}: {'; '.join(missing)}")
             return
         if display == "primary":
-            self.line_call.entry = [what, False, function]
+            self.line_call.entry = {
+                "what": what,
+                "function": function,
+                "clean": True,
+                "excused": False,
+                "probing": False,
+            }
 
     def k1_leave(self, display: str, function: str, new: str | None) -> None:
         if self._approved():
@@ -510,12 +543,12 @@ class _Checker:
 
     def end_call(self) -> None:
         call, self.call = self.call, None
+        self.probe, self.recent = None, []  # a probe classifies only its own call
         if call is None or call.entry is None:
             return
-        what, faulted, _ = call.entry
-        if not faulted or call.setters_after_fault:
-            self.find("K1", f"{what}: no probe came right after it in the call")
-        call.entry = None
+        entry, call.entry = call.entry, None
+        if not entry["excused"]:
+            self.find("K1", f"{entry['what']}: no probe came right after it in the call")
 
     def on_intent(self, detail: dict) -> None:
         if self.call is not None and detail["effect"] == "ENERGIZE":
@@ -528,7 +561,7 @@ class _Checker:
         self.identified = False
         self.profile = None
         self.poisoned = None
-        self.probe_pending = None
+        self.probe = None
 
     def on_cleared(self, detail: dict) -> None:
         if detail["answered"]:
@@ -549,9 +582,42 @@ class _Checker:
 
     def _faulted(self) -> None:
         call = self.call
-        if call is not None and call.entry is not None:
-            call.entry[1] = True
-        self.probe_pending = None
+        entry = None if call is None else call.entry
+        if entry is not None:
+            # On the entry line or its read-back, before any other line that
+            # isn't a query: it excuses the entry. Later, it doesn't.
+            entry["excused"] = entry["excused"] or entry["clean"]
+            entry["probing"] = False
+        self.probe = None
+
+    def _is_probe(self, text: str, call: _Call | None) -> bool:
+        """Whether the setter ``text`` is a probe's range line (module docstring)."""
+        if call is None or call.label not in (
+            f"{self.unit}_configure",
+            f"{self.unit}_current_path",
+        ):
+            return False
+        if self.profile != "dmm4020" or self.function not in PROBED:
+            return False
+        if text != f"RANGE {PROBE_RANGE[self.function]}":
+            return False
+        if not any(tuple(self.recent[-len(p) :]) == p for p in PREAMBLES):
+            return False
+        entry = call.entry
+        return (entry is not None and entry["clean"]) or call.setters == 0
+
+    def _probe_done(self) -> None:
+        call = self.call
+        if call is not None and call.entry is not None and call.entry["probing"]:
+            call.entry = None  # the entry's probe, observed
+        self.probe = None
+
+    def _abandon_probe(self, why: str) -> None:
+        call = self.call
+        if call is not None and call.entry is not None and call.entry["probing"]:
+            self.find("K1", f"{call.entry['what']}: its probe {why}")
+            call.entry = None
+        self.probe = None
 
     def on_send(self, detail: dict) -> None:
         text = _norm(detail["text"])
@@ -568,30 +634,40 @@ class _Checker:
             allowed = {"*IDN?"} if self.profile is None else VERIFIED[self.profile]
             if text not in allowed:
                 self.find("K4", f"{text} isn't verified for the profile {self.profile}")
-            pending = self.probe_pending
-            if text == "RANGE1?" and pending is not None and pending[2] == "accepted":
-                pending[2] = "read"
+            self.recent.append(text)
+            probe = self.probe
+            if probe is not None and probe["stage"] == "accepted":
+                if text == "RANGE1?":
+                    probe["stage"] = "read"
+                else:
+                    self._abandon_probe(f"wasn't read back: {text} came next")
             return
         if not self.identified:
             self.find("K2", f"{text} sent before a matching *IDN?")
         if self.taken_over is not None and text not in AFTER_TAKEOVER:
             self.find("K5", f"{text} sent after a takeover ({self.taken_over})")
         self.k1_fluke45(text)
-        if call is not None and call.entry is not None:
-            if call.entry[1]:
-                call.setters_after_fault += 1
-            elif text == f"RANGE {PROBE_RANGE.get(call.entry[2])}":
-                call.entry = None  # the probe, right after the entry
+        if self.probe is not None:
+            self._abandon_probe(f"wasn't read back: {text} came next")
+        probe = self._is_probe(text, call)
+        entry = None if call is None else call.entry
+        if entry is not None:
+            if probe and entry["clean"]:
+                entry["probing"] = True
             else:
-                self.find("K1", f"{call.entry[0]}: {text} came after it, not the probe")
+                self.find("K1", f"{entry['what']}: {text} came after it, not the probe")
                 call.entry = None
-        self.probe_pending = None
-        if (
-            self.profile == "dmm4020"
-            and self.function in PROBED
-            and text == f"RANGE {PROBE_RANGE[self.function]}"
-        ):
-            self.probe_pending = [self.function, self.changes, "sent"]
+            entry["clean"] = False
+        if probe:
+            self.probe = {
+                "function": self.function,
+                "changes": self.changes,
+                "stage": "sent",
+                "call": call,
+            }
+        if call is not None and text not in FRAMING:
+            call.setters += 1
+        self.recent = []
 
     def on_reply(self, detail: dict) -> None:
         prompt, text, sent = detail["prompt"], detail["text"], self.sent
@@ -604,22 +680,23 @@ class _Checker:
             if int(text.strip()) & POWER_ON:
                 self.profile = None  # the host knows of the power-on from here
             return
-        pending = self.probe_pending
-        if pending is None:
+        probe = self.probe
+        if probe is None:
             return
-        function, changes, stage = pending
-        if stage == "sent":  # the probe's range line's own prompt
-            if prompt == "!>" and not self.modifiers & FIXES_RANGE:
-                self.mismatch = True
+        if probe["stage"] == "sent":  # the probe's range line's own prompt
             if prompt == "=>":
-                pending[2] = "accepted"
-            else:
-                self.probe_pending = None
-        elif stage == "read":
-            accepted = prompt == "=>" and (text or "").strip() == PROBE_RANGE[function]
-            if self.call is not None and self.call is self.sent_call:
-                self.call.probes.append([changes, accepted])
-            self.probe_pending = None
+                probe["stage"] = "accepted"
+                return
+            bare = prompt == "!>" and not detail.get("lines")
+            if bare and not self.modifiers & FIXES_RANGE:
+                self.mismatch = True  # a confirmed mismatch
+            self._probe_done()
+        elif probe["stage"] == "read":
+            code = PROBE_RANGE[probe["function"]]
+            accepted = prompt == "=>" and (text or "").strip() == code
+            if self.call is probe["call"]:
+                self.call.probes.append([probe["changes"], accepted])
+            self._probe_done()
 
 
 def check(

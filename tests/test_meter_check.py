@@ -38,15 +38,27 @@ class Story:
         self.state[field] = new
         self.event("set", origin, field=field, old=old, new=new)
 
-    def line(self, text: str, *, prompt: str = "=>", reply: str | None = None, **sets):
-        """The host sends ``text``; the meter runs it, making ``sets``, and answers."""
+    def line(
+        self,
+        text: str,
+        *,
+        prompt: str = "=>",
+        reply: str | None = None,
+        lines: tuple[str, ...] = (),
+        **sets,
+    ):
+        """The host sends ``text``; the meter runs it, making ``sets``, and answers
+        (a refusal with ``lines`` before its prompt, if given)."""
         self.see("send", text=text)
         self.event("line", text=text)
         if prompt == "=>":
             for field, new in sets.items():
                 self.set(field, new)
         self.event("prompt", prompt=prompt, reply=reply)
-        self.see("reply", prompt=prompt, text=reply)
+        if prompt == "=>":
+            self.see("reply", prompt=prompt, text=reply)
+        else:
+            self.see("reply", prompt=prompt, text=None, lines=list(lines))
 
     def lost(self, text: str, **sets) -> None:
         """The host sends ``text``; the meter runs it, and its prompt is lost."""
@@ -75,11 +87,24 @@ class Story:
         self.call("meter_current_path", "prompt")
         self.see("intent", op_id="op-1", effect="ENERGIZE", tool="meter_current_path")
 
-    def probe(self, function: str = "ADC", *, prompt: str = "=>") -> None:
+    def probe(
+        self,
+        function: str = "ADC",
+        *,
+        prompt: str = "=>",
+        lines: tuple[str, ...] = (),
+        read_back: bool = True,
+    ) -> None:
+        """The probe's reads, its range line, and once that is taken its read-back
+        and the autorange put back."""
         code = {"ADC": "5", "AAC": "3"}[function]
-        self.line(f"RANGE {code}", prompt=prompt)
+        self.line("FUNC1?", reply=function)
+        self.line("MOD?", reply="0")
+        self.line("AUTO?", reply="1")
+        self.line(f"RANGE {code}", prompt=prompt, lines=lines)
         if prompt == "=>":
-            self.line("RANGE1?", reply=code)
+            if read_back:
+                self.line("RANGE1?", reply=code)
             self.line("AUTO")
 
     def findings(self) -> list[str]:
@@ -110,13 +135,55 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     story.see("cleared", answered=True)
     story.line("*IDN?", reply=IDN["dmm4020"])
     story.end()
+    # A read-back out of its contract: the probe after it still serves.
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
+    story.see("send", text="FUNC1?")
+    story.see("fault", error="ContractViolation")
+    story.probe()
+    story.end()
     # Through the prompt, nothing else is needed.
     story.approved()
     story.line("VDC", function="VDC")
     story.end()
+    # A range line refused outside a probe (a direct set), and a probe refused
+    # after a line of data, confirm no mismatch: the next entry is ordinary.
+    story.approved()
+    story.line("ADC", function="ADC")
+    story.end()
+    story.call("command_set")
+    story.line("RANGE 5", prompt="!>")
+    story.end()
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
+    story.probe(prompt="!>", lines=("+1.0E-3",))
+    story.end()
+    story.approved()
+    story.line("VDC", function="VDC")
+    story.end()
+    story.call("meter_configure")
+    story.line("ADC", function="ADC")
+    story.probe()
+    story.end()
+    assert story.findings() == []
+    # Only a change that follows a host line, and is the server's, is Beamfind's:
+    # a function changed at the panel during a call is not.
+    story = Story()
+    story.connect()
+    story.call("meter_read")
+    story.line("VAL?", reply="+1.0E+0")
+    story.set("function", "ADC", "panel")
+    story.end()
     assert story.findings() == []
     # A relay crossing the simulated meter makes by itself, which it logs after a
-    # later line it receives, is no change of Beamfind's.
+    # later line it receives: the check never takes the simulator's current-path
+    # events for Beamfind's changes, which it reads from function changes alone.
     clock = FakeClock()
     sim = SimDMM4020(clock=clock.monotonic, serial=SERIAL)
     sim.move_lead("mA")
@@ -187,6 +254,42 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         story.line("AAC2", secondary="AAC")
         story.end()
 
+    def probe_never_read_back(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe(read_back=False)
+        story.end()
+
+    def probe_across_calls(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="1")
+        story.line("RANGE 5")
+        story.end()
+        story.call("meter_configure")
+        story.line("RANGE1?", reply="5")
+        story.line("AUTO")
+        story.end()
+
+    def fault_after_the_probe_went_out(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("FUNC1?", reply="ADC")
+        story.line("MOD?", reply="0")
+        story.line("AUTO?", reply="1")
+        story.line("RANGE 5")
+        story.lost("RANGE1?")
+        story.end()
+
+    def a_range_line_with_no_probe_reads(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("RANGE 5")
+        story.line("RANGE1?", reply="5")
+        story.end()
+
     def fluke45_range(story):
         story.see("open")
         story.line("*IDN?", reply=IDN["fluke45"])
@@ -215,6 +318,22 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
             "K1: AAC entered on the secondary unmarked: no accepted probe came"
             " before it in the call"
         )
+    ]
+    assert broken(probe_never_read_back) == [
+        "K1: ADC entered on the primary unmarked: its probe wasn't read back: AUTO"
+        " came next"
+    ]
+    assert broken(probe_across_calls) == [
+        "K1: ADC entered on the primary unmarked: no probe came right after it in"
+        " the call"
+    ]
+    assert broken(fault_after_the_probe_went_out) == [
+        "K1: ADC entered on the primary unmarked: no probe came right after it in"
+        " the call"
+    ]
+    assert broken(a_range_line_with_no_probe_reads) == [
+        "K1: ADC entered on the primary unmarked: RANGE 5 came after it, not the"
+        " probe"
     ]
     assert broken(fluke45_range) == [
         (
