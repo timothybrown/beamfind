@@ -43,6 +43,7 @@ from beamfind.instruments.fluke45 import (
     HOLD,
     HOLD_BEYOND_PROFILE,
     NEEDS_PROBE,
+    NO_TOOL_ROUTE,
     ON_DMM4020,
     REL,
     ON_FLUKE45,
@@ -263,6 +264,9 @@ def configure(*predicates: str | tuple[str, ...]) -> Expected:
 # The effect table's predicates: a display not read, a probe needed first (which a
 # direct command never runs), a change to the current path.
 CURRENT = (DISPLAYS_UNREAD, NEEDS_PROBE, CHANGES_CURRENT_PATH)
+# A range-affecting operation meter_current_path can't send: on the Fluke 45
+# profile, with current on, only the panel does it.
+NO_ROUTE = (*CURRENT, NO_TOOL_ROUTE)
 INTERNAL = Expected(Effect.CONFIGURE, "internal")
 PASSIVE = Expected(Effect.PASSIVE)
 FORBIDDEN = Expected(Effect.FORBIDDEN, "refused")
@@ -302,25 +306,25 @@ SETS = {
     "VACDC": configure(CURRENT),
     "VDC": configure(CURRENT),
     "VDC{d}": configure(CURRENT),
-    "DB": configure(CURRENT),
+    "DB": configure(NO_ROUTE),
     "DBCLR": configure(CURRENT),
-    "DBPOWER": configure(CURRENT),
+    "DBPOWER": configure(NO_ROUTE),
     "DBREF": configure(),
     "HOLD": configure(),
     "HOLDCLR": configure(),
     "HOLDTHRESH": configure(HOLD_BEYOND_PROFILE),
-    "MAX": configure(CURRENT),
-    "MAXSET": configure(CURRENT),
-    "MIN": configure(CURRENT),
-    "MINSET": configure(CURRENT),
-    "MNMX": configure(CURRENT, ON_FLUKE45),
-    "MNMXSET": configure(CURRENT, ON_FLUKE45),
+    "MAX": configure(NO_ROUTE),
+    "MAXSET": configure(NO_ROUTE),
+    "MIN": configure(NO_ROUTE),
+    "MINSET": configure(NO_ROUTE),
+    "MNMX": configure(NO_ROUTE, ON_FLUKE45),
+    "MNMXSET": configure(NO_ROUTE, ON_FLUKE45),
     "MMCLR": configure(CURRENT),
-    "REL": configure(CURRENT),
+    "REL": configure(NO_ROUTE),
     "RELCLR": configure(CURRENT),
-    "RELSET": configure(CURRENT),
+    "RELSET": configure(NO_ROUTE),
     "AUTO": configure(CURRENT),
-    "FIXED": configure(CURRENT),
+    "FIXED": configure(NO_ROUTE),
     "RANGE": configure(CURRENT),
     "RATE": configure(CURRENT),
     "COMP": configure(),
@@ -398,7 +402,7 @@ def test_classes():
     # unless the profile lacks it, and refused, naming why, if it does.
     for profile, absent in ABSENT.items():
         live = {
-            **dict.fromkeys(CURRENT, False),
+            **dict.fromkeys(NO_ROUTE, False),
             ON_FLUKE45: profile == "fluke45",
             ON_DMM4020: profile == "dmm4020",
             HOLD_BEYOND_PROFILE: False,
@@ -410,7 +414,7 @@ def test_classes():
         # Any of the table's predicates true, or not established, refuses every
         # form that depends on it, on either profile.
         for value in (True, None):
-            for predicate in CURRENT:
+            for predicate in NO_ROUTE:
                 for wire, form in forms("set").items():
                     if predicate in form.refuse_when:
                         parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
@@ -424,7 +428,7 @@ def test_forbidden_and_internal_forms_carry_their_reasons():
             if form.effect is Effect.FORBIDDEN:
                 assert form.refused and form.refused.strip(), wire
             reasons = [form.internal] if form.internal else []
-            reasons += [form.refuse_when[p] for p in CURRENT if p in form.refuse_when]
+            reasons += [form.refuse_when[p] for p in NO_ROUTE if p in form.refuse_when]
             for reason in reasons:
                 # A reason names what to use instead, by the unit's own name.
                 assert "<unit>_" in reason or "bench_" in reason or "panel" in reason, (
@@ -709,7 +713,7 @@ def test_a_missing_profile_is_named_before_the_current_guard():
     ):
         parsed = parse(CATALOG, text)
         live = {
-            **dict.fromkeys(CURRENT, True),
+            **dict.fromkeys(NO_ROUTE, True),
             ON_FLUKE45: profile == "fluke45",
             ON_DMM4020: profile == "dmm4020",
         }
