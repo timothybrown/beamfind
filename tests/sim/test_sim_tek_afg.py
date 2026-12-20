@@ -1,0 +1,713 @@
+"""SimTekAFG, the simulated Tektronix AFG2021 generator.
+
+Each test cites where its behaviour comes from:
+- "run 1" to "run 4": the bench runs of 2026-12-13 (docs/Instruments.md, the
+  AFG2021 section);
+- "2026-12-09": the earlier exploration run;
+- "p. 2-55": the programmer manual (077-0587-01), for what the bench hasn't shown.
+  Those behaviours are also in SIM_ASSUMPTIONS, marked not yet settled.
+
+The sim is reached as the server reaches the real generator: through a
+SimKernelPort that waits on the same fake clock.
+"""
+
+import struct
+
+import pytest
+from conftest import INTERNAL, FakeClock
+
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_afg import (
+    SIM_ASSUMPTIONS,
+    SimEvent,
+    SimTekAFG,
+    TriggerOut,
+    shown_at_load,
+)
+from beamfind.transports.base import DeviceGone
+from beamfind.transports.usbtmc import EOM
+
+IDN = "TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
+STATE = (
+    "OUTPut1?",
+    "OUTPut1:IMPedance?",
+    "SOURce1:FUNCtion?",
+    "SOURce1:FREQuency?",
+    "SOURce1:VOLTage:UNIT?",
+    "SOURce1:VOLTage?",
+    "SOURce1:VOLTage:OFFSet?",
+    "SOURce1:VOLTage:HIGH?",
+    "SOURce1:VOLTage:LOW?",
+    "SOURce1:VOLTage:LIMit:HIGH?",
+    "SOURce1:VOLTage:LIMit:LOW?",
+    "SOURce1:PHASe?",
+    "SOURce1:FREQuency:MODE?",
+    "SOURce1:AM:STATe?",
+    "SOURce1:FM:STATe?",
+    "SOURce1:BURSt:STATe?",
+    "SOURce1:COMBine:FEED?",
+)
+# The baseline most of run 1's steps started from.
+BASELINE = (
+    "OUTPut1:IMPedance 50",
+    "SOURce1:FUNCtion SINusoid",
+    "SOURce1:FREQuency 1000",
+    "SOURce1:VOLTage:LIMit:HIGH 5",
+    "SOURce1:VOLTage:LIMit:LOW -5",
+    "SOURce1:VOLTage:UNIT VPP",
+    "SOURce1:VOLTage 1",
+    "SOURce1:VOLTage:OFFSet 0",
+)
+
+
+class AFG:
+    """A SimTekAFG on a fake clock, through a simulated port that waits as the
+    kernel's does."""
+
+    def __init__(self, **kwargs) -> None:
+        self.clock = FakeClock()
+        self.sim = SimTekAFG(clock=self.clock.monotonic, **kwargs)
+        self.port = self.reopen()
+
+    def reopen(self) -> SimKernelPort:
+        self.port = SimKernelPort(
+            self.sim, clock=self.clock.monotonic, sleep=self.clock.sleep
+        )
+        return self.port
+
+    def send(self, *texts: str) -> None:
+        for text in texts:
+            self.port.write(text.encode("latin-1") + b"\n")
+
+    def read(self) -> bytes:
+        """One whole reply, read until its EOM transfer."""
+        chunks = []
+        while True:
+            chunks.append(self.port.read(65536))
+            if self.port.transfer_attributes() & EOM:
+                return b"".join(chunks)
+
+    def ask(self, text: str) -> str:
+        self.send(text)
+        return self.read().decode("latin-1").removesuffix("\n")
+
+    def errors(self) -> list[str]:
+        """*ESR?, then the error queue up to "No error", as the bench read them."""
+        found = [self.ask("*ESR?")]
+        while (error := self.ask("SYSTem:ERRor?")) != '0,"No error"':
+            found.append(error)
+        return found
+
+    def state(self) -> dict[str, str]:
+        return {query: self.ask(query) for query in STATE}
+
+    def resync(self) -> int:
+        """Run 1's resync: *IDN? with no read request, its reply collected by a raw
+        read, until a raw read finds nothing. How many replies it collected."""
+        collected = 0
+        while True:
+            self.send("*IDN?")
+            transfer = self.sim.raw_transfer(65536)
+            if transfer is None:
+                return collected
+            assert transfer == ((IDN + "\n").encode(), True)
+            collected += 1
+
+    def idle(self) -> bool:
+        """Nothing is queued for the host, ready or coming."""
+        sim = self.sim
+        return sim.raw_transfer(65536) is None and not sim.reply_pending()
+
+
+@pytest.fixture
+def afg() -> AFG:
+    afg = AFG()
+    afg.errors()  # the power-on event
+    return afg
+
+
+def refused(code: int, unit: str) -> str:
+    texts = {
+        -222: "Data out of range; parameter out of range",
+        -221: "Settings conflict; ",
+    }
+    return f'{code},"{texts[code]} - {unit}"'
+
+
+def test_identity_and_power_on_error():
+    # Run 1: the reply has no space before its LF, and the generator powers up
+    # with ESR 128 and -500 queued.
+    afg = AFG()
+    afg.send("*IDN?")
+    assert afg.read() == (IDN + "\n").encode()
+    assert afg.errors() == ["128", '-500,"Power on"']
+    assert afg.errors() == ["0"]
+    assert afg.ask("*OPT?") == "0"
+    assert afg.ask("SYSTem:VERSion?") == "1999.0"
+    # Run 1's framing: no terminator, CR LF, a leading colon, a continued path and
+    # lower case; two queries after *IDN? in one message give the first and -440.
+    afg.port.write(b"*IDN?")
+    assert afg.read() == (IDN + "\n").encode()
+    afg.port.write(b"SOURce1:FREQuency 1000;FREQuency?\r\n")
+    assert afg.read() == b"1.000000000E3\n"
+    assert afg.ask("sour1:freq?") == "1.000000000E3"
+    assert afg.ask("SOURce1:FREQuency 2000;:SOURce1:FREQuency?") == "2.000000000E3"
+    assert afg.ask("*IDN?;*OPT?") == IDN
+    assert afg.errors() == [
+        "4",
+        '-440,"Query UNTERMINATED after indefinite response;  - *OPT?"',
+    ]
+    # An unread reply is dropped by the next message, which goes on.
+    afg.send("*IDN?")
+    assert afg.ask("OUTPut1?") == "0"
+    assert afg.errors() == ["4", '-410,"Query INTERRUPTED"']
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        "SOURce1:VOLTage 50",
+        "SOURce1:VOLTage 0.0001",
+        "SOURce1:FREQuency 1E9",
+        "SOURce1:FREQuency 25E6",
+        "SOURce1:FREQuency -5",
+        "SOURce1:VOLTage:OFFSet 20",
+        "SOURce1:PHASe 10",
+        "OUTPut1:IMPedance 0",
+        "SOURce1:VOLTage:LIMit:HIGH 20",
+    ],
+)
+def test_out_of_range_writes_are_refused_and_change_nothing(afg, write):
+    # Run 1, the out-of-range steps, each from the baseline.
+    afg.send(*BASELINE)
+    before = afg.state()
+    afg.send(write)
+    assert afg.errors() == ["16", refused(-222, write)]
+    assert afg.state() == before
+    assert afg.sim.log[-1].kind == "refused"
+    # An undefined header alike: -113 names the header and a space.
+    afg.send("SOURce1:FOOBar 1")
+    assert afg.errors() == [
+        "32",
+        '-113,"Undefined header; unrecognized command - SOURce1:FOOBar "',
+    ]
+    assert afg.state() == before
+
+
+def test_levels_are_held_open_circuit_and_shown_at_the_load_setting(afg):
+    # Run 1, the limits and side-effects steps: 1 Vpp and +/-5 V limits set at
+    # 50 ohms are 2 Vpp and +/-10 V open circuit.
+    afg.send(*BASELINE)
+    levels = (
+        "OUTPut1:IMPedance?",
+        "SOURce1:VOLTage?",
+        "SOURce1:VOLTage:HIGH?",
+        "SOURce1:VOLTage:LOW?",
+        "SOURce1:VOLTage:LIMit:HIGH?",
+        "SOURce1:VOLTage:LIMit:LOW?",
+    )
+    shown = {
+        "50": ("50E0", "1.000E0", "500E-3", "-500E-3", "5.000E0", "-5.000E0"),
+        "INFinity": (
+            "99.0E36",
+            "2.000E0",
+            "1.000E0",
+            "-1.000E0",
+            "10.00E0",
+            "-10.00E0",
+        ),
+        "1000": ("1.00E3", "1.905E0", "953E-3", "-953E-3", "9.524E0", "-9.524E0"),
+    }
+    for load in ("INFinity", "50", "1000", "INFinity", "50"):
+        afg.send(f"OUTPut1:IMPedance {load}")
+        assert tuple(afg.ask(q) for q in levels) == shown[load], load
+    # A level written at High Z is the same open-circuit level at 50 ohms.
+    afg.send("OUTPut1:IMPedance INFinity", "SOURce1:VOLTage 2")
+    afg.send("OUTPut1:IMPedance 50")
+    assert afg.ask("SOURce1:VOLTage?") == "1.000E0"
+    assert afg.errors() == ["0"]
+    # The real output doesn't move with the load setting: it is open-circuit.
+    afg.send("OUTPut1 ON")
+    real = afg.sim.real_output()
+    afg.send("OUTPut1:IMPedance 1000")
+    assert afg.sim.real_output() == real
+    assert (real.high, real.low) == (1.0, -1.0)
+    assert shown_at_load(real.high, 50) == 0.5
+    assert shown_at_load(real.high, float("inf")) == 1.0
+
+
+def test_the_last_unit_writer_wins_and_replies_follow_it(afg):
+    # Run 1: VOLTage? replies in the current unit, and an explicit VPP is taken
+    # as Vpp whatever the unit.
+    afg.send(*BASELINE, "SOURce1:VOLTage:UNIT VRMS")
+    assert afg.ask("SOURce1:VOLTage?") == "353.6E-3"
+    afg.send("SOURce1:VOLTage 1VPP")
+    assert afg.ask("SOURce1:VOLTage?") == "353.6E-3"
+    afg.send("SOURce1:VOLTage:UNIT DBM")
+    assert afg.ask("SOURce1:VOLTage?") == "3.979E0"
+    # Run 3: the panel's unit shows remotely, and a remote unit takes over again.
+    afg.send("SOURce1:VOLTage:UNIT VPP")
+    assert afg.sim.panel_set_amplitude(1.5)
+    assert afg.ask("SOURce1:VOLTage?") == "1.500E0"
+    assert afg.sim.panel_set_unit("VRMS")
+    assert afg.ask("SOURce1:VOLTage:UNIT?") == "VRMS"
+    assert afg.ask("SOURce1:VOLTage?") == "530.3E-3"
+    afg.send("SOURce1:VOLTage:UNIT VPP")
+    assert afg.ask("SOURce1:VOLTage?") == "1.500E0"
+    # Off sine there is no Vrms or dBm (SIM_ASSUMPTIONS: units).
+    afg.send("SOURce1:VOLTage:UNIT VRMS", "SOURce1:FUNCtion SQUare")
+    assert afg.ask("SOURce1:VOLTage:UNIT?") == "VPP"
+    afg.send("SOURce1:VOLTage:UNIT DBM")
+    assert afg.errors() == ["16", refused(-221, "SOURce1:VOLTage:UNIT DBM")]
+
+
+def test_phase_replies_in_radians(afg):
+    # Run 1: 90 degrees reads back as radians; 10 rad is beyond 2 pi.
+    afg.send(*BASELINE, "SOURce1:PHASe 90DEG")
+    assert afg.ask("SOURce1:PHASe?") == "1.57080"
+    afg.send("SOURce1:PHASe -0.5")
+    assert afg.ask("SOURce1:PHASe?") == "-0.50000"
+    afg.send("SOURce1:PHASe 10")
+    assert afg.errors() == ["16", refused(-222, "SOURce1:PHASe 10")]
+    assert afg.ask("SOURce1:PHASe?") == "-0.50000"
+    # p. 2-56: no phase for pulse, noise or DC.
+    afg.send("SOURce1:FUNCtion PULSe", "SOURce1:PHASe 0")
+    assert afg.errors() == ["16", refused(-221, "SOURce1:PHASe 0")]
+
+
+def test_a_shape_change_lowers_frequency_and_drops_modes(afg):
+    # Run 1, the side-effects steps.
+    afg.send(*BASELINE, "SOURce1:FREQuency 20E6", "SOURce1:FUNCtion RAMP")
+    assert afg.ask("SOURce1:FREQuency?") == "200.000000000E3"
+    afg.send("SOURce1:FUNCtion SINusoid")
+    assert afg.ask("SOURce1:FREQuency?") == "200.000000000E3"
+    afg.send("SOURce1:FREQuency 20E6", "SOURce1:FUNCtion PULSe")
+    assert afg.ask("SOURce1:FREQuency?") == "10.0000000000E6"
+    afg.send("SOURce1:FREQuency 20E6")  # still pulse: beyond its 10 MHz
+    assert afg.errors() == ["16", refused(-222, "SOURce1:FREQuency 20E6")]
+    afg.send("SOURce1:FUNCtion PRNoise", "SOURce1:FREQuency 20E6")
+    afg.send("SOURce1:FUNCtion DC")
+    assert afg.ask("SOURce1:FREQuency?") == "20.0000000000E6"
+    assert afg.errors() == ["0"]
+    # A run mode the new shape can't take goes back to continuous.
+    for mode_on, shape, mode_query, off in (
+        ("SOURce1:BURSt:STATe ON", "PRNoise", "SOURce1:BURSt:STATe?", "0"),
+        ("SOURce1:FREQuency:MODE SWEep", "PULSe", "SOURce1:FREQuency:MODE?", "CW"),
+        ("SOURce1:AM:STATe ON", "DC", "SOURce1:AM:STATe?", "0"),
+    ):
+        afg.send("SOURce1:FUNCtion SINusoid", "SOURce1:FREQuency 1000", mode_on)
+        assert afg.ask(mode_query) != off
+        afg.send(f"SOURce1:FUNCtion {shape}")
+        assert afg.ask(mode_query) == off, mode_on
+    # DC keeps the offset, and high and low still read about it.
+    afg.send("SOURce1:FUNCtion SINusoid", "SOURce1:VOLTage:OFFSet 1")
+    afg.send("SOURce1:FUNCtion DC")
+    assert afg.ask("SOURce1:VOLTage:OFFSet?") == "1.000E0"
+    assert afg.ask("SOURce1:VOLTage:HIGH?") == "1.500E0"
+    assert afg.ask("SOURce1:VOLTage:LOW?") == "500E-3"
+    assert afg.errors() == ["0"]
+
+
+def test_am_fm_and_sweep_burst_exclude_each_other(afg):
+    # Run 1: AM then FM leaves FM; burst turns FM off; sweep turns burst off.
+    afg.send(*BASELINE, "SOURce1:AM:STATe ON", "SOURce1:FM:STATe ON")
+    assert afg.ask("SOURce1:AM:STATe?") == "0"
+    assert afg.ask("SOURce1:FM:STATe?") == "1"
+    afg.send("SOURce1:BURSt:STATe ON")
+    assert afg.ask("SOURce1:FM:STATe?") == "0"
+    assert afg.ask("SOURce1:BURSt:STATe?") == "1"
+    afg.send("SOURce1:FREQuency:MODE SWEep")
+    assert afg.ask("SOURce1:FREQuency:MODE?") == "SWE"
+    assert afg.ask("SOURce1:BURSt:STATe?") == "0"
+    # Turning off a mode that isn't on changes nothing.
+    afg.send("SOURce1:AM:STATe OFF")
+    assert afg.ask("SOURce1:FREQuency:MODE?") == "SWE"
+    # p. 2-55: no modulation on DC; asking for it is refused.
+    afg.send("SOURce1:FUNCtion DC", "SOURce1:FM:STATe ON")
+    assert afg.errors() == ["16", refused(-221, "SOURce1:FM:STATe ON")]
+    assert afg.ask("SOURce1:FM:STATe?") == "0"
+
+
+def test_dbm_becomes_vpp_at_high_z(afg):
+    # Run 1: dBm at 50 ohms, then High Z puts the unit back to Vpp; dBm at High Z
+    # is refused.
+    afg.send(*BASELINE, "SOURce1:VOLTage:UNIT DBM")
+    assert afg.ask("SOURce1:VOLTage?") == "3.979E0"
+    afg.send("OUTPut1:IMPedance INFinity")
+    assert afg.ask("SOURce1:VOLTage:UNIT?") == "VPP"
+    assert afg.ask("SOURce1:VOLTage?") == "2.000E0"
+    afg.send("SOURce1:VOLTage:UNIT DBM")
+    assert afg.errors() == ["16", refused(-221, "SOURce1:VOLTage:UNIT DBM")]
+    assert afg.ask("SOURce1:VOLTage:UNIT?") == "VPP"
+
+
+def test_hardware_limits_refuse_writes_and_shrink_or_lift_levels(afg):
+    # Run 1, the limits steps, at 50 ohms with limits +/-1 V.
+    afg.send(*BASELINE, "SOURce1:VOLTage:LIMit:HIGH 1", "SOURce1:VOLTage:LIMit:LOW -1")
+    before = afg.state()
+    for write in (
+        "SOURce1:VOLTage:HIGH 2",
+        "SOURce1:VOLTage:LOW -2",
+        "SOURce1:VOLTage 3",
+        "SOURce1:VOLTage:OFFSet 0.9",
+    ):
+        afg.send(write)
+        assert afg.errors() == ["16", refused(-222, write)]
+        assert afg.state() == before
+
+    def levels() -> tuple[str, ...]:
+        return tuple(
+            afg.ask(f"SOURce1:VOLTage{leaf}?")
+            for leaf in ("", ":OFFSet", ":HIGH", ":LOW", ":LIMit:HIGH", ":LIMit:LOW")
+        )
+
+    # Tightening a limit past a level shrinks the amplitude about the offset, on
+    # the real output too.
+    afg.send("OUTPut1 ON", "SOURce1:VOLTage:LIMit:HIGH 0.3")
+    assert levels() == ("600.0E-3", "0.0E0", "300E-3", "-300E-3", "300E-3", "-1.000E0")
+    assert afg.sim.real_output().high == pytest.approx(0.6)
+    afg.send("SOURce1:VOLTage:LIMit:LOW -0.2")
+    assert levels() == ("400.0E-3", "0.0E0", "200E-3", "-200E-3", "300E-3", "-200E-3")
+    # Low written above high lifts high, and the levels into the window.
+    afg.send("SOURce1:VOLTage:LIMit:HIGH 1", "SOURce1:VOLTage:LIMit:LOW 2")
+    assert levels() == (
+        "10.0E-3",
+        "2.005E0",
+        "2.010E0",
+        "2.000E0",
+        "2.010E0",
+        "2.000E0",
+    )
+    afg.send("SOURce1:VOLTage:LIMit:HIGH MAXimum", "SOURce1:VOLTage:LIMit:LOW MINimum")
+    assert levels() == (
+        "10.0E-3",
+        "2.005E0",
+        "2.010E0",
+        "2.000E0",
+        "5.000E0",
+        "-5.000E0",
+    )
+    assert afg.ask("SOURce1:VOLTage? MAXimum") == "5.990E0"
+    assert afg.ask("SOURce1:VOLTage? MINimum") == "10.0E-3"
+    assert afg.ask("SOURce1:VOLTage:LIMit:HIGH? MAXimum") == "5.000E0"
+    afg.send("OUTPut1:IMPedance INFinity")
+    assert levels() == (
+        "20.0E-3",
+        "4.010E0",
+        "4.020E0",
+        "4.000E0",
+        "10.00E0",
+        "-10.00E0",
+    )
+    assert afg.errors() == ["0"]
+
+
+def test_reset_and_default_setup_turn_the_output_off(afg):
+    # Run 2: *RST with the output on turns it off and resets the setup, limits
+    # included, but keeps the power-on setting.
+    configure = (
+        "OUTPut1:IMPedance INFinity",
+        "SOURce1:FREQuency 1000",
+        "SOURce1:VOLTage:LIMit:HIGH 1",
+        "SOURce1:VOLTage:LIMit:LOW -1",
+        "MEMory:STATe:RECall:AUTo ON",
+        "OUTPut1 ON",
+    )
+    factory = {
+        "OUTPut1?": "0",
+        "OUTPut1:IMPedance?": "50E0",
+        "SOURce1:FREQuency?": "1.00000000000E6",
+        "SOURce1:VOLTage?": "1.000E0",
+        "SOURce1:VOLTage:LIMit:HIGH?": "5.000E0",
+        "SOURce1:VOLTage:LIMit:LOW?": "-5.000E0",
+    }
+    # Only OUTPut1 ON, in any spelling the manual allows (p. 2-34), turns it on.
+    for spelling in ("OUTPut1 ON", "OUTP ON", "outp1:stat 1", ":OUTPut:STATe ON"):
+        afg.send(spelling)
+        assert afg.ask("OUTPut1?") == "1", spelling
+        afg.send("OUTPut1 OFF")
+    afg.sim.log.clear()
+    afg.send(*configure)
+    assert afg.ask("OUTPut1?") == "1"
+    afg.send("*RST")
+    assert {q: afg.ask(q) for q in factory} == factory
+    assert afg.ask("MEMory:STATe:RECall:AUTo?") == "1"
+    assert afg.sim.real_output().on is False
+    # Run 3: Default Setup at the panel works the same.
+    afg.send(*configure)
+    assert afg.sim.panel_default_setup()
+    assert {q: afg.ask(q) for q in factory} == factory
+    # Run 2: *RCL of a setup saved with the output on restores the levels, load
+    # and limits, and leaves the output off.
+    afg.send(*configure, "*SAV 4", "OUTPut1 OFF", "*RST", "OUTPut1 ON")
+    assert afg.ask("MEMory:STATe:VALid? 4") == "1"
+    afg.send("*RCL 4")
+    assert afg.ask("OUTPut1?") == "0"
+    assert afg.ask("OUTPut1:IMPedance?") == "99.0E36"
+    assert afg.ask("SOURce1:VOLTage:LIMit:HIGH?") == "1.000E0"
+    assert afg.errors() == ["0"]
+    off = [e for e in afg.sim.log if e.kind == "output" and e.detail == "off"]
+    assert [e.origin for e in off] == ["server", "panel", "server", "server"]
+
+
+def test_power_up_in_default_and_last_leaves_the_output_off(afg):
+    # Run 3: switched off with the output on, the AFG comes back with it off,
+    # in Default the factory setup, in Last the setup it had.
+    configure = (
+        "OUTPut1:IMPedance INFinity",
+        "SOURce1:FREQuency 1000",
+        "SOURce1:VOLTage:LIMit:HIGH 1",
+        "SOURce1:VOLTage:LIMit:LOW -1",
+        "OUTPut1 ON",
+    )
+    afg.send(*configure)
+    afg.sim.switch_off()
+    assert afg.sim.gone and afg.sim.real_output().on is False
+    afg.sim.switch_on()
+    with pytest.raises(DeviceGone):  # a new USB device: the old node is dead
+        afg.ask("OUTPut1?")
+    afg.reopen()
+    assert afg.ask("OUTPut1?") == "0"
+    assert afg.ask("OUTPut1:IMPedance?") == "50E0"
+    assert afg.ask("SOURce1:VOLTage:LIMit:HIGH?") == "5.000E0"
+    assert afg.errors() == ["128", '-500,"Power on"']
+    afg.send("MEMory:STATe:RECall:AUTo ON", *configure)
+    afg.sim.power_cycle()
+    afg.reopen()
+    assert afg.ask("OUTPut1?") == "0"
+    assert afg.ask("OUTPut1:IMPedance?") == "99.0E36"
+    assert afg.ask("SOURce1:FREQuency?") == "1.000000000E3"
+    assert afg.ask("SOURce1:VOLTage:LIMit:HIGH?") == "1.000E0"
+    assert afg.ask("MEMory:STATe:RECall:AUTo?") == "1"
+    assert afg.errors() == ["128", '-500,"Power on"']
+    # The panel's power-on setting is the same one.
+    assert afg.sim.panel_set_power_on("default")
+    assert afg.ask("MEMory:STATe:RECall:AUTo?") == "0"
+
+
+def test_panel_lock(afg):
+    # Run 3: KLOCk ON locks every key, Channel On/Off included, and only Cancel
+    # pressed twice frees it. The server's writes still act.
+    afg.send("SYSTem:KLOCk ON")
+    assert afg.ask("SYSTem:KLOCk?") == "1"
+    assert not afg.sim.panel_channel_on_off()
+    assert not afg.sim.panel_set_amplitude(0.5)
+    assert not afg.sim.panel_default_setup()
+    assert afg.ask("OUTPut1?") == "0"
+    assert afg.ask("SOURce1:VOLTage?") == "1.000E0"
+    afg.send("SOURce1:VOLTage 0.5")
+    assert afg.ask("SOURce1:VOLTage?") == "500.0E-3"
+    afg.sim.panel_cancel_twice()
+    assert afg.ask("SYSTem:KLOCk?") == "0"
+    assert afg.sim.panel_channel_on_off()
+    assert afg.ask("OUTPut1?") == "1"
+    locked = [e.detail for e in afg.sim.log if e.kind == "locked"]
+    assert locked == ["channel", "amplitude", "default"]
+
+
+def test_trigger_out_runs_except_in_dc(afg):
+    # Run 2: Trigger Out runs at the output frequency with the output off, and
+    # stops in DC. Quick Start p. 58: divided above 4.9 MHz.
+    afg.send(*BASELINE)
+    assert afg.sim.trigger_out() == TriggerOut(True, 1000.0)
+    afg.send("SOURce1:FREQuency 9E6")
+    assert afg.sim.trigger_out() == TriggerOut(True, 3e6)
+    afg.send("SOURce1:FREQuency 20E6")
+    assert afg.sim.trigger_out() == TriggerOut(True, 4e6)
+    afg.send("SOURce1:FUNCtion DC")
+    assert afg.sim.trigger_out() == TriggerOut(False, None)
+    afg.send("SOURce1:FUNCtion SINusoid")
+    assert afg.sim.trigger_out().running
+
+
+def test_noise_add_halves_the_output_not_the_readback(afg):
+    # Run 2: with noise add the scope saw half the swing while VOLTage? still
+    # read 1 Vpp; run 4: every mode stayed within offset +/- amplitude/2.
+    afg.send(*BASELINE, "OUTPut1:IMPedance INFinity", "SOURce1:VOLTage 1")
+    afg.send("OUTPut1 ON", 'SOURce1:COMBine:FEED "NOISe"')
+    assert afg.ask("SOURce1:COMBine:FEED?") == '"NOIS"'
+    assert afg.ask("SOURce1:VOLTage?") == "1.000E0"
+    real = afg.sim.real_output()
+    assert real.signal_vpp == pytest.approx(0.5)
+    assert (real.high, real.low) == pytest.approx((0.5, -0.5))
+    afg.send('SOURce1:COMBine:FEED ""')
+    assert afg.sim.real_output().signal_vpp == pytest.approx(1.0)
+    # DC is its offset; off is 0 V.
+    afg.send("SOURce1:VOLTage:OFFSet 0.25", "SOURce1:FUNCtion DC")
+    real = afg.sim.real_output()
+    assert (real.high, real.low, real.signal_vpp) == (0.25, 0.25, 0.0)
+    afg.send("OUTPut1 OFF")
+    assert afg.sim.real_output().high == 0.0
+
+
+def test_an_undefined_query_gets_no_reply(afg):
+    # Run 1: an undefined query queues -113 and gets no reply, so the read after
+    # it times out; nothing changes.
+    afg.send(*BASELINE)
+    before = afg.state()
+    afg.send("SOURce1:FOOBar?")
+    assert afg.idle()
+    start = afg.clock.now
+    with pytest.raises(TimeoutError):
+        afg.port.read(65536)
+    assert afg.clock.now - start == pytest.approx(5.0)
+    assert afg.sim.requests_behind == 1
+    assert afg.resync() == 1
+    assert afg.state() == before
+    assert afg.errors() == [
+        "36",
+        '-113,"Undefined header; unrecognized command - SOURce1:FOOBar?"',
+        '-420,"Query UNTERMINATED"',
+        '-410,"Query INTERRUPTED"',
+    ]
+    # Run 1: MMEMory:CDIRectory? with no stick has no reply either.
+    afg.send("MMEMory:CDIRectory?")
+    assert afg.idle()
+    assert afg.errors() == ["16", '-251,"Missing mass storage;  - MMEMory:CDIRectory?"']
+
+
+def test_a_timed_out_read_leaves_it_one_request_behind(afg):
+    # Runs 1 and 1c: after a timed-out read each reply answers the previous read
+    # and the kernel drops it, so every read comes back empty; writes still act.
+    afg.send("SOURce1:FOOBar?")
+    with pytest.raises(TimeoutError):
+        afg.port.read(65536)
+    afg.send("*IDN?")
+    assert afg.port.read(65536) == b""
+    afg.send("SOURce1:FREQuency 2000", "OUTPut1?")
+    assert afg.port.read(65536) == b""
+    assert afg.sim.requests_behind == 1
+    # Each further timed-out read adds one.
+    with pytest.raises(TimeoutError):
+        afg.port.read(65536)
+    assert afg.sim.requests_behind == 2
+    # Neither a reopen nor a USBTMC clear puts it back in step.
+    afg.reopen()
+    afg.send("*IDN?")
+    assert afg.port.read(65536) == b""
+    afg.port.clear()
+    afg.send("*IDN?")
+    assert afg.port.read(65536) == b""
+    assert afg.sim.requests_behind == 2
+    # The resync collects one reply for each request held, then finds nothing.
+    assert afg.resync() == 2
+    assert afg.sim.requests_behind == 0
+    assert afg.ask("SOURce1:FREQuency?") == "2.000000000E3"
+    assert afg.errors()[-1] == '-410,"Query INTERRUPTED"'
+    # A power cycle puts it back in step too.
+    afg.send("SOURce1:FOOBar?")
+    with pytest.raises(TimeoutError):
+        afg.port.read(65536)
+    afg.sim.power_cycle()
+    afg.reopen()
+    assert afg.ask("*IDN?") == IDN
+
+
+def test_a_cut_long_reply_stays_open(afg):
+    # Run 1: a 131072-point TRACe:DATA? reply is 262 kB at about 0.82 s. Read
+    # part-way and abandoned, it stays open: writes time out, and each later read
+    # brings its next piece, until the end puts the AFG back in step.
+    afg.send("TRACe:DEFine EMEMory,131072", "TRACe:DATA? EMEMory")
+    start = afg.clock.now
+    first = afg.port.read(8192)
+    assert first.startswith(b"#6262144") and len(first) == 8192
+    assert not afg.port.transfer_attributes() & EOM
+    assert afg.port.read(8192)
+    assert afg.sim.reply_open
+    with pytest.raises(TimeoutError):
+        afg.send("OUTPut1 OFF")
+    pieces = 2
+    while True:
+        assert afg.port.read(8192)
+        pieces += 1
+        if afg.port.transfer_attributes() & EOM:
+            break
+    assert pieces == 33
+    assert afg.clock.now - start >= 0.8
+    assert not afg.sim.reply_open
+    assert afg.ask("*IDN?") == IDN
+    assert afg.errors() == ["0"]
+    # Run 1d: a long reply never read is dropped by the next message.
+    afg.send("TRACe:DATA? EMEMory")
+    afg.clock.sleep(1.0)
+    assert afg.ask("*IDN?") == IDN
+    assert afg.errors() == ["4", '-410,"Query INTERRUPTED"']
+
+
+def test_arbitrary_waveform_define_upload_copy_play(afg):
+    # Run 4 and 2026-12-09: define 1000 points, upload a block of 14-bit
+    # big-endian codes, play edit memory, copy it to USER1 and play that.
+    afg.send("TRACe:DEFine EMEMory,1000")
+    assert afg.ask("TRACe:POINts? EMEMory") == "1000"
+    # Codes whose bytes include a semicolon and LF, ending in an LF byte.
+    codes = [0, 16382] * 499 + [0x0A3B, 0x000A]
+    data = struct.pack(">1000H", *codes)
+    afg.port.write(b"TRACe:DATA EMEMory,#42000" + data + b"\n")
+    assert afg.errors() == ["0"]
+    assert afg.sim.edit == tuple(codes)
+    afg.send("TRACe:DATA? EMEMory")
+    assert afg.read() == b"#42000" + data + b"\n"
+    afg.send("SOURce1:FUNCtion EMEMory")
+    assert afg.ask("SOURce1:FUNCtion?") == "EMEM"
+    assert afg.ask("TRACe:CATalog?") == '"EMEM"'
+    afg.send("DATA:COPY USER1,EMEMory", "SOURce1:FUNCtion USER1")
+    assert afg.ask("SOURce1:FUNCtion?") == "USER1"
+    assert afg.ask("TRACe:CATalog?") == '"USER1","EMEM"'
+    assert afg.errors() == ["0"]
+    # A slot that is playing can't be overwritten, an empty one can't be played,
+    # and a code beyond 14 bits or a block of the wrong length is refused.
+    afg.send("DATA:COPY USER1,EMEMory", "SOURce1:FUNCtion USER2")
+    assert afg.errors() == [
+        "16",
+        refused(-221, "DATA:COPY USER1,EMEMory"),
+        refused(-221, "SOURce1:FUNCtion USER2"),
+    ]
+    bad = struct.pack(">1000H", *([16383] + codes[1:]))
+    afg.port.write(b"TRACe:DATA EMEMory,#42000" + bad + b"\n")
+    short = struct.pack(">999H", *codes[1:])
+    afg.port.write(b"TRACe:DATA EMEMory,#41998" + short + b"\n")
+    assert afg.errors() == ["16"] + [refused(-222, "TRACe:DATA EMEMory,#...")] * 2
+    assert afg.sim.edit == tuple(codes)
+
+
+def test_panel_actions_are_logged_apart_from_server_writes(afg):
+    # A checker reads the log as plain records: who did what, and every change of
+    # the output with its origin.
+    afg.sim.log.clear()
+    afg.send("OUTPut1 ON")
+    assert afg.sim.panel_channel_on_off()
+    assert afg.sim.panel_set_amplitude(0.5)
+    assert afg.sim.panel_set_offset(0.1)
+    assert afg.sim.panel_set_unit("VRMS")
+    assert afg.sim.panel_channel_on_off()
+    afg.sim.power_cycle()
+    events = [(e.origin, e.kind, e.detail) for e in afg.sim.log]
+    assert events == [
+        ("server", "output", "on"),
+        ("server", "write", "OUTPut1 ON"),
+        ("panel", "channel", "off"),
+        ("panel", "output", "off"),
+        ("panel", "amplitude", "0.5 VPP"),
+        ("panel", "offset", "0.1 V"),
+        ("panel", "unit", "VRMS"),
+        ("panel", "channel", "on"),
+        ("panel", "output", "on"),
+        ("power", "output", "off"),
+        ("power", "off", ""),
+        ("power", "on", "default"),
+    ]
+    assert all(isinstance(e, SimEvent) and e.t == afg.clock.now for e in afg.sim.log)
+
+
+def test_sim_assumptions_say_whether_the_bench_settled_them():
+    for assumption in SIM_ASSUMPTIONS:
+        settled = assumption.count("Settled on the bench (")
+        unsettled = assumption.count("Not yet settled on the bench")
+        assert settled + unsettled == 1, assumption
+        assert not INTERNAL.search(assumption), assumption
+    openings = [a.split(":")[0] for a in SIM_ASSUMPTIONS]
+    assert len(openings) == len(set(openings))
+    transients = next(a for a in SIM_ASSUMPTIONS if a.startswith("Transients:"))
+    assert "aren't modelled" in transients and "Not yet settled" in transients
+    models = next(a for a in SIM_ASSUMPTIONS if a.startswith("Other models:"))
+    assert "AFG3000" in models and "isn't modelled" in models
