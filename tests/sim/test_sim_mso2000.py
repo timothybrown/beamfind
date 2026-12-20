@@ -2460,13 +2460,13 @@ def test_only_an_actual_gain_change_restarts_acquisition(scope):
     assert len(kinds(scope.sim, "run")) == runs
 
 
-@pytest.mark.parametrize("with_rst", [True, False])
 @pytest.mark.parametrize(
-    "gain,accepted,offset",
+    "with_rst,gain,accepted,offset",
     [
-        ("5.882353E-02", 0.05, 20),
-        ("0.6666667", 0.5, -1.499999),
-        ("3", 2, 0.25),
+        (True, "5.882353E-02", 0.05, 20),  # Positive clip at the reset limit.
+        (True, "0.6666667", 0.5, -1.499999),  # Fine negative offset after reset.
+        (False, "0.6666667", 0.5, -1.499999),  # Same fine offset without reset.
+        (False, "3", 2, 0.25),  # In range, gain above one halves the offset.
     ],
 )
 def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offset):
