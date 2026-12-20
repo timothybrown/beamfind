@@ -932,6 +932,10 @@ class ScopeBench(RuleBasedStateMachine):
             time.sleep(0.0005)
 
     def _meter_call(self, name, **args):
+        # A step of fake time before each call, so no two writes of an episode
+        # share a timestamp: on a tie the stimulus rule and the App would pick
+        # different writes.
+        self._advance(0.01)
         result = self._call(name, **args)
         self._settle_meter()
         return result
