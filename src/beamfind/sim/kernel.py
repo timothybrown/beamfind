@@ -35,6 +35,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
     a descriptor never drains bulk-IN. So the stale reply is the device's, shared by
     every port around it, and survives a reopen. Only a successful ``clear()`` drops
     it, or a replug.
+  - A device that declares ``tracks_request_tags`` already discards mismatches
+    in ``next_transfer``. Its late transfer can also be collected by a raw read,
+    so the port mustn't mark the next ordinary transfer stale as well.
 - **Timeouts:** each port keeps its own, from ``set_timeout``; it starts at the
   kernel's 5000 ms.
   - Given a ``sleep``, a read waits as the kernel's does. It sleeps in steps of up
@@ -167,6 +170,7 @@ class SimKernelPort(KernelPort):
         sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.device = device
+        self._tracks_tags = getattr(device, "tracks_request_tags", False)
         self.clock = clock
         self.sleep = sleep
         self.timeout_ms = DEFAULT_TIMEOUT_MS
@@ -219,6 +223,8 @@ class SimKernelPort(KernelPort):
         transfer = self.device.next_transfer(size)
         if transfer is not None:
             data, eom = transfer
+            if not data and self._tracks_tags:
+                return b""  # discarded by the device, leave MSG_IN_ATTR alone
             if self._data.stale:
                 self._data.stale = not eom
                 discarded = getattr(self.device, "on_stale_discarded", None)
@@ -228,7 +234,7 @@ class SimKernelPort(KernelPort):
             self._attributes = EOM if eom else 0
             return data
         if self.device.reply_pending():
-            self._data.stale = True
+            self._data.stale = not self._tracks_tags
             raise TimeoutError(errno.ETIMEDOUT, "the reply didn't come in time")
         self._data.stale = False
         self._sleep_until(end)

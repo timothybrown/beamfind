@@ -963,6 +963,8 @@ class SimTekAFG:
     - the power switch: ``switch_off()``, ``switch_on()`` and ``power_cycle()``.
     """
 
+    tracks_request_tags = True  # next_transfer checks the request each piece answers
+
     def __init__(
         self,
         clock: Callable[[], float] = time.monotonic,

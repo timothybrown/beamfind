@@ -97,6 +97,19 @@ def test_sim_kernel_raw_read_returns_a_queued_reply():
     assert clock.now - start == pytest.approx(0.2)
     assert device.requests_behind == 0
     assert port.read_calls == 1
+    port.close()
+
+    # With no sleep this descriptor times out while a reply is coming.
+    # A fresh one draining it mustn't throw away the next reply as stale.
+    old = SimKernelPort(device, clock=clock.monotonic)
+    old.write(b"OUTPut1?\n")
+    with pytest.raises(TimeoutError):
+        old.read(64)
+    old.close()
+    port = SimKernelPort(device, clock=clock.monotonic, sleep=clock.sleep)
+    assert port.read_raw(64) == (b"0\n", True)
+    port.write(b"*IDN?\n")
+    assert port.read(64).startswith(b"TEKTRONIX,AFG2021,1234567,")
     device.gone = True
     with pytest.raises(DeviceGone):
         port.read_raw(64)
