@@ -263,7 +263,6 @@ class App:
         wall: Callable[[], float] = time.time,
         hand_back_poll_s: float | None = HAND_BACK_POLL_S,
         bench_file: BenchFile | None = None,
-        boot: Callable[[], float] | None = None,
     ) -> None:
         if not simulate and (
             sims is not None
