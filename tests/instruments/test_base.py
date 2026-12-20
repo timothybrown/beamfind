@@ -49,12 +49,7 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.transports.discovery import find_usbtmc
-from beamfind.transports.serial import (
-    LineFraming,
-    LineSettings,
-    SerialTransport,
-    open_serial_port,
-)
+from beamfind.transports.serial import LineFraming, LineSettings
 from beamfind.transports.usbtmc import StbMode, UsbtmcTransport
 from beamfind.workers import Authority, Health, InstrumentWorker, UnitState
 
@@ -2032,20 +2027,11 @@ class SerialMeter(Driver):
 
     @classmethod
     def open_transport(cls, unit):
-        assert unit.usb_vid is not None and unit.usb_pid is not None
-        node = discovery.find_serial(unit.usb_vid, unit.usb_pid, unit.usb_serial)
-        if node is None:
-            raise TransportError(
-                f"no cable {unit.usb_vid}:{unit.usb_pid} is plugged in"
-            )
-        settings = cls.line_settings_for(unit)
-        return SerialTransport(
-            lambda: open_serial_port(node, settings),
-            settings,
-            clock=time.monotonic,
-            sleep=time.sleep,
-            node=str(node.path),
-            usb_path=node.usb_path,
+        # The tests only simulate it: a route that reaches the real cable here is a
+        # wrong turn, so it fails at once rather than searching sysfs.
+        raise AssertionError(
+            f"{unit.name}: the test meter is only ever simulated; nothing opens its"
+            " cable"
         )
 
 
