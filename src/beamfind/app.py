@@ -170,7 +170,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.transports.base import Transport
+from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.serial import SerialTransport
 from beamfind.transports.usbtmc import (
@@ -363,6 +363,7 @@ class App:
             if catalog is None:
                 catalog = load_catalog(cls.catalog_path())
                 _check_predicates(cls, catalog)
+                _check_framing(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
             self.catalogs[name] = catalog
@@ -1462,6 +1463,46 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f"{cls.catalog_path()}: its predicates {', '.join(missing)} aren't ones the"
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
+        )
+
+
+def _check_framing(cls: type[Driver], catalog: Catalog) -> None:
+    """A catalog's replies must fit how its driver's transport frames them. On a
+    serial line whose every line gets a prompt (``line_framing.prompts``), each
+    query is read through its prompt (reply ``prompt``), and a set reads its
+    prompt whatever it declares, so it declares none or ``prompt``. Anywhere else
+    no form is read through a prompt: a USBTMC reply, or a serial line without
+    prompts, has none to end it."""
+    framing = cls.line_framing
+    prompted = (
+        cls.transport_kind == "serial" and framing is not None and bool(framing.prompts)
+    )
+    misfits = []
+    for entry in catalog.entries:
+        for kind in ("set", "query"):
+            form = getattr(entry, kind)
+            if form is None:
+                continue
+            if prompted:
+                allowed = (
+                    {ReplyKind.PROMPT}
+                    if kind == "query"
+                    else {ReplyKind.NONE, ReplyKind.PROMPT}
+                )
+            else:
+                allowed = set(ReplyKind) - {ReplyKind.PROMPT}
+            if form.reply not in allowed:
+                misfits.append(f"{entry.id}'s {kind} form {form.wire} ({form.reply})")
+    if misfits:
+        how = (
+            "a serial line whose lines each get a prompt: a query is read through its"
+            " prompt (reply prompt), and a set declares none or prompt"
+            if prompted
+            else "a link with no prompts to read: no form's reply is prompt"
+        )
+        raise ConfigError(
+            f"{cls.catalog_path()}: the {cls.model} driver reaches its instrument over"
+            f" {how}; these don't fit: {'; '.join(misfits)}"
         )
 
 

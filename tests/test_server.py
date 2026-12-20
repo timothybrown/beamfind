@@ -2257,6 +2257,36 @@ def test_a_catalog_predicate_the_driver_lacks_fails_the_app(tmp_path, monkeypatc
         App(example(tmp_path))
 
 
+def test_a_catalog_whose_framing_doesnt_fit_is_refused(tmp_path, monkeypatch):
+    """A catalog's replies must fit how its driver's transport frames them: on the
+    meter's serial line, where every line gets a prompt, a query read as a plain
+    line would wait for a reply that never ends; on a USBTMC link a reply read
+    through a prompt would wait for a prompt that never comes. Either is refused as
+    the App loads the catalog, naming the form. The shipped catalogs fit."""
+
+    def altered(driver: type[Driver], entry_id: str, reply: str) -> None:
+        data = json.loads(driver.catalog_path().read_text())
+        [entry] = [entry for entry in data["entries"] if entry["id"] == entry_id]
+        entry["query"]["reply"] = reply
+        path = tmp_path / driver.catalog_file
+        path.write_text(json.dumps(data))
+        monkeypatch.setattr(driver, "catalog_path", classmethod(lambda cls: path))
+
+    meter = BenchConfig(
+        units={"meter": meter_unit(Fluke45Family)}, state_dir=tmp_path / "state"
+    )
+    App(meter)
+    App(example(tmp_path))
+    altered(Fluke45Family, "function.query", "line")
+    with pytest.raises(
+        ConfigError, match=r"read through its prompt.*function\.query's query form"
+    ):
+        App(meter)
+    altered(Keithley2230, "common.idn", "prompt")
+    with pytest.raises(ConfigError, match=r"no prompts to read.*common\.idn's query"):
+        App(example(tmp_path))
+
+
 LONG_DROP_IN = (
     DROP_IN_2230
     + """\
