@@ -21,6 +21,12 @@ channel reads off. Every obligation recorded before the mark ends; nothing else
 ends one. A panel change, the owner turning the channel off and on, a reconnect
 or a restart doesn't.
 
+**Waking.** The App runs ``run_timer`` per generator unit, with a ``Wakeup``
+the book is given as ``on_change``: it waits ``wait_s()`` (never more than
+``RETRY_S``), and anything that can bring a turn-off sooner (a commit, a
+settled outcome, a released claim, a new connection, a restore) ends the wait
+at once, from whatever thread makes it.
+
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
 past a quarantine. It checks that its operation is still the channel's earliest
@@ -56,6 +62,7 @@ The intent detail this module writes and the replay reads, under
 time; None for ``"none"``).
 """
 
+import asyncio
 import json
 import logging
 import math
@@ -65,6 +72,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
+
+import anyio
 
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal, JournalError
@@ -458,7 +467,12 @@ class TimerBook:
     ``restore``, ``settle``, ``verified_off``, a failed attempt and each
     ``claim_due``, where a deadline passing shows. It must work in memory only,
     and its caller must hold no lock that it takes. Without it, only the timer's
-    item publishes them, through its context (``sync_notices``)."""
+    item publishes them, through its context (``sync_notices``).
+
+    ``on_change`` (``Wakeup.set``) is called, with no lock of the book's held,
+    whenever a turn-off may have come sooner: ``begin``, ``settle``,
+    ``release``, ``attempt_failed``, ``on_generation`` and ``restore``. It may
+    be called from any thread, and must not block."""
 
     def __init__(
         self,
@@ -471,6 +485,7 @@ class TimerBook:
         wall: Callable[[], float] = time.time,
         write: Callable[[Path, Any], None] = write_json_atomic,
         edit_notices: Callable[[Callable[[list[str]], list[str]]], None] | None = None,
+        on_change: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(serial, str) or not serial:
             raise ValueError(
@@ -483,6 +498,7 @@ class TimerBook:
         self.path = Path(state_dir) / END_RECORD.format(unit=unit)
         self._write = write
         self._edit_notices = edit_notices
+        self._on_change = on_change
         self._lock = threading.Lock()
         self._channels = {name: _Channel() for name in _check_channels(channels)}
         self._seq = 0
@@ -540,12 +556,14 @@ class TimerBook:
                         timer_s=plan.timer_s,
                     )
                 channel.obligations = _apply(channel.obligations, own, seq, "pending")
+        self._changed()
 
     def settle(self, op_id: str, status: str) -> bool:
         """The commit's outcome, as journaled: done, failed or unknown. False if
         ``op_id`` hadn't begun or has already settled; it then changes nothing."""
         settled = self._settle(op_id, status)
         self.publish()
+        self._changed()
         return settled
 
     def _settle(self, op_id: str, status: str) -> bool:
@@ -778,6 +796,7 @@ class TimerBook:
         with self._lock:
             if channel in self._channels:
                 self._channels[channel].in_flight = False
+        self._changed()
 
     def check(self, channel: str, op_id: str) -> bool:
         """Whether ``op_id`` is still the channel's earliest obligation, and due."""
@@ -801,6 +820,7 @@ class TimerBook:
             if found is not None and connection == self._connections:
                 found.retry = (op_id, self.clock() + RETRY_S)
         self.publish()
+        self._changed()
 
     def on_generation(self, generation: int) -> None:
         """The worker opened connection ``generation`` to the unit (the App's
@@ -813,6 +833,26 @@ class TimerBook:
             self._connections = generation
             for channel in self._channels.values():
                 channel.retry = None
+        self._changed()
+
+    def wait_s(self) -> float:
+        """How long the App waits before its next ``run_due``: until the next
+        turn-off comes due, never more than ``RETRY_S`` (a ``Wakeup`` ends it
+        sooner), and 0 for one already due."""
+        wake = self.next_wake()
+        if wake is None:
+            return RETRY_S
+        return min(RETRY_S, max(0.0, wake - self.clock()))
+
+    def _changed(self) -> None:
+        """Tell the App's wait that a turn-off may have come sooner; never
+        raises."""
+        if self._on_change is None:
+            return
+        try:
+            self._on_change()
+        except Exception:
+            log.exception("%s: the service timer couldn't wake the App", self.unit)
 
     def next_wake(self) -> float | None:
         """When, on the clock, the next turn-off comes due; None with none."""
@@ -854,6 +894,7 @@ class TimerBook:
         runs where start-up does its file I/O."""
         problems = self._restore(operations, why, list(skipped))
         self.publish()
+        self._changed()
         return problems
 
     def _restore(
@@ -1138,3 +1179,52 @@ async def run_due(
     finally:
         for claim in claims:
             book.release(claim.channel)
+
+
+class Wakeup:
+    """The App's interruptible wait for ``run_timer``. Made on the event loop
+    that waits; ``set`` may be called from any thread, never blocks and never
+    raises. A ``set`` after ``clear`` ends the next ``wait`` at once."""
+
+    def __init__(self) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._event = asyncio.Event()
+
+    def set(self) -> None:
+        try:
+            self._loop.call_soon_threadsafe(self._event.set)
+        except RuntimeError:  # the loop has closed: nothing waits
+            pass
+
+    def clear(self) -> None:
+        """On the event loop, before reading the book for the next wait."""
+        self._event.clear()
+
+    async def wait(self, timeout: float) -> None:
+        """Until ``set``, or ``timeout`` seconds."""
+        with anyio.move_on_after(max(0.0, timeout)):
+            await self._event.wait()
+
+
+async def run_timer(
+    book: TimerBook,
+    wakeup: Wakeup,
+    *,
+    submit: Submit,
+    stamps: Stamps,
+    turn_off: ChannelTurnOff,
+) -> None:
+    """The App's timer loop for one generator unit, whose book was given
+    ``wakeup.set`` as ``on_change``; it runs until cancelled. Each round clears
+    the wakeup before it reads the book, so a change made while it runs or
+    waits ends the next wait at once."""
+    while True:
+        wakeup.clear()
+        delay: float
+        try:
+            await run_due(book, submit=submit, stamps=stamps, turn_off=turn_off)
+            delay = book.wait_s()
+        except Exception:
+            log.exception("%s: the service timer's round failed", book.unit)
+            delay = RETRY_S
+        await wakeup.wait(delay)

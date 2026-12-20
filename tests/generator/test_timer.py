@@ -9,6 +9,7 @@ import math
 import threading
 import time
 
+import anyio
 import pytest
 from conftest import FakeClock
 
@@ -20,8 +21,10 @@ from beamfind.generator.timer import (
     TIMER_AUTHORITY,
     TIMER_DETAIL,
     TimerBook,
+    Wakeup,
     replay,
     run_due,
+    run_timer,
     suspend_counting_clock,
     timer_item,
 )
@@ -577,6 +580,66 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     book.release("CH1")
     assert book.verified_off("CH1", book.before_off("CH1")) is True
     assert unit_notices == ["an unrelated notice"]
+
+
+async def test_the_app_wakes_for_an_earlier_deadline_and_a_new_connection(
+    tmp_path,
+):
+    clock, log = FakeClock(), Log()
+    wakeup = Wakeup()
+    book = make_book(tmp_path, clock, channels=("CH1", "CH2"), on_change=wakeup.set)
+    # The wait is never longer than RETRY_S, with or without anything armed.
+    assert book.wait_s() == RETRY_S
+    turn_on(book, "op-1", 600)
+    assert book.wait_s() == RETRY_S
+    clock.sleep(595)
+    assert book.wait_s() == 5
+
+    async def woken_by(change) -> float:
+        """How long a wait of RETRY_S lasts when ``change`` is made from another
+        thread, as the worker makes it, while the App waits."""
+        wakeup.clear()
+        began = time.monotonic()
+        async with anyio.create_task_group() as tg:
+            tg.start_soon(wakeup.wait, RETRY_S)
+            await anyio.sleep(0.05)
+            await anyio.to_thread.run_sync(change)
+        return time.monotonic() - began
+
+    # A shorter timer armed during the wait, and a new connection, end it.
+    assert await woken_by(lambda: turn_on(book, "op-2", 1, channels=("CH2",))) < 2
+    assert await woken_by(lambda: reconnect(book)) < 2
+    # A set before the wait begins isn't lost.
+    wakeup.clear()
+    wakeup.set()
+    with anyio.fail_after(2):
+        await wakeup.wait(RETRY_S)
+
+    # The App's loop: woken by the change, it turns the due channels off.
+    clock.sleep(5)
+    fired = anyio.Event()
+    turn_off = FakeTurnOff(log, ["off", "off"])
+
+    def turning_off(ctx, channel, **kwargs):
+        got = turn_off(ctx, channel, **kwargs)
+        if channel == "CH2":
+            fired.set()
+        return got
+
+    async with anyio.create_task_group() as tg:
+        tg.start_soon(
+            lambda: run_timer(
+                book,
+                wakeup,
+                submit=FakeSubmit(FakeCtx()),
+                stamps=FakeStamps(log),
+                turn_off=turning_off,
+            )
+        )
+        with anyio.fail_after(2):
+            await fired.wait()
+        tg.cancel_scope.cancel()
+    assert standing(book) == [] and standing(book, "CH2") == []
 
 
 async def test_none_arms_no_timer(tmp_path):
