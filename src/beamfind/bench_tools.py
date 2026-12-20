@@ -456,6 +456,7 @@ class BenchStatus(ToolResult):
                     "lease": None if u.lease is None else u.lease.holder_id,
                     "remote": u.remote,
                 }
+                | ({"limit_lines": u.limit_lines} if u.limit_lines else {})
                 for u in self.units
             ],
             "incomplete": [op.op_id for op in self.incomplete],

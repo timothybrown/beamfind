@@ -36,10 +36,11 @@ import beamfind.app as app_module
 from beamfind import daemon
 from beamfind.app import App
 from beamfind.arming import EXPIRED, NO_SLEEP_CLOCK, NO_TIMER, Arming, LevelRange
+from beamfind.bench_tools import BenchStatus
 from beamfind.cli import render_status
 from beamfind.config import BenchConfig, ChannelLimit
 from beamfind.effects import Effect
-from beamfind.instruments.base import ToolInput, ToolResult, ToolSpec
+from beamfind.instruments.base import SUMMARY_MAX, ToolInput, ToolResult, ToolSpec
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.journal import public_id
 from beamfind.sim.kernel import SimKernelPort
@@ -483,6 +484,24 @@ async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
     mixed = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
     granted = await call(app, session, "bench_arm", arm_args(mixed, NOTES))
     assert not granted.is_error, text(granted)
+
+
+async def test_compact_bench_status_keeps_the_generators_limit_lines(bench):
+    app, session = bench
+    granted = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert not granted.is_error, text(granted)
+    result = await call(app, session, "bench_status", {})
+    assert not result.is_error, text(result)
+    status = BenchStatus.model_validate(result.structured_content)
+    status.journal_diagnostics = ["x" * SUMMARY_MAX]
+    compact = json.loads(status.summary())
+    assert compact["journal_diagnostics"] == 1
+    units = {entry["name"]: entry for entry in compact["units"]}
+    assert units["afg"]["limit_lines"] == [LIMITS_LINE]
+    assert "limit_lines" not in units["supply"]
+    assert compact["grants"][0]["shown"] == {"afg": [RANGE_LINE]}
 
 
 async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
