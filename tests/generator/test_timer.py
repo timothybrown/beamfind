@@ -175,7 +175,9 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     book = make_book(tmp_path, clock, log=log)
     # A channel name given alone, one the unit doesn't have, or one named twice
     # is refused before the commit: no timer goes to a channel that isn't real.
-    for bad in ("CH1", ["CH9"], ["CH1", "CH1"]):
+    with pytest.raises(TypeError):
+        book.plan("CH1", 600)
+    for bad in (["CH9"], ["CH1", "CH1"]):
         with pytest.raises(ValueError):
             book.plan(bad, 600)
     stray = t.TimerPlan(SERIAL, ("CH9",), 600, clock.monotonic() + 600, 0.0)
@@ -596,8 +598,10 @@ CASES = {
 # What the restore reports, where it reports anything.
 CASE_PROBLEMS = {
     "mismatched end": [
-        f"the end record names operation B for {SERIAL} CH1, which isn't one of"
-        " its timers: it ends nothing"
+        (
+            f"the end record names operation B for {SERIAL} CH1, which isn't one"
+            " of its timers: it ends nothing"
+        )
     ],
 }
 

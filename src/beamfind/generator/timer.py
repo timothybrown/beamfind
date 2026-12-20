@@ -144,9 +144,9 @@ def _check_channels(
 ) -> tuple[str, ...]:
     """``channels`` as a tuple: one or more names, each once, each one of
     ``known`` if given. A name given alone, as a string, is refused, so it can't
-    become a channel for each of its letters."""
+    become a channel for each of its letters: TypeError."""
     if isinstance(channels, str | bytes):
-        raise ValueError(f"channels are a list of names, not the string {channels!r}")
+        raise TypeError(f"channels are a list of names, not the string {channels!r}")
     found = tuple(channels)
     if not found or not all(isinstance(c, str) and c for c in found):
         raise ValueError(f"a timer needs one or more channel names, not {found!r}")
@@ -439,8 +439,7 @@ class TimerBook:
         clock: Callable[[], float] | None = None,
         wall: Callable[[], float] = time.time,
         write: Callable[[Path, Any], None] = write_json_atomic,
-        edit_notices: Callable[[Callable[[list[str]], list[str]]], None]
-        | None = None,
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None] | None = None,
     ) -> None:
         if not isinstance(serial, str) or not serial:
             raise ValueError(
@@ -604,7 +603,11 @@ class TimerBook:
         if edit is None:
             return
         lines = self.notices()
-        edit(lambda notices: [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines)
+        edit(
+            lambda notices: (
+                [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines
+            )
+        )
 
     def notices(self) -> list[str]:
         """The standing notices: each channel whose turn-off is due and hasn't read
