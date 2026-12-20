@@ -402,6 +402,23 @@ def test_hardware_limits_refuse_writes_and_shrink_or_lift_levels(afg):
     assert afg.errors() == ["0"]
 
 
+@pytest.mark.parametrize("initial", ["0", "1"])
+def test_output_switch_rejects_other_numeric_spellings(afg, initial):
+    # Runs 1 and 2 used OFF and ON. Only their 0 and 1 equivalents are allowed.
+    afg.send("OUTP1 ON" if initial == "0" else "OUTP1 OFF", f"OUTP1 {initial}")
+    assert afg.ask("OUTP1?") == initial
+    assert afg.errors() == ["0"]
+    before = afg.sim.real_output()
+    for value in ("0.6", "0.5", "-1", "2", "+1", "00", "1.0", "0E0", "1E999"):
+        write = f"OUTP1 {value}"
+        start = len(afg.sim.log)
+        afg.send(write)
+        assert afg.ask("OUTP1?") == initial, value
+        assert afg.sim.real_output() == before
+        assert afg.errors() == ["16", refused(-222, write)]
+        assert [e.kind for e in afg.sim.log[start:]] == ["refused"]
+
+
 def test_reset_and_default_setup_turn_the_output_off(afg):
     # Run 2: *RST with the output on turns it off and resets the setup, limits
     # included, but keeps the power-on setting.
@@ -450,6 +467,69 @@ def test_reset_and_default_setup_turn_the_output_off(afg):
     assert [e.origin for e in off] == ["server", "panel", "server", "server"]
 
 
+def test_usb_unplug_ends_the_connection_but_keeps_the_panel_live(afg):
+    # SimDevice connection lifetime. Run 3 saw a new node after power loss.
+    old = afg.port
+    afg.send("FREQ 2000", "OUTP1?")
+    afg.sim.gone = True
+    with pytest.raises(DeviceGone):
+        afg.reopen()
+    assert afg.sim.panel_channel_on_off()
+    real = afg.sim.real_output()
+    assert real.on and real.frequency == 2000
+    assert afg.sim.trigger_out() == TriggerOut(True, 2000)
+    afg.sim.gone = False
+    with pytest.raises(DeviceGone):
+        old.read(64)
+    with pytest.raises(DeviceGone):
+        old.write(b"OUTP1 OFF\n")
+    afg.reopen()
+    assert afg.port.read_stb() == 0
+    assert afg.ask("OUTP1?") == "1"
+    assert afg.errors() == ["0"]
+
+    # Dropping a partial transfer must also leave a live output alone.
+    afg.send("TRAC:DEF EMEM,131072", "TRAC:DATA? EMEM")
+    assert afg.port.read(8192)
+    assert afg.sim.reply_open
+    afg.sim.gone = True
+    assert afg.sim.real_output() == real
+    afg.sim.gone = False
+    afg.reopen()
+    assert not afg.sim.reply_open
+    assert afg.ask("*IDN?") == IDN
+    assert afg.sim.real_output() == real
+
+
+@pytest.mark.parametrize("unplugged", [False, True])
+def test_power_off_disables_the_panel_and_both_outputs(afg, unplugged):
+    # Power is distinct from USB presence, even with the cable already out.
+    afg.send("OUTP1 ON")
+    afg.sim.gone = unplugged
+    afg.sim.switch_off()
+    if unplugged:
+        afg.sim.gone = False
+    assert afg.sim.gone
+    assert not afg.sim.real_output().on
+    assert afg.sim.trigger_out() == TriggerOut(False, None)
+    before = afg.sim.log.copy()
+    assert not afg.sim.panel_channel_on_off()
+    assert not afg.sim.panel_set_amplitude(2)
+    assert not afg.sim.panel_set_offset(1)
+    assert not afg.sim.panel_set_unit("VRMS")
+    assert not afg.sim.panel_set_power_on("last")
+    assert not afg.sim.panel_default_setup()
+    assert not afg.sim.real_output().on
+    assert afg.sim.log == before
+
+
+def test_cancel_cannot_unlock_an_unpowered_panel(afg):
+    afg.send("SYST:KLOC ON")
+    afg.sim.switch_off()
+    afg.sim.panel_cancel_twice()
+    assert afg.sim.klock
+
+
 def test_power_up_in_default_and_last_leaves_the_output_off(afg):
     # Run 3: switched off with the output on, the AFG comes back with it off,
     # in Default the factory setup, in Last the setup it had.
@@ -464,6 +544,11 @@ def test_power_up_in_default_and_last_leaves_the_output_off(afg):
     afg.sim.switch_off()
     assert afg.sim.gone and afg.sim.real_output().on is False
     afg.sim.switch_on()
+    # Run 3 measured about 12-13 seconds from switch-on to USB enumeration.
+    afg.clock.sleep(12.9)
+    with pytest.raises(DeviceGone):
+        afg.reopen()
+    afg.clock.sleep(0.1)
     with pytest.raises(DeviceGone):  # a new USB device: the old node is dead
         afg.ask("OUTPut1?")
     afg.reopen()
@@ -473,6 +558,9 @@ def test_power_up_in_default_and_last_leaves_the_output_off(afg):
     assert afg.errors() == ["128", '-500,"Power on"']
     afg.send("MEMory:STATe:RECall:AUTo ON", *configure)
     afg.sim.power_cycle()
+    with pytest.raises(DeviceGone):
+        afg.reopen()
+    afg.clock.sleep(13)
     afg.reopen()
     assert afg.ask("OUTPut1?") == "0"
     assert afg.ask("OUTPut1:IMPedance?") == "99.0E36"
@@ -599,6 +687,7 @@ def test_a_timed_out_read_leaves_it_one_request_behind(afg):
     with pytest.raises(TimeoutError):
         afg.port.read(65536)
     afg.sim.power_cycle()
+    afg.clock.sleep(13)
     afg.reopen()
     assert afg.ask("*IDN?") == IDN
 

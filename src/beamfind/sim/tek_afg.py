@@ -88,10 +88,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " the bench."
     ),
     (
-        "Transients: the output's edges when it turns on or off, and when a level"
-        " changes while it is on, aren't modelled: real_output() jumps straight to"
-        " the settled level. The bench saw no overshoot beyond the settled level,"
-        " but transients aren't bounded by that. Not yet settled on the bench."
+        "Transients: switching and live changes aren't modelled between settled"
+        " levels. Run 2b (2026-12-13) saw a 0.54 V peak on a 0.5 V DC turn-on."
+        " Transients remain unbounded. Not yet settled on the bench."
     ),
     (
         "Error texts: -222, -221, -113 and -440 read as the bench's did, with the"
@@ -164,10 +163,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " p. 2-56). Settled on the bench (2026-12-13), except the refusal."
     ),
     (
-        "Output state: *RST, Default Setup at the panel, *RCL and power-up in"
-        " either power-on setting leave the output off; only OUTPut1 ON or the"
-        " panel's Channel On/Off turns it on. *RST keeps the power-on setting."
-        " Settled on the bench (2026-12-13)."
+        "Output state: only OUTPut1 ON or 1 and the panel's Channel On/Off turn"
+        " it on. OFF and 0 turn it off. Runs 2 and 3 saw ON, OFF, a panel stop,"
+        " and *RST, Default Setup and both power-up modes leaving the output off."
+        " Run 1 saw *RST keep Default. Numeric spellings (only 1 and 0, other"
+        " numbers refused with -222) and *RST keeping Last are assumptions."
+        " Not yet settled on the bench."
     ),
     (
         "Panel lock: SYSTem:KLOCk ON locks every key, Channel On/Off included, and"
@@ -185,8 +186,10 @@ SIM_ASSUMPTIONS: list[str] = [
         "Setups: *SAV (slots 1 to 4) and *RCL (0 to 4, 0 being the setup at the"
         " last switch-off) carry every setting but the output, the power-on"
         " setting and the lock (manual pp. 2-36 and 2-37); recalling an empty slot"
-        " is refused with -221. Settled on the bench (2026-12-13) for slot 4's"
-        " levels, load and limits."
+        " is refused with -221. Run 2b saved slot 4 live, switched off and recalled"
+        " the levels, load and limits with the output still off. Forcing an"
+        " already live output off on recall is an extension. Not yet settled on"
+        " the bench."
     ),
     (
         "Other settings: the modulation, pulse, sweep, burst and trigger settings"
@@ -251,11 +254,23 @@ SIM_ASSUMPTIONS: list[str] = [
         " the bench (2026-12-09 and 2026-12-13) for define, upload, copy and play."
     ),
     (
-        "Power cycles: the node is gone from switch-off to switch-on; at power-up"
-        " the output is off, the setup is the factory one (Default) or the one held"
-        " at switch-off (Last), and saved setups and user waveforms survive while"
-        " edit memory goes back to 1000 points. Settled on the bench (2026-12-13),"
-        " except edit memory."
+        "USB unplug: a new connection invalidates old descriptors and drops"
+        " replies. Power, panel, output and unanswered requests survive. Run 1"
+        " found the wedge survived USB reset and reauthorization. Cable removal"
+        " alone is an assumption. Not yet settled on the bench."
+    ),
+    (
+        "Power cycles: run 3 saw the output come up off with factory settings"
+        " (Default) or the previous levels, load, frequency and limits (Last)."
+        " USB reappeared about 12-13 s after switch-on. Settled on the bench"
+        " (2026-12-13)."
+    ),
+    (
+        "Power timing and memory: start already enumerated. Allow 13 s after"
+        " switch-on for USB, with the panel working immediately. Without power"
+        " all keys are inert and both outputs stop. Last restores the whole setup."
+        " Saved setups and user waveforms persist, edit memory returns to 1000"
+        " points. Not yet settled on the bench."
     ),
 ]
 
@@ -266,6 +281,7 @@ MAX_AMP_OC = 2 * PEAK_OC
 HIGH_Z = math.inf
 EPS = 1e-9  # tolerance for comparing levels written as decimals
 MIN_FREQ = 1e-3
+USB_STARTUP_S = 13.0
 LONG_REPLY = 4096  # longer replies come at the bench's rate
 BENCH_RATE = 262153 / 0.82  # bytes per second: TRACe:DATA? of 131072 points
 ARB_MAX = 16382  # the largest 14-bit code
@@ -381,7 +397,7 @@ class SimEvent:
 @dataclass(frozen=True)
 class RealOutput:
     """What leaves the connector, open-circuit, as opposed to what the AFG reports.
-    ``high`` and ``low`` bound every voltage the output can reach; ``signal_vpp`` is
+    ``high`` and ``low`` bound the settled waveform only. ``signal_vpp`` is
     the waveform's own swing (halved by noise add). Off is 0 V. Use
     ``shown_at_load`` for the voltage across a known load."""
 
@@ -822,7 +838,9 @@ class SimTekAFG:
         self.serial = serial
         self.firmware = firmware
         self.rate = rate
-        self.gone = False
+        self._powered = True
+        self._unplugged = False
+        self._usb_ready_at = clock()
         self.stalled = False  # never: writes fail through bulk_out_fault instead
         self.connection = 0
         self.log: list[SimEvent] = []
@@ -861,20 +879,22 @@ class SimTekAFG:
         """The power switch off: the node goes, the output with it, and the setup
         is kept as the last one (slot 0)."""
         with self._lock:
-            if self.gone:
+            if not self._powered:
                 return
             self._set_output(False, "power")
             self.saved[0] = copy.deepcopy(self.setup)
-            self.gone = True
+            self._disconnect()
+            self._requests.clear()
+            self._powered = False
             self._event("power", "off", "")
 
     def switch_on(self) -> None:
         """The power switch on: a new USB device, in the power-on setting."""
         with self._lock:
-            if not self.gone:
+            if self._powered:
                 return
-            self.connection += 1
-            self.gone = False
+            self._powered = True
+            self._usb_ready_at = self.clock() + USB_STARTUP_S
             self._power_up()
             self._event("power", "on", "last" if self.recall_auto else "default")
 
@@ -883,6 +903,30 @@ class SimTekAFG:
         self.switch_on()
 
     # --- The link (SimDevice) ----------------------------------------------------
+
+    @property
+    def gone(self) -> bool:
+        with self._lock:
+            return (
+                not self._powered
+                or self._unplugged
+                or self.clock() < self._usb_ready_at
+            )
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        """Unplug or reconnect USB without touching the power switch."""
+        with self._lock:
+            if value and not self._unplugged:
+                self._disconnect()
+            self._unplugged = value
+
+    def _disconnect(self) -> None:
+        if not self.gone:
+            self.connection += 1
+        self._endpoint.clear()
+        self._reply = None
+        self._unanswered_query = False
 
     @property
     def requests_behind(self) -> int:
@@ -983,7 +1027,7 @@ class SimTekAFG:
 
     def handle(self, message: bytes) -> None:
         with self._lock:
-            if self._open():
+            if self.gone or self._open():
                 return  # bulk_out_fault refuses it first through the port
             reply = self._reply
             if reply is not None:
@@ -1147,7 +1191,10 @@ class SimTekAFG:
     # Output
 
     def _s_output(self, unit: _Unit) -> None:
-        self._set_output(unit.switch(), "server")
+        given = unit.one().upper()
+        if given not in ("ON", "OFF", "1", "0"):
+            raise unit.refuse(-222 if NUMBER.fullmatch(given) else -141)
+        self._set_output(given in ("ON", "1"), "server")
 
     def _q_output(self, unit: _Unit) -> str:
         unit.none()
@@ -1693,7 +1740,7 @@ class SimTekAFG:
         offset, an off output 0 V, and noise add halving the signal."""
         with self._lock:
             setup = self.setup
-            if not self.output_on:
+            if not self._powered or not self.output_on:
                 return RealOutput(False, setup.shape, 0.0, 0.0, 0.0, 0.0, 0.0, False)
             if setup.shape == "DC":
                 offset = setup.offset
@@ -1712,7 +1759,7 @@ class SimTekAFG:
 
     def trigger_out(self) -> TriggerOut:
         with self._lock:
-            if self.setup.shape == "DC":
+            if not self._powered or self.setup.shape == "DC":
                 return TriggerOut(False, None)
             frequency = self.setup.frequency
             if frequency > 14.7e6:
@@ -1725,6 +1772,8 @@ class SimTekAFG:
 
     def _key(self, action: str) -> bool:
         """Whether a key works now; one the lock refuses is logged."""
+        if not self._powered:
+            return False
         if self.klock:
             self._event("panel", "locked", action)
             return False
@@ -1804,6 +1853,6 @@ class SimTekAFG:
     def panel_cancel_twice(self) -> None:
         """Cancel pressed twice: frees the lock (Quick Start p. 23)."""
         with self._lock:
-            if self.klock:
+            if self._powered and self.klock:
                 self.klock = False
                 self._event("panel", "unlock", "")
