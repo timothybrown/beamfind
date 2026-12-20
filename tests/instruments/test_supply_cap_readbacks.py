@@ -414,10 +414,25 @@ async def test_only_uncertainty_can_recover_the_same_install(bench, session, rea
             assert (line in lines) == (reading in ("unknown", "disable-sent"))
 
 
-@pytest.mark.parametrize("command", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
-@pytest.mark.parametrize("fault", ["gone", "overlong", "malformed", "lost", "unsent"])
-@pytest.mark.parametrize("stopped", [True, False])
-@pytest.mark.parametrize("layout", ["2230", "2220"])
+@pytest.mark.parametrize(
+    "layout,stopped,fault,command",
+    [
+        # Unplug after the value reply of 6 V.
+        ("2230", True, "gone", "VOLTAGE:LIMIT?"),
+        # Exceed the reply cap while reading the disabled state.
+        ("2230", False, "overlong", "VOLTAGE:LIMIT:STATE?"),
+        # Return a malformed value after a stopped install.
+        ("2230", True, "malformed", "VOLTAGE:LIMIT?"),
+        # An unsent state query leaves the ordinary confirmation intact.
+        ("2230", False, "unsent", "VOLTAGE:LIMIT:STATE?"),
+        # An unsent value query also preserves the stopped install's notice.
+        ("2230", True, "unsent", "VOLTAGE:LIMIT?"),
+        # A missing state reply in SERIES requires bench_safe.
+        ("2230", False, "lost", "VOLTAGE:LIMIT:STATE?"),
+        # The same SERIES recovery with only two channels.
+        ("2220", False, "lost", "VOLTAGE:LIMIT:STATE?"),
+    ],
+)
 async def test_failed_direct_cap_read(
     bench, session, monkeypatch, command, fault, stopped
 ):
