@@ -88,6 +88,11 @@ def _record_not_blank(record: str) -> str:
 # The bench run that verified a form's exact text. A blank one would read as
 # verified wherever a record's presence is checked.
 BenchRecord = Annotated[str, AfterValidator(_record_not_blank)]
+# A profile: one way a family's models speak, such as a meter's own command set or
+# its emulation of another model. The identified model's row names it (``profile``).
+PROFILE_NAME = re.compile(r"[a-z][a-z0-9_]*")
+# A rendered text: printable ASCII, a header and any arguments after a space.
+_RENDERED = re.compile(r"[!-~]+(?: [ -~]*)?")
 
 # A mnemonic's capitals are its short form; the whole word, upper-cased, is its long form.
 _MNEMONIC = r"[A-Z]+[a-z]*"
@@ -277,6 +282,14 @@ class Form(_Model):
     # A live-state predicate, and why a direct command is refused while it holds.
     refuse_when: dict[str, Reason] = {}
     verified_on_bench: BenchRecord | None = None
+    # In place of verified_on_bench, where what the bench verified depends on the
+    # profile and the infix: per profile, each exact rendered text verified there and
+    # the bench run that did (``RANGE1?`` on two profiles, ``RANGE2?`` on one). A text
+    # missing from the unit's profile isn't sent (``Catalog.unverified``). Serialized
+    # only when given, so a form without it reads as before.
+    verified_by_profile: dict[str, dict[str, BenchRecord]] = Field(
+        default_factory=dict, exclude_if=lambda records: not records
+    )
     # Only the driver's sequences and the worker send it; why a direct command can't.
     internal: Reason | None = None
     refused: Reason | None = None  # nobody sends it, the driver included; why
@@ -329,6 +342,39 @@ class Form(_Model):
                 "a raw form takes exactly one argument, required:"
                 f' {{"name": "{RAW_ARGUMENT}", "type": "string", "max_len": N}}'
             )
+        return self
+
+    @model_validator(mode="after")
+    def _check_profiles(self) -> Self:
+        """Each profile's records name texts this form renders: its wire as written,
+        each infix a number, then any arguments (the check compares exact text)."""
+        if not self.verified_by_profile:
+            return self
+        if self.verified_on_bench is not None:
+            raise ValueError(
+                "give verified_on_bench or verified_by_profile, not both: a form is"
+                " verified for every profile or per profile"
+            )
+        header = re.compile(
+            "".join(
+                r"\d+" if part.startswith("{") else re.escape(part)
+                for part in re.split(r"(\{\w+\})", self.wire)
+            )
+        )
+        for profile, records in self.verified_by_profile.items():
+            if not PROFILE_NAME.fullmatch(profile):
+                raise ValueError(
+                    f"{profile!r} isn't a profile name: lower-case letters, digits"
+                    " and '_', starting with a letter"
+                )
+            for text in records:
+                if not _RENDERED.fullmatch(text) or not header.fullmatch(
+                    text.split(" ", 1)[0]
+                ):
+                    raise ValueError(
+                        f"{profile}'s verified text {text!r} isn't a rendering of"
+                        f" {self.wire}"
+                    )
         return self
 
     def _join(self, entry: Entry) -> None:
@@ -497,10 +543,17 @@ class Catalog(_Model):
                             f"{entry.id}: refuse_when uses {predicate!r},"
                             " which isn't in predicates"
                         )
+                if form.verified_by_profile and not self.queries_require_verification:
+                    raise ValueError(
+                        f"{entry.id}: the {kind} form {form.wire!r} is verified per"
+                        " profile, which only a catalog that sends only verified"
+                        " queries checks: set queries_require_verification"
+                    )
                 if (
                     self.queries_require_verification
                     and is_request(kind, form)
                     and form.verified_on_bench is None
+                    and not form.verified_by_profile
                 ):
                     raise ValueError(
                         f"{entry.id}: the set form {form.wire!r} answers, and the"
@@ -549,17 +602,52 @@ class Catalog(_Model):
         """The entry with this ID; KeyError if there is none."""
         return self._by_id[id]
 
-    def unverified(self, form: Form) -> str | None:
+    def unverified(
+        self,
+        form: Form,
+        text: str | None = None,
+        profile: str | None = None,
+        *,
+        any_profile: bool = False,
+    ) -> str | None:
         """Why this catalog doesn't send ``form`` (a query, or a set form that
         answers) as it stands, or None: where it sends only what the bench has
         verified, a form whose record is missing, or blank, isn't sent. The worker
-        and the direct tools both refuse with this reason."""
-        record = form.verified_on_bench
-        if not self.queries_require_verification or (record and record.strip()):
+        and the direct tools both refuse with this reason.
+
+        A form verified per profile (``verified_by_profile``) is judged by ``text``,
+        the exact text rendered to send, against ``profile``, the unit's identified
+        profile, which the caller holds per unit. Before a profile is known (None)
+        it isn't sent, unless ``any_profile`` (the identity query, or a preflight
+        the worker repeats at send time): then any profile's record will do. With
+        ``text`` None (command_search, the coverage matrix), any text verified on
+        the profile will do."""
+        if not self.queries_require_verification:
             return None
+        by_profile = form.verified_by_profile
+        if not by_profile:
+            record = form.verified_on_bench
+            if record and record.strip():
+                return None
+            return (
+                f"{form.wire} isn't verified on the bench, and {self.model}'s catalog"
+                " sends only verified queries and forms that answer"
+            )
+        shown = form.wire if text is None else text
+        if profile is None and not any_profile:
+            return (
+                f"{shown} is verified on the bench per profile, and the unit's profile"
+                " isn't known until its identity is checked on this connection"
+            )
+        for name in sorted(by_profile) if profile is None else [profile]:
+            records = by_profile.get(name, {})
+            found = records.values() if text is None else [records.get(text)]
+            if any(record and record.strip() for record in found):
+                return None
+        where = "any profile" if profile is None else f"the {profile} profile"
         return (
-            f"{form.wire} isn't verified on the bench, and {self.model}'s catalog"
-            " sends only verified queries and forms that answer"
+            f"{shown} isn't verified on the bench for {where}, and {self.model}'s"
+            " catalog sends only verified queries and forms that answer"
         )
 
 

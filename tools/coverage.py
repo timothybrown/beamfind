@@ -5,11 +5,13 @@
 It prints a Markdown table with one row per entry: the header as the manual prints it,
 its page, and the status of its set and of its query form, each one of
 
-- ``executable (<effect>)``: a direct command may send it;
+- ``executable (<effect>)``: a direct command may send it; a query verified per
+  profile adds, for each profile, the exact texts the bench verified there, which
+  are all it sends on that profile;
 - ``internal: <reason>``: only the driver's sequences and the worker send it;
 - ``refused: <reason>``: nobody sends it;
 - ``unverified``: a query the catalog requires to be verified on the bench, not yet
-  verified;
+  verified (on any profile);
 - ``-``: the entry has no such form.
 """
 
@@ -32,8 +34,14 @@ def form_status(catalog: Catalog, entry: Entry, kind: Literal["set", "query"]) -
         return f"refused: {form.refused}"
     if form.internal is not None:
         return f"internal: {form.internal}"
-    if kind == "query" and catalog.unverified(form) is not None:
+    if kind == "query" and catalog.unverified(form, any_profile=True) is not None:
         return "unverified"
+    if kind == "query" and form.verified_by_profile:
+        verified = "; ".join(
+            f"{profile}: {', '.join(sorted(records)) or 'none'}"
+            for profile, records in sorted(form.verified_by_profile.items())
+        )
+        return f"executable ({form.effect.name}; verified on {verified})"
     return f"executable ({form.effect.name})"
 
 
