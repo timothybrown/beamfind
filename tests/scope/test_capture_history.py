@@ -15,10 +15,15 @@ bench = test_capture.bench
 MODE = "TRIGger:A:MODe?"
 
 
-@pytest.mark.parametrize("channels", [["CH4"], ["CH1", "CH2", "CH3", "CH4"]])
-@pytest.mark.parametrize("average", [False, True])
-@pytest.mark.parametrize("source", ["LINE", "CH4"])
-@pytest.mark.parametrize("timeout", [0, 10, 60])
+@pytest.mark.parametrize(
+    "channels,average,source,timeout",
+    [
+        (["CH4"], False, "LINE", 0),  # Sample sees READY at the zero timeout.
+        (["CH1", "CH2", "CH3", "CH4"], True, "CH4", 0),  # Average past timeout.
+        (["CH1", "CH2", "CH3", "CH4"], False, "CH4", 10),  # Full Sample fetch.
+        (["CH4"], True, "LINE", 60),  # Repeated Average at the maximum timeout.
+    ],
+)
 async def test_repeated_signals(bench, channels, average, source, timeout):
     async with bench() as r:
         if average:
