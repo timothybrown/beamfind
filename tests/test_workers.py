@@ -3168,3 +3168,18 @@ async def test_ctx_clear_refuses_a_link_without_a_clear_byte(make_bench):
         await bench.run(lambda ctx: ctx.clear(), writes=False)
     assert port.lines_sent() == ["*IDN?"]
     assert [c["command"] for c in bench.commands()] == ["*IDN?"]
+
+
+async def test_identity_is_checked_again_after_before_write(make_bench):
+    """The driver's before_write may find the identity void (a power-on bit in
+    what it read): a typed or direct set is refused then, with nothing sent."""
+    bench, port, _ = meter_bench(make_bench)
+    await bench.run(lambda ctx: None, writes=False)
+    bench.driver.hooks["before_write"] = lambda ctx, form: ctx.identity_stale("on")
+    with pytest.raises(Refused, match="identity hasn't been checked"):
+        await bench.run(lambda ctx: ctx.send("function.vdc"))
+    with pytest.raises(Refused, match="identity hasn't been checked"):
+        await bench.run(direct_sequence(bench, "VDC"))
+    # The second item identified afresh first; no VDC went out in either.
+    assert port.lines_sent() == ["\x03", "*IDN?", "*IDN?"]
+    assert [c[3] for c in bench.calls_to("finished")[-2:]] == [False, False]

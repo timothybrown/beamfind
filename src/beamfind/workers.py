@@ -1145,10 +1145,12 @@ class SequenceContext:
     def _before_write(self, form: Form) -> None:
         """The driver's ``before_write`` for a set form about to go, rendered: one
         the caller's sequence sends, not a framing's or the worker's own, the writes
-        ``_count_write`` counts."""
-        if self._worker_io or self._framing:
-            return
-        self._worker._driver.before_write(self, form)
+        ``_count_write`` counts. Then, for every set, the identity again, since what
+        the hook read may have voided it."""
+        if not (self._worker_io or self._framing):
+            self._worker._driver.before_write(self, form)
+        # What the hook read may have voided the identity (a meter's power-on bit).
+        self._check_identity(form, "set")
 
     def _read(
         self, entry_id: str, text: str, form: Form, deadline_s: float | None = None
