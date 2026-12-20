@@ -951,6 +951,27 @@ def test_a_cut_long_reply_stays_open(afg):
     assert afg.errors() == ["4", '-410,"Query INTERRUPTED"']
 
 
+@pytest.mark.parametrize("excess", [b"\x00\x02", b" \t", b"\n\n"])
+def test_excess_block_payload_preserves_edit_memory(afg, excess):
+    # Run 4 used an exact byte count. Treat even extra whitespace as data.
+    afg.send("DATA:DEF EMEM,2")
+    before = afg.sim.edit
+    afg.port.write(b"DATA:DATA EMEM,#14\x00\x00\x00\x01" + excess + b"\n")
+    assert afg.sim.edit == before
+    assert afg.errors() == ["32", '-104,"Data type error;  - DATA:DATA EMEM,#..."']
+
+
+@pytest.mark.parametrize("end", [b"", b"\n", b"\r\n", b";:DATA:POIN? EMEM\n"])
+def test_block_length_protects_binary_whitespace_and_semicolons(afg, end):
+    # Run 1's framing and run 4's upload, combined.
+    afg.send("DATA:DEF EMEM,2")
+    afg.port.write(b"DATA:DATA EMEM,#14\x0a;\x20\r" + end)
+    if end.startswith(b";"):
+        assert afg.read() == b"2\n"
+    assert afg.sim.edit == (0x0A3B, 0x200D)
+    assert afg.errors() == ["0"]
+
+
 def test_arbitrary_waveform_define_upload_copy_play(afg):
     # Run 4 and 2026-12-09: define 1000 points, upload a block of 14-bit
     # big-endian codes, play edit memory, copy it to USER1 and play that.

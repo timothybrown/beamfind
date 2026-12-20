@@ -276,12 +276,16 @@ SIM_ASSUMPTIONS: list[str] = [
         " is set. Not yet settled on the bench."
     ),
     (
-        "Arbitrary waveforms: TRACe:DEFine sets edit memory's length (2 to 131072"
-        " points, each 8191); a TRACe:DATA block must hold exactly that many 14-bit"
-        " big-endian codes, each at most 16382, or it is refused with -222. A copy"
-        " to a user slot is refused with -221 while the channel's shape is that"
-        " slot or the slot is locked, and an empty slot can't be played. Settled on"
-        " the bench (2026-12-09 and 2026-12-13) for define, upload, copy and play."
+        "Arbitrary waveforms: define, upload 14-bit big-endian codes, copy and"
+        " play worked with 1000 points. Run 4 played alternating 0 and 16382."
+        " Settled on the bench (2026-12-09 and 2026-12-13)."
+    ),
+    (
+        "Waveform refusals: assume 2 to 131072 points initialized to 8191."
+        " Refuse a byte count mismatch with -104, including excess bytes apart"
+        " from a final LF or CR LF. Refuse the wrong point count or a code over"
+        " 16382 with -222. Refuse copying to a playing or locked slot and playing"
+        " an empty slot with -221. Not yet settled on the bench."
     ),
     (
         "USB unplug: a new connection invalidates old descriptors and drops"
@@ -794,7 +798,8 @@ BLOCK = re.compile(r"\s*(\w+)\s*,\s*(#([1-9]))", re.ASCII)
 def _parse(text: str) -> list[_Unit]:
     units: list[_Unit] = []
     prefix: list[str] = []
-    for part in _split_units(text):
+    parts = _split_units(text)
+    for index, part in enumerate(parts):
         m = re.match(r"\s*(\S*)\s*", part)
         assert m is not None
         header, arg_text = m[1], part[m.end() :]
@@ -806,9 +811,12 @@ def _parse(text: str) -> list[_Unit]:
         digits = int(block[3]) if block else 0
         length = arg_text[block.end() : block.end() + digits] if block else ""
         if block is not None and length.isdigit() and len(length) == digits:
-            # A block's bytes are taken by its length, never stripped.
+            # Only a final terminator can follow the block. Keep any excess
+            # for the byte count check in _s_data, even if it is whitespace.
             end = block.end() + digits + int(length)
-            args: tuple[str, ...] = (block[1], arg_text[block.start(2) : end])
+            if index == len(parts) - 1 and arg_text[end:] in ("\n", "\r\n"):
+                arg_text = arg_text[:end]
+            args: tuple[str, ...] = (block[1], arg_text[block.start(2) :])
             unit_text = (header + " " + block[1] + ",#...").strip()
         else:
             arg_text = arg_text.strip()
