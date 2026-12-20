@@ -290,13 +290,19 @@ Use `tests/conftest.py`'s `unit_config` fixture, put `state_dir` under `tmp_path
 fake clock to the app. Use `short_socket_path` for Unix sockets. Tests must never open real
 hardware or use real bench state.
 
-- Where a class has a conformance suite, run it first. For a second scope, follow
-  `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize over `CHECKS` and await
-  `run_conformance(family, make_sim, tmp_path=..., only=check, channel_off=..., error_read=...)`
-  from `tests/scope/conformance.py`. Its `make_sim` takes `clock=` and `serial=`, unlike the
-  driver's `simulator` factory in step 6. It checks hook behavior through a worker, including
-  readbacks, optional hooks and waveform transfers. Its docstring lists assumptions from the first
+- Where a class has a conformance suite, run it first. A new scope family gets the conformance
+  checks for free. Follow `tests/instruments/test_tek_mso2000_hooks.py`. Parametrize your family's
+  `test_conformance` over `CHECKS` and await
+  `run_conformance(family, make_sim, tmp_path=..., only=check, channel_off=..., error_read=...,
+  learn_add=...)` from `tests/scope/conformance.py`. Your `make_sim` takes `clock=` and `serial=`,
+  unlike the driver's `simulator` factory in step 6. Your `learn_add(text, unit)` adds one message
+  unit to the family's setup text. The checks exercise hooks through a worker, including readbacks,
+  optional hooks and waveform transfers. The module docstring lists assumptions from the first
   family. Adapt those that do not hold for the next one.
+
+  The `bench` fixture in `tests/scope/bench.py` builds only the Tek family and its simulator.
+  The scope class suite in `tests/scope/` runs on Tek alone until the new family's plan makes
+  `bench` take a family.
 - Add family tests for identity mismatches, unavailable channels, malformed replies and lost
   connections. For outputs, test a stop during a lease, drain and quarantine. Verify the commands
   sent and the reported states.
@@ -312,6 +318,19 @@ hardware or use real bench state.
   mutant with an assertion. A crash or import error does not count. The `MUTANTS` list is
   **append-only**. Add a mutant for a new guard and a deterministic test if random steps rarely
   reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
+
+Budget 100 to 190 test functions for a new family's own tests.
+
+- 10 to 20 for identity and model rows.
+- 15 to 30 for catalog facts.
+- 25 to 45 for simulator behaviours the bench has shown.
+- 35 to 60 for hooks and tools. For each, cover the ordinary case, the refusal, the turn-off
+  path and one fault of each kind. Add one mutant for each safety-check rule.
+- 5 to 20 for the family's own message parsing, such as setup strings or waveform transfers.
+- 10 to 15 for the bench probe.
+
+Write one case for each kind of fault, not a round of hardening tests, since the class's tests
+and conformance checks already cover the class's behaviour.
 
 Never weaken the oracle, property test or mutation check to make a test pass. Before submitting,
 run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
