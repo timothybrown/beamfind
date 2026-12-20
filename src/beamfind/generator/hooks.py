@@ -11,7 +11,16 @@ from beamfind.workers import SequenceContext
 
 class GeneratorHooks(ABC):
     @abstractmethod
-    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState: ...
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """On or off as read, else unknown. Never infer it from other state."""
+
+    @abstractmethod
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's turn-off, and nothing else."""
+
+    @abstractmethod
+    def send_on(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's turn-on. Refuse unless the call has committed."""
 
     @abstractmethod
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:

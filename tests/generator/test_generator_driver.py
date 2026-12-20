@@ -31,6 +31,7 @@ class ExampleFamily(GeneratorDriver):
     setting_order = setting_matches = _no_io
     panel_locked = release_panel = power_on = _no_io
     enter_write = leave_write = external_inputs = _no_io
+    send_on = send_off = _no_io
 
     def fixed_outputs(self):
         return {}
@@ -100,9 +101,11 @@ async def test_tools_and_effects_are_declared_once(unit_config):
         spec = tools[name]
         with pytest.raises(ToolError, match="unavailable"):
             await spec.handler(None, spec.input_model())
+    # Only a turn-off naming no channel of the model is refused, before any I/O.
     stop = tools["output_off"]
-    report = await stop.handler(None, stop.input_model(channels=["CH1", "other"]))
-    assert report.outputs["CH1"] == "unknown" and report.errors
+    with pytest.raises(ToolError, match="other") as refused:
+        await stop.handler(None, stop.input_model(channels=["other"]))
+    assert "bench_safe" in refused.value.next_step
 
 
 def test_limits_model_parses_high_low_and_load(unit_config):

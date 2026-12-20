@@ -5,21 +5,41 @@ import math
 import pytest
 from pydantic import ValidationError
 
-from beamfind.catalog.scpi import parse
+from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse, render
 from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Health, Refused
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
+
+
+def _jam(rig):
+    """Raw reads never come back empty, so the resync can't finish."""
+
+    def never_empty(size):
+        rig.clock.sleep(0.05)
+        return b"0\n", True
+
+    rig.tap.raw_transfer = never_empty
+
 
 ADAPTER = Adapter(
     family=TekAFGFamily,
     make_sim=SimTekAFG,
+    transport=TekAFGTransport,
     lock=lambda sim: setattr(sim, "klock", True),
     turn_on=lambda sim: sim.panel_channel_on_off(),
+    is_on=lambda sim: sim.output_on,
+    jam_link=_jam,
+    unjam_link=lambda rig: delattr(rig.tap, "raw_transfer"),
     identify="*IDN?",
     output="OUTPut1?",
+    off="OUTPut1 OFF",
+    errors="SYSTem:ERRor?",
     amplitude="SOURce1:VOLTage?",
     unlock="SYSTem:KLOCk OFF",
     panel_load=50,
@@ -140,7 +160,53 @@ async def test_unchecked_firmware_gets_the_standard_notice(tmp_path):
         assert first.firmware == "1.2.0"
 
 
-def test_the_row():
+@pytest.mark.anyio
+async def test_on_and_off_wire_text(tmp_path, unit_config):
+    catalog = load_catalog(TekAFGFamily.catalog_path())
+
+    class Recorder:
+        op_id = None
+
+        def __init__(self):
+            self.sent = []
+
+        def send(self, entry, args):
+            self.sent.append(render(catalog.entry(entry).set, args))
+
+    ctx = Recorder()
+    driver = TekAFGFamily(
+        unit_config(
+            driver="tek_afg",
+            limits={"CH1": {"high": 1, "low": -1, "load": 50}},
+            wiring={},
+        )
+    )
+    driver.send_off(ctx, "CH1")
+    assert ctx.sent == ["OUTPut1 OFF"]
+    # Turning on is only ever sent after the call's commit.
+    with pytest.raises(Refused, match="commit"):
+        driver.send_on(ctx, "CH1")
+    assert ctx.sent == ["OUTPut1 OFF"]
+    ctx.op_id = "op-1"
+    driver.send_on(ctx, "CH1")
+    assert ctx.sent == ["OUTPut1 OFF", "OUTPut1 ON"]
+    with pytest.raises(ToolError, match="CH2"):
+        driver.send_off(ctx, "CH2")
+
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.sim.panel_channel_on_off()
+        await r.run(lambda ctx: r.driver.send_off(ctx, "CH1"))
+        assert r.writes == ["OUTPut1 OFF"] and not r.sim.output_on
+        assert await r.run(lambda ctx: r.driver.read_output(ctx, "CH1")) == "off"
+
+
+def test_the_row(monkeypatch, unit_config):
+    found = UsbtmcTransport(lambda: None, TekAFGFamily.stb_mode, "1-2", node="/dev/x")
+    monkeypatch.setattr("beamfind.instruments.tek_afg.open_usbtmc", lambda *args: found)
+    unit = unit_config(driver="tek_afg", limits={"CH1": {}}, wiring={})
+    transport = TekAFGFamily.open_transport(unit)
+    assert isinstance(transport, TekAFGTransport)
+    assert (transport.usb_path, transport.node) == ("1-2", "/dev/x")
     [row] = TekAFGFamily.models
     assert (row.idn_maker, row.idn_model) == ("TEKTRONIX", "AFG2021")
     assert row.bench_checked == {"1.1.9"} and row.name_seen
@@ -188,7 +254,10 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
     async with generator_rig(ADAPTER, tmp_path, power_on="last") as r:
         result = await r.tool("status")
         assert result.power_on == "last"
-        assert r.tap.received[:4] == [
+        # The resync on open leaves its probe's reply unread. The worker's
+        # identity query then interrupts it, which the -410 records.
+        assert r.tap.received[:5] == [
+            "*IDN?",
             "*IDN?",
             "SYSTem:KLOCk?",
             "MEMory:STATe:RECall:AUTo?",
@@ -562,8 +631,15 @@ async def test_impossible_display_levels_never_earn_a_write(
 @pytest.mark.anyio
 async def test_power_on_in_the_error_queue_is_not_a_fault(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
-        r.sim.errors.append((-410, "Query INTERRUPTED"))
+        # The resync on open leaves its probe's reply unread, and the worker's
+        # identity query interrupts it: that -410 is expected, once.
+        seen = []
+        r.tap.rewrite = lambda m: (
+            (lambda data: seen.append(data) or data) if m == "SYSTem:ERRor?" else None
+        )
         result = await r.tool("status")
+        assert any(reply.startswith(b"-410") for reply in seen)
+        r.tap.rewrite = None
         assert not result.errors and not r.sim.errors
         assert not result.notes and not result.notices
         assert r.worker.state.health is Health.OK

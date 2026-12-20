@@ -1,8 +1,9 @@
 """Run a generator family's contract through its tools and a real worker.
 
-The adapter supplies the simulator, panel operations, wire probes and a pair
-of settings that exercise a documented side effect. The fixture uses the
-first channel, a High Z load and an initially off output.
+The adapter supplies the simulator, the family's transport, panel operations,
+wire probes, a way to jam the link so that it can't be cleared, and a pair of
+settings that exercise a documented side effect. The fixture uses the first
+channel, a High Z load and an initially off output.
 """
 
 import asyncio
@@ -13,6 +14,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from beamfind.bench_tools import _turn_off
 from beamfind.catalog.model import load_catalog
 from beamfind.command_tools import CommandArgs, _command_query, _command_set
 from beamfind.effects import Effect
@@ -20,8 +22,14 @@ from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.transports.usbtmc import UsbtmcTransport
-from beamfind.workers import Authority, InstrumentWorker
+from beamfind.transports.base import AmbiguousIO
+from beamfind.workers import (
+    Authority,
+    Health,
+    InstrumentWorker,
+    Refused,
+    UnitUnavailable,
+)
 from tests.conftest import FakeClock, make_unit_config
 from tests.scope.conformance import DeviceTap
 
@@ -30,10 +38,16 @@ from tests.scope.conformance import DeviceTap
 class Adapter:
     family: type[GeneratorDriver]
     make_sim: Callable
+    transport: type
     lock: Callable
     turn_on: Callable
+    is_on: Callable
+    jam_link: Callable
+    unjam_link: Callable
     identify: str
     output: str
+    off: str
+    errors: str
     amplitude: str
     unlock: str
     panel_load: float
@@ -65,6 +79,8 @@ class Rig:
                 for ch in family.models[0].channels
             },
         )
+        # Another session's lease: it refuses every write but bench_safe's.
+        self.held = False
         self.clock = clock = FakeClock()
         self.sim = adapter.make_sim(
             clock=clock.monotonic, serial=unit.instrument_serial, **options
@@ -79,7 +95,7 @@ class Rig:
             self.open_transport,
             self.catalog,
             self.journal,
-            admit=lambda *a, **kw: None,
+            admit=self.admit,
             authorize=lambda *a, **kw: pytest.fail("unexpected approval"),
             finished=lambda *a, **kw: None,
             on_generation=lambda *a: None,
@@ -99,8 +115,12 @@ class Rig:
         )
         self.tools = {spec.name: spec for spec in self.driver.tool_specs(unit.name)}
 
+    def admit(self, authority, unit, *, label):
+        if self.held and authority.route != "safe":
+            raise Refused(f"another session holds {unit}")
+
     def open_transport(self):
-        return UsbtmcTransport(
+        return self.adapter.transport(
             lambda: SimKernelPort(
                 self.tap, self.clock.monotonic, sleep=self.clock.sleep
             ),
@@ -126,6 +146,29 @@ class Rig:
     async def direct(self, command):
         fn = _command_query if "?" in command else _command_set
         return await fn(self.call, CommandArgs(unit="wave", command=command))
+
+    async def bench_safe(self):
+        authority = Authority("other", "another session", "safe")
+        return await _turn_off(self.call.app, "wave", authority)
+
+    def sent(self, mark):
+        """What went to the device since ``mark``, but the worker's error reads."""
+        return [m for m in self.tap.received[mark:] if m != self.adapter.errors]
+
+    def fixed(self):
+        return list(self.driver.fixed_outputs().values())
+
+    def lose_next(self, query):
+        """The next ``query`` gets no reply: the device never sees it."""
+        lost = []
+
+        def drop(message):
+            if message == query and not lost:
+                lost.append(message)
+                return True
+            return False
+
+        self.tap.drop = drop
 
     async def run(self, fn):
         return await self.worker.submit(
@@ -162,7 +205,8 @@ async def a_model_or_serial_mismatch_writes_nothing(r):
     r.tap.rewrite = mismatch
     with pytest.raises(ToolError, match="serial"):
         await r.tool("configure", frequency=1000)
-    assert r.tap.received == [r.adapter.identify]
+    # The transport's own resync may use the identity query too.
+    assert set(r.tap.received) == {r.adapter.identify}
     assert r.worker.state.identity is None
 
 
@@ -370,6 +414,199 @@ async def arb_save_commits_before_copy_and_is_refused_while_its_slot_may_play(r)
         assert r.journal.operations() == [operation]
 
 
+async def output_off_sends_off_then_verifies(r):
+    r.adapter.turn_on(r.sim)
+    await r.tool("status")
+    mark = len(r.tap.received)
+    report = await r.tool("output_off", channels=[r.channel, "CH9"])
+    assert r.sent(mark) == [r.adapter.off, r.adapter.output]
+    assert not r.adapter.is_on(r.sim)
+    assert report.outputs == {r.channel: "off"}
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
+    assert report.cannot_switch == r.fixed()
+    # The name the model lacks is explained once the others have stopped.
+    assert "CH9" in report.notes[-1] and "nothing to turn off" in report.notes[-1]
+
+    # Names are matched without regard to case, and none means all.
+    for channels in ([r.channel.lower()], None, []):
+        r.adapter.turn_on(r.sim)
+        report = await r.tool("output_off", channels=channels)
+        assert report.outputs == {r.channel: "off"} and not r.adapter.is_on(r.sim)
+
+    # With no channel the model has, nothing is sent and bench_safe is named.
+    r.adapter.turn_on(r.sim)
+    mark = len(r.tap.received)
+    with pytest.raises(ToolError, match="CH9") as refused:
+        await r.tool("output_off", channels=["CH9"])
+    assert "bench_safe" in refused.value.next_step
+    assert r.sent(mark) == [] and r.adapter.is_on(r.sim)
+
+
+async def off_is_only_a_read_of_off(r):
+    r.adapter.turn_on(r.sim)
+    r.garble(r.adapter.output)
+    report = await r.tool("output_off")
+    assert r.adapter.off in r.tap.received and not r.adapter.is_on(r.sim)
+    assert report.outputs == {r.channel: "unknown"}
+    assert "unknown" in report.details[r.channel]
+    assert any("bench_safe" in note for note in report.notes)
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"
+    assert not r.worker.state.off_verified
+
+    r.tap.rewrite = None
+    assert (await r.tool("status")).channels[r.channel].output == "off"
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
+
+    # A new connection forgets the old reading. Still off at the device,
+    # the channel is unknown until it is read off on this connection.
+    r.sim.power_cycle()
+    r.clock.sleep(30)
+    r.garble(r.adapter.output)
+    status = await r.tool("status")
+    assert status.channels[r.channel].output == "unknown"
+    assert r.worker.state.generation == 2
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"
+    assert not r.adapter.is_on(r.sim)
+
+
+async def bench_safe_turns_off_past_leases_and_quarantine_and_lists_fixed_outputs(r):
+    r.adapter.turn_on(r.sim)
+    await r.tool("status")
+    r.held = True
+    with pytest.raises(Refused) as refused:
+        await r.tool("output_off")
+    assert any("bench_safe" in note for note in refused.value.__notes__)
+    assert r.adapter.is_on(r.sim)
+
+    # A lost reply on a link that can't be cleared quarantines the unit.
+    r.adapter.jam_link(r)
+    r.lose_next(r.adapter.output)
+    with pytest.raises(AmbiguousIO):
+        await r.tool("status")
+    assert r.worker.state.health is Health.QUARANTINED
+    r.adapter.unjam_link(r)
+    r.tap.drop = None
+
+    report = await r.bench_safe()
+    assert report.outputs == {r.channel: "off"}, report
+    assert not r.adapter.is_on(r.sim)
+    assert report.cannot_switch == r.fixed()
+    assert r.worker.state.health is Health.OK
+
+
+async def a_turn_off_after_a_lost_reply_clears_the_link_first(r):
+    r.adapter.turn_on(r.sim)
+    await r.tool("status")
+
+    # bench_safe's own verifying read is lost: it escalates once, and its
+    # emergency route clears the link and identifies before sending again.
+    r.lose_next(r.adapter.output)
+    mark = len(r.tap.received)
+    report = await r.bench_safe()
+    sent = r.sent(mark)
+    assert sent[:2] == [r.adapter.off, r.adapter.output]
+    again = sent.index(r.adapter.off, 1)
+    between = sent[2:again]
+    assert len(between) >= 2 and set(between) == {r.adapter.identify}
+    assert sent[again:] == [r.adapter.off, r.adapter.output]
+    assert report.outputs == {r.channel: "off"}
+    assert any("escalated" in note for note in report.notes)
+    assert r.worker.state.health is Health.OK
+
+    # The output_off route recovers in place: the resync, then a fresh read.
+    r.adapter.turn_on(r.sim)
+    r.lose_next(r.adapter.output)
+    mark = len(r.tap.received)
+    with pytest.raises(AmbiguousIO) as lost:
+        await r.tool("output_off")
+    assert any("bench_safe" in note for note in lost.value.__notes__)
+    sent = r.sent(mark)
+    assert sent[:2] == [r.adapter.off, r.adapter.output]
+    assert set(sent[2:-1]) == {r.adapter.identify} and len(sent[2:-1]) >= 2
+    assert sent[-1] == r.adapter.output
+    assert r.worker.state.health is Health.OK
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
+    mark = len(r.tap.received)
+    assert (await r.tool("output_off")).outputs == {r.channel: "off"}
+    assert r.sent(mark) == [r.adapter.off, r.adapter.output]
+    assert not (await r.tool("status")).errors
+
+
+async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way(
+    r,
+):
+    stop = r.driver.panel_stop()
+    r.adapter.turn_on(r.sim)
+    await r.tool("status")
+
+    # bench_safe sends OFF, but its read is lost and the link stays jammed:
+    # however the device stands now, nothing read it off.
+    r.adapter.jam_link(r)
+    r.lose_next(r.adapter.output)
+    report = await r.bench_safe()
+    assert r.tap.received.count(r.adapter.off) == 1
+    assert report.outputs == {r.channel: "unknown"}
+    assert report.cannot_switch == r.fixed()
+    assert any(stop in text for text in [*report.errors, *report.notes])
+    assert any(stop in notice for notice in r.worker.state.notices)
+    assert r.worker.state.health is Health.QUARANTINED
+
+    # Turned on again at the panel, a link that can't be reopened sends nothing.
+    r.tap.drop = None
+    r.adapter.turn_on(r.sim)
+    report = await r.bench_safe()
+    assert r.tap.received.count(r.adapter.off) == 1 and r.adapter.is_on(r.sim)
+    assert report.outputs == {r.channel: "unknown"}
+    assert report.cannot_switch == r.fixed()
+    assert any(stop in note for note in report.notes)
+    with pytest.raises(UnitUnavailable) as refused:
+        await r.tool("output_off")
+    notes = getattr(refused.value, "__notes__", [])
+    assert "bench_safe" in str(refused.value) + "".join(notes)
+
+    # Once the link clears, bench_safe reads it off and the notice goes.
+    r.adapter.unjam_link(r)
+    report = await r.bench_safe()
+    assert report.outputs == {r.channel: "off"} and not r.adapter.is_on(r.sim)
+    assert not any(stop in notice for notice in r.worker.state.notices)
+    assert r.worker.state.health is Health.OK
+
+
+async def busy_reasons_name_on_and_unknown_outputs(r):
+    state = r.worker.state
+    [reason] = [x for x in r.driver.busy_reasons(state) if r.channel in x]
+    assert "unknown" in reason and "wave_status" in reason
+    await r.tool("status")
+    assert r.driver.busy_reasons(state) == []
+    r.adapter.turn_on(r.sim)
+    assert r.driver.busy_reasons(state) == []  # cached: nothing read it on yet
+    await r.tool("status")
+    [reason] = r.driver.busy_reasons(state)
+    assert r.channel in reason and " on" in reason
+    assert "wave_status" in reason and "wave_output_off" in reason
+    r.garble(r.adapter.output)
+    await r.tool("status")
+    [reason] = r.driver.busy_reasons(state)
+    assert "unknown" in reason and "wave_status" in reason
+
+
+async def outputs_not_off_reads_afresh(r):
+    await r.tool("status")
+    r.adapter.turn_on(r.sim)
+    mark = len(r.tap.received)
+    [line] = await r.run(r.driver.outputs_not_off)
+    assert r.sent(mark) == [r.adapter.output]
+    assert r.channel in line and "on" in line
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "on"
+    r.garble(r.adapter.output)
+    [line] = await r.run(r.driver.outputs_not_off)
+    assert "unknown" in line
+    r.tap.rewrite = None
+    r.adapter.turn_on(r.sim)  # the panel turns it off again
+    assert await r.run(r.driver.outputs_not_off) == []
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -385,6 +622,13 @@ CHECKS = {
         arb_load_uploads_to_edit_memory,
         arb_load_is_refused_while_edit_memory_may_play_on_an_on_or_unknown_channel,
         arb_save_commits_before_copy_and_is_refused_while_its_slot_may_play,
+        output_off_sends_off_then_verifies,
+        off_is_only_a_read_of_off,
+        bench_safe_turns_off_past_leases_and_quarantine_and_lists_fixed_outputs,
+        a_turn_off_after_a_lost_reply_clears_the_link_first,
+        a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
+        busy_reasons_name_on_and_unknown_outputs,
+        outputs_not_off_reads_afresh,
     )
 }
 

@@ -30,7 +30,7 @@ from beamfind.generator.types import InstrumentError
 from beamfind.instruments.base import OutputState, ToolError
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.discovery import open_usbtmc
-from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Refused, SequenceContext
 
 
@@ -377,12 +377,21 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         "Check the generator's declared load against the wiring. Trigger Out can drive "
         "3.5 V even with the main output off. Use <unit>_status to check the output "
         "and <unit>_configure to change a signal while off. Check the readback for "
-        "changes to other settings. Remote turn-off is unavailable in this build."
+        "changes to other settings. <unit>_output_off turns the output off and reads "
+        "it back: only a reading of off is off."
     )
 
     @classmethod
-    def open_transport(cls, unit: UnitConfig) -> UsbtmcTransport:
-        return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
+    def open_transport(cls, unit: UnitConfig) -> TekAFGTransport:
+        # Every new connection resyncs as it opens, before the identity check.
+        found = open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
+        return TekAFGTransport(
+            found._open_port,
+            found.stb_mode,
+            usb_path=found.usb_path,
+            node=found.node,
+            device=found.device,
+        )
 
     @staticmethod
     def simulator(
@@ -468,6 +477,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             raise ToolError(f"{self.unit.name} has no channel {channel}.")
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        # Programmer p. 2-34. On the bench 0 meant off, also in DC.
         self._check_channel(channel)
         return {"0": "off", "1": "on"}.get(
             ctx.query("output.state", {"x": 1}).strip(_SPACE), "unknown"
@@ -523,6 +533,16 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         ctx.send("trace.copy", {"slot": slot, "memory": "EMEMory"})
         if ctx.query("common.opc").strip(_SPACE) != "1":
             raise ToolError("The generator did not confirm the waveform copy.")
+
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        self._check_channel(channel)
+        ctx.send("output.state", {"x": 1, "state": False})
+
+    def send_on(self, ctx: SequenceContext, channel: str) -> None:
+        self._check_channel(channel)
+        if ctx.op_id is None:
+            raise Refused("The output is turned on only after the call's commit.")
+        ctx.send("output.state", {"x": 1, "state": True})
 
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         self._check_channel(channel)

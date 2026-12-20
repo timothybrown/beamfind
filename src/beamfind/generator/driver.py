@@ -1,6 +1,9 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
 import inspect
+import time
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
 from typing import ClassVar, Never
 
@@ -30,6 +33,7 @@ from beamfind.generator.types import (
     ConfigureArgs,
     ConfigureResult,
     GeneratorStatus,
+    InstrumentError,
     OutputOffArgs,
 )
 from beamfind.instruments.base import (
@@ -45,7 +49,24 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError
-from beamfind.workers import SequenceContext, UnitState
+from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.workers import Health, Priority, SequenceContext, UnitState
+
+# What a turn-off that didn't read off says (the 2230's wording).
+STILL_OFF = "bench_safe still turns the outputs off"
+# A link clear, the identity check, every OFF and every read, with room to spare.
+TURN_OFF_S = 30.0
+
+
+def _listed(names: Iterable[str]) -> str:
+    names = list(names)
+    if len(names) < 2:
+        return "".join(names)
+    return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _described(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}" if str(error) else type(error).__name__
 
 
 @equipment_class
@@ -56,6 +77,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     output_bearing = True
     quarantine_exit = "safe"
     limits_model = GENERATOR_LIMITS
+    # The connection whose error queue was drained since the link's last clear.
+    _quiet_generation: int | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -165,7 +188,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         power = self.power_on(ctx)
         if power is None:
             ctx.unit.connection_notes.append("The power-on setting could not be read.")
-        for error in self.read_errors(ctx, True):
+        for error in self._errors(ctx):
             ctx.unit.connection_notes.append(error.text)
         if locked is not False:
             raise ToolError(
@@ -182,7 +205,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self.leave_write(ctx)
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
-        return [e.text for e in self.read_errors(ctx, False)]
+        return [e.text for e in self._errors(ctx)]
 
     def _channel(self, ctx: SequenceContext, channel: str) -> ChannelStatus:
         row = self._configured_row(self.unit)
@@ -190,6 +213,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         settings = self.read_settings(ctx, channel)
         limits = self.read_limits(ctx, channel)
         output = self.read_output(ctx, channel)
+        self._record(ctx, {channel: output})
         signal = peaks(row, settings, bounds.load, instrument_limits=limits)
         return ChannelStatus(
             output=output,
@@ -487,39 +511,309 @@ class GeneratorDriver(GeneratorHooks, Driver):
             deadline_s=30 + 2 * len(changes),
         )
 
-    # Until a stop can be verified, never claim one or infer an idle bench.
-    def snapshot(self, ctx: SequenceContext) -> dict:
-        return {"channels": {ch: {"live": "unknown"} for ch in self.unit.limits}}
+    # Turning off and verified off. Off is only ever an output read off. What
+    # wasn't read is unknown, also after a reconnect: the worker drops the
+    # snapshot on every new connection.
 
-    def busy_reasons(self, state: UnitState) -> list[str]:
+    def _record(
+        self,
+        ctx: SequenceContext,
+        readings: Mapping[str, OutputState],
+        *,
+        whole: bool = False,
+    ) -> None:
+        """Store fresh output readings as the unit's snapshot. With ``whole``,
+        every channel not in ``readings`` becomes unknown; otherwise it keeps
+        its last reading on this connection. The snapshot and ``turned_on_by``
+        are replaced, never changed, so a reader on another thread never sees
+        one change."""
+        old = ctx.unit.snapshot if isinstance(ctx.unit.snapshot, dict) else {}
+        kept = {} if whole else dict(old.get("channels") or {})
+        channels = {
+            ch: kept.get(ch, {"live": "unknown", "timer_on": None})
+            for ch in self.unit.limits
+        }
+        for ch, live in readings.items():
+            # Timer point: timer_on is the service timer's pending state for
+            # the channel (book.view), unknown until the timer is wired in.
+            channels[ch] = {"live": live, "timer_on": None}
+        observed = time.time()
+        ctx.unit.snapshot = {"observed_at": observed, "channels": channels}
+        ctx.unit.snapshot_at = observed
+        off = {ch for ch, live in readings.items() if live == "off"}
+        if off & ctx.unit.turned_on_by.keys():
+            ctx.unit.turned_on_by = {
+                ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
+            }
+        # Timer point: a channel read on while its obligation is pending is
+        # Beamfind's, also after a reconnect: turned_on_by[ch] = its operation.
+        if readings and all(c["live"] == "off" for c in channels.values()):
+            self._withdraw_panel_notice(ctx)
+
+    def _read_outputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
+        """Read every output afresh. Whatever happens, store what was read and
+        leave the rest unknown."""
+        readings: dict[str, OutputState] = {}
+        try:
+            for ch in self.unit.limits:
+                readings[ch] = self.read_output(ctx, ch)
+        finally:
+            self._record(ctx, readings, whole=True)
+        return readings
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        self._read_outputs(ctx)
+        return ctx.unit.snapshot
+
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        readings = self._read_outputs(ctx)
         return [
-            *super().busy_reasons(state),
-            f"{state.name} outputs have not been verified off",
+            f"{ch} reads {live}" + ("" if live == "on" else " (not read off)")
+            for ch, live in readings.items()
+            if live != "off"
         ]
 
-    def _unverified_stop(self) -> SafeReport:
+    def busy_reasons(self, state: UnitState) -> list[str]:
+        unit = self.unit.name
+        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
+        channels = snapshot.get("channels") or {}
+        reasons = super().busy_reasons(state)
+        for ch in self.unit.limits:
+            entry = channels.get(ch)
+            live = entry.get("live") if isinstance(entry, dict) else None
+            if live == "on":
+                reasons.append(
+                    f"{unit} {ch} last read on: {unit}_status reads it again,"
+                    f" and {unit}_output_off turns it off"
+                )
+            elif live != "off":
+                reasons.append(
+                    f"{unit} {ch} last read unknown: {unit}_status reads it again"
+                )
+        # Timer point: each pending timer, with its way out (book.busy_reasons).
+        return reasons
+
+    def _panel_notice(self, channels: Iterable[str]) -> str:
+        channels = list(channels)
+        stay = "stays" if len(channels) == 1 else "stay"
+        return (
+            f"{self.unit.name}: Beamfind couldn't clear the link, so it sent no"
+            f" turn-off, and {_listed(channels)} {stay} unknown until read off."
+            f" At the panel: {self.panel_stop()}"
+        )
+
+    def _stand_panel_notice(self, ctx: SequenceContext) -> None:
+        text = self._panel_notice(self.unit.limits)
+        ctx.edit_notices(
+            lambda notices: notices if text in notices else [*notices, text]
+        )
+
+    def _withdraw_panel_notice(self, ctx: SequenceContext) -> None:
+        text = self._panel_notice(self.unit.limits)
+        if text in ctx.unit.notices:
+            ctx.edit_notices(lambda notices: [n for n in notices if n != text])
+
+    def _errors(self, ctx: SequenceContext) -> list[InstrumentError]:
+        """Drain the error queue. The first drain on a connection, and the
+        first after a link clear, expects the one interruption a clear may
+        leave (the family's ``read_errors`` decides what that is)."""
+        expected = self._quiet_generation != ctx.unit.generation
+        errors = self.read_errors(ctx, expected)
+        self._quiet_generation = ctx.unit.generation
+        return errors
+
+    def _clear_link(self, ctx: SequenceContext) -> None:
+        """The family's transport clear. Only a clear that ends in step unpoisons
+        the link; one that fails raises, and nothing more is sent."""
+        transport = ctx.transport
+        if transport is None:
+            raise ToolError("the transport isn't open", unit=self.unit.name)
+        try:
+            transport.clear(ctx.deadline)
+        finally:
+            self._quiet_generation = None
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """Clear the link, identify, then read every output afresh. Until read,
+        each is unknown. A link that can't be cleared quarantines the unit, and
+        a standing notice names the panel way."""
+        self._record(ctx, {}, whole=True)
+        try:
+            self._clear_link(ctx)
+        except DeviceGone:
+            raise
+        except Exception as e:  # noqa: BLE001 - a failed clear quarantines
+            ctx.note(f"recovery couldn't clear the link: {_described(e)}")
+            self._stand_panel_notice(ctx)
+            return Health.QUARANTINED
+        try:
+            self.identify(ctx)
+            self._read_outputs(ctx)
+        except DeviceGone:
+            raise
+        except Exception as e:  # noqa: BLE001 - a failed recovery quarantines
+            ctx.note(f"recovery failed after the link clear: {_described(e)}")
+            return Health.QUARANTINED
+        return Health.OK
+
+    def _turn_off(
+        self,
+        ctx: SequenceContext,
+        channels: list[str],
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager] = nullcontext,
+        timer_item: bool = False,
+    ) -> SafeReport:
+        """Every Beamfind turn-off. A poisoned link is cleared first, and on
+        the emergency route the identity is checked before any write. Then
+        OFF goes to each channel, and every output is read afresh. No lease,
+        drain, quarantine or reading stops it. Nothing here waits on the disk
+        before an OFF."""
+        unit = self.unit.name
+        transport = ctx.transport
+        if transport is None:
+            raise ToolError("the transport isn't open", unit=unit)
+        if transport.poisoned:
+            try:
+                self._clear_link(ctx)
+            except DeviceGone:
+                raise
+            except Exception as e:
+                self._stand_panel_notice(ctx)
+                stop = self._panel_notice(channels)
+                raise ToolError(
+                    f"{unit}'s link couldn't be cleared: {_described(e)}",
+                    unit=unit,
+                    errors=[stop],
+                    next_step=self.panel_stop(),
+                ) from e
+            ctx.note(f"{ctx.unit.busy or 'the turn-off'} cleared the link first")
+        if emergency:
+            self.identify(ctx)
+        readings: dict[str, OutputState] = {}
+        try:
+            with self.write_sequence(ctx, turning_off=True) as found:
+                self._record(ctx, dict.fromkeys(channels, "unknown"))
+                for ch in channels:
+                    # Timer point, on the class's own routes only (not
+                    # ``timer_item``, whose item takes its own marks):
+                    # mark[ch] = book.before_off(ch), just before this OFF.
+                    # ``sending`` wraps the OFF alone.
+                    with sending():
+                        self.send_off(ctx, ch)
+                for ch in self.unit.limits:
+                    readings[ch] = self.read_output(ctx, ch)
+                    # Timer point, not on ``timer_item``: for a channel in
+                    # ``channels`` read off, book.verified_off(ch, mark[ch]).
+        finally:
+            self._record(ctx, readings, whole=True)
+        # Timer point, not on ``timer_item``: book.write_end_record() once,
+        # after every OFF and read, outside any lock; a problem it reports
+        # becomes a note. ``timer_item`` matters only once the timer is wired.
+        if readings and all(live == "off" for live in readings.values()):
+            ctx.unit.off_verified = True
         return SafeReport(
-            unit=self.unit.name,
-            outputs=dict.fromkeys(self.unit.limits, "unknown"),
+            unit=unit,
+            outputs=readings,
+            details={
+                ch: (
+                    f"{live}, read after the turn-off"
+                    if live != "unknown"
+                    else "unknown: the output couldn't be read after the turn-off"
+                )
+                for ch, live in readings.items()
+            },
             cannot_switch=list(self.fixed_outputs().values()),
-            errors=[
-                f"Remote turn-off is unavailable. Nothing was sent. {self.panel_stop()}"
-            ],
+            errors=found,
+        )
+
+    def turn_off_channel(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager] = nullcontext,
+    ) -> SafeReport:
+        """The service timer's turn-off of its own channel (its ChannelTurnOff),
+        with ``emergency=ctx.identity_delegated``. ``sending`` wraps the OFF
+        alone. It only sends and reads: the timer's item takes the marks, ends
+        the obligations and writes the end record itself. Every output read
+        off sets ``off_verified``, as bench_safe's turn-off does."""
+        return self._turn_off(
+            ctx, [channel], emergency=emergency, sending=sending, timer_item=True
         )
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
-        ctx.skip_error_collection()
-        return self._unverified_stop()
+        return self._turn_off(ctx, list(self.unit.limits), emergency=False)
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
-        ctx.skip_error_collection()
-        return self._unverified_stop()
+        """On a quarantined or wedged unit: clear a poisoned link, check the
+        identity, then turn every output off and read it. No on_connect."""
+        return self._turn_off(ctx, list(self.unit.limits), emergency=True)
+
+    def _named(self, names: list[str] | None) -> tuple[list[str], list[str]]:
+        """The model's channels a turn-off names, in any case, and the names it
+        lacks. None or no names mean every channel."""
+        if not names:
+            return list(self.unit.limits), []
+        known = {ch.casefold(): ch for ch in self.unit.limits}
+        keys = [(n, n.strip().casefold()) for n in names]
+        named = [known[key] for _, key in keys if key in known]
+        lacking = [n for n, key in keys if key not in known]
+        return list(dict.fromkeys(named)), list(dict.fromkeys(lacking))
 
     @tool(name="output_off", title="Turn the generator off", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Turn the generator's output off and check that it stopped.
-        Remote turn-off is unavailable. Check the output at the panel."""
-        return self._unverified_stop()
+        Leave channels out to turn every output off. Never asks, and jumps the
+        queue. Reports each output as off, on or unknown, as read after the
+        turn-off: only a reading of off is off. Lists the fixed outputs it
+        can't switch off in cannot_switch."""
+        unit = self.unit.name
+        channels, lacking = self._named(args.channels)
+        if not channels:
+            raise ToolError(
+                f"Nothing was sent: {unit} has no channel {_listed(lacking)}. It has"
+                f" only {_listed(self.unit.limits)}.",
+                unit=unit,
+                next_step=(
+                    f"Name {_listed(self.unit.limits)}, or leave channels out to turn"
+                    f" every output off. bench_safe turns every output off."
+                ),
+            )
+
+        def turn_off(ctx: SequenceContext) -> SafeReport:
+            report = self._turn_off(ctx, channels, emergency=ctx.identity_delegated)
+            for name in lacking:
+                ctx.note(
+                    f"{name} isn't a channel of {unit}, which has only"
+                    f" {_listed(self.unit.limits)}, so there was nothing to turn off"
+                    " there"
+                )
+            left = [ch for ch in channels if report.outputs.get(ch) != "off"]
+            if left:
+                read = ", ".join(f"{ch} reads {report.outputs.get(ch)}" for ch in left)
+                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
+            return report
+
+        route = call.authority.route
+        try:
+            return await call.app.workers[unit].submit(
+                turn_off,
+                label=f"{unit}_output_off",
+                authority=call.authority,
+                writes=True,
+                deadline_s=TURN_OFF_S,
+                priority=Priority.SAFE,
+                allow_unhealthy=route == "safe",
+            )
+        except Exception as error:
+            # The worker adds this itself everywhere but on the safe route.
+            if route == "safe":
+                error.add_note(STILL_OFF)
+            raise
 
     @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)
     async def trigger(self, call: CallContext, args: ToolInput) -> ToolResult:
