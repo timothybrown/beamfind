@@ -37,6 +37,7 @@ from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeadlineExceeded,
+    InstrumentRefused,
     Transport,
     TransportError,
 )
@@ -3216,3 +3217,19 @@ async def test_a_refusal_keeps_the_writes_sent_before_it(make_bench):
         await bench.run(two)
     assert "Settings sent before the failure: RANGE 1" in refused.value.__notes__
     assert bench.calls_to("finished")[-1] == ("finished", TOKEN_A, "supply", True)
+
+
+async def test_a_refused_opening_identity_closes_the_link_and_says_so(make_bench):
+    """An *IDN? the meter refuses while the connection is identified isn't turned
+    into a "link still usable" refusal: the identity check failed, the transport
+    is closed, and the report says the next call opens it again."""
+    bench, port, _ = meter_bench(make_bench)
+    port.lines["*IDN?"] = "?>\r\n"
+    with pytest.raises(InstrumentRefused) as refused:
+        await bench.run(lambda ctx: ctx.query("function"), writes=False)
+    shown = "\n".join([str(refused.value), *getattr(refused.value, "__notes__", [])])
+    assert "still usable" not in shown
+    assert "closed the transport; the next call opens it again" in shown
+    assert bench.worker.state.identity is None and not bench.worker._identified
+    assert bench.worker.state.health is Health.ABSENT
+    assert port.lines_sent() == ["\x03", "*IDN?"]

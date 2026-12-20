@@ -2569,9 +2569,14 @@ class InstrumentWorker:
                 if ambiguous is not None:
                     self._escalate(item, ctx, ambiguous)
                     result, error, ran = self._attempt(item, ctx)
-                if isinstance(error, InstrumentRefused):
-                    error = self._instrument_refusal(error)
                 stage = ctx._stage
+                # A refused *IDN? while opening or identifying stays as it is: the
+                # identity check failed, and the link is closed below.
+                if isinstance(error, InstrumentRefused) and stage not in (
+                    "open",
+                    "identify",
+                ):
+                    error = self._instrument_refusal(error)
                 self._record_stop(item, error, ctx._notes, ctx._refused_op_id)
                 if item.op_id is not None:
                     self._journal_outcome(item, *self._outcome(ctx, error), ctx._notes)
