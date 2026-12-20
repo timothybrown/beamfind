@@ -474,6 +474,36 @@ class TekAFGFamily(GeneratorDriver):
         # the renderer sends, including its choice of decimal precision.
         return float(text.split()[-1]) if type(value) is float else value
 
+    @staticmethod
+    def _defer_hold(changes: dict[str, Setting], current: Settings) -> bool:
+        """Can only the existing hold fit the requested pulse frequency?"""
+        if (
+            "frequency" not in changes
+            or changes.get("shape", current["shape"]) != "pulse"
+            or "pulse_width" in changes
+            or "pulse_duty" in changes
+        ):
+            return False
+        width, duty = current["pulse_width"], current["pulse_duty"]
+        lead, trail = current["pulse_leading"], current["pulse_trailing"]
+        if None in (width, duty, lead, trail):
+            return False
+        # Programmer pp. 2-61 to 2-65. Use the shorter edges already applied
+        # when choosing an order. The instrument decides the actual bounds.
+        edges = min(lead, changes.get("pulse_leading", lead)) + min(
+            trail, changes.get("pulse_trailing", trail)
+        )
+        period = 1 / changes["frequency"]
+        low = max(30e-9, 0.625 * edges, period * 0.00001)
+        high = min(period - 0.8 * edges, period * 0.99999)
+        fits = {
+            "width": low <= width <= high,
+            "duty": low <= period * duty / 100 <= high,
+        }
+        return (
+            fits.get(current["pulse_hold"], False) and not fits[changes["pulse_hold"]]
+        )
+
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
@@ -494,7 +524,7 @@ class TekAFGFamily(GeneratorDriver):
         for edge in ("pulse_leading", "pulse_trailing"):
             if shrinking(edge):
                 first.append(edge)
-        if "pulse_hold" in changes:
+        if "pulse_hold" in changes and not self._defer_hold(changes, current):
             first.append("pulse_hold")
         held = changes.get("pulse_hold", current["pulse_hold"])
         if held == "width" and shrinking("pulse_width"):

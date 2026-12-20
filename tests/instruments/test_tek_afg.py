@@ -239,6 +239,17 @@ async def test_set_pulse_hold_and_shorten_width_before_a_faster_cycle(tmp_path):
         fast = await r.tool("configure", frequency=10e6, pulse_hold="duty")
         assert fast.after.settings["pulse_width"] == 50e-9
         await r.tool("configure", frequency=1e6)
+        # The old duty can produce a short pulse and then hold its width.
+        # Holding the old 500 ns width first would prevent the shorter cycle.
+        short = await r.tool("configure", frequency=10e6, pulse_hold="width")
+        assert short.after.settings["pulse_width"] == 50e-9
+        assert short.after.settings["pulse_hold"] == "width"
+        # Conversely, keeping 50 ns across a slower cycle gives 5% duty.
+        # Holding that duty before speeding up would give an impossible 5 ns.
+        await r.tool("configure", frequency=1e6)
+        fast = await r.tool("configure", frequency=10e6, pulse_hold="duty")
+        assert fast.after.settings["pulse_duty"] == 50
+        await r.tool("configure", frequency=1e6)
         held = await r.tool(
             "configure", frequency=10e6, pulse_hold="width", pulse_width=40e-9
         )
