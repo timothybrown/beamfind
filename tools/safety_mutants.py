@@ -498,6 +498,32 @@ _OUTPUT_ON_NEVER_SENT = (
     'assert "OUTPUT ON" not in sim.received[mark:], sim.received[mark:]'
 )
 
+# The meter's guards.
+_FLUKE45 = "src/beamfind/instruments/fluke45.py"
+_METER_EFFECTS = "src/beamfind/meter/effects.py"
+_NEVER = "                    if False:\n"
+_RANGE_IN_CURRENT = (
+    "        lambda c: isinstance(c.op, RangeOp) and c.before.primary in CURRENT,\n"
+    "        {DMM4020: C, FLUKE45: E},\n"
+)
+_PATH_COMMIT = (
+    "                texts = [step.text for step in steps]\n"
+    "                op_id = ctx.commit(\n"
+)
+_VERIFIED_AT_SEND = (
+    "            form, text, self.unit.profile, any_profile=entry_id == IDN_ENTRY\n"
+    "        )\n"
+    "        if reason is not None:\n"
+)
+_NEVER_AT_SEND = _VERIFIED_AT_SEND.replace("if reason is not None:", "if False:")
+_NO_PROMPT = (
+    '                raise self._ambiguous("read", "no prompt by the deadline")\n'
+)
+_HELD_TAKEOVER = (
+    '            ctx.report_takeover(detail, remote="unknown")\n'
+    '            if kind in ("setting", "approved"):\n'
+)
+
 MUTANTS = (
     Mutant(
         "A",
@@ -2490,6 +2516,116 @@ MUTANTS = (
             f"{_PROPERTY}::test_zero_limits_prevent_a_remote_reset[{{layout}}]"
         ),
         "assert problems == expected",
+    ),
+    # The meter's rules: each caught by the meter check, K1 to K6, which
+    # the scope machine runs with the meter beside the scope.
+    Mutant(
+        "METER_LEAVE_UNPROBED",
+        "meter_configure leaves current with no probe confirming the 10 A jack",
+        "ScopeNoTrouble",
+        ((_FLUKE45, '                    if "before" in judged.probe:\n', _NEVER),),
+    ),
+    Mutant(
+        "METER_ENTRY_MISMATCH",
+        "an unmarked entry to current goes on with a wiring mismatch recorded",
+        "ScopeNoTrouble",
+        (
+            (
+                _METER_EFFECTS,
+                "        return not bench.mismatch\n",
+                "        return True\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_FLUKE45_RANGE",
+        "a range change in current on the Fluke 45 profile goes unmarked",
+        "ScopeNoTrouble",
+        (
+            (
+                _METER_EFFECTS,
+                _RANGE_IN_CURRENT,
+                _RANGE_IN_CURRENT.replace("FLUKE45: E", "FLUKE45: C"),
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_SEND_BEFORE_COMMIT",
+        "meter_current_path sends its change before ctx.commit journals the intent",
+        "ScopeNoTrouble",
+        (
+            (
+                _FLUKE45,
+                _PATH_COMMIT,
+                _PATH_COMMIT.replace(
+                    "                op_id",
+                    "                for step in steps:\n"
+                    "                    ctx.send(step.entry, step.args)\n"
+                    "                op_id",
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_DIRECT_PATH",
+        "a direct set that changes the current path passes",
+        "ScopeNoTrouble",
+        (
+            (
+                _FLUKE45,
+                "            CHANGES_CURRENT_PATH: changes,\n",
+                "            CHANGES_CURRENT_PATH: False,\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_UNVERIFIED_QUERY",
+        "a rendered query the bench hasn't verified on the unit's profile is sent"
+        " (RANGE2? on the Fluke 45 profile)",
+        "ScopeNoTrouble",
+        (
+            ("src/beamfind/workers.py", _VERIFIED_AT_SEND, _NEVER_AT_SEND),
+            (
+                _FLUKE45,
+                "        if secondary.on and ctx.unit.profile == DMM4020_PROFILE:\n",
+                "        if secondary.on:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_SETTER_BEFORE_IDENTITY",
+        "the meter's power-on bit leaves the identity standing, so a setter goes"
+        " before *IDN? matches again",
+        "ScopeNoTrouble",
+        ((_FLUKE45, '        ctx.identity_stale(f"{unit} {POWERED_ON}")\n', ""),),
+    ),
+    Mutant(
+        "METER_TAKEOVER_SETTER",
+        "a change found taken over while held sends its setters",
+        "ScopeNoTrouble",
+        (
+            (
+                _FLUKE45,
+                _HELD_TAKEOVER,
+                _HELD_TAKEOVER.replace(
+                    'if kind in ("setting", "approved"):', "if False:"
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "METER_SERIAL_POISON",
+        "a serial line's missing prompt leaves the transport usable before Ctrl-C",
+        "ScopeNoTrouble",
+        (
+            (
+                "src/beamfind/transports/serial.py",
+                _NO_PROMPT,
+                _NO_PROMPT.replace("raise self._ambiguous", "error = self._ambiguous")
+                + "                self._unpoison()\n"
+                + "                raise error\n",
+            ),
+        ),
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
