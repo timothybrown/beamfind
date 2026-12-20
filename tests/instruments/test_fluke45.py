@@ -12,29 +12,42 @@ checked. Pages are the DMM4020 Users Manual's (077-0364-02) unless marked F45.
 
 import contextlib
 import itertools
+import json
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import test_server as srv
+from conftest import FakeClock
+from mcp import Client
 from meter.conformance import CHECKS, Panel, meter_rig, meter_unit, run_conformance
 
+from beamfind.app import App
 from beamfind.catalog.index import load_index
 from beamfind.catalog.index import search as search_index
 from beamfind.catalog.model import ArgType, Form, load_catalog
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
+from beamfind.config import BenchConfig
 from beamfind.effects import Effect
 from beamfind.instruments import fluke45 as family_module
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
-    CURRENT_OR_UNKNOWN,
+    CHANGES_CURRENT_PATH,
+    DISPLAYS_UNREAD,
     HOLD_BEYOND_PROFILE,
+    NEEDS_PROBE,
     ON_DMM4020,
     ON_FLUKE45,
     Fluke45Family,
     stream_line,
 )
 from beamfind.instruments.loader import load_drivers
+from beamfind.meter import mismatch as jack_record
+from beamfind.meter.types import MeterConfiguration
+from beamfind.server import build_server, current_session
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
@@ -96,6 +109,11 @@ PANEL = Panel(
     volts=lambda sim, value: sim.set_input("volts_dc", value),
     trigger=lambda sim, value: sim.turn("trigger", value),
     fix_range=lambda sim, code: sim.turn("range", code),
+    move_lead=lambda sim, jack: sim.move_lead(jack),
+    select=lambda sim, primary, secondary: (
+        sim.turn("function", primary),
+        secondary is not None and sim.turn("secondary", secondary),
+    ),
 )
 
 
@@ -228,19 +246,27 @@ class Expected:
     refuse_when: frozenset[str] = frozenset()
 
 
-def configure(*predicates: str) -> Expected:
-    return Expected(Effect.CONFIGURE, refuse_when=frozenset(predicates))
+def configure(*predicates: str | tuple[str, ...]) -> Expected:
+    flat = [
+        p
+        for given in predicates
+        for p in ((given,) if isinstance(given, str) else given)
+    ]
+    return Expected(Effect.CONFIGURE, refuse_when=frozenset(flat))
 
 
-CURRENT = CURRENT_OR_UNKNOWN
+# The effect table's predicates: a display not read, a probe needed first (which a
+# direct command never runs), a change to the current path.
+CURRENT = (DISPLAYS_UNREAD, NEEDS_PROBE, CHANGES_CURRENT_PATH)
 INTERNAL = Expected(Effect.CONFIGURE, "internal")
 PASSIVE = Expected(Effect.PASSIVE)
 FORBIDDEN = Expected(Effect.FORBIDDEN, "refused")
 
 # Every form, by kind and wire, from the plan's effect table: a non-current function
 # or a range-affecting operation (RANGE, AUTO, FIXED, REL, RELSET, RELCLR, MIN, MAX,
-# MNMX, MNMXSET, MMCLR, DB, DBPOWER, DBCLR, MINSET, MAXSET) or a rate change refuses
-# while a current function is on or the state is unknown; the current mnemonics are
+# MNMX, MNMXSET, MMCLR, DB, DBPOWER, DBCLR, MINSET, MAXSET) or a rate change is sent
+# only where the effect table says CONFIGURE with no probe, for the displays read in
+# the same sequence; the current mnemonics are
 # CONFIGURE and internal; SAVE is DESTRUCTIVE and CALL ENERGIZE, both internal; *RST
 # is internal and unused, ENERGIZE since it can leave a current function on; trigger
 # types 1-3, *TRG and the modifiers that leave the range alone are plain CONFIGURE.
@@ -367,7 +393,7 @@ def test_classes():
     # unless the profile lacks it, and refused, naming why, if it does.
     for profile, absent in ABSENT.items():
         live = {
-            CURRENT: False,
+            **dict.fromkeys(CURRENT, False),
             ON_FLUKE45: profile == "fluke45",
             ON_DMM4020: profile == "dmm4020",
             HOLD_BEYOND_PROFILE: False,
@@ -376,13 +402,15 @@ def test_classes():
             parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
             reason = refusal(parsed, live)
             assert (reason is not None) is (wire in absent), (profile, wire, reason)
-        # A current function on, or a state not read, refuses every form that
-        # depends on it, on either profile.
+        # Any of the table's predicates true, or not established, refuses every
+        # form that depends on it, on either profile.
         for value in (True, None):
-            for wire, form in forms("set").items():
-                if CURRENT in form.refuse_when:
-                    parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
-                    assert refusal(parsed, {**live, CURRENT: value}) is not None, wire
+            for predicate in CURRENT:
+                for wire, form in forms("set").items():
+                    if predicate in form.refuse_when:
+                        parsed = ParsedCommand(None, "set", form, {}, wire)  # type: ignore[arg-type]
+                        reason = refusal(parsed, {**live, predicate: value})
+                        assert reason is not None, (wire, predicate)
 
 
 def test_forbidden_and_internal_forms_carry_their_reasons():
@@ -391,9 +419,7 @@ def test_forbidden_and_internal_forms_carry_their_reasons():
             if form.effect is Effect.FORBIDDEN:
                 assert form.refused and form.refused.strip(), wire
             reasons = [form.internal] if form.internal else []
-            reasons += (
-                [form.refuse_when[CURRENT]] if CURRENT in form.refuse_when else []
-            )
+            reasons += [form.refuse_when[p] for p in CURRENT if p in form.refuse_when]
             for reason in reasons:
                 # A reason names what to use instead, by the unit's own name.
                 assert "<unit>_" in reason or "bench_" in reason or "panel" in reason, (
@@ -418,49 +444,6 @@ def test_forbidden_and_internal_forms_carry_their_reasons():
         with pytest.raises(CommandRefused) as caught:
             parse(CATALOG, text)
         assert refused[text] and refused[text] in str(caught.value), text
-
-
-async def test_state_dependent_forms_refuse_on_current_or_unknown(tmp_path):
-    # Read now, on the meter as it stands: the profile from the identity, and the
-    # current check only for a form that depends on it.
-    def live(text: str):
-        return lambda ctx: rig.driver.live_predicates(ctx, parse(CATALOG, text))
-
-    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-        count = len(rig.lines)
-        assert await rig.run(live("TRIGGER 1")) == {ON_FLUKE45: False, ON_DMM4020: True}
-        # Nothing read for it (the worker's error read after the call aside).
-        assert [line for line in rig.since(count) if line != "*ESR?"] == []
-        assert (await rig.run(live("VDC")))[CURRENT] is False
-        # No secondary: refused, !>; then the worker's error read.
-        assert rig.lines[-3:] == ["FUNC1?", "FUNC2?", "*ESR?"]
-    # A current function on either display, or a display not read, refuses.
-    for setup in (
-        lambda sim: sim.turn("function", "ADC"),
-        lambda sim: (sim.turn("function", "VDC"), sim.turn("secondary", "AAC")),
-        lambda sim: sim.turn("function", "AACDC"),
-    ):
-        async with meter_rig(FAMILY, make_sim, tmp_path, initialize=False) as rig:
-            rig.sim.move_lead("mA")
-            setup(rig.sim)
-            await rig.initialize()
-            assert (await rig.run(live("RANGE 1")))[CURRENT] is True, rig.sim.state
-
-    # A display the meter names in a way the family doesn't know, or won't name
-    # (?>, not understood), is unknown, and unknown refuses.
-    def not_understood():
-        raise sim_module._command_error()
-
-    for secondary in (lambda: "PERIOD", not_understood):
-        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
-            rig.sim._secondary = secondary
-            assert (await rig.run(live("REL")))[CURRENT] is True
-    # The Fluke 45 profile, on a real Fluke 45's identity.
-    async with meter_rig(
-        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
-    ) as rig:
-        found = await rig.run(live("AUTO"))
-        assert found == {ON_FLUKE45: True, ON_DMM4020: False, CURRENT: False}
 
 
 def test_trigger_takes_one_to_three():
@@ -619,10 +602,10 @@ def test_a_refused_secondary_with_data_lines_is_unknown():
             {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
         )
         live = meter.live_predicates(ctx, clr2)
-        assert live[CURRENT] is False and refusal(clr2, live) is None, lines
+        assert live[DISPLAYS_UNREAD] is False and refusal(clr2, live) is None, lines
     # Any line before the !> isn't that answer (with echo on, the transport has
-    # already dropped the one echo): the secondary is unknown, so the interim
-    # guard refuses.
+    # already dropped the one echo): the secondary is unknown, so CLR2 (which may
+    # leave a current function) is refused.
     for lines in (
         ("ADC",),
         ("FUNC2?", "ADC"),
@@ -635,7 +618,8 @@ def test_a_refused_secondary_with_data_lines_is_unknown():
             {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
         )
         live = meter.live_predicates(ctx, clr2)
-        assert live[CURRENT] is True and refusal(clr2, live) is not None, lines
+        assert live[DISPLAYS_UNREAD] is True, lines
+        assert refusal(clr2, live) == clr2.form.refuse_when[DISPLAYS_UNREAD], lines
 
 
 async def test_a_trigger_waits_out_the_slowest_first_reading(tmp_path):
@@ -720,7 +704,7 @@ def test_a_missing_profile_is_named_before_the_current_guard():
     ):
         parsed = parse(CATALOG, text)
         live = {
-            CURRENT: True,
+            **dict.fromkeys(CURRENT, True),
             ON_FLUKE45: profile == "fluke45",
             ON_DMM4020: profile == "dmm4020",
         }
@@ -1432,3 +1416,381 @@ async def test_a_fresh_reading_in_trigger_4_or_5_is_refused_naming_latest(
         lines = rig.since(start)
         assert lines.count("VAL?") == 1 and not _setters(lines)
         assert not any(line.startswith("MEAS") for line in lines)
+
+
+# --- The current path -------------------------------------------------------------
+
+
+@asynccontextmanager
+async def meter_app(tmp_path: Path, **unit):
+    """The App with one simulated DMM4020 on a fake clock, started, a session's
+    connection open: tools go through the server as Claude Code calls them (a
+    marked tool's call approved in its prompt). Yields the App, its meter and a
+    function that calls a tool, returning (failed, text)."""
+    clock = FakeClock()
+    meter_config = meter_unit(FAMILY, **unit)
+    sim = make_sim(
+        clock=clock.monotonic,
+        serial=meter_config.instrument_serial,
+        line_settings=FAMILY.line_settings_for(meter_config),
+    )
+    app = App(
+        BenchConfig(units={"meter": meter_config}, state_dir=tmp_path / "app-state"),
+        simulate=True,
+        sims={"meter": sim},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    info = srv.new_session()
+    reset = current_session.set(info)
+    try:
+        async with srv.running(app, info):
+            await srv.settle(app)
+
+            async def call(name: str, arguments: dict) -> tuple[bool, str]:
+                async with Client(server=build_server(app), mode="legacy") as c:
+                    result = await c.call_tool(name, arguments)
+                return result.is_error, srv.text(result)
+
+            yield app, sim, call
+    finally:
+        current_session.reset(reset)
+
+
+async def test_fluke45_profile_marks_every_range_affecting_current_operation(
+    tmp_path,
+):
+    fluke45 = lambda **o: make_sim(model="45", **o)
+    ranging = [
+        "RANGE 1",
+        "AUTO",
+        "FIXED",
+        "REL",
+        "RELSET 0.1",
+        "RELCLR",
+        "MIN",
+        "MAX",
+        "MINSET 0.1",
+        "MAXSET 0.1",
+        "MMCLR",
+        "DB",
+        "DBPOWER",
+        "DBCLR",
+        "RATE F",
+    ]
+    for primary, secondary in (("ADC", None), ("VDC", "AAC")):
+        async with meter_rig(
+            FAMILY, fluke45, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
+        ) as rig:
+            assert rig.worker.state.profile == "fluke45"
+            rig.sim.move_lead("10A")
+            PANEL.select(rig.sim, primary, secondary)
+            count = len(rig.lines)
+            for text in ranging:
+                with pytest.raises(ToolError, match="meter_current_path"):
+                    await rig.set(text)
+            for args in (
+                {"range": 2},
+                {"autorange": False},
+                {"rate": "M"},
+                {"rel": True},
+                {"minmax": "max"},
+                {"db": "off"},
+            ):
+                with pytest.raises(ToolError, match="meter_current_path"):
+                    await rig.configure(**args)
+            assert rig.requested(rig.since(count)) == [], rig.since(count)
+            # The marked tool does it, and says where range names come from.
+            result = await rig.current_path(
+                expect={"primary": primary, "secondary": secondary or "off"},
+                range=2,
+                current_path="changes range",
+                jack="10A",
+                wiring_mismatch=False,
+                profile="fluke45",
+            )
+            assert result.sent == ["RANGE 2"] and result.probe is None
+            assert any(RANGE_TABLE in note for note in result.notes), result.notes
+    # With no current function, the same operations are ordinary; and DBCLR gives
+    # back what REL took (checked by behaviour): REL with the range fixed, then
+    # DBCLR leaves no modifier and autorange back.
+    async with meter_rig(FAMILY, fluke45, tmp_path) as rig:
+        await rig.set("RANGE 2")
+        await rig.set("REL")
+        assert (await rig.query("MOD?")).reply.strip() == "32"
+        assert (await rig.query("AUTO?")).reply.strip() == "0"
+        await rig.set("DBCLR")
+        assert (await rig.query("MOD?")).reply.strip() == "0"
+        assert (await rig.query("AUTO?")).reply.strip() == "1"
+        result = await rig.configure(rate="F", range=3)
+        assert result.sent == ["RANGE 3", "RATE F"], result.sent
+
+
+RANGE_TABLE = "Range names come from the Fluke 45 manual's table"
+
+
+async def test_the_probe_restores_the_previous_range(tmp_path):
+    def probe(rig):
+        def framed(ctx):
+            with rig.driver.write_sequence(ctx):
+                return rig.driver._probe(ctx)
+
+        return rig.run(framed, writes=True)
+
+    for function, ranging, put_back in (
+        ("ADC", lambda sim: sim.turn("autorange", True), ("1", None)),
+        ("ADC", lambda sim: sim.turn("range", 6), ("0", "6")),
+        ("AAC", lambda sim: sim.turn("range", 4), ("0", "4")),
+        ("AAC", lambda sim: sim.turn("autorange", True), ("1", None)),
+    ):
+        async with meter_rig(
+            FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
+        ) as rig:
+            rig.sim.move_lead("10A")
+            rig.sim.turn("function", function)
+            ranging(rig.sim)
+            count = len(rig.lines)
+            found = await probe(rig)
+            assert found.outcome == "10A", found
+            code = {"ADC": 5, "AAC": 3}[function]
+            sent = rig.requested(rig.since(count))
+            restore = "AUTO" if put_back[1] is None else f"RANGE {put_back[1]}"
+            assert sent == [f"RANGE {code}", restore], sent
+            assert (await rig.query("AUTO?")).reply.strip() == put_back[0]
+            if put_back[1] is not None:
+                assert (await rig.query("RANGE1?")).reply.strip() == put_back[1]
+            assert rig.driver.last_probe == found
+    # A restore that fails leaves the probe inconclusive, saying so.
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
+    ) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        actions = rig.sim._actions
+        original = actions["AUTO"]
+
+        def refuse(t):
+            raise sim_module._execution_error()
+
+        actions["AUTO"] = refuse
+        try:
+            found = await probe(rig)
+        finally:
+            actions["AUTO"] = original
+        assert found.outcome == "inconclusive" and "putting back" in found.detail
+
+
+async def test_a_mismatch_record_survives_a_restart_and_clears_on_a_corrected_bench_file(
+    tmp_path, monkeypatch
+):
+    state = tmp_path / "state"
+    ten_amp = meter_unit(FAMILY, current_jack="10A")
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=ten_amp, state_dir=state
+    ) as rig:
+        rig.sim.move_lead("mA")
+        result = await rig.configure(function="ADC")
+        assert [p.outcome for p in result.probes] == ["mismatch"]
+    # A restart: the record is read again, lazily, and holds.
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=ten_amp, state_dir=state
+    ) as rig:
+        assert rig.driver._mismatch is None  # not read as it attached
+        assert (await rig.jack()).mismatch.state == "recorded"
+        with pytest.raises(ToolError, match="no wiring mismatch is recorded"):
+            await rig.configure(function="ADC")
+    # Corrected in the bench file (a new wiring date, or another jack declared), or
+    # another meter on the cable: the record doesn't apply.
+    for corrected in (
+        meter_unit(FAMILY, current_jack="10A", wiring_date=date(2027, 1, 2)),
+        meter_unit(FAMILY, current_jack="mA"),
+        meter_unit(FAMILY, current_jack="10A", instrument_serial="7654321"),
+    ):
+        async with meter_rig(
+            FAMILY, make_sim, tmp_path, unit=corrected, state_dir=state
+        ) as rig:
+            assert (await rig.jack()).mismatch.state == "none", corrected
+    async with meter_rig(
+        FAMILY,
+        make_sim,
+        tmp_path,
+        unit=meter_unit(FAMILY, current_jack="10A", wiring_date=date(2027, 1, 2)),
+        state_dir=state,
+    ) as rig:
+        rig.sim.move_lead("10A")
+        result = await rig.configure(function="ADC")
+        assert [p.outcome for p in result.probes] == ["10A"]
+
+    # A write that fails keeps the mismatch in memory, and says it wasn't saved.
+    def full(path, value, **_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(jack_record, "write_json_atomic", full)
+    async with meter_rig(FAMILY, make_sim, tmp_path, unit=ten_amp) as rig:
+        rig.sim.move_lead("mA")
+        result = await rig.configure(function="ADC")
+        assert any("wasn't saved" in note for note in result.notes), result.notes
+        status = await rig.jack()
+        assert status.mismatch.state == "recorded" and status.mismatch.saved is False
+        assert not jack_record.path_for(rig.state_dir, "meter").exists()
+
+
+async def test_an_unreadable_record_refuses_only_the_unmarked_entry(tmp_path):
+    state = tmp_path / "state"
+    state.mkdir()
+    record = state / "meter.jack-mismatch.json"
+    record.write_text("{not json")
+    ten_amp = meter_unit(FAMILY, current_jack="10A")
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=ten_amp, state_dir=state
+    ) as rig:
+        rig.sim.move_lead("10A")
+        # Ordinary settings go on.
+        await rig.configure(function="OHMS")
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="meter_current_path"):
+            await rig.configure(function="ADC")
+        assert rig.requested(rig.since(count)) == []
+        status = await rig.jack()
+        assert status.mismatch.state == "unreadable", status
+        assert "moved aside" in (status.mismatch.note or "")
+        assert [p.name for p in state.iterdir() if "unreadable" in p.name]
+        assert json.loads(record.read_text())["current_jack"] == "10A"
+        # Through the prompt, saying a mismatch is recorded: the entry goes.
+        result = await rig.current_path(
+            expect={"primary": "OHMS", "secondary": "off"},
+            function="ADC",
+            current_path="enters",
+            jack="10A",
+            wiring_mismatch=True,
+            profile="dmm4020",
+        )
+        assert result.sent == ["ADC"] and result.probe.outcome == "10A"
+
+
+async def test_a_direct_set_that_changes_the_current_path_is_refused_naming_the_tool(
+    tmp_path,
+):
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
+    ) as rig:
+        rig.sim.move_lead("10A")
+        for (primary, secondary), text, why in (
+            # A leave: it needs a probe first, which a direct command never runs.
+            (("ADC", None), "VDC", "meter_configure, which runs the probe"),
+            (("ADC", "AAC"), "CLR2", "meter_configure, which runs the probe"),
+            (("AAC", "ADC"), "VAC2", "meter_configure, which runs the probe"),
+            # A leave with no current primary to probe in, and AC+DC current.
+            (("VDC", "ADC"), "OHMS", "meter_current_path, which asks the user"),
+            (("VDC", "AAC"), "CLR2", "meter_current_path, which asks the user"),
+            (("AACDC", None), "VDC", "meter_current_path, which asks the user"),
+        ):
+            PANEL.select(rig.sim, primary, secondary)
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match=why):
+                await rig.set(text)
+            assert text not in rig.since(count), (text, rig.since(count))
+        # The current mnemonics are internal, naming both tools.
+        for text in ("ADC", "AAC2"):
+            internal = parse(CATALOG, text).form.internal
+            assert internal and "<unit>_current_path" in internal, text
+    # End to end, through command_set on the App: refused, and never sent.
+    async with meter_app(tmp_path, current_jack="10A") as (_app, sim, call):
+        sim.move_lead("10A")
+        sim.turn("function", "ADC")
+        start = len(sim.log)
+        failed, said = await call("command_set", {"unit": "meter", "command": "VDC"})
+        assert failed and "meter_configure, which runs the probe" in said, said
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert "VDC" not in sent and sim.state.function == "ADC", sent
+
+
+async def test_ordinary_direct_sets_pass(tmp_path):
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="mA")
+    ) as rig:
+        rig.sim.move_lead("mA")
+        for (primary, secondary), text in (
+            (("VDC", None), "OHMS"),  # resistance, with no current function
+            (("ADC", None), "RANGE 1"),  # a mA range change on the DMM4020
+            (("ADC", None), "VDC2"),  # a volts secondary beside a current primary
+            (("VDC", "ADC"), "RANGE 2"),  # a volts range change, current secondary
+            (("ADC", "VDC"), "CLR2"),  # a volts secondary cleared beside current
+        ):
+            PANEL.select(rig.sim, primary, secondary)
+            count = len(rig.lines)
+            await rig.set(text)
+            assert text in rig.since(count), (text, rig.since(count))
+    # End to end, through command_set on the App.
+    async with meter_app(tmp_path, current_jack="10A") as (_app, sim, call):
+        failed, said = await call("command_set", {"unit": "meter", "command": "OHMS"})
+        assert not failed, said
+        assert sim.state.function == "OHMS"
+        # And the marked tool through the server, approved in its prompt: the
+        # entry, then the probe right after it.
+        sim.move_lead("10A")
+        start = len(sim.log)
+        failed, said = await call(
+            "meter_current_path",
+            {
+                "expect": {"primary": "OHMS", "secondary": "off"},
+                "function": "ADC",
+                "current_path": "enters",
+                "jack": "10A",
+                "wiring_mismatch": False,
+                "profile": "dmm4020",
+            },
+        )
+        assert not failed, said
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert sent.index("ADC") < sent.index("RANGE 5"), sent
+
+
+async def test_a_direct_set_forgets_the_remembered_state(tmp_path):
+    async with meter_rig(
+        FAMILY, make_sim, tmp_path, unit=meter_unit(FAMILY, current_jack="10A")
+    ) as rig:
+        rig.sim.move_lead("mA")
+        await rig.configure(function="OHMS", wires=4)
+        assert rig.driver.wire_mode_as_sent == 4  # as last sent
+        await rig.configure(function="ADC")  # the probe records a mismatch
+        assert rig.driver.last_probe is not None
+
+        def forget(ctx):
+            rig.driver.before_direct(ctx, parse(CATALOG, "RATE F"))
+            return rig.driver.remembered
+
+        remembered = await rig.run(forget, writes=True)
+        assert remembered == MeterConfiguration()
+        assert rig.driver.wire_mode_as_sent is None and rig.driver.last_probe is None
+        # Never the mismatch record.
+        assert (await rig.jack()).mismatch.state == "recorded"
+        # Through a real direct set too.
+        rig.driver.wire_mode_as_sent = 4
+        await rig.set("RATE F")
+        assert rig.driver.wire_mode_as_sent is None
+
+
+async def test_the_current_path_tool_is_refused_after_a_power_cycle(tmp_path):
+    # The real tool through the server, approved in its prompt: a power cycle
+    # found as the call starts refuses it, with nothing it asked for sent.
+    async with meter_app(tmp_path, current_jack="10A") as (_app, sim, call):
+        sim.move_lead("10A")
+        sim.power_cycle()
+        start = len(sim.log)
+        failed, said = await call(
+            "meter_current_path",
+            {
+                "expect": {"primary": "VDC", "secondary": "off"},
+                "function": "ADC",
+                "current_path": "enters",
+                "jack": "10A",
+                "wiring_mismatch": False,
+                "profile": "dmm4020",
+            },
+        )
+        assert failed and "approved call never goes on" in said, said
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert "*IDN?" in sent and "ADC" not in sent, sent
+        assert sim.state.function == "VDC"

@@ -15,6 +15,10 @@ The tools, each declared once here with its effect, which never changes:
   measurement, which can open or close the circuit the meter is wired into, so the
   user approves each call in Claude Code's prompt.
 
+``configure`` and ``current_path`` run the family's sequences
+(``configure_in``, ``current_path_in``), judged by the one effect table,
+``beamfind.meter.effects``.
+
 Every sequence on a meter starts the same way, which the family's framing does:
 ``reading(ctx)`` for one that only reads (as a direct query is framed), and
 ``write_sequence(ctx)`` for one that changes a setting. Each reads the meter's
@@ -28,7 +32,9 @@ import inspect
 import time
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from typing import ClassVar
+from typing import Annotated, ClassVar, Literal, Self
+
+from pydantic import Field, model_validator
 
 from beamfind.catalog.model import PROFILE_NAME
 from beamfind.catalog.scpi import ParsedCommand
@@ -37,17 +43,21 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import (
     CallContext,
     Driver,
+    DriverServices,
     ToolError,
     ToolInput,
     ToolResult,
     equipment_class,
     tool,
 )
+from beamfind.meter.effects import CurrentPath
 from beamfind.meter.readings import take_readings
 from beamfind.meter.types import (
+    Display,
     MeterConfiguration,
     MeterModelRow,
     MeterStatus,
+    ProbeRecord,
     ReadArgs,
     Reading,
     ReadResult,
@@ -60,22 +70,128 @@ from beamfind.workers import SequenceContext
 NOT_BUILT = "isn't built yet, so nothing was sent to the meter"
 
 
+FunctionName = Literal[
+    "VDC", "VAC", "VACDC", "FREQ", "OHMS", "CONT", "DIODE", "ADC", "AAC", "AACDC"
+]
+RateName = Literal["S", "M", "F"]
+RangeCode = Annotated[int, Field(ge=1, le=7)]
+
+
 class ConfigureArgs(ToolInput):
-    pass
+    """meter_configure's settings, each optional. At most one function change: a
+    ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
+    order: ``wires``, ``range`` or ``autorange``, ``rate``, the modifiers, then
+    ``trigger``."""
+
+    display: Display = "primary"
+    function: FunctionName | None = None
+    clear_secondary: bool = False
+    wires: Literal[2, 4] | None = None
+    range: RangeCode | None = None
+    autorange: bool | None = None
+    rate: RateName | None = None
+    hold_threshold: Annotated[int, Field(ge=1, le=4)] | None = None
+    hold: bool | None = None
+    db_ref: Annotated[int, Field(ge=1, le=21)] | None = None
+    db: Literal["db", "power", "off"] | None = None
+    rel: bool | None = None
+    rel_base: Annotated[float, Field(allow_inf_nan=False)] | None = None
+    minmax: Literal["min", "max", "both", "off"] | None = None
+    compare_high: Annotated[float, Field(allow_inf_nan=False)] | None = None
+    compare_low: Annotated[float, Field(allow_inf_nan=False)] | None = None
+    compare: bool | None = None
+    trigger: Annotated[int, Field(ge=1, le=5)] | None = None
+
+    @model_validator(mode="after")
+    def _one_way_each(self) -> Self:
+        if self.function is not None and self.clear_secondary:
+            raise ValueError(
+                "one function change per call: give a function or clear_secondary,"
+                " not both"
+            )
+        if self.range is not None and self.autorange is not None:
+            raise ValueError("give range (which fixes it) or autorange, not both")
+        if self.rel is not None and self.rel_base is not None:
+            raise ValueError("give rel or rel_base (REL with that base), not both")
+        given = self.model_dump(exclude={"display", "clear_secondary"})
+        if self.clear_secondary or any(v is not None for v in given.values()):
+            return self
+        raise ValueError("say what to change: no setting was given")
 
 
 class ConfigureResult(ToolResult):
+    """The settings before the call and after it, each read back; every command
+    sent, in order; each probe of the current jack; and, if the call stopped before
+    its last step, why (``stopped``)."""
+
     before: MeterConfiguration = MeterConfiguration()
     after: MeterConfiguration = MeterConfiguration()
+    sent: list[str] = Field(default_factory=list)
+    probes: list[ProbeRecord] = Field(default_factory=list)
+    stopped: str | None = None
+
+
+class ExpectedDisplays(ToolInput):
+    """The functions the caller believes each display has now; ``off`` for a
+    secondary that is off."""
+
+    primary: FunctionName
+    secondary: FunctionName | Literal["off"]
 
 
 class CurrentPathArgs(ToolInput):
-    pass
+    """meter_current_path's arguments: one thing to do (a function change, which may
+    add a range or autorange and a rate; a ``clear``; a range or autorange; or a
+    rate), and what the caller expects of it, each checked against the meter and
+    the bench file."""
+
+    display: Display = "primary"
+    function: FunctionName | None = None
+    clear: Literal["secondary", "rel", "minmax", "db"] | None = None
+    range: RangeCode | None = None
+    autorange: Literal[True] | None = None
+    rate: RateName | None = None
+    expect: ExpectedDisplays
+    current_path: CurrentPath
+    jack: str
+    wiring_mismatch: bool
+    profile: Literal["dmm4020", "fluke45"]
+
+    @model_validator(mode="after")
+    def _one_thing(self) -> Self:
+        if self.range is not None and self.autorange is not None:
+            raise ValueError("give range (which fixes it) or autorange, not both")
+        ranged = self.range is not None or self.autorange is not None
+        if self.function is not None:
+            if self.clear is not None:
+                raise ValueError("do one thing: a function change or a clear, not both")
+        elif self.clear is not None:
+            if ranged or self.rate is not None:
+                raise ValueError("a clear goes on its own, with no range or rate")
+        elif ranged:
+            if self.rate is not None:
+                raise ValueError(
+                    "a range goes on its own; only a function change may add a rate"
+                )
+        elif self.rate is None:
+            raise ValueError(
+                "say what to do: a function, a clear, a range or autorange, or a rate"
+            )
+        return self
 
 
 class CurrentPathResult(ToolResult):
+    """The settings before and after, each read back; every command sent, in order;
+    what the call did to the current path; the probe after an entry, if one ran;
+    the commit's op ID; and, if it stopped before its last step, why."""
+
     before: MeterConfiguration = MeterConfiguration()
     after: MeterConfiguration = MeterConfiguration()
+    current_path: CurrentPath | None = None
+    sent: list[str] = Field(default_factory=list)
+    probe: ProbeRecord | None = None
+    op_id: str | None = None
+    stopped: str | None = None
 
 
 # The class's own methods: its policy, which a family doesn't override.
@@ -117,6 +233,16 @@ class MeterDriver(Driver):
 
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         self.wire_mode_as_sent = None
+        # What the App lends the driver (``attach``): the state directory the
+        # wiring-mismatch record lives in, and the wall clock. None until then.
+        self.services: DriverServices | None = None
+
+    def attach(self, services: DriverServices) -> None:
+        """Keep the App's services (``Driver.attach``): the wiring-mismatch record
+        is read from its state directory, lazily, on the worker. No I/O here."""
+        if not isinstance(services, DriverServices):
+            raise TypeError(f"attach takes DriverServices, not {services!r}")
+        self.services = services
 
     def forget(self) -> None:
         """Make every remembered setting unknown, until the next read."""
@@ -314,8 +440,20 @@ class MeterDriver(Driver):
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
         """Change the meter's measurement settings.
-        Not built yet: every call is refused, with nothing sent to the meter."""
-        raise self._not_built("configure")
+        At most one function change per call (a function on a display, or
+        clear_secondary); the rest follow in this order: wires (resistance only),
+        range or autorange, rate, the modifiers, trigger (types 1 to 3). Every step
+        is judged before anything is sent, in the state it will run in; a step that
+        would switch the meter into or out of current measurement is refused,
+        naming the current-path tool. The exceptions: entering DC or AC current on
+        the primary when the bench file declares the 10 A jack and no wiring
+        mismatch is recorded (the jack is probed right after), and leaving DC or AC
+        current, or entering it on the secondary, once a probe in the same call
+        confirms the 10 A jack. A read-back that doesn't match stops the call and
+        says what was sent. Reports the settings before and after, read back."""
+        return await self._submit(
+            call, "configure", lambda ctx: self.configure_in(ctx, args)
+        )
 
     @tool(
         name="current_path",
@@ -327,5 +465,45 @@ class MeterDriver(Driver):
         self, call: CallContext, args: CurrentPathArgs
     ) -> CurrentPathResult:
         """Switch the meter into or out of current measurement, which can open or close the circuit it is wired into.
-        Not built yet: every call is refused, with nothing sent to the meter."""
+        Do one thing: a function change (display and function, which may add a
+        range or autorange and a rate), a clear (secondary, rel, minmax or db), a
+        range or autorange, or a rate. Say what it does: expect (each display's
+        function now, from the status), current_path (enters, leaves, changes
+        function, changes range or changes rate), jack (the bench file's
+        current_jack), wiring_mismatch (whether the status shows a mismatch
+        recorded) and profile (dmm4020 or fluke45). Each is checked against a fresh
+        read and the bench file before anything is sent, and refused with the right
+        value if it is wrong; a change that leaves the current path alone is
+        refused, naming the configure tool. After entering DC or AC current on a
+        declared 10 A jack it probes the jack, and records a mismatch it finds."""
+        return await self._submit(
+            call, "current_path", lambda ctx: self.current_path_in(ctx, args)
+        )
+
+    # What a family gives the tools: each runs as one sequence on the worker.
+
+    SETTINGS_S: ClassVar[float] = 60.0  # a settings sequence's deadline
+
+    async def _submit[T](
+        self, call: CallContext, name: str, fn: Callable[[SequenceContext], T]
+    ) -> T:
+        worker = call.app.workers[self.unit.name]
+        return await worker.submit(
+            fn,
+            label=f"{self.unit.name}_{name}",
+            authority=call.authority,
+            writes=True,
+            deadline_s=self.SETTINGS_S,
+        )
+
+    def configure_in(
+        self, ctx: SequenceContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """meter_configure's sequence: the family's."""
+        raise self._not_built("configure")
+
+    def current_path_in(
+        self, ctx: SequenceContext, args: CurrentPathArgs
+    ) -> CurrentPathResult:
+        """meter_current_path's sequence: the family's."""
         raise self._not_built("current_path")

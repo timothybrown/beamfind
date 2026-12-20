@@ -20,9 +20,13 @@ done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C clears it.
 ``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
 sends first.
 
-Until the server can judge the current path, the catalog's state-dependent forms
-refuse whenever a current function is on either display, or the displays can't be
-read (``live_predicates``).
+The current path (``beamfind.meter.effects``, the one table): the catalog's
+state-dependent forms are sent only where the table says CONFIGURE, with no probe,
+for the displays read in the same sequence (``live_predicates``); meter_configure
+judges each step there, and probes the current jack where a step rests on the
+10 A jack (``_probe``); meter_current_path checks its arguments against fresh reads,
+then commits before it sends anything. A confirmed mismatch on a declared 10 A
+jack is recorded (``beamfind.meter.mismatch``).
 
 The session: the connect sequence (``on_connect``: ``*ESR?``, ``PRINT 0``, LOCS),
 the start of every sequence (``_start``: ``*ESR?``'s power-on bit, read in one
@@ -32,15 +36,18 @@ then ``*IDN?``; otherwise the meter is absent, never quarantined).
 """
 
 import contextlib
+import functools
 import math
 import re
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Literal
 
-from beamfind.catalog.model import Form
-from beamfind.catalog.scpi import ParsedCommand
+from beamfind.catalog.model import Catalog, Form, for_unit, load_catalog
+from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import UnitConfig
+from beamfind.effects import Effect
 from beamfind.instruments.base import (
     IDENTITY_NEXT_STEP,
     IDN_ENTRY,
@@ -48,12 +55,44 @@ from beamfind.instruments.base import (
     ToolError,
     untested_notice,
 )
-from beamfind.meter.driver import MeterDriver, MeterModelRow
+from beamfind.meter import mismatch as jack_record
+from beamfind.meter.driver import (
+    ConfigureArgs,
+    ConfigureResult,
+    CurrentPathArgs,
+    CurrentPathResult,
+    MeterDriver,
+    MeterModelRow,
+)
+from beamfind.meter.effects import (
+    CONDITIONS,
+    DC_AC_CURRENT,
+    FUNCTIONS,
+    OFF,
+    RANGE_AFFECTING,
+    Bench,
+    Displays,
+    Function,
+    Judgement,
+    Neutral,
+    Operation,
+    RangeOp,
+    Rate,
+    Trigger,
+    Wires,
+    after,
+    judge,
+    judge_steps,
+    reckon_path,
+)
 from beamfind.meter.readings import ConfigurationChanged
 from beamfind.meter.types import (
     Display,
     DisplayState,
+    JackMismatch,
+    JackStatus,
     MeterConfiguration,
+    ProbeRecord,
     Reading,
     Validity,
 )
@@ -95,18 +134,25 @@ ROWS: tuple[MeterModelRow, ...] = (
     MeterModelRow("FLUKE", "45", None, True, frozenset(), profile=FLUKE45_PROFILE),
 )
 
-# The catalog's predicates (``live_predicates``).
-CURRENT_OR_UNKNOWN = "current_or_unknown"
+# The catalog's predicates (``live_predicates``): the profile; a Touch Hold
+# threshold beyond it; and, from the effect table for the displays read now, a
+# display that couldn't be read, an operation that needs a probe first, and one
+# that changes the current path.
+DISPLAYS_UNREAD = "displays_unread"
+NEEDS_PROBE = "needs_probe"
+CHANGES_CURRENT_PATH = "changes_current_path"
+CURRENT_PATH_PREDICATES = (DISPLAYS_UNREAD, NEEDS_PROBE, CHANGES_CURRENT_PATH)
 ON_FLUKE45 = "on_fluke45_profile"
 ON_DMM4020 = "on_dmm4020_profile"
 HOLD_BEYOND_PROFILE = "hold_threshold_beyond_profile"
 FLUKE45_HOLD_MAX = 3  # a Fluke 45's highest Touch Hold threshold
-# The functions FUNC1? and FUNC2? name, and those that pass current through the
-# meter's current jacks.
-FUNCTIONS = frozenset(
-    {"VDC", "VAC", "VACDC", "ADC", "AAC", "AACDC", "OHMS", "FREQ", "CONT", "DIODE"}
-)
-CURRENT_FUNCTIONS = frozenset({"ADC", "AAC", "AACDC"})
+# MOD?'s bits (p. 4-21), and those that fix the range.
+MIN, MAX, HOLD, DB, DBPOWER, REL, COMP = 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40
+MINMAX = MIN | MAX
+FIXES_RANGE = REL | MINMAX
+# The probe's range in each function it runs in: 2 A (p. 4-22), which the 10 A jack
+# allows there and the mA jack, or no lead, refuses (the bench, 2026-12-13 run 3).
+PROBE_RANGE = {"ADC": 5, "AAC": 3}
 
 # *ESR? bits (p. 4-14): power-on, and the errors the meter reports.
 POWER_ON = 0x80
@@ -218,7 +264,7 @@ class Fluke45Family(MeterDriver):
     # (F45 p. 5-29).
     local_key = "S1, then SHIFT (on a real Fluke 45, SHIFT alone)"
     predicates = frozenset(
-        {CURRENT_OR_UNKNOWN, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
+        {*CURRENT_PATH_PREDICATES, ON_FLUKE45, ON_DMM4020, HOLD_BEYOND_PROFILE}
     )
     transport_kind = "serial"
     line_framing = LineFraming(stream_line=stream_line)
@@ -248,6 +294,11 @@ class Fluke45Family(MeterDriver):
         self._expected_bits = 0  # *ESR? bits expected refusals set since the read
         self._last_esr: int | None = None
         self._pending_notes: list[str] = []  # for the next sequence's result
+        # The current path: the last probe of the current jack, and the
+        # wiring-mismatch record once loaded (lazily, on the worker). The wire mode
+        # as last sent is the class's (``wire_mode_as_sent``).
+        self.last_probe: ProbeRecord | None = None
+        self._mismatch: jack_record.Mismatch | None = None
 
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
@@ -331,9 +382,11 @@ class Fluke45Family(MeterDriver):
         self, ctx: SequenceContext, parsed: ParsedCommand
     ) -> dict[str, bool]:
         """The profile, from the identity; and, each for a form that depends on
-        it, whether a Touch Hold threshold is beyond the profile's, and whether a
-        current function is on either display, read now with FUNC1? and FUNC2? (a
-        display whose function can't be read counts as current)."""
+        it, whether a Touch Hold threshold is beyond the profile's, and what the
+        effect table says of the form for the displays read now with FUNC1? and
+        FUNC2? (``_judge_direct``), after the change's comparison and its remote
+        (``settle``). With no profile identified the table's predicates are left
+        out, which refuses."""
         self.settle(ctx)
         found: dict[str, bool] = {}
         profile = ctx.unit.profile
@@ -349,14 +402,33 @@ class Fluke45Family(MeterDriver):
                     and isinstance(threshold, int)
                     and threshold > FLUKE45_HOLD_MAX
                 )
-        if CURRENT_OR_UNKNOWN in parsed.form.refuse_when:
-            primary = self._function(ctx, 1)
-            secondary = self._function(ctx, 2)
-            found[CURRENT_OR_UNKNOWN] = not (
-                primary in FUNCTIONS - CURRENT_FUNCTIONS
-                and secondary in (FUNCTIONS - CURRENT_FUNCTIONS) | {"off"}
-            )
+            if any(p in parsed.form.refuse_when for p in CURRENT_PATH_PREDICATES):
+                found.update(self._judge_direct(ctx, parsed))
         return found
+
+    def _judge_direct(
+        self, ctx: SequenceContext, parsed: ParsedCommand
+    ) -> dict[str, bool]:
+        """The effect table's word on a direct set, for the displays read now. A
+        direct command never runs a probe, so only CONFIGURE with no probe passes.
+        It never needs the mismatch record: the only forms whose effect does (the
+        current mnemonics) are internal, so a mismatch counts as recorded here."""
+        displays = Displays(self._known(self._function(ctx, 1)), None)
+        displays = Displays(displays.primary, self._known(self._function(ctx, 2)))
+        bench = Bench(ctx.unit.profile, self.unit.current_jack, mismatch=True)
+        judged = judge(_direct_operation(parsed), displays, bench)
+        return {
+            DISPLAYS_UNREAD: judged.unread,
+            NEEDS_PROBE: not judged.unread
+            and judged.effect is Effect.CONFIGURE
+            and bool(judged.probe),
+            CHANGES_CURRENT_PATH: not judged.unread
+            and judged.effect is not Effect.CONFIGURE,
+        }
+
+    @staticmethod
+    def _known(function: str | None) -> str | None:
+        return function if function in FUNCTIONS or function == OFF else None
 
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
@@ -699,6 +771,7 @@ class Fluke45Family(MeterDriver):
         self._remember(ctx, fresh)
         unit = self.unit.name
         if changed:
+            self.wire_mode_as_sent = None  # the panel may have changed it, unseen
             detail = (
                 f"{unit}'s settings changed at its panel since Beamfind last read"
                 f" them: {'; '.join(changed)}"
@@ -806,14 +879,6 @@ class Fluke45Family(MeterDriver):
         )
 
     # Status and readings
-
-    def jack_status(self, ctx: SequenceContext) -> dict:
-        """Only the declaration is available until the probe record is loaded."""
-        return {
-            "declared": self.unit.current_jack,
-            "last_probe": "no probe yet",
-            "mismatch": "not loaded",
-        }
 
     def _secondary_range(
         self, ctx: SequenceContext, secondary: DisplayState
@@ -1232,6 +1297,732 @@ class Fluke45Family(MeterDriver):
             if transport is not None and hasattr(transport, "echo"):
                 transport.echo = True
 
+    # The current path: direct sets, the probe, the record, and the two tools
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """A direct set may change anything: forget the remembered settings (the
+        functions and range among them), the wire mode as last sent and the last
+        probe; never the mismatch record."""
+        self.forget()
+        self.last_probe = None
+
+    def jack_status(self, ctx: SequenceContext) -> JackStatus:
+        """The current jack for the meter's status: as the bench file declares it;
+        the last probe, with when it ran and what it found (never what the jack is
+        now); and the mismatch record, loaded now if it wasn't (unreadable counts
+        as recorded)."""
+        found = self._mismatch_state(ctx)
+        record = found.record
+        if found.unreadable is not None:
+            state = "unreadable"
+        elif found.recorded(self.unit):
+            state = "recorded"
+        else:
+            state = "none"
+        shown = record if state != "none" else None
+        return JackStatus(
+            declared=self.unit.current_jack,
+            last_probe=self.last_probe,
+            mismatch=JackMismatch(
+                state=state,
+                current_jack=None if shown is None else shown.current_jack,
+                wiring_date=None if shown is None else shown.wiring_date,
+                recorded_at=None if shown is None else shown.recorded_at,
+                saved=None if shown is None else found.saved,
+                note="; ".join(found.notes) or None,
+            ),
+        )
+
+    def _wall(self) -> float:
+        services = self.services
+        return services.wall() if services is not None else time.time()
+
+    def _mismatch_state(self, ctx: SequenceContext) -> jack_record.Mismatch:
+        """The mismatch record, loaded the first time it's needed, on the worker:
+        what loading it found to say goes in this call's notes."""
+        if self._mismatch is None:
+            services = self.services
+            state_dir = None if services is None else services.state_dir
+            self._mismatch = jack_record.load(state_dir, self.unit, self._wall)
+            for note in self._mismatch.notes:
+                ctx.note(note)
+        return self._mismatch
+
+    def _bench(self, ctx: SequenceContext) -> Bench:
+        recorded = self._mismatch_state(ctx).recorded(self.unit)
+        return Bench(ctx.unit.profile, self.unit.current_jack, mismatch=recorded)
+
+    def _record_mismatch(self, ctx: SequenceContext, probe: ProbeRecord) -> None:
+        services = self.services
+        state_dir = None if services is None else services.state_dir
+        self._mismatch = jack_record.save(state_dir, self.unit, probe.probed_at)
+        unit = self.unit.name
+        ctx.note(
+            f"{unit}'s current lead isn't in the 10 A jack the bench file declares"
+            f" ({probe.detail}): a wiring mismatch is recorded, so entering a current"
+            f" function goes through {unit}_current_path until the bench file's"
+            " current_jack or wiring_date is corrected"
+        )
+        for note in self._mismatch.notes:
+            ctx.note(note)
+
+    def _probe(self, ctx: SequenceContext) -> ProbeRecord:
+        """Probe the current jack (the DMM4020 profile only): in a primary DC or
+        AC current function with no range-fixing modifier on, send the range only
+        the 10 A jack allows (2 A), read RANGE1? back, then put back the range or
+        autorange it had, reading it back. Confirmed 10 A: accepted, read back and
+        put back. Confirmed mismatch: refused with a bare !> (the bench's answer in
+        the mA jack or with no lead), with nothing else on that could refuse it;
+        on a declared 10 A jack it is recorded. Anything else is inconclusive,
+        saying what blocked it, and records nothing."""
+        unit = self.unit.name
+        when = self._wall()
+        function: str | None = None
+
+        def done(outcome, detail: str) -> ProbeRecord:
+            probe = ProbeRecord(
+                outcome=outcome, function=function, probed_at=when, detail=detail
+            )
+            self.last_probe = probe
+            if outcome == "mismatch" and self.unit.current_jack == "10A":
+                self._record_mismatch(ctx, probe)
+            return probe
+
+        if ctx.unit.profile != DMM4020_PROFILE:
+            return done("inconclusive", "the probe runs only on the DMM4020 profile")
+        function = self._function(ctx, 1)
+        code = PROBE_RANGE.get(function or "")
+        if code is None:
+            return done(
+                "inconclusive",
+                f"the primary display reads {function or 'unknown'}, not DC or AC"
+                " current, where the probe runs",
+            )
+        modifiers = self._number(ctx, "modifier.query")
+        if modifiers is None:
+            return done("inconclusive", "MOD? couldn't be read")
+        if modifiers & REL:
+            return done("inconclusive", "REL fixes the range: clear REL first")
+        if modifiers & MINMAX:
+            return done("inconclusive", "MIN MAX fixes the range: clear MIN MAX first")
+        auto = self._number(ctx, "range.auto")
+        fixed = None if auto != 0 else self._number(ctx, "range.query", {"n": 1})
+        if auto not in (0, 1) or (auto == 0 and fixed is None):
+            return done("inconclusive", "the range in use couldn't be read")
+        sent = f"RANGE {code}"
+        try:
+            ctx.send("range.set", {"code": code})
+        except InstrumentRefused as refused:
+            if refused.prompt == "!>" and not refused.lines:
+                # The bench's answer sets *ESR? bit 4: the error read doesn't
+                # report it.
+                self._expected_bits |= EXECUTION_ERROR
+                return done(
+                    "mismatch",
+                    f"{sent} was refused (!>) in {function}: the lead is in the mA"
+                    " jack or in neither",
+                )
+            return done(
+                "inconclusive",
+                f"{sent} answered {refused.prompt}"
+                + (f" after {list(refused.lines)!r}" if refused.lines else ""),
+            )
+        read = self._number(ctx, "range.query", {"n": 1})
+        restore = self._restore_range(ctx, auto == 1, fixed)
+        put_back = "autorange" if auto == 1 else f"range {fixed}"
+        if read != code:
+            return done(
+                "inconclusive",
+                f"{sent} was accepted but RANGE1? read {read}"
+                + (f"; putting back {put_back} failed: {restore}" if restore else ""),
+            )
+        if restore is not None:
+            return done(
+                "inconclusive",
+                f"{sent} was accepted, but putting back {put_back} failed"
+                f" ({restore}): {unit} may be left on range {code}",
+            )
+        return done(
+            "10A", f"{sent} was accepted in {function}, and {put_back} put back"
+        )
+
+    def _restore_range(
+        self, ctx: SequenceContext, autorange: bool, fixed: int | None
+    ) -> str | None:
+        """Put back autorange, or the fixed range, and read it back: None if it
+        held, else what went wrong."""
+        try:
+            if autorange:
+                ctx.send("range.auto")
+            else:
+                ctx.send("range.set", {"code": fixed})
+        except InstrumentRefused as refused:
+            return f"refused ({refused.prompt})"
+        auto = self._number(ctx, "range.auto")
+        if autorange:
+            return None if auto == 1 else f"AUTO? read {auto}"
+        read = self._number(ctx, "range.query", {"n": 1})
+        if auto == 0 and read == fixed:
+            return None
+        return f"AUTO? read {auto} and RANGE1? {read}"
+
+    # meter_configure
+
+    def configure_in(
+        self, ctx: SequenceContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """meter_configure: every step judged by the effect table before anything
+        is sent, in the state it will run in (the displays read in this sequence,
+        carried forward by each earlier step); then each sent in order, read back,
+        with the probes the table asks for. A step the table doesn't call
+        CONFIGURE refuses the call with nothing sent, naming meter_current_path."""
+        unit = self.unit.name
+        with self.changing(ctx) as found:
+            before = self._read_now(ctx)
+            displays = _displays(before)
+            profile = ctx.unit.profile
+            steps = self._configure_steps(ctx, args, displays, profile)
+            if any(_rests_on_jack(step.op) for step in steps):
+                bench = self._bench(ctx)
+            else:
+                bench = Bench(profile, self.unit.current_jack, mismatch=True)
+            judgements = judge_steps([step.op for step in steps], displays, bench)
+            state = displays
+            for step, judged in zip(steps, judgements, strict=True):
+                self._refuse_unless_ordinary(step, judged, state)
+                state = after(step.op, state)
+            planned = list(zip(steps, judgements, strict=True))
+            sent: list[str] = []
+            probes: list[ProbeRecord] = []
+            stopped = None
+            for step, judged in planned:
+                if "before" in judged.probe:
+                    probe = self._probe(ctx)
+                    probes.append(probe)
+                    if probe.outcome != "10A":
+                        raise ToolError(
+                            f"{step.text} wasn't sent: it rests on the 10 A jack, and"
+                            f" the probe didn't confirm it ({probe.outcome}:"
+                            f" {probe.detail})",
+                            unit=unit,
+                            next_step=(
+                                f"use {unit}_current_path, which asks the user, to"
+                                " make the change anyway"
+                            ),
+                        )
+                stopped = self._run_step(ctx, step, sent)
+                if stopped is None and "after" in judged.probe:
+                    probe = self._probe(ctx)
+                    probes.append(probe)
+                    if probe.outcome != "10A":
+                        stopped = (
+                            f"the probe after {step.text} didn't confirm the 10 A"
+                            f" jack ({probe.outcome}: {probe.detail}), so nothing"
+                            " more was sent"
+                        )
+                if stopped is not None:
+                    break
+            after_read = self._read_back(ctx)
+        notes = _found_notes(unit, found)
+        if stopped is not None:
+            notes.append(f"{unit}_configure stopped: {stopped}; sent: {sent or 'none'}")
+        return ConfigureResult(
+            before=before,
+            after=after_read,
+            sent=sent,
+            probes=probes,
+            stopped=stopped,
+            notes=notes,
+        )
+
+    def _refuse_unless_ordinary(
+        self, step: _Step, judged: Judgement, state: Displays
+    ) -> None:
+        """Refuse, with nothing sent, a step the table doesn't call CONFIGURE (one
+        resting on a probe counts as CONFIGURE until the probe runs)."""
+        if judged.effect is Effect.CONFIGURE:
+            return
+        unit = self.unit.name
+        if judged.effect is Effect.FORBIDDEN:
+            raise ToolError(
+                f"{step.text} is refused on every route: trigger types 4 and 5 listen"
+                " on the rear trigger input, which nothing here drives; nothing was"
+                " sent",
+                unit=unit,
+                next_step="use trigger type 1, 2 or 3",
+            )
+        if judged.unread:
+            raise ToolError(
+                f"{step.text} wasn't judged: a display's function couldn't be read"
+                f" just now (primary {state.primary or 'unknown'}, secondary"
+                f" {state.secondary or 'unknown'}), so whether it changes the"
+                " current path can't be told; nothing was sent",
+                unit=unit,
+                next_step=(
+                    f"try again; {unit}_status shows the displays, and"
+                    f" {unit}_current_path asks the user"
+                ),
+            )
+        why = "; ".join(judged.rows) or "no ordinary case covers it"
+        unmet = "; ".join(f"not met: {jack_condition(c)}" for c in judged.unmet)
+        raise ToolError(
+            f"{step.text} would change {unit}'s current path ({why}"
+            + (f"; {unmet}" if unmet else "")
+            + "), so nothing was sent",
+            unit=unit,
+            next_step=f"use {unit}_current_path, which asks the user",
+        )
+
+    def _run_step(
+        self, ctx: SequenceContext, step: _Step, sent: list[str]
+    ) -> str | None:
+        """Send one step and read it back: None if it did what it was expected to,
+        else why the call stops."""
+        try:
+            ctx.send(step.entry, step.args)
+        except InstrumentRefused as refused:
+            if refused.prompt == "!>" and not refused.lines:
+                self._expected_bits |= EXECUTION_ERROR
+            return f"{self.unit.name} refused {step.text} ({refused.prompt})"
+        sent.append(step.text)
+        if isinstance(step.op, Wires):
+            self.wire_mode_as_sent = step.op.wires
+        if step.check is None:
+            return None
+        problem = step.check(self, ctx)
+        if problem is None:
+            return None
+        return f"after {step.text}, {problem}"
+
+    def _read_now(self, ctx: SequenceContext) -> MeterConfiguration:
+        """The settings as this sequence read them (the comparison, after
+        ``settle``), as they came: what couldn't be read is unknown, never a
+        value remembered from before."""
+        self.snapshot(ctx)
+        assert self._last_read is not None
+        return self._last_read
+
+    def _read_back(self, ctx: SequenceContext) -> MeterConfiguration:
+        """The settings read back after this sequence's writes (``snapshot`` reads
+        again once anything was written), as they came. A read-back with a field
+        unknown leaves the read-back owed (``_unread``)."""
+        self.snapshot(ctx)
+        assert self._last_read is not None
+        return self._last_read
+
+    def _catalog(self) -> Catalog:
+        return _family_catalog(type(self).catalog_path())
+
+    def _step(
+        self,
+        op: Operation,
+        entry: str,
+        args: dict | None,
+        check: _Check | None,
+        profile: str | None,
+    ) -> _Step:
+        """A step, refused with nothing sent if the meter's profile lacks its
+        command (the catalog's on_<profile> predicates) or its value."""
+        unit = self.unit.name
+        try:
+            form = self._catalog().entry(entry).set
+        except KeyError:
+            form = None
+        if form is None:
+            raise ToolError(
+                f"{unit} has no command for that ({entry}); nothing was sent",
+                unit=unit,
+            )
+        lacks = ON_FLUKE45 if profile == FLUKE45_PROFILE else ON_DMM4020
+        if profile not in PROFILES:
+            raise ToolError(
+                f"{unit}'s profile isn't identified, so nothing was sent", unit=unit
+            )
+        if lacks in form.refuse_when:
+            raise ToolError(
+                f"{form.wire.split('{')[0]} wasn't sent:"
+                f" {for_unit(form.refuse_when[lacks], unit)}; nothing was sent",
+                unit=unit,
+            )
+        threshold = (args or {}).get("threshold")
+        if (
+            HOLD_BEYOND_PROFILE in form.refuse_when
+            and profile == FLUKE45_PROFILE
+            and isinstance(threshold, int)
+            and threshold > FLUKE45_HOLD_MAX
+        ):
+            raise ToolError(
+                f"HOLDTHRESH {threshold} wasn't sent:"
+                f" {form.refuse_when[HOLD_BEYOND_PROFILE]}; nothing was sent",
+                unit=unit,
+            )
+        return _Step(op, entry, args, render(form, args or {}), check)
+
+    def _function_step(self, display: str, function: str, profile: str | None) -> _Step:
+        if display == "primary":
+            return self._step(
+                Function("primary", function),
+                f"function.{function.lower()}",
+                None,
+                _check_functions(function, OFF),
+                profile,
+            )
+        if function == OFF:
+            entry = "secondary.clear"
+        else:
+            entry = f"secondary.{function.lower()}"
+            if entry not in {e.id for e in self._catalog().entries}:
+                raise ToolError(
+                    f"{self.unit.name}'s secondary display can't show {function};"
+                    " nothing was sent",
+                    unit=self.unit.name,
+                )
+        return self._step(
+            Function("secondary", function),
+            entry,
+            {"d": 2},
+            _check_functions(None, function),
+            profile,
+        )
+
+    def _configure_steps(
+        self,
+        ctx: SequenceContext,
+        args: ConfigureArgs,
+        displays: Displays,
+        profile: str | None,
+    ) -> list[_Step]:
+        """The call's steps, in the fixed order: the function change (left out,
+        with a note, when the display already has it), the wire mode, range or
+        autorange, rate, the modifiers, the trigger."""
+        unit = self.unit.name
+        steps: list[_Step] = []
+        wanted: tuple[str, str] | None = None
+        if args.function is not None:
+            wanted = (args.display, args.function)
+        elif args.clear_secondary:
+            wanted = ("secondary", OFF)
+        if wanted is not None:
+            display, function = wanted
+            if getattr(displays, display) == function:
+                ctx.note(
+                    f"{unit}'s {display} display is already {function}, so no"
+                    " function change was sent"
+                )
+            else:
+                steps.append(self._function_step(display, function, profile))
+        step = functools.partial(self._step, profile=profile)
+        if args.wires is not None:
+            steps.append(
+                step(Wires(args.wires), "function.wires", {"n": args.wires}, None)
+            )
+        if args.range is not None:
+            steps.append(
+                step(
+                    RangeOp("RANGE"),
+                    "range.set",
+                    {"code": args.range},
+                    _check_range(args.range),
+                )
+            )
+        elif args.autorange is True:
+            steps.append(step(RangeOp("AUTO"), "range.auto", None, _check_auto(1)))
+        elif args.autorange is False:
+            steps.append(step(RangeOp("FIXED"), "range.fixed", None, _check_auto(0)))
+        if args.rate is not None:
+            steps.append(
+                step(
+                    Rate(args.rate),
+                    "rate",
+                    {"speed": args.rate},
+                    _check_rate(args.rate),
+                )
+            )
+        if args.hold_threshold is not None:
+            steps.append(
+                step(
+                    Neutral("HOLDTHRESH"),
+                    "modifier.holdthresh",
+                    {"threshold": args.hold_threshold},
+                    _check_number("modifier.holdthresh", args.hold_threshold),
+                )
+            )
+        if args.hold is not None:
+            entry = "modifier.hold" if args.hold else "modifier.holdclr"
+            steps.append(
+                step(
+                    Neutral(entry),
+                    entry,
+                    None,
+                    _check_bits(HOLD, HOLD if args.hold else 0),
+                )
+            )
+        if args.db_ref is not None:
+            steps.append(
+                step(
+                    Neutral("DBREF"),
+                    "modifier.dbref",
+                    {"code": args.db_ref},
+                    _check_number("modifier.dbref", args.db_ref),
+                )
+            )
+        if args.db is not None:
+            op, entry, mask, bits = {
+                "db": ("DB", "modifier.db", DB, DB),
+                "power": ("DBPOWER", "modifier.dbpower", DBPOWER, DBPOWER),
+                # DBCLR clears dB power, REL and MIN MAX too (p. 4-19).
+                "off": ("DBCLR", "modifier.dbclr", DB | DBPOWER | FIXES_RANGE, 0),
+            }[args.db]
+            steps.append(step(RangeOp(op), entry, None, _check_bits(mask, bits)))
+        if args.rel_base is not None:
+            steps.append(
+                step(
+                    RangeOp("RELSET"),
+                    "modifier.relset",
+                    {"base": args.rel_base},
+                    _check_bits(REL, REL),
+                )
+            )
+        elif args.rel is not None:
+            op, entry = (
+                ("REL", "modifier.rel") if args.rel else ("RELCLR", "modifier.relclr")
+            )
+            steps.append(
+                step(RangeOp(op), entry, None, _check_bits(REL, REL if args.rel else 0))
+            )
+        if args.minmax is not None:
+            op, entry, bits = {
+                "min": ("MIN", "modifier.min", MIN),
+                "max": ("MAX", "modifier.max", MAX),
+                "both": ("MNMX", "modifier.mnmx", MINMAX),
+                "off": ("MMCLR", "modifier.mmclr", 0),
+            }[args.minmax]
+            steps.append(step(RangeOp(op), entry, None, _check_bits(MINMAX, bits)))
+        if args.compare_high is not None:
+            steps.append(
+                step(
+                    Neutral("COMPHI"),
+                    "compare.high",
+                    {"value": args.compare_high},
+                    None,
+                )
+            )
+        if args.compare_low is not None:
+            steps.append(
+                step(
+                    Neutral("COMPLO"), "compare.low", {"value": args.compare_low}, None
+                )
+            )
+        if args.compare is not None:
+            entry = "compare" if args.compare else "compare.clear"
+            steps.append(
+                step(
+                    Neutral(entry),
+                    entry,
+                    None,
+                    _check_bits(COMP, COMP if args.compare else 0),
+                )
+            )
+        if args.trigger is not None:
+            steps.append(self._trigger_step(args.trigger, profile))
+        return steps
+
+    def _trigger_step(self, trigger: int, profile: str | None) -> _Step:
+        """The trigger type's step. Types 4 and 5 never render (the catalog takes 1
+        to 3): the table refuses them, with nothing sent."""
+        if trigger not in TRIGGER_TYPES:
+            return _Step(
+                Trigger(trigger),
+                "trigger",
+                {"type": trigger},
+                f"TRIGGER {trigger}",
+                None,
+            )
+        return self._step(
+            Trigger(trigger),
+            "trigger",
+            {"type": trigger},
+            _check_number("trigger", trigger),
+            profile,
+        )
+
+    # meter_current_path
+
+    def current_path_in(
+        self, ctx: SequenceContext, args: CurrentPathArgs
+    ) -> CurrentPathResult:
+        """meter_current_path: identity and the power-on bit, the comparison, then
+        the expected displays and every argument checked against reads made in
+        this sequence and the bench file; then the commit, which journals the
+        intent; then the change, read back, and after an entry to DC or AC current
+        on a declared 10 A jack, the probe. Nothing it asks for is sent before the
+        commit, and no probe runs before it."""
+        unit = self.unit.name
+        with self.changing(ctx) as found:
+            profile = ctx.unit.profile
+            tail = f" {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""
+            before = self._read_now(ctx)
+            displays = _displays(before)
+            expect = Displays(args.expect.primary, args.expect.secondary)
+            if expect != displays:
+                raise ToolError(
+                    f"{unit}_current_path wasn't sent: expect says primary"
+                    f" {expect.primary}, secondary {expect.secondary}, but {unit}"
+                    f" reads primary {displays.primary or 'unknown'}, secondary"
+                    f" {displays.secondary or 'unknown'}; nothing was sent.{tail}",
+                    unit=unit,
+                    next_step="check the meter's state, then call again with expect as read",
+                )
+            steps = self._current_path_steps(args, displays, profile)
+            final = displays
+            for step in steps:
+                final = after(step.op, final)
+            path = reckon_path(displays, final, [step.op for step in steps])
+            if path is None:
+                raise ToolError(
+                    f"{unit}_current_path wasn't sent: by the server's reckoning it"
+                    f" leaves {unit}'s current path untouched; nothing was sent.{tail}",
+                    unit=unit,
+                    next_step=f"use {unit}_configure, which needs no approval",
+                )
+            recorded = self._mismatch_state(ctx).recorded(self.unit)
+            wrong = []
+            if args.current_path != path:
+                wrong.append(f"current_path is {path!r}, not {args.current_path!r}")
+            if args.jack != self.unit.current_jack:
+                wrong.append(
+                    f"jack is {self.unit.current_jack!r} (the bench file's"
+                    f" current_jack), not {args.jack!r}"
+                )
+            if args.wiring_mismatch != recorded:
+                wrong.append(
+                    f"wiring_mismatch is {str(recorded).lower()}, not"
+                    f" {str(args.wiring_mismatch).lower()}"
+                )
+            if args.profile != profile:
+                wrong.append(f"profile is {profile!r}, not {args.profile!r}")
+            if wrong:
+                raise ToolError(
+                    f"{unit}_current_path wasn't sent: {'; '.join(wrong)}; nothing"
+                    f" was sent.{tail}",
+                    unit=unit,
+                    next_step="call again with the right values, if the change is still wanted",
+                )
+            texts = [step.text for step in steps]
+            op_id = ctx.commit(
+                Effect.ENERGIZE,
+                {
+                    "sends": texts,
+                    "current_path": path,
+                    "displays": {
+                        "primary": displays.primary,
+                        "secondary": displays.secondary,
+                    },
+                    "jack": self.unit.current_jack,
+                    "wiring_mismatch": recorded,
+                    "profile": profile,
+                },
+                values={},
+            )
+            sent: list[str] = []
+            stopped = None
+            probe = None
+            state = displays
+            for step in steps:
+                stopped = self._run_step(ctx, step, sent)
+                if stopped is not None:
+                    break
+                entered = (
+                    isinstance(step.op, Function)
+                    and step.op.display == "primary"
+                    and step.op.function in DC_AC_CURRENT
+                    and state.primary != step.op.function
+                )
+                state = after(step.op, state)
+                if (
+                    entered
+                    and self.unit.current_jack == "10A"
+                    and profile == DMM4020_PROFILE
+                ):
+                    probe = self._probe(ctx)
+                    if probe.outcome != "10A":
+                        stopped = (
+                            f"the probe after {step.text} didn't confirm the 10 A"
+                            f" jack ({probe.outcome}: {probe.detail}), so nothing"
+                            " more was sent"
+                        )
+                        break
+            if stopped is not None:
+                ctx.set_outcome(
+                    "unknown" if sent else "failed", {"stopped": stopped, "sent": sent}
+                )
+            after_read = self._read_back(ctx)
+        notes = _found_notes(unit, found)
+        if stopped is not None:
+            notes.append(
+                f"{unit}_current_path stopped: {stopped}; sent: {sent or 'none'}"
+            )
+        if tail:
+            notes.append(tail.strip())
+        return CurrentPathResult(
+            before=before,
+            after=after_read,
+            current_path=path,
+            sent=sent,
+            probe=probe,
+            op_id=op_id,
+            stopped=stopped,
+            notes=notes,
+        )
+
+    def _current_path_steps(
+        self, args: CurrentPathArgs, displays: Displays, profile: str | None
+    ) -> list[_Step]:
+        """The call's steps, in meter_configure's order: a function change (left
+        out when the display already has it) or a clear, then range or autorange,
+        then rate."""
+        steps: list[_Step] = []
+        if args.function is not None:
+            if getattr(displays, args.display) != args.function:
+                steps.append(self._function_step(args.display, args.function, profile))
+        elif args.clear == "secondary":
+            if displays.secondary != OFF:
+                steps.append(self._function_step("secondary", OFF, profile))
+        elif args.clear is not None:
+            op, entry, mask = {
+                "rel": ("RELCLR", "modifier.relclr", REL),
+                "minmax": ("MMCLR", "modifier.mmclr", MINMAX),
+                "db": ("DBCLR", "modifier.dbclr", DB | DBPOWER | FIXES_RANGE),
+            }[args.clear]
+            steps.append(
+                self._step(RangeOp(op), entry, None, _check_bits(mask, 0), profile)
+            )
+        if args.range is not None:
+            steps.append(
+                self._step(
+                    RangeOp("RANGE"),
+                    "range.set",
+                    {"code": args.range},
+                    _check_range(args.range),
+                    profile,
+                )
+            )
+        elif args.autorange:
+            steps.append(
+                self._step(RangeOp("AUTO"), "range.auto", None, _check_auto(1), profile)
+            )
+        if args.rate is not None:
+            steps.append(
+                self._step(
+                    Rate(args.rate),
+                    "rate",
+                    {"speed": args.rate},
+                    _check_rate(args.rate),
+                    profile,
+                )
+            )
+        return steps
+
 
 def _real(text: str | None) -> float | None:
     try:
@@ -1433,3 +2224,140 @@ def _resolution(
     if not 1 <= code <= len(counts):
         return None
     return 10.0 ** (counts[code - 1] + shift)
+
+
+# --- The current path's helpers ----------------------------------------------------
+
+# A step's read-back: what differs from what it was expected to do, or None.
+type _Check = Callable[[Fluke45Family, SequenceContext], str | None]
+
+
+@dataclass(frozen=True)
+class _Step:
+    """One step of a settings call: the table's operation, the catalog entry and
+    arguments that send it, its text as sent, and its read-back (None where the
+    meter can't read the setting back)."""
+
+    op: Operation
+    entry: str
+    args: dict | None
+    text: str
+    check: _Check | None
+
+
+@functools.cache
+def _family_catalog(path) -> Catalog:
+    return load_catalog(path)
+
+
+def jack_condition(condition: str) -> str:
+    return CONDITIONS.get(condition, condition)
+
+
+def _found_notes(unit: str, found: list[str]) -> list[str]:
+    return [f"found in {unit}'s *ESR? before this call: {e}" for e in found]
+
+
+def _displays(config: MeterConfiguration) -> Displays:
+    """Each display's function in a configuration read now: a mnemonic, OFF for a
+    secondary read as off, or None (unknown)."""
+    primary = config.primary.function
+    if config.secondary.on is False:
+        secondary: str | None = OFF
+    elif config.secondary.on and config.secondary.function in FUNCTIONS:
+        secondary = config.secondary.function
+    else:
+        secondary = None
+    return Displays(primary if primary in FUNCTIONS else None, secondary)
+
+
+def _rests_on_jack(op: Operation) -> bool:
+    """Whether the table's judgement of ``op`` may need the mismatch record: an
+    operation that can enter a current function."""
+    return isinstance(op, Function) and op.function in DC_AC_CURRENT
+
+
+def _direct_operation(parsed: ParsedCommand) -> Operation:
+    """The table's operation for a direct set form."""
+    wire, args = parsed.form.wire, parsed.args
+    name = wire.split("{")[0]
+    if wire == "CLR{d}":
+        return Function("secondary", OFF)
+    if wire.endswith("{d}") and name in FUNCTIONS:
+        return Function("secondary", name)
+    if wire in FUNCTIONS:
+        return Function("primary", wire)
+    if wire == "WIRE{n}":
+        return Wires(int(args.get("n", 0)))
+    if wire in RANGE_AFFECTING:
+        return RangeOp(wire)
+    if wire == "RATE":
+        return Rate(str(args.get("speed")))
+    if wire == "TRIGGER":
+        return Trigger(int(args.get("type", 0)))
+    return Neutral(wire)
+
+
+def _check_functions(primary: str | None, secondary: str | None) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        found = []
+        if primary is not None:
+            read = meter._function(ctx, 1)
+            if read != primary:
+                found.append(
+                    f"FUNC1? read {read or 'nothing it could decode'}, not {primary}"
+                )
+        if secondary is not None:
+            read = meter._function(ctx, 2)
+            if read != secondary:
+                found.append(
+                    f"FUNC2? read {read or 'nothing it could decode'}, not {secondary}"
+                )
+        return "; ".join(found) or None
+
+    return check
+
+
+def _check_number(entry: str, value: int) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        read = meter._number(ctx, entry)
+        return None if read == value else f"it read back {read}, not {value}"
+
+    return check
+
+
+def _check_range(code: int) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        auto = meter._number(ctx, "range.auto")
+        read = meter._number(ctx, "range.query", {"n": 1})
+        if auto == 0 and read == code:
+            return None
+        return f"AUTO? read {auto} and RANGE1? {read}, not 0 and {code}"
+
+    return check
+
+
+def _check_auto(value: int) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        read = meter._number(ctx, "range.auto")
+        return None if read == value else f"AUTO? read {read}, not {value}"
+
+    return check
+
+
+def _check_rate(rate: str) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        read = meter._reply(ctx, "rate")
+        return None if read == rate else f"RATE? read {read}, not {rate}"
+
+    return check
+
+
+def _check_bits(mask: int, bits: int) -> _Check:
+    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
+        read = meter._number(ctx, "modifier.query")
+        if read is not None and read & mask == bits:
+            return None
+        return f"MOD? read {read}"
+
+    return check

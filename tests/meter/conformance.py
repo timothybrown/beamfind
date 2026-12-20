@@ -91,9 +91,16 @@ from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse
 from beamfind.command_tools import _query_sequence, _set_sequence
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
-from beamfind.instruments.base import ToolError
+from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
-from beamfind.meter.driver import MeterDriver, ReadArgs, StatusArgs
+from beamfind.meter import mismatch as jack_record
+from beamfind.meter.driver import (
+    ConfigureArgs,
+    CurrentPathArgs,
+    MeterDriver,
+    ReadArgs,
+    StatusArgs,
+)
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.serial import SerialTransport
@@ -136,6 +143,10 @@ class Panel:
     volts: Callable[[Any, float], None]
     trigger: Callable[[Any, int], None]
     fix_range: Callable[[Any, int], None]
+    # The current path: the lead moved to one of the family's current jacks, and
+    # each display's function chosen at the panel (None turns the secondary off).
+    move_lead: Callable[[Any, str], object]
+    select: Callable[[Any, str, str | None], object]
 
 
 def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
@@ -172,6 +183,7 @@ class MeterRig:
         journal_dir: Path,
         *,
         unit: UnitConfig | None = None,
+        state_dir: Path | None = None,
     ) -> None:
         self.clock = FakeClock()
         self.family = family
@@ -203,6 +215,27 @@ class MeterRig:
             wall=self.clock.wall,
             hold=lambda unit: self.hold,
             on_taken_back=self._taken_back,
+        )
+        # The state directory the wiring-mismatch record lives in, as the App lends
+        # it (``attach``).
+        self.state_dir = state_dir or journal_dir / "state"
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        self.driver.attach(
+            DriverServices(
+                wall=self.clock.wall,
+                state_dir=self.state_dir,
+                holds_lease=lambda unit, session: True,
+                lease_epoch=lambda unit: 0,
+                taken_back=lambda unit: self.hold == "taken_back",
+                setup_kept=lambda unit: 0,
+                mark_setup_kept=lambda unit, epoch, setup_id: None,
+                stimulus_snapshot=lambda session, unit, since_wall: ([], None),
+                last_write_elsewhere=lambda session, unit, since_wall: None,
+                running_elsewhere=lambda session, unit: [],
+                schedule_background=self.worker.schedule_background,
+                cancel_background=self.worker.cancel_background,
+                background_scheduled=self.worker.background_scheduled,
+            )
         )
 
     def _taken_back(self, unit: str, detail: str) -> list[dict]:
@@ -286,6 +319,41 @@ class MeterRig:
             deadline_s=60.0,
         )
 
+    async def configure(self, *, authority: Authority = READER, **args: Any):
+        """meter_configure's own sequence, as the tool submits it."""
+        parsed = ConfigureArgs(**args)
+        return await self.worker.submit(
+            lambda ctx: self.driver.configure_in(ctx, parsed),
+            label=f"{self.unit.name}_configure",
+            authority=authority,
+            writes=True,
+            deadline_s=60.0,
+        )
+
+    async def current_path(self, *, authority: Authority = APPROVED, **args: Any):
+        """meter_current_path's own sequence, as the tool submits it: approved in
+        Claude Code's prompt unless ``authority`` says otherwise."""
+        parsed = CurrentPathArgs(**args)
+        return await self.worker.submit(
+            lambda ctx: self.driver.current_path_in(ctx, parsed),
+            label=f"{self.unit.name}_current_path",
+            authority=authority,
+            writes=True,
+            deadline_s=60.0,
+        )
+
+    async def jack(self):
+        """The family's jack status, read on the worker."""
+        return await self.run(self.driver.jack_status)
+
+    def requested(self, lines: list[str]) -> list[str]:
+        """The setters among ``lines`` that a call asked for: neither queries nor
+        the remote and local commands its framing sends."""
+        framing = {self.wire("remote"), self.wire("local")}
+        return [
+            line for line in lines if not line.endswith("?") and line not in framing
+        ]
+
     def since(self, count: int) -> list[str]:
         return self.lines[count:]
 
@@ -333,11 +401,14 @@ async def meter_rig(
     *,
     initialize: bool = True,
     unit: UnitConfig | None = None,
+    state_dir: Path | None = None,
 ):
-    """A started ``MeterRig``, initialized unless told not to, stopped at the end."""
+    """A started ``MeterRig``, initialized unless told not to, stopped at the end.
+    ``state_dir`` is the state directory to lend its driver (a fresh one under
+    ``tmp_path`` by default)."""
     journal_dir = tmp_path / f"rig-{next(_rigs)}"
     journal_dir.mkdir()
-    rig = MeterRig(family, make_sim, journal_dir, unit=unit)
+    rig = MeterRig(family, make_sim, journal_dir, unit=unit, state_dir=state_dir)
     rig.worker.start()
     try:
         if initialize:
@@ -927,6 +998,330 @@ async def check_status_shows_unknown_for_what_it_could_not_read(
         assert (await rig.status()).wire_mode_as_sent is None
 
 
+# --- The current path ------------------------------------------------------------------
+#
+# These checks drive the class's DMM4020 column of the effect table, so the family's
+# simulated meter must speak the ``dmm4020`` profile by default (a family's own tests
+# cover its other profiles).
+
+
+def _dmm4020(rig: MeterRig) -> None:
+    assert rig.worker.state.profile == "dmm4020", rig.worker.state.profile
+
+
+def _lead(family: type[MeterDriver], jack: str, **overrides: Any) -> UnitConfig:
+    return meter_unit(family, current_jack=jack, **overrides)
+
+
+def _path_args(rig: MeterRig, primary: str, secondary: str = "off", **args: Any):
+    """meter_current_path's arguments for a meter whose displays read ``primary``
+    and ``secondary``, with the bench file's jack, no mismatch recorded and the
+    DMM4020 profile, unless ``args`` says otherwise."""
+    return {
+        "expect": {"primary": primary, "secondary": secondary},
+        "jack": rig.unit.current_jack,
+        "wiring_mismatch": False,
+        "profile": "dmm4020",
+    } | args
+
+
+def _probe_lines(rig: MeterRig, lines: list[str]) -> list[int]:
+    """Where a range setter (the probe's, and its restore) appears in ``lines``."""
+    ranging = (rig.wire("range.set") + " ", rig.wire("range.auto"))
+    return [
+        i
+        for i, line in enumerate(lines)
+        if not line.endswith("?")
+        and (line.startswith(ranging[0]) or line == ranging[1])
+    ]
+
+
+async def check_resistance_continuity_and_diode_are_ordinary_settings(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    # A test current is an ordinary setting: no prompt, no probe.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        _dmm4020(rig)
+        count = len(rig.lines)
+        for function, extra in (("OHMS", {"wires": 4}), ("CONT", {}), ("DIODE", {})):
+            result = await rig.configure(function=function, **extra)
+            assert result.stopped is None and not result.probes, result
+            assert result.after.primary.function == function, result.after
+        sent = rig.requested(rig.since(count))
+        assert sent == ["OHMS", "WIRE4", "CONT", "DIODE"], sent
+        assert _probe_lines(rig, rig.since(count)) == []
+        assert rig.driver.wire_mode_as_sent == 4  # as last sent: it can't be read back
+        # And back to volts.
+        result = await rig.configure(function="VDC")
+        assert result.after.primary.function == "VDC"
+
+
+async def check_entering_current_on_a_declared_10a_jack_is_ordinary_then_probed(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        _dmm4020(rig)
+        panel.move_lead(rig.sim, "10A")
+        count = len(rig.lines)
+        result = await rig.configure(function="ADC", rate="F")
+        lines = rig.since(count)
+        assert [p.outcome for p in result.probes] == ["10A"], result.probes
+        assert result.stopped is None, result.stopped
+        # The entry, then the probe right after it, then the rate.
+        entry = lines.index(rig.wire("function.adc"))
+        probe = _probe_lines(rig, lines)
+        assert probe and min(probe) > entry, lines
+        assert lines.index("RATE F") > max(probe), lines
+        assert result.after.primary.function == "ADC"
+        assert result.after.primary.autorange is True  # put back as it was
+    # Declared mA, or none: the prompt, with nothing the call asked for sent.
+    for jack in ("mA", "none"):
+        async with meter_rig(
+            family, make_sim, tmp_path, unit=_lead(family, jack)
+        ) as rig:
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match="meter_current_path"):
+                await rig.configure(function="ADC")
+            assert rig.requested(rig.since(count)) == [], rig.since(count)
+
+
+async def check_a_confirmed_ma_probe_records_a_mismatch_and_an_inconclusive_one_doesnt(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    # The lead in the mA jack on a declared 10 A jack: the one entry happens (the
+    # owner's accepted risk), the probe right after it reports the mismatch and
+    # records it, and the next entry needs the prompt.
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        _dmm4020(rig)
+        panel.move_lead(rig.sim, "mA")
+        result = await rig.configure(function="ADC", rate="F")
+        assert [p.outcome for p in result.probes] == ["mismatch"], result.probes
+        assert result.stopped and "RATE F" not in result.sent, result
+        assert any("mismatch is recorded" in note for note in result.notes)
+        status = await rig.jack()
+        assert status.mismatch.state == "recorded" and status.mismatch.saved
+        assert status.last_probe and status.last_probe.outcome == "mismatch"
+        assert jack_record.path_for(rig.state_dir, rig.unit.name).exists()
+        # The probe's refused range is no error.
+        assert not any("bit 4" in note for note in result.notes), result.notes
+        panel.select(rig.sim, "VDC", None)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="meter_current_path"):
+            await rig.configure(function="ADC")
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+    # An inconclusive probe (REL on, which fixes the range) proves nothing and
+    # records nothing: the leave it was for is refused, saying what blocked it.
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        panel.move_lead(rig.sim, "mA")
+        panel.select(rig.sim, "ADC", None)
+        await rig.set("REL")
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="clear REL first") as caught:
+            await rig.configure(function="VDC")
+        assert "meter_current_path" in str(caught.value)
+        assert rig.wire("function.vdc") not in rig.since(count)
+        status = await rig.jack()
+        assert status.mismatch.state == "none", status
+        assert status.last_probe and status.last_probe.outcome == "inconclusive"
+        assert not jack_record.path_for(rig.state_dir, rig.unit.name).exists()
+
+
+async def check_leaving_current_needs_a_confirmed_10a_probe_or_the_prompt(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        _dmm4020(rig)
+        panel.move_lead(rig.sim, "10A")
+        panel.select(rig.sim, "ADC", None)
+        # Confirmed in the same call, while still in DC current: ordinary.
+        count = len(rig.lines)
+        result = await rig.configure(function="VDC")
+        lines = rig.since(count)
+        assert [p.outcome for p in result.probes] == ["10A"], result.probes
+        assert max(_probe_lines(rig, lines)) < lines.index(rig.wire("function.vdc"))
+        assert result.after.primary.function == "VDC"
+        # A probe from an earlier call proves nothing now: the lead moves to the mA
+        # jack, and the next leave probes again, and is refused.
+        panel.select(rig.sim, "ADC", None)
+        panel.move_lead(rig.sim, "mA")
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="meter_current_path"):
+            await rig.configure(function="VDC")
+        assert rig.wire("function.vdc") not in rig.since(count)
+        # A current secondary cleared beside a volts primary has no current
+        # primary to probe in: the prompt.
+        panel.select(rig.sim, "VDC", "ADC")
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="meter_current_path"):
+            await rig.configure(clear_secondary=True)
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+        # Through the prompt: sent, with no probe before it.
+        panel.select(rig.sim, "ADC", None)
+        count = len(rig.lines)
+        result = await rig.current_path(
+            **_path_args(
+                rig, "ADC", function="VDC", current_path="leaves", wiring_mismatch=True
+            )
+        )
+        lines = rig.since(count)
+        assert rig.requested(lines) == ["VDC"], lines
+        assert result.current_path == "leaves" and result.probe is None
+
+
+async def check_the_current_path_tool_checks_its_arguments_and_commits_before_sending(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        _dmm4020(rig)
+        panel.move_lead(rig.sim, "10A")
+        enter = {"function": "ADC", "current_path": "enters"}
+        # Each argument checked against a fresh read and the bench file, and
+        # refused with the right value, nothing it asked for sent.
+        for wrong, said in (
+            ({"expect": {"primary": "OHMS", "secondary": "off"}}, "reads primary VDC"),
+            ({"current_path": "leaves"}, "current_path is 'enters'"),
+            ({"jack": "mA"}, "jack is '10A'"),
+            ({"wiring_mismatch": True}, "wiring_mismatch is false"),
+            ({"profile": "fluke45"}, "profile is 'dmm4020'"),
+        ):
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match=said):
+                await rig.current_path(**(_path_args(rig, "VDC", **enter) | wrong))
+            assert rig.requested(rig.since(count)) == [], (wrong, rig.since(count))
+        # Right: the commit comes before anything it asked for, then the entry,
+        # then the probe.
+        committed: list[int] = []
+        args = CurrentPathArgs(**_path_args(rig, "VDC", **enter, range=6))
+
+        def sequence(ctx):
+            commit = ctx.commit
+
+            def watched(*a, **k):
+                committed.append(len(rig.lines))
+                return commit(*a, **k)
+
+            ctx.commit = watched
+            return rig.driver.current_path_in(ctx, args)
+
+        count = len(rig.lines)
+        result = await rig.worker.submit(
+            sequence,
+            label="meter_current_path",
+            authority=APPROVED,
+            writes=True,
+            deadline_s=60.0,
+        )
+        assert len(committed) == 1 and result.op_id
+        assert rig.requested(rig.lines[count : committed[0]]) == []
+        lines = rig.lines[committed[0] :]
+        assert lines.index("ADC") < min(_probe_lines(rig, lines)), lines
+        assert result.probe and result.probe.outcome == "10A"
+        assert result.after.primary.function == "ADC"
+        assert result.after.primary.range_code == 6, result.after
+        # A power cycle before the next approved call: refused, nothing it asked
+        # for sent, the meter identified again.
+        panel.power_cycle(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="approved call never goes on"):
+            await rig.current_path(
+                **_path_args(rig, "VDC", function="AAC", current_path="enters")
+            )
+        lines = rig.since(count)
+        assert rig.wire("common.idn") in lines
+        assert rig.requested(lines) in ([], [rig.wire("print") + " 0"]), lines
+        assert "AAC" not in lines
+
+
+async def check_the_current_path_tool_refuses_an_untouched_path_naming_configure(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
+        _dmm4020(rig)
+        for setup, args in (
+            # Volts to resistance: no current function before or after.
+            (
+                (None, None),
+                _path_args(rig, "VDC", function="OHMS", current_path="enters"),
+            ),
+            # A volts secondary beside a current primary.
+            (
+                ("ADC", None),
+                _path_args(
+                    rig,
+                    "ADC",
+                    display="secondary",
+                    function="VDC",
+                    current_path="changes function",
+                ),
+            ),
+            # A range change with no current function.
+            (
+                ("VDC", None),
+                _path_args(rig, "VDC", range=2, current_path="changes range"),
+            ),
+        ):
+            if setup[0] is not None:
+                panel.select(rig.sim, setup[0], setup[1])
+            count = len(rig.lines)
+            with pytest.raises(ToolError, match="meter_configure") as caught:
+                await rig.current_path(**args)
+            assert "untouched" in str(caught.value)
+            assert rig.requested(rig.since(count)) == [], rig.since(count)
+
+
+async def check_configure_reports_before_and_after_read_back(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        _dmm4020(rig)
+        result = await rig.configure(range=3, rate="F", trigger=2)
+        assert result.sent == ["RANGE 3", "RATE F", "TRIGGER 2"], result.sent
+        assert result.before.rate == "S" and result.before.trigger == 1
+        assert result.before.primary.autorange is True
+        assert result.after.rate == "F" and result.after.trigger == 2
+        assert result.after.primary.autorange is False
+        assert result.after.primary.range_code == 3
+        assert result.stopped is None
+        # A read-back that doesn't match stops the call before the next step, and
+        # says what was sent.
+        rate = rig.wire("rate") + "?"
+        original = rig.sim._queries[rate]
+        rig.sim._queries[rate] = lambda t: "M"
+        try:
+            result = await rig.configure(rate="S", trigger=1)
+        finally:
+            rig.sim._queries[rate] = original
+        assert result.sent == ["RATE S"], result.sent
+        assert result.stopped and "RATE? read M" in result.stopped, result.stopped
+        assert any("sent: ['RATE S']" in note for note in result.notes), result.notes
+        # Everything is judged before anything is sent: a refused last step (trigger
+        # type 4) stops the whole call.
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="rear trigger"):
+            await rig.configure(function="OHMS", rate="M", trigger=4)
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+
+
+async def check_an_unread_secondary_refuses_the_unmarked_route_and_names_the_way(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        _dmm4020(rig)
+        # A secondary the family can't decode (as an emulating meter might name it).
+        rig.sim._secondary = lambda: "PERIOD"
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="couldn't be read") as caught:
+            await rig.configure(function="OHMS")
+        assert "meter_current_path" in str(caught.value)
+        assert "meter_status" in str(caught.value)
+        with pytest.raises(ToolError, match="meter_configure reads the displays"):
+            await rig.set("OHMS")
+        assert rig.requested(rig.since(count)) == [], rig.since(count)
+        # What doesn't depend on the displays still goes.
+        result = await rig.configure(trigger=2)
+        assert result.sent == ["TRIGGER 2"]
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_and_unknown_jacks": check_refuses_limits_and_unknown_jacks,
@@ -963,6 +1358,14 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "status_shows_unknown_for_what_it_could_not_read": (
         check_status_shows_unknown_for_what_it_could_not_read
     ),
+    "resistance_continuity_and_diode_are_ordinary_settings": check_resistance_continuity_and_diode_are_ordinary_settings,
+    "entering_current_on_a_declared_10a_jack_is_ordinary_then_probed": check_entering_current_on_a_declared_10a_jack_is_ordinary_then_probed,
+    "a_confirmed_ma_probe_records_a_mismatch_and_an_inconclusive_one_doesnt": check_a_confirmed_ma_probe_records_a_mismatch_and_an_inconclusive_one_doesnt,
+    "leaving_current_needs_a_confirmed_10a_probe_or_the_prompt": check_leaving_current_needs_a_confirmed_10a_probe_or_the_prompt,
+    "the_current_path_tool_checks_its_arguments_and_commits_before_sending": check_the_current_path_tool_checks_its_arguments_and_commits_before_sending,
+    "the_current_path_tool_refuses_an_untouched_path_naming_configure": check_the_current_path_tool_refuses_an_untouched_path_naming_configure,
+    "configure_reports_before_and_after_read_back": check_configure_reports_before_and_after_read_back,
+    "an_unread_secondary_refuses_the_unmarked_route_and_names_the_way": check_an_unread_secondary_refuses_the_unmarked_route_and_names_the_way,
 }
 
 

@@ -22,8 +22,6 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter.driver import (
-    ConfigureArgs,
-    CurrentPathArgs,
     MeterDriver,
     MeterModelRow,
     ReadArgs,
@@ -118,12 +116,8 @@ TOOLS = {
         " the circuit it is wired into.",
     ),
 }
-ARGS = {
-    "status": StatusArgs(),
-    "read": ReadArgs(),
-    "configure": ConfigureArgs(),
-    "current_path": CurrentPathArgs(),
-}
+# The tools still to be built, and an argument for each.
+ARGS = {"status": StatusArgs(), "read": ReadArgs()}
 
 
 async def test_meter_tools_and_effects_are_declared_once(unit_config):
@@ -166,5 +160,6 @@ async def test_meter_tools_and_effects_are_declared_once(unit_config):
         assert not re.search(r"\bunits?\b", spec.description, re.IGNORECASE), name
         # Until their bodies are built, each refuses plainly and sends nothing: the
         # call never reaches a worker (no call context is even given).
-        with pytest.raises(ToolError, match="isn't built yet, so nothing was sent"):
-            await getattr(driver, name)(None, ARGS[name])
+        if name in ARGS:
+            with pytest.raises(ToolError, match="isn't built yet, so nothing was sent"):
+                await getattr(driver, name)(None, ARGS[name])

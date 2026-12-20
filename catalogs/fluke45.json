@@ -3,10 +3,12 @@
   "dialect": "scpi",
   "queries_require_verification": true,
   "predicates": [
-    "current_or_unknown",
     "on_fluke45_profile",
     "on_dmm4020_profile",
-    "hold_threshold_beyond_profile"
+    "hold_threshold_beyond_profile",
+    "displays_unread",
+    "needs_probe",
+    "changes_current_path"
   ],
   "notes": "One command per line. Anything that can switch the current path goes through <unit>_configure or <unit>_current_path. A query is sent only where the bench verified its exact text for the meter's profile (the DMM4020's commands, or the Fluke 45's).",
   "entries": [
@@ -320,7 +322,9 @@
         "wire": "CLR{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -335,7 +339,9 @@
         "wire": "CONT",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -350,7 +356,9 @@
         "wire": "DIODE",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -372,7 +380,9 @@
         "effect": "CONFIGURE",
         "refuse_when": {
           "on_dmm4020_profile": "only a Fluke 45 has it; the meter speaks the DMM4020's commands",
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -387,7 +397,9 @@
         "wire": "FREQ",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -408,7 +420,9 @@
         "wire": "FREQ{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -454,7 +468,9 @@
         "wire": "OHMS",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -475,7 +491,9 @@
         "wire": "OHMS{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -497,7 +515,9 @@
         "effect": "CONFIGURE",
         "refuse_when": {
           "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -512,7 +532,9 @@
         "wire": "VAC",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -533,7 +555,9 @@
         "wire": "VAC{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -548,7 +572,9 @@
         "wire": "VACDC",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -563,7 +589,9 @@
         "wire": "VDC",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -584,7 +612,9 @@
         "wire": "VDC{d}",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -599,7 +629,9 @@
         "wire": "DB",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -614,7 +646,9 @@
         "wire": "DBCLR",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -629,7 +663,9 @@
         "wire": "DBPOWER",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -741,7 +777,9 @@
         "wire": "MAX",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -763,7 +801,9 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -778,7 +818,9 @@
         "wire": "MIN",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -800,7 +842,9 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -816,7 +860,9 @@
         "effect": "CONFIGURE",
         "refuse_when": {
           "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -844,7 +890,9 @@
         ],
         "refuse_when": {
           "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -859,7 +907,9 @@
         "wire": "MMCLR",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -897,7 +947,9 @@
         "wire": "REL",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -912,7 +964,9 @@
         "wire": "RELCLR",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -934,7 +988,9 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       },
       "query": {
@@ -961,7 +1017,9 @@
         "wire": "AUTO",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       },
       "query": {
@@ -991,7 +1049,9 @@
         "wire": "FIXED",
         "effect": "CONFIGURE",
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -1014,7 +1074,9 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
     },
@@ -1070,7 +1132,9 @@
           }
         ],
         "refuse_when": {
-          "current_or_unknown": "a current function is on a display, or the displays couldn't be read; until the server can judge the current path, use <unit>_configure or <unit>_current_path"
+          "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
+          "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
+          "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       },
       "query": {
