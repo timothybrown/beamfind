@@ -380,7 +380,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self, ctx: SequenceContext, channel: str, changes: dict[str, Setting]
     ) -> ConfigureResult:
         row = self._configured_row(self.unit)
-        with self.write_sequence(ctx) as found:
+        with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             before = self._channel(ctx, channel)
             if changes:
                 current = self.prepare_off(ctx, channel, before, changes)
@@ -438,9 +438,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if channel not in self.unit.limits:
             raise ToolError(f"Choose a channel from {', '.join(self.unit.limits)}.")
         changes = args.model_dump(exclude={"channel"}, exclude_none=True)
-        for name, value in changes.items():
-            self.check_setting(name, value)
         unit = self.unit.name
+        for name, value in changes.items():
+            changes[name] = self.check_setting(call.app.catalogs[unit], name, value)
         return await call.app.workers[unit].submit(
             lambda ctx: self._configure(ctx, channel, changes),
             label=f"{unit}_configure",

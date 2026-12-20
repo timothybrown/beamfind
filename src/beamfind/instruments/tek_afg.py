@@ -12,8 +12,8 @@ from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
-from beamfind.catalog.model import Form
-from beamfind.catalog.scpi import ParsedCommand
+from beamfind.catalog.model import Catalog, Form
+from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import UnitConfig
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import GeneratorModelRow, Load, Setting, Settings
@@ -22,7 +22,7 @@ from beamfind.instruments.base import OutputState, ToolError
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.discovery import open_usbtmc
 from beamfind.transports.usbtmc import UsbtmcTransport
-from beamfind.workers import SequenceContext
+from beamfind.workers import Refused, SequenceContext
 
 
 def _step(value: float, digits: int, places: int) -> Decimal:
@@ -410,7 +410,7 @@ class TekAFGFamily(GeneratorDriver):
         sources["add"] = None if feed is None else feed == "external"
         return sources
 
-    def check_setting(self, name: str, value: Setting) -> None:
+    def _setting_command(self, name: str, value: Setting) -> tuple[str, dict]:
         if name not in _FIELDS or name in ("unit", "load"):
             raise ToolError(f"Unknown signal setting {name!r}.")
         field = _FIELDS[name]
@@ -418,15 +418,32 @@ class TekAFGFamily(GeneratorDriver):
             raise ToolError(
                 "The generator cannot use an external modulation or add input."
             )
-        field.encode(value)
+        if name == "burst_cycles" and value == "infinite":
+            # The catalog addresses the default source for this spelling.
+            return "burst.infinite", {"cycles": "INFinity"}
+        if name == "pm_deviation" and 3.141592 < value <= math.pi:
+            # Programmer p. 2-57. Rounding pi up would exceed the physical limit.
+            value = 3.141592
+        return field.entry, {**field.args(), field.argument: field.encode(value)}
+
+    def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
+        entry, args = self._setting_command(name, value)
+        form = catalog.entry(entry).set
+        assert form is not None
+        self.check_wire(form, args)
+        try:
+            text = render(form, args)
+        except CommandRefused as error:
+            raise Refused(error.reason) from error
+        # Numeric setters take one argument. Compare against the exact value
+        # the renderer sends, including its choice of decimal precision.
+        return float(text.split()[-1]) if type(value) is float else value
 
     def write_setting(
         self, ctx: SequenceContext, channel: str, name: str, value: Setting
     ) -> set[str]:
         self._check_channel(channel)
-        self.check_setting(name, value)
-        field = _FIELDS[name]
-        ctx.send(field.entry, {**field.args(), field.argument: field.encode(value)})
+        ctx.send(*self._setting_command(name, value))
         return _MOVES.get(name, set())
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:

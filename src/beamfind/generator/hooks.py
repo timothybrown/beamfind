@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 
+from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
 from beamfind.generator.types import InstrumentError
 from beamfind.instruments.base import OutputState
@@ -17,8 +18,8 @@ class GeneratorHooks(ABC):
         """Include the display basis and a null for each unread setting."""
 
     @abstractmethod
-    def check_setting(self, name: str, value: Setting) -> None:
-        """Reject unsupported values before changing anything."""
+    def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
+        """Preflight the command and return the normalized value that will be sent."""
 
     @abstractmethod
     def write_setting(

@@ -1,5 +1,7 @@
 """The AFG2021 adapter, bench replies and command guards."""
 
+import math
+
 import pytest
 
 from beamfind.catalog.scpi import parse
@@ -7,7 +9,7 @@ from beamfind.config import ConfigError
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.tek_afg import SimTekAFG
-from beamfind.workers import Health
+from beamfind.workers import Health, Refused
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
 
 ADAPTER = Adapter(
@@ -138,8 +140,44 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
         nominal = lowered.after.nominal_peaks
         assert (nominal.low, nominal.high) == (-2, -1)
         assert lowered.after.peaks.low <= -2 and lowered.after.peaks.high >= -1
-        with pytest.raises(ToolError, match="-222.*Data out of range"):
+        with pytest.raises(ToolError, match="-222.*Data out of range") as failure:
             await r.tool("configure", shape="ramp", frequency=500000)
+        assert any("SOURce1:FUNCtion RAMP" in note for note in failure.value.__notes__)
+
+
+@pytest.mark.anyio
+async def test_configure_preflights_every_setting_before_any_write(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        with pytest.raises(Refused, match="phase"):
+            await r.tool("configure", amplitude=4, phase=7)
+        assert not r.writes
+        assert r.sim.setup.amplitude == 2
+        with pytest.raises(Refused, match="cycles"):
+            await r.tool("configure", frequency=1000, burst_cycles=1_000_001)
+        assert not r.writes
+
+
+@pytest.mark.anyio
+async def test_configure_accepts_pi_but_no_larger_pm_deviation(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        result = await r.tool("configure", pm_deviation=math.pi)
+        assert "SOURce1:PM:DEViation 3.141592" in r.writes
+        assert result.after.settings["pm_deviation"] == 3.14159
+        before = r.writes
+        with pytest.raises((ToolError, Refused), match="deviation"):
+            await r.tool("configure", pm_deviation=math.nextafter(math.pi, math.inf))
+        assert r.writes == before
+
+
+@pytest.mark.anyio
+async def test_configure_infinite_and_finite_triggered_bursts(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        result = await r.tool("configure", burst_cycles="infinite", burst=True)
+        assert "SOURce:BURSt:NCYCles INFINITY" in r.writes
+        assert result.after.settings["burst_cycles"] == "infinite"
+        finite = await r.tool("configure", burst_cycles=7)
+        assert r.writes[-1] == "SOURce1:BURSt:NCYCles 7"
+        assert finite.after.settings["burst_cycles"] == 7
 
 
 @pytest.mark.anyio

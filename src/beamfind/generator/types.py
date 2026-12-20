@@ -63,7 +63,7 @@ class ConfigureArgs(ToolInput):
     sweep_hold: Number | None = None
     sweep_return: Number | None = None
     burst_mode: Literal["triggered", "gated"] | None = None
-    burst_cycles: StrictInt | None = None
+    burst_cycles: StrictInt | Literal["infinite"] | None = None
     burst_delay: Number | None = None
     trigger_source: Literal["timer", "external"] | None = None
     trigger_timer: Number | None = None
