@@ -1,0 +1,200 @@
+"""Signed, settled signal levels at the load declared for each output."""
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from decimal import ROUND_HALF_UP, Decimal
+from math import isfinite
+from typing import Literal
+
+from beamfind.instruments.base import ModelRow
+from beamfind.limits import (
+    NONE,
+    ChannelPolicy,
+    FieldKind,
+    LimitField,
+    LimitsError,
+    LimitsModel,
+)
+
+type Load = float | Literal["high_z"]
+type Setting = float | int | str | bool
+type Settings = dict[str, Setting | None]
+
+
+@dataclass(frozen=True)
+class GeneratorModelRow(ModelRow):
+    channels: tuple[str, ...]
+    source_ohms: float
+    open_peak_v: float
+    load_range: tuple[float, float]
+    resolution_v: float
+
+    def __post_init__(self) -> None:
+        if (
+            not isinstance(self.channels, tuple)
+            or not self.channels
+            or len(set(self.channels)) != len(self.channels)
+            or not all(isinstance(name, str) and name.strip() for name in self.channels)
+        ):
+            raise TypeError("a generator needs distinct channel names")
+        if not isinstance(self.load_range, tuple) or len(self.load_range) != 2:
+            raise TypeError("give the minimum and maximum load")
+        for value in (
+            self.source_ohms,
+            self.open_peak_v,
+            *self.load_range,
+            self.resolution_v,
+        ):
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise TypeError("generator ratings must be positive finite numbers")
+        if self.load_range[0] > self.load_range[1]:
+            raise TypeError("give the minimum and maximum load in order")
+
+
+@dataclass(frozen=True)
+class Levels:
+    low: float
+    high: float
+
+
+@dataclass(frozen=True)
+class SignedLimits:
+    load: Load
+    window: Levels
+    limits: Levels
+    none: tuple[str, ...]
+
+
+def at_load(row: GeneratorModelRow, volts: float, source: Load, target: Load) -> float:
+    """Undo the display scale, then apply the divider at the actual load."""
+
+    def scale(load: Load) -> float:
+        return 1.0 if load == "high_z" else load / (load + row.source_ohms)
+
+    return volts * (scale(target) / scale(source))
+
+
+def peaks(
+    row: GeneratorModelRow, signal: Mapping[str, Setting | None], load: Load
+) -> Levels | None:
+    """Bound every mode by the full swing, including when noise is added.
+    DC stays at the offset. These bounds do not cover switching transients.
+    """
+    shape, panel = signal.get("shape"), signal.get("load")
+    amplitude, offset = signal.get("amplitude"), signal.get("offset")
+    if (
+        signal.get("unit") != "Vpp"
+        or not isinstance(shape, str)
+        or not shape
+        or not _valid_load(row, panel)
+        or type(amplitude) not in (float, int)
+        or type(offset) not in (float, int)
+        or not isfinite(amplitude)
+        or not isfinite(offset)
+        or amplitude < 0
+    ):
+        return None
+    half = 0 if shape == "dc" else amplitude / 2
+    return Levels(
+        at_load(row, offset - half, panel, load),
+        at_load(row, offset + half, panel, load),
+    )
+
+
+def level(row: GeneratorModelRow, volts: float) -> Decimal:
+    """One grid for comparisons and displayed ranges, including decimal ties."""
+    step = Decimal(str(row.resolution_v))
+    ticks = (Decimal(str(volts)) / step).to_integral_value(rounding=ROUND_HALF_UP)
+    return ticks * step if ticks else Decimal(0)
+
+
+def contains(row: GeneratorModelRow, outer: Levels, inner: Levels | None) -> bool:
+    return (
+        inner is not None
+        and level(row, outer.low) <= level(row, inner.low)
+        and level(row, inner.high) <= level(row, outer.high)
+    )
+
+
+def moved_settings(
+    row: GeneratorModelRow, before: Settings, after: Settings
+) -> set[str]:
+    """Compare known readbacks on the same display basis after a signal change."""
+    moved = set()
+    for name, new in after.items():
+        old = before.get(name)
+        if old is None or new is None:
+            continue
+        if name in ("amplitude", "offset", "high", "low"):
+            if level(row, old) != level(row, new):
+                moved.add(name)
+        elif old != new:
+            moved.add(name)
+    return moved
+
+
+def _order(policy: ChannelPolicy) -> str | None:
+    high, low = policy["high"], policy["low"]
+    if high != NONE and low != NONE and high < low:
+        return "high must be at least low"
+    return None
+
+
+GENERATOR_LIMITS = LimitsModel(
+    fields=(
+        LimitField("high", FieldKind.CEILING),
+        LimitField("low", FieldKind.FLOOR),
+        LimitField("load", FieldKind.FIXED, words=("high_z",)),
+    ),
+    caps=frozenset(),
+    cross_check=_order,
+)
+
+
+def _valid_load(row: GeneratorModelRow, load: object) -> bool:
+    minimum, maximum = row.load_range
+    return load == "high_z" or (
+        type(load) in (float, int) and minimum <= load <= maximum
+    )
+
+
+def resolve_limits(row: GeneratorModelRow, policy: ChannelPolicy) -> SignedLimits:
+    """Resolve an already parsed policy before connecting or approving a change."""
+    load = policy["load"]
+    if not _valid_load(row, load):
+        minimum, maximum = row.load_range
+        raise LimitsError(f"load must be high_z or {minimum:g} to {maximum:g} Ω")
+    peak = at_load(row, row.open_peak_v, "high_z", load)
+    window = Levels(-peak, peak)
+    none = tuple(key for key in ("low", "high") if policy[key] == NONE)
+    low = window.low if "low" in none else policy["low"]
+    high = window.high if "high" in none else policy["high"]
+    if high < low:
+        raise LimitsError("high must be at least low after resolving none")
+    limits = Levels(low, high)
+    if not contains(row, window, limits):
+        raise LimitsError("high and low must be within the rated window at this load")
+    return SignedLimits(load, window, limits, none)
+
+
+def load_text(load: Load) -> str:
+    return "High Z" if load == "high_z" else f"{Decimal(str(load)).normalize():f} Ω"
+
+
+def format_range(
+    row: GeneratorModelRow,
+    channel: str,
+    bounds: Levels,
+    load: Load,
+    *,
+    none: tuple[str, ...] = (),
+) -> str:
+    """The same signed range for status, proposed limits and approvals."""
+
+    def volts(value: float) -> str:
+        return f"{level(row, value).normalize():+f} V".replace("-", "−")
+
+    text = f"{channel} {volts(bounds.low)} to {volts(bounds.high)} at {load_text(load)}"
+    if none:
+        text += f' ("none" uses the rated window for {" and ".join(none)})'
+    return text
