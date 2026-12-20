@@ -31,6 +31,10 @@ skips ends only itself.
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
 - ``identity``: the simulated scope identifies as one of the family's rows.
+- ``refuses_limits_in_the_bench_file``: a unit whose bench file entry gives a
+  supply's limits is refused (a ConfigError naming them) by the family and by an
+  App built with it: a scope has no outputs for them to bound. One without is
+  taken.
 - ``setters_return_the_readback``: each setter writes the fields given, one write
   each and nothing else, and returns what the getter reads afterwards (the scope
   rounds). An edge setting goes with the type set to edge, since the scope may
@@ -145,9 +149,11 @@ import numpy as np
 import pytest
 from conftest import FakeClock, make_unit_config
 
+from beamfind import app as app_module
+from beamfind.app import App
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
-from beamfind.config import UnitConfig
+from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
 from beamfind.scope.driver import ScopeDriver, Unsupported
@@ -598,6 +604,38 @@ async def check_identity(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
         assert rig.health is Health.OK, rig.worker.state.health_reason
         assert rig.row in family.models
+
+
+async def check_refuses_limits_in_the_bench_file(
+    family, make_sim, tmp_path, **_
+) -> None:
+    # A scope has no outputs: a supply's limits would have nothing to bound.
+    limited = scope_unit(family, limits={"CH1": {"volts": 5.0, "amps": 0.1}})
+    _refuses_limits(family.__name__, lambda: family(limited))
+    # The App builds the unit's driver from the family its loader finds.
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(
+            app_module, "load_drivers", lambda drivers_dir: {family.model: family}
+        )
+        _refuses_limits(
+            f"an App on {family.__name__}",
+            lambda: App(BenchConfig(units={"scope": limited}, state_dir=tmp_path)),
+        )
+    family(scope_unit(family))  # no limits: taken
+
+
+def _refuses_limits(who: str, build: Callable[[], object]) -> None:
+    try:
+        build()
+    except ConfigError as e:
+        assert "limits" in str(e), (
+            f"{who} refused a scope unit with limits, but didn't say so: {e}"
+        )
+    else:
+        raise AssertionError(
+            f"{who} took limits in a scope's bench file entry, which a scope has no"
+            " outputs for"
+        )
 
 
 async def check_setters_return_the_readback(family, make_sim, tmp_path, **_) -> None:
@@ -1200,6 +1238,7 @@ async def check_outputs_inventory(family, make_sim, tmp_path, **_) -> None:
 
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
+    "refuses_limits_in_the_bench_file": check_refuses_limits_in_the_bench_file,
     "setters_return_the_readback": check_setters_return_the_readback,
     "optional_hooks_follow_their_flags": check_optional_hooks_follow_their_flags,
     "setups": check_setups,

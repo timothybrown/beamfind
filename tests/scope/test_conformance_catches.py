@@ -172,9 +172,21 @@ class NeverSaves(TekMSO2000Family):
             ctx.send("acquire.state", {"state": "STOP"})
 
 
+class TakesLimits(TekMSO2000Family):
+    """Takes any unit, limits and all."""
+
+    def validate_unit(self, unit):
+        pass
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
+        (
+            TakesLimits,
+            "refuses_limits_in_the_bench_file",
+            "TakesLimits took limits in a scope's bench file entry",
+        ),
         (
             WritesBeforeSaving,
             "writing_hooks_save_first",
