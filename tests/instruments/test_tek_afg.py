@@ -523,12 +523,9 @@ async def test_configure_reports_unwritten_changes_even_during_display_repair(tm
 @pytest.mark.parametrize(
     "limit,settings",
     [
-        (0.25, {"amplitude": 0.5, "offset": 0}),
-        (1, {"amplitude": 2}),
         (0.25, {"shape": "dc", "offset": 0.25}),
         (0.25, {"shape": "dc", "offset": -0.25}),
         (0.25, {"shape": "dc", "low": -0.25, "high": 0.75}),
-        (0.1236, {"amplitude": 0.2472}),
     ],
 )
 async def test_configure_accepts_peaks_at_the_limit(tmp_path, limit, settings):
@@ -538,6 +535,39 @@ async def test_configure_accepts_peaks_at_the_limit(tmp_path, limit, settings):
         # The same decision must follow from a fresh read alone.
         again = await r.tool("configure")
         assert not any("output_on would refuse" in n for n in again.notes)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "limit,settings,sent_exactly",
+    [
+        (0.25, {"amplitude": 0.5, "offset": 0}, True),
+        (1, {"amplitude": 2}, False),
+        (0.1236, {"amplitude": 0.2472}, False),
+    ],
+)
+async def test_peaks_at_the_limit_need_levels_known_to_every_digit(
+    tmp_path, limit, settings, sent_exactly
+):
+    # The sim keeps digits the display hides (SIM_ASSUMPTIONS, the stricter
+    # guess), so the offset's and half the amplitude's roundings add. Only
+    # a call that sent both levels knows them to every digit.
+    async with generator_rig(ADAPTER, tmp_path, limit=limit) as r:
+        result = await r.tool("configure", **settings)
+        warned = any("output_on would refuse" in n for n in result.notes)
+        assert warned is not sent_exactly
+        again = await r.tool("configure")
+        assert any("output_on would refuse" in n for n in again.notes)
+
+
+@pytest.mark.anyio
+async def test_combined_rounding_never_hides_a_peak_beyond_a_limit(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, limit=1) as r:
+        first = await r.tool("configure", amplitude=1.9804, offset=0.0104)
+        again = await r.tool("configure")
+        assert r.sim.setup.offset + r.sim.setup.amplitude / 2 > 1
+        assert any("output_on would refuse" in n for n in first.notes)
+        assert any("output_on would refuse" in n for n in again.notes)
 
 
 @pytest.mark.anyio

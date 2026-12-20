@@ -120,6 +120,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " the bench."
     ),
     (
+        "Hidden digits: Vpp and offset are kept as sent, finer than the four"
+        " digits the AFG shows, so a reading can hide part of a level. Assume"
+        " this, the stricter guess, until the bench shows whether the AFG keeps"
+        " only what it displays. Not yet settled on the bench."
+    ),
+    (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"
         " every level stays within the limit pair, itself within +/-10 V open"
         " circuit (+/-5 V into 50 ohms); a write beyond any of them is refused with"
