@@ -64,7 +64,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple, Protocol
 
 from beamfind.arming import NO_TIMER
 from beamfind.stores import write_json_atomic
@@ -295,17 +295,19 @@ def replay(
     *,
     clock_now: float,
     wall_now: float,
-) -> tuple[dict[tuple[str, str], list[Obligation]], list[str]]:
+) -> Replayed:
     """The obligations standing after ``operations`` (``Journal.operations()``,
-    oldest first), keyed by instrument serial and channel, and a line for each
-    timer detail that couldn't be read. Each operation's ``seq`` is its place in
-    ``operations``. ``ended`` is the end record: for each serial and channel,
-    every obligation at or before the operation it names ends. Deadlines
-    are put back on the clock from their wall times, as of ``clock_now`` and
-    ``wall_now``."""
+    oldest first), keyed by instrument serial and channel. Each operation's
+    ``seq`` is its place in ``operations``. ``ended`` is the end record: for each
+    serial and channel, every obligation at or before the operation it names
+    ends, if that operation is one of the timers of that serial and channel; one
+    that isn't ends nothing, and is reported. Deadlines are put back on the
+    clock from their wall times, as of ``clock_now`` and ``wall_now``."""
     standing: dict[tuple[str, str], list[Obligation]] = {}
-    places: dict[str, int] = {}
+    # For each serial and channel, the place of each operation with its timer.
+    places: dict[tuple[str, str], dict[str, int]] = {}
     problems: list[str] = []
+    questionable: list[str] = []
     for seq, operation in enumerate(operations):
         detail = operation.get("detail")
         if not isinstance(detail, Mapping) or TIMER_DETAIL not in detail:
@@ -314,7 +316,6 @@ def replay(
         if not isinstance(op_id, str):
             problems.append(f"an operation with a timer has no op ID ({op_id!r})")
             continue
-        places[op_id] = seq
         try:
             plan = _plan_from_detail(detail[TIMER_DETAIL])
         except ValueError as e:
@@ -322,6 +323,7 @@ def replay(
             continue
         status = str(operation.get("status"))
         for channel in plan.channels:
+            places.setdefault((plan.serial, channel), {})[op_id] = seq
             own = None
             if plan.deadline_wall is not None:
                 assert not isinstance(plan.timer_s, str)
@@ -338,11 +340,29 @@ def replay(
             standing[key] = _apply(standing.get(key, []), own, seq, status)
     for (serial, channel), obligations in standing.items():
         op_id = ended.get((serial, channel))
-        if op_id is None or op_id not in places:
+        if op_id is None or not obligations:
             continue
-        through = places[op_id]
+        through = places[serial, channel].get(op_id)
+        if through is None:
+            questionable.append(
+                f"the end record names operation {op_id} for {serial} {channel},"
+                " which isn't one of its timers: it ends nothing"
+            )
+            continue
         standing[serial, channel] = [o for o in obligations if o.seq > through]
-    return standing, problems
+    return Replayed(standing, problems, questionable)
+
+
+class Replayed(NamedTuple):
+    """What ``replay`` found: the obligations standing, by serial and channel;
+    each timer detail that couldn't be read (``unreadable``: the channels get the
+    standing notice); and each end-record line that names an operation that
+    isn't a timer of its serial and channel (``questionable``: it ended
+    nothing, which errs toward one extra OFF)."""
+
+    standing: dict[tuple[str, str], list[Obligation]]
+    unreadable: list[str]
+    questionable: list[str]
 
 
 class Stamps(Protocol):
@@ -718,9 +738,10 @@ class TimerBook:
                 for channel in self._channels.values():
                     channel.unreadable = reason
             return problems
-        keyed, bad = replay(
+        keyed, bad, questionable = replay(
             operations, ended, clock_now=self.clock(), wall_now=self.wall()
         )
+        problems.extend(questionable)
         with self._lock:
             self._ended = ended
             self._seq = max(self._seq, len(operations))

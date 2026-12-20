@@ -495,6 +495,19 @@ CASES = {
         (OTHER_SERIAL, "B"),
         ["A"],
     ),
+    # A damaged record naming another instrument's operation ends nothing.
+    "mismatched end": (
+        [("A", SERIAL, 600, "done"), ("B", OTHER_SERIAL, 50, "done")],
+        (SERIAL, "B"),
+        ["A"],
+    ),
+}
+# What the restore reports, where it reports anything.
+CASE_PROBLEMS = {
+    "mismatched end": [
+        f"the end record names operation B for {SERIAL} CH1, which isn't one of"
+        " its timers: it ends nothing"
+    ],
 }
 
 
@@ -608,17 +621,17 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
 
     clock.sleep(30)  # the restart
     book = make_book(tmp_path, clock)
-    assert book.restore(journal.operations()) == []
+    assert book.restore(journal.operations()) == CASE_PROBLEMS.get(case, [])
     assert standing(book) == expected
     for found in book.obligations("CH1"):
         assert found.deadline_wall == walls[found.op_id]
         assert found.deadline == clock.monotonic() + (walls[found.op_id] - clock.wall())
     assert book.notices() == []
     # The pure replay keys every serial and channel apart.
-    keyed, problems = replay(
+    keyed, problems, questionable = replay(
         journal.operations(), {}, clock_now=clock.monotonic(), wall_now=clock.wall()
     )
-    assert problems == []
+    assert problems == questionable == []
     serials = {serial for _, serial, _, _ in commits}
     assert {serial for serial, _ in keyed} <= serials
     # An overdue one fires at once; a later commit is ordered after the replayed.
