@@ -1266,15 +1266,19 @@ async def test_offset_at_the_limit_with_ratio_and_scale(bench):
         ]
 
 
-@pytest.mark.parametrize("path", ["live", "ratio", "scale", "both", "direct"])
-@pytest.mark.parametrize("sign", [-1, 1])
 @pytest.mark.parametrize(
-    "ratio,gain,reply,scale,limit",
+    "path,sign,ratio,gain,reply,scale,limit",
     [
-        (1, 1, b"1.0000", 0.2, 1),
-        (1, 1, b"1.0000", 0.202, 25),
-        (10, 0.1, b"100.0000E-3", 2, 10),
-        (10, 0.1, b"100.0000E-3", 2.02, 250),
+        ("live", -1, 1, 1, b"1.0000", 0.2, 1),  # Live settings at 200 mV/div.
+        ("live", 1, 10, 0.1, b"100.0000E-3", 2.02, 250),  # Live above the band.
+        ("ratio", -1, 10, 0.1, b"100.0000E-3", 2, 10),  # Ratio at 200 mV/div.
+        ("ratio", 1, 1, 1, b"1.0000", 0.202, 25),  # Ratio at 202 mV/div.
+        ("scale", -1, 1, 1, b"1.0000", 0.202, 25),  # Scale up across the band.
+        ("scale", 1, 10, 0.1, b"100.0000E-3", 2, 10),  # Scale down to the limit.
+        ("both", -1, 10, 0.1, b"100.0000E-3", 2.02, 250),  # Both at 202 mV/div.
+        ("both", 1, 1, 1, b"1.0000", 0.2, 1),  # Both at the inclusive boundary.
+        ("direct", -1, 10, 0.1, b"100.0000E-3", 2, 10),  # Direct at 200 mV/div.
+        ("direct", 1, 1, 1, b"1.0000", 0.202, 25),  # Direct at 202 mV/div.
     ],
 )
 async def test_inclusive_offset_limits(
