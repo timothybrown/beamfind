@@ -1,0 +1,296 @@
+"""The AFG2021's queued requests and open waveform replies (bench, 2026-12-13)."""
+
+import errno
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from conftest import FakeClock
+
+from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import render
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
+from beamfind.transports.tek_afg import TekAFGTransport
+from beamfind.transports.usbtmc import RawReadTimeout, StbMode
+
+IDN = b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
+PROBE = b"*IDN?\n"
+LINE = ReplyContract(ReplyKind.LINE, max_bytes=256)
+WAVEFORM = "TRACe:DATA? EMEMory"
+
+
+class Link:
+    def __init__(self):
+        self.clock = FakeClock()
+        self.device = SimTekAFG(clock=self.clock.monotonic)
+        self.transport = TekAFGTransport(
+            self.port_for_device,
+            StbMode.NONE,
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+        )
+
+    def port_for_device(self):
+        self.port = SimKernelPort(
+            self.device, clock=self.clock.monotonic, sleep=self.clock.sleep
+        )
+        return self.port
+
+    @property
+    def deadline(self):
+        return self.clock.now + 10
+
+    def ask(self, command):
+        self.transport.send(command, self.deadline)
+        return self.transport.receive(LINE, self.deadline)
+
+
+def test_clear_resyncs_one_request_behind():
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    # A query the bench saw get no answer. The fault leaves its read held.
+    with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+        link.ask("MMEMory:CDIRectory?")
+    assert link.device.requests_behind == 1 and t.poisoned
+    port = link.port
+    reads = port.read_calls
+    status_reads = port.stb_calls
+    first = len(port.writes)
+    with pytest.raises(TransportError, match="needs recovery"):
+        t.send("OUTPut1 OFF", link.deadline)
+    assert link.device.output_on
+    t.clear(link.deadline)
+    assert not t.poisoned and link.device.requests_behind == 0
+    assert port.read_calls == reads and port.clear_calls == 0
+    assert port.stb_calls == status_reads
+    t.send("OUTPut1 OFF", link.deadline)
+    assert link.ask("OUTPut1?") == b"0"
+    assert port.writes[first:] == [PROBE, PROBE, b"OUTPut1 OFF\n", b"OUTPut1?\n"]
+
+    # A failed attributes ioctl after a complete transfer doesn't leave
+    # another piece to request. A speculative read would wedge the link.
+    port.fail_attributes_next = True
+    with pytest.raises(AmbiguousIO, match="MSG_IN_ATTR"):
+        link.ask("OUTPut1?")
+    reads = port.read_calls
+    t.clear(link.deadline)
+    assert port.read_calls == reads
+    assert link.ask("*IDN?") == IDN
+
+
+def test_clear_resyncs_two_behind(monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    port = link.port
+    # Reproduce the two unanswered requests at the kernel, then an ordinary
+    # query that gets the wrong tag. Reopening or a USBTMC clear wouldn't help.
+    for _ in range(2):
+        port.write(b"MMEMory:CDIRectory?\n")
+        with pytest.raises(TimeoutError):
+            port.read(256)
+    with pytest.raises(AmbiguousIO, match="zero-length"):
+        link.ask("*IDN?")
+    assert link.device.requests_behind == 2
+    first = len(port.writes)
+    reads = port.read_calls
+    read_raw = port.read_raw
+
+    def second_has_only_a_header(size):
+        data, eom = read_raw(size)
+        # Run 1c counted 57 bytes on the first raw read and 12 on the second.
+        return (b"" if port.write_calls == first + 2 else data), eom
+
+    monkeypatch.setattr(port, "read_raw", second_has_only_a_header)
+    t.clear(link.deadline)
+    assert port.writes[first:] == [PROBE] * 3
+    assert port.read_calls == reads and port.clear_calls == 0
+    assert link.device.requests_behind == 0
+    assert link.ask("*IDN?") == IDN
+
+
+def test_clear_drains_an_open_long_reply(monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    t.send("TRACe:DEFine EMEMory,131072", link.deadline)
+    t.send(WAVEFORM, link.deadline)
+    with pytest.raises(AmbiguousIO, match="ETIMEDOUT"):
+        t.receive(ReplyContract(ReplyKind.BLOCK, 262153, 0.1), link.deadline)
+    assert t.poisoned and link.device.reply_open
+    # The whole transfer is still coming for the timed-out request. A raw
+    # drain consumes it. The kernel mustn't now discard the fresh identity.
+    reads = link.port.read_calls
+    writes = link.port.write_calls
+    t.clear(link.deadline)
+    assert not link.device.reply_open and not t.poisoned
+    assert link.port.read_calls == reads
+    assert link.port.write_calls == writes + 1
+    assert link.ask("*IDN?") == IDN
+
+    # A smaller request leaves more of the block to request through EOM.
+    t.send(WAVEFORM, link.deadline)
+    link.port.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        link.port.read(65536)
+    t.poison("lost part of a waveform")
+    assert link.device.reply_open
+    t.clear(link.deadline)
+    assert not link.device.reply_open and link.device.requests_behind == 0
+    assert link.ask("*IDN?") == IDN
+
+    # Stop between ordinary reads. The already-read bytes count against
+    # both the contract and the block's own length, even during recovery.
+    t.send(WAVEFORM, link.deadline)
+    read = link.port.read
+    with monkeypatch.context() as patch:
+
+        def first_piece(size):
+            data = read(8192)
+            link.clock.sleep(0.2)
+            return data
+
+        patch.setattr(link.port, "read", first_piece)
+        with pytest.raises(AmbiguousIO, match="before EOM"):
+            t.receive(ReplyContract(ReplyKind.BLOCK, 262153, 0.1), link.deadline)
+    assert link.device.reply_open
+    with monkeypatch.context() as patch:
+        raw = Mock(wraps=link.port.read_raw)
+        continuation = Mock(wraps=read)
+        patch.setattr(link.port, "read_raw", raw)
+        patch.setattr(link.port, "read", continuation)
+        t.clear(link.deadline)
+        assert raw.call_args_list[0].args == (262153 - 8192,)
+        continuation.assert_called_once_with(262153 - 8192)
+    assert link.ask("*IDN?") == IDN
+
+    # A block that reaches its declared length without EOM can't authorize a probe.
+    first = link.port.write_calls
+    monkeypatch.setattr(link.port, "read_raw", lambda size: (b"#13abc\n", False))
+    with pytest.raises(TransportError, match="length"):
+        t.clear(link.deadline)
+    assert t.poisoned and link.port.write_calls == first
+
+
+def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeypatch):
+    link = Link()
+    t = link.transport
+    t.open()
+    port = link.port
+
+    def never_empty(size):
+        assert t.poisoned
+        link.clock.sleep(0.05)
+        return IDN + b"\n", True
+
+    monkeypatch.setattr(port, "read_raw", never_empty)
+    for budget in (t.clear_budget_s, 0.75):
+        start = link.clock.now
+        deadline = start + (10 if budget == t.clear_budget_s else budget)
+        with pytest.raises(TransportError, match="budget|deadline"):
+            t.clear(deadline)
+        assert link.clock.now - start <= budget + 0.001
+        assert t.poisoned
+        with pytest.raises(TransportError, match="needs recovery"):
+            t.send("OUTPut1 OFF", link.deadline)
+    assert port.read_calls == port.clear_calls == 0
+    assert set(port.writes) == {PROBE}
+
+    # A genuine empty read that arrives too late can't clear the poison.
+    empty = RawReadTimeout(errno.ETIMEDOUT, "no bulk-IN data")
+    deadline = link.clock.now + 2
+
+    def late(size):
+        if port.write_calls > before:
+            link.clock.sleep(deadline - link.clock.now)
+        raise empty
+
+    before = port.write_calls
+    monkeypatch.setattr(port, "read_raw", late)
+    with pytest.raises(TransportError, match="budget"):
+        t.clear(deadline)
+    assert t.poisoned and port.write_calls == before + 1
+
+    # Empty before the probe isn't enough. A failure collecting the probe,
+    # a timeout with an unknown byte count or a cut reply must all stop it.
+    for fault in (
+        OSError(errno.EIO, "bulk-IN failed"),
+        TimeoutError(errno.ETIMEDOUT, "unknown count"),
+        (b"partial", False),
+    ):
+        monkeypatch.setattr(port, "read_raw", Mock(side_effect=[empty, fault, empty]))
+        before = port.write_calls
+        with pytest.raises(TransportError):
+            t.clear(link.deadline)
+        assert t.poisoned and port.write_calls == before + 1
+        assert port.read_calls == 0
+
+
+def test_open_resyncs_before_returning(monkeypatch):
+    link = Link()
+    old = link.port_for_device()
+    with pytest.raises(TimeoutError):
+        old.read(256)
+    old.close()
+    t = link.transport
+    t.poison("the previous descriptor failed")
+
+    def during_open():
+        assert t.poisoned
+        return link.clock.now
+
+    with monkeypatch.context() as patch:
+        patch.setattr(t, "_clock", during_open)
+        t.open()
+    assert link.port.writes == [PROBE, PROBE]
+    assert not t.poisoned and link.device.requests_behind == 0
+    assert link.port.read_calls == link.port.clear_calls == 0
+    assert link.ask("*IDN?") == IDN
+    assert link.device.errors[-1][0] == -410
+
+    # A connection lost between two waveform transfers leaves the reply open
+    # even though the endpoint has no transfer queued for the new descriptor.
+    t.send("TRACe:DEFine EMEMory,131072", link.deadline)
+    t.send(WAVEFORM, link.deadline)
+    assert link.port.read(8192).startswith(b"#6262144")
+    t.close()
+    assert link.device.reply_open
+    t.open()
+    assert not link.device.reply_open
+    assert link.port.writes == [PROBE]
+    assert link.ask("*IDN?") == IDN
+
+    t.close()
+    monkeypatch.setattr(link.device, "bulk_out_fault", lambda: errno.ETIMEDOUT)
+    with pytest.raises(TransportError, match="ETIMEDOUT"):
+        t.open()
+    assert t.poisoned and link.port.writes == []
+    with pytest.raises(TransportError, match="not open"):
+        t.send("OUTPut1 OFF", link.deadline)
+
+
+def test_the_resync_query_is_the_catalogs_verified_idn_and_is_declared():
+    catalog = load_catalog(
+        Path(__file__).resolve().parents[2] / "catalogs/tek_afg.json"
+    )
+    query = catalog.entry("common.idn").query
+    assert query.verified_on_bench and catalog.unverified(query) is None
+    wire = render(query, {})
+    link = Link()
+    t = link.transport
+    assert "resync" in t.clear_text.lower() and wire in t.clear_text
+    assert 0 < t.clear_budget_s < 10
+    t.open()
+    t.clear(link.deadline)
+    assert link.port.writes == [(wire + "\n").encode("ascii")] * 2
+    assert link.port.read_calls == link.port.clear_calls == 0

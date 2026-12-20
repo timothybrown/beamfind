@@ -305,6 +305,12 @@ class UsbtmcTransport(Transport):
         device this module knows (``_bars_port``): any other is closed without
         anything sent through it, and ForeignTransport raised. Its own close is
         driver code, so it may do I/O of its own."""
+        self._attach_port()
+        self.poisoned = False
+        self._why = ""
+
+    def _attach_port(self) -> None:
+        """Open the port without assuming a fresh descriptor clears the link."""
         if self._port is not None:
             raise TransportError("already open")
         port = self._open_port()
@@ -321,8 +327,6 @@ class UsbtmcTransport(Transport):
                 refusal.add_note(f"closing the port failed too: {e!r}")
             raise refusal
         self._port = port
-        self.poisoned = False
-        self._why = ""
 
     def close(self) -> None:
         port, self._port = self._port, None
@@ -438,7 +442,12 @@ class UsbtmcTransport(Transport):
                 raise self._ambiguous("read", "no reply: MAV never set")
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
-        data = bytearray()
+        return self._read_into(port, bytearray(), max_bytes, end)
+
+    def _read_into(
+        self, port: KernelPort, data: bytearray, max_bytes: int, end: float
+    ) -> bytes:
+        # A transport that can resume a cut reply keeps the partial message.
         while True:
             remaining = end - self._clock()
             if remaining <= 0:
@@ -582,8 +591,8 @@ def format_block(payload: bytes) -> bytes:
     return b"#" + str(len(length)).encode("ascii") + length + payload
 
 
-def _block_payload(raw: bytes) -> bytes:
-    """The payload of ``#<n><len><payload>``, with one optional LF after it."""
+def _block_header(raw: bytes | bytearray) -> tuple[int, int]:
+    """The start and declared length of the payload in a definite-length block."""
     count = raw[1:2]
     if raw[:1] != b"#" or not count.isdigit() or count == b"0":
         raise ContractViolation(f"not a definite-length block: {raw[:16]!r}")
@@ -591,7 +600,12 @@ def _block_payload(raw: bytes) -> bytes:
     length_field = raw[2:start]
     if len(length_field) != int(count) or not length_field.isdigit():
         raise ContractViolation(f"bad block header: {raw[:16]!r}")
-    length = int(length_field)
+    return start, int(length_field)
+
+
+def _block_payload(raw: bytes) -> bytes:
+    """The payload of ``#<n><len><payload>``, with one optional LF after it."""
+    start, length = _block_header(raw)
     payload, rest = raw[start : start + length], raw[start + length :]
     if len(payload) != length or rest not in (b"", b"\n"):
         raise ContractViolation(
