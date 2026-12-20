@@ -1164,3 +1164,53 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
     turn_on(book, "op-7", 1, channels=("CH2",))
     clock3.sleep(1)
     assert [c.channel for c in book.claim_due()] == ["CH2"]  # released
+
+
+async def test_a_failing_stamp_never_loses_an_off_or_a_retry(tmp_path):
+    clock, log = FakeClock(), Log()
+    book = make_book(tmp_path, clock, log=log)
+
+    class Failing(FakeStamps):
+        def __init__(self, log, failing):
+            super().__init__(log)
+            self.failing = failing
+
+        def sessionless_started(self, unit, *, label):
+            if self.failing == "started":
+                raise RuntimeError("no stamp")
+            super().sessionless_started(unit, label=label)
+
+        def record_stimulus(self, unit, *, label, stimulus_wall):
+            if self.failing == "stimulus":
+                raise RuntimeError("no stimulus")
+            super().record_stimulus(unit, label=label, stimulus_wall=stimulus_wall)
+
+    # One that can't start its stamp sends nothing, and waits RETRY_S, not
+    # trying again at once, over and over.
+    turn_on(book, "op-1", 60)
+    clock.sleep(60)
+    [attempt] = await run_due(
+        book,
+        submit=FakeSubmit(FakeCtx()),
+        stamps=Failing(log, "started"),
+        turn_off=FakeTurnOff(log, ["off"]),
+    )
+    assert (attempt.result, attempt.detail) == ("failed", "no stamp")
+    assert book.claim_due() == []
+    assert book.wait_s() == RETRY_S
+    # One whose stimulus can't be recorded after a verified off still writes the
+    # end record, and lets go of the claims it took.
+    clock.sleep(RETRY_S)
+    item = timer_item(
+        book,
+        [],
+        stamps=Failing(log, "stimulus"),
+        turn_off=FakeTurnOff(log, ["off"]),
+    )
+    with pytest.raises(RuntimeError, match="no stimulus"):
+        item(FakeCtx())
+    assert [a.result for a in item.attempts] == ["off"]
+    assert log.kinds()[-1] == "end record"
+    turn_on(book, "op-2", 1)
+    clock.sleep(1)
+    assert [c.channel for c in book.claim_due()] == ["CH1"]

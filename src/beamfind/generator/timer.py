@@ -1113,19 +1113,22 @@ class TimerItem:
                     TimerAttempt(claim.channel, claim.op_id, reading, detail)
                 )
         finally:
+            # Each step whatever the one before it met: the stamp, the notices,
+            # the end record (an end verified earlier in the item is never lost
+            # to a later failure) and the claims the item took.
             try:
                 if started:
                     # Dated as the last OFF's send began; None if none went out.
                     stamps.record_stimulus(
                         book.unit, label=TIMER_LABEL, stimulus_wall=sent_wall
                     )
-                sync_notices(ctx, book)
-                # Once the item's OFFs are done, also when one raised: an end
-                # verified earlier in the item is never lost to a later failure.
-                self._write_end_record(ctx)
             finally:
-                for claim in self.taken:
-                    book.release(claim.channel)
+                try:
+                    sync_notices(ctx, book)
+                    self._write_end_record(ctx)
+                finally:
+                    for claim in self.taken:
+                        book.release(claim.channel)
         return list(self.attempts)
 
     def _write_end_record(self, ctx: SequenceContext) -> None:
@@ -1179,16 +1182,20 @@ async def run_due(
     except Exception as e:  # noqa: BLE001 - reported, and tried again
         why = _describe(e)
         log.warning("%s: the service timer's turn-off failed: %s", book.unit, why)
-        if not item.ran:  # one that ran recorded its own failures
-            # Against the newest connection: the worker may have opened one for
-            # this item that then failed to identify, and that one must not
-            # make the retry immediate, again and again. A reconnect by another
-            # route in the meantime waits RETRY_S at most.
+        reached = {a.channel for a in item.attempts}
+        if not any(a.result == "failed" for a in item.attempts):
+            # The item never ran, or stopped other than in a turn-off (which
+            # records its own failure, and leaves the channels it didn't reach
+            # first in the next item, at once). Recorded against the newest
+            # connection: the worker may have opened one for this item that then
+            # failed to identify, and that must not make the retry immediate,
+            # again and again. A reconnect by another route in the meantime
+            # waits RETRY_S at most.
             connection = book.connections
-            for claim in claims:
-                book.attempt_failed(claim.channel, claim.op_id, connection)
+            for claim in item.claims:
+                if claim.channel not in reached:
+                    book.attempt_failed(claim.channel, claim.op_id, connection)
         attempts = list(item.attempts)
-        reached = {a.channel for a in attempts}
         return attempts + [
             TimerAttempt(c.channel, c.op_id, "failed", why)
             for c in item.claims
