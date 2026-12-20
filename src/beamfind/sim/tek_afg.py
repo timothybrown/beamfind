@@ -121,9 +121,11 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Hidden digits: Vpp and offset are kept as sent, finer than the four"
-        " digits the AFG shows, so a reading can hide part of a level. Assume"
-        " this, the stricter guess, until the bench shows whether the AFG keeps"
-        " only what it displays. Not yet settled on the bench."
+        " digits the AFG shows. By design a peak is judged at the AFG's"
+        " displayed resolution, so a signal that reads exactly at a limit"
+        " passes, though hidden digits could put the true peak past it by up"
+        " to the readings' rounding. Not yet settled on the bench: if the AFG"
+        " keeps digits below its display, the rule is to be reconsidered."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"

@@ -450,19 +450,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 order.insert(order.index("amplitude"), "offset")
         return order
 
-    def _sent_exactly(
-        self, changes: dict[str, Setting], current: ChannelStatus
-    ) -> bool:
-        """Whether this call sent both levels, as a pair, and each still reads
-        back as sent, so no digit of either is hidden."""
-        for pair in (("amplitude", "offset"), ("high", "low")):
-            if set(pair) <= changes.keys():
-                return all(
-                    self.setting_matches(name, changes[name], current.settings)
-                    for name in pair
-                )
-        return False
-
     def _configure(
         self, ctx: SequenceContext, channel: str, changes: dict[str, Setting]
     ) -> ConfigureResult:
@@ -528,15 +515,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             # Check both the readback and the values verified in this call.
             # The latter can have more digits than the display retains.
             limits = self.signed_limits(channel).limits
-            sent = requested_peaks(row, initial, changes, current.declared_load)
-            if self._sent_exactly(changes, current):
-                # Both levels went out in this call and still read back as
-                # sent: the generator holds exactly these, digits and all.
+            inside = current.within(row, limits)
+            if inside and changes.keys() & {"amplitude", "offset", "high", "low"}:
+                sent = requested_peaks(row, initial, changes, current.declared_load)
                 inside = contains(row, limits, sent, resolved=True)
-            else:
-                inside = current.within(row, limits)
-                if inside and changes.keys() & {"amplitude", "offset", "high", "low"}:
-                    inside = contains(row, limits, sent, resolved=True)
             if not inside:
                 why = (
                     "unknown" if current.peaks is None else f"outside {current.limits}"

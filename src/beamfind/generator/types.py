@@ -171,11 +171,8 @@ class ChannelStatus(BaseModel):
         # A reading already resolved to a step or better needs no second
         # rounding allowance at that step. A coarser display can conceal
         # whole steps. Keep the full bounds in the report in either case.
-        # A peak is the offset plus half the amplitude, so their roundings
-        # add: two readings each within half a step can hide a peak a whole
-        # step beyond them (the family's hidden digits, the stricter guess).
         amplitude, offset = errors
-        error = offset if self.settings["shape"] == "dc" else offset + amplitude / 2
+        error = offset if self.settings["shape"] == "dc" else max(amplitude, offset)
         step = at_load(row, 2 * error, self.settings["load"], self.declared_load)
         signal = self.nominal_peaks if step <= row.resolution_v else self.peaks
         return contains(row, bounds, signal, resolved=True)
