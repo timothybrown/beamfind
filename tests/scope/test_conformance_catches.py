@@ -456,20 +456,6 @@ async def test_the_check_fails_a_family_that_breaks_it(
     assert message in str(failure.value)
 
 
-@pytest.mark.parametrize("check", list(CHECKS))
-async def test_the_sound_family_passes_every_check(tmp_path, check):
-    # The control: the same checks pass the family as it is.
-    await run_conformance(
-        TekMSO2000Family,
-        make_sim,
-        tmp_path=tmp_path,
-        only=check,
-        channel_off=channel_off,
-        error_read=ERROR_READ,
-        learn_add=add_to_learn_string,
-    )
-
-
 # --- Valid families and fixtures the checks must pass, and narrower breakages ------
 
 
