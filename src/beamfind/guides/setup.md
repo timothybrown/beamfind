@@ -17,6 +17,17 @@ Say “instrument”, “supply”, “scope” or the name the owner chose. Avo
    third field of its `*IDN?` reply. Use it for `instrument_serial`. Never
    assume the two match. Don't guess missing details.
 
+   - `bench_scan` lists USB-serial cables apart, under `serial_ports`.
+     Beamfind can't tell what's behind a serial port and never opens one, so
+     ask the owner which instrument it goes to. Its `vid`, `pid` and
+     `usb_serial` are the cable's: use them for `usb_vid`, `usb_pid` and
+     `usb_serial`. A cable with no USB serial number can't be used. Suggest one
+     that has one. If the service can't open the port, pass on the scan's note
+     about its group.
+   - For a serial instrument, ask the owner to read its RS-232 settings from
+     its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
+     They must match the instrument's own settings exactly.
+
 3. Ask what's connected to each channel, one at a time. Record the connections
    in `wiring` in the owner's words. For a supply, suggest `limits` based on
    what's connected. Stay within the ratings and what the wiring and load can

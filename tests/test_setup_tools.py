@@ -1,7 +1,11 @@
 """Setup tools through the in-memory MCP client."""
 
 import asyncio
+import builtins
 import copy
+import grp
+import io
+import os
 import threading
 from contextlib import asynccontextmanager
 from functools import partial
@@ -9,15 +13,16 @@ from functools import partial
 import anyio
 import pytest
 
-from beamfind import benchfile, daemon
+from beamfind import benchfile, daemon, setup_tools
 from beamfind.app import App
 from beamfind.config import OPTIONAL_FIELDS, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
+from beamfind.transports import serial as serial_transport
 from beamfind.workers import Authority, Health, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
-from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT
+from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT, SERIAL_UNIT_TABLE
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
 from tests.test_benchfile_units import example_path
 from tests.test_server import (
@@ -30,6 +35,7 @@ from tests.test_server import (
     text,
     wait_for,
 )
+from tests.transports.test_discovery import FakeTtys
 
 REASON = "the bench was rewired"
 EDIT_WAITING = (
@@ -1103,6 +1109,73 @@ def drop_in_meter(path) -> None:
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir(exist_ok=True)
     (folder / "serialmeter.py").write_text(SERIAL_DROP_IN)
+
+
+@pytest.mark.anyio
+async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
+    tmp_path, monkeypatch
+):
+    sysfs = FakeTtys(tmp_path / "sys")
+    sysfs.add(0, "3-2.1", serial="1234567")  # the supply, by USBTMC
+    sysfs.set_attribute("3-2.1", "manufacturer", "Keithley")
+    sysfs.add_cable("ttyUSB0", "3-2.4")  # the meter's FTDI cable
+    sysfs.add_cable("ttyUSB1", "3-2.5", vid="1a86", pid="7523", serial=None)
+    sysfs.dev.mkdir()
+    node = sysfs.dev / "ttyUSB0"
+    node.touch()  # ttyUSB1's node is left out: it can't be read
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", sysfs.dev)
+    path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
+    drop_in_meter(path)
+    # Nothing opens a serial node: not pyserial, not the transport, not a file read.
+    opened = []
+
+    def watched(real):
+        def watch(file, *args, **kwargs):
+            opened.append(str(file))
+            return real(file, *args, **kwargs)
+
+        return watch
+
+    monkeypatch.setattr(io, "open", watched(io.open))
+    monkeypatch.setattr(builtins, "open", watched(builtins.open))
+    monkeypatch.setattr(os, "open", watched(os.open))
+
+    def refused(*args, **kwargs):
+        raise AssertionError("bench_scan opened a serial port")
+
+    monkeypatch.setattr(serial_transport, "open_serial_port", refused)
+
+    result = await scan(path, sysfs)
+    [device] = result["devices"]
+    assert (device["node"], device["unit"]) == ("/dev/usbtmc0", "supply")
+    cable, no_serial = result["serial_ports"]
+    assert cable == {
+        "node": str(node),
+        "usb_path": "3-2.4",
+        "vid": "0403",
+        "pid": "6001",
+        "usb_serial": "A1B2C3D4",
+        "group": grp.getgrgid(os.stat(node).st_gid).gr_name,
+        "can_open": os.access(node, os.R_OK | os.W_OK),
+        "unit": "meter",
+        "notes": cable["notes"],
+    }
+    assert cable["notes"][0] == setup_tools.SERIAL_PORT_NOTE
+    assert "can't tell what's behind it" in cable["notes"][0]
+    assert len(cable["notes"]) == (1 if cable["can_open"] else 2)
+    assert (no_serial["node"], no_serial["usb_serial"]) == (
+        str(sysfs.dev / "ttyUSB1"),
+        None,
+    )
+    assert (no_serial["group"], no_serial["can_open"], no_serial["unit"]) == (
+        None,
+        False,
+        None,
+    )
+    assert setup_tools.NO_CABLE_SERIAL in no_serial["notes"]
+    assert any("couldn't read" in note for note in no_serial["notes"])
+    assert result["notes"] == []
+    assert not [name for name in opened if name.startswith(str(sysfs.dev))]
 
 
 @pytest.mark.anyio

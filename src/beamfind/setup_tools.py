@@ -1,7 +1,11 @@
 """Setup tools for the bench file.
 
 - **bench_scan** (PASSIVE) lists USBTMC instruments from sysfs alone and matches
-  them to loaded drivers and the bench file.
+  them to loaded drivers and the bench file. It also lists USB-serial cables
+  (``ttyUSB*``, ``ttyACM*`` with a USB device above them) from sysfs, with each
+  node's group and whether the service's user can open it (``os.access``), and
+  never opens one: what is at a cable's far end can't be told without sending it
+  something, and nothing is sent to a port the bench file doesn't name.
 - **bench_file_read** (PASSIVE) shows the unit tables Beamfind last loaded or wrote.
 - **bench_file_edit** (ENERGIZE, marked: the user approves each call in Claude
   Code's prompt, and an arming grant never covers it) adds, changes or removes one
@@ -28,12 +32,15 @@
   to end.
 """
 
+import grp
 import json
 import logging
+import os
 import re
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
+from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import anyio.to_thread
@@ -87,7 +94,12 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import taken_back_cause
-from beamfind.transports.discovery import ScannedNode, list_usbtmc, serial_matches
+from beamfind.transports.discovery import (
+    ScannedNode,
+    _usb_device_above,
+    list_usbtmc,
+    serial_matches,
+)
 from beamfind.workers import Authority, Cancelled
 
 if TYPE_CHECKING:
@@ -185,18 +197,49 @@ class ScannedDevice(ScannedNode):
     unit: str | None
 
 
+@dataclass(frozen=True)
+class ScannedSerialPort:
+    """A USB-serial cable's node, from sysfs alone: nothing is sent to it, and it is
+    never opened, so what is at its far end is unknown."""
+
+    node: str
+    usb_path: str
+    vid: str
+    pid: str
+    usb_serial: str | None  # None when the cable reports none
+    group: str | None  # the node's group; None if the node can't be read
+    can_open: bool  # whether the service's user may read and write the node
+    unit: str | None  # the bench file's unit with this cable, if any
+    notes: list[str]
+
+
 class ScanResult(ToolResult):
     devices: list[ScannedDevice]
+    serial_ports: list[ScannedSerialPort] = Field(default_factory=list)
 
     def summary(self) -> str:
         count = len(self.devices)
-        if not count:
+        ports = len(self.serial_ports)
+        if not count and not ports:
             return " ".join(self.notes)
-        found = f"Found {count} USB instrument{'s' if count != 1 else ''}."
-        matches = [device.unit for device in self.devices if device.unit is not None]
-        if matches:
-            return f"{found} Matched {', '.join(matches)} in the bench file."
-        return f"{found} No bench file entries matched."
+        parts = []
+        if count or not ports:
+            parts.append(f"Found {count} USB instrument{'s' if count != 1 else ''}.")
+        if ports == 1:
+            parts.append(
+                "Found 1 USB-serial port; Beamfind can't tell what's behind it."
+            )
+        elif ports:
+            parts.append(
+                f"Found {ports} USB-serial ports; Beamfind can't tell what's behind"
+                " them."
+            )
+        units = [d.unit for d in [*self.devices, *self.serial_ports] if d.unit]
+        if units:
+            parts.append(f"Matched {', '.join(units)} in the bench file.")
+        else:
+            parts.append("No bench file entries matched.")
+        return " ".join(parts)
 
 
 def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
@@ -224,6 +267,105 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
     return ScannedDevice(**asdict(node), driver=driver, models=models, unit=unit)
 
 
+# Where the serial nodes the scan names are, beside /sys.
+DEV_ROOT = Path("/dev")
+SERIAL_PORT_NOTE = (
+    "A serial port: Beamfind can't tell what's behind it and sends it nothing. Ask"
+    " the owner which instrument the cable goes to. Its vid, pid and usb_serial are"
+    " the cable's, for usb_vid, usb_pid and usb_serial."
+)
+NO_CABLE_SERIAL = (
+    "This cable reports no USB serial number, so Beamfind can't tell it from another"
+    " cable and won't use it. Use a cable that has one, such as an FTDI cable."
+)
+
+
+def _scanned_serial_ports(
+    app: App, sysfs_root: Path, dev_root: Path
+) -> list[ScannedSerialPort]:
+    """The USB-serial nodes in sysfs, each with the USB device above it (the rule
+    ``find_serial`` follows), its node's group and access, and the bench file's
+    unit with that cable. Reads sysfs and stats each node; opens no node."""
+    ttys = sysfs_root / "class" / "tty"
+    ports = []
+    for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
+        try:
+            usb_device = _usb_device_above(entry / "device")
+        except OSError:
+            usb_device = None
+        if usb_device is None:
+            continue
+        vid, pid, serial = (
+            _sysfs_text(usb_device / name)
+            for name in ("idVendor", "idProduct", "serial")
+        )
+        if vid is None or pid is None:
+            continue
+        node = dev_root / entry.name
+        unit = next(
+            (
+                other.name
+                for other in app.file_config.units.values()
+                if other.usb_vid == vid.lower()
+                and other.usb_pid == pid.lower()
+                and serial_matches(serial or None, other.usb_serial)
+            ),
+            None,
+        )
+        group, can_open = _node_access(node)
+        notes = [SERIAL_PORT_NOTE]
+        if not serial:
+            notes.append(NO_CABLE_SERIAL)
+        if not can_open:
+            notes.append(_no_access(node, group))
+        ports.append(
+            ScannedSerialPort(
+                node=str(node),
+                usb_path=usb_device.name,
+                vid=vid,
+                pid=pid,
+                usb_serial=serial or None,
+                group=group,
+                can_open=can_open,
+                unit=unit,
+                notes=notes,
+            )
+        )
+    return ports
+
+
+def _sysfs_text(path: Path) -> str | None:
+    try:
+        return path.read_text().strip()
+    except OSError, UnicodeError:
+        return None
+
+
+def _node_access(node: Path) -> tuple[str | None, bool]:
+    """The node's group (its name, or its number if it has none) and whether this
+    process's user may read and write it, which ``os.access`` checks against the
+    user's groups, so the uucp of Arch and the dialout of Debian, Ubuntu and Fedora
+    both work. Neither opens it."""
+    try:
+        gid = os.stat(node).st_gid
+    except OSError:
+        return None, False
+    try:
+        group = grp.getgrgid(gid).gr_name
+    except KeyError:
+        group = str(gid)
+    return group, os.access(node, os.R_OK | os.W_OK)
+
+
+def _no_access(node: Path, group: str | None) -> str:
+    if group is None:
+        return f"Beamfind couldn't read {node}, so it can't tell who may open it."
+    return (
+        f"The service's user can't open {node}: it needs the port's group, {group}."
+        " Add the user to it, then reboot, or log out fully if lingering is off."
+    )
+
+
 def _scan(app: App) -> ScanResult:
     if app.scan_root is None:
         return ScanResult(
@@ -235,8 +377,9 @@ def _scan(app: App) -> ScanResult:
     notes = []
     nodes = list_usbtmc(app.scan_root, notes=notes)
     devices = [_scanned_device(app, node) for node in nodes]
-    result = ScanResult(devices=devices, notes=notes)
-    if not devices:
+    ports = _scanned_serial_ports(app, app.scan_root, DEV_ROOT)
+    result = ScanResult(devices=devices, serial_ports=ports, notes=notes)
+    if not devices and not ports:
         result.notes.append(
             "No USB instruments were found. Check that each instrument is on and"
             " plugged in by USB. If one is still missing, the lab machine's USB"
@@ -1012,6 +1155,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
+                " USB-serial cables are listed apart, as serial ports: Beamfind"
+                " can't tell what's behind one and never opens it."
             ),
             input_model=NoArgs,
             output_model=ScanResult,
