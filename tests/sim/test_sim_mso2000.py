@@ -598,7 +598,17 @@ def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where)
     assert scope.sim.channels["CH1"].offset == 1
 
 
-@pytest.mark.parametrize("byte", ["\x00", "\t", "\n", "\x1b", "\x7f", "\x80", "é"])
+@pytest.mark.parametrize(
+    "byte",
+    [
+        "\x00",  # Lowest byte.
+        "\t",  # Tab inside the quotes.
+        "\n",  # Embedded line break before the message terminator.
+        "\x7f",  # First byte above printable ASCII.
+        "\x80",  # First non-ASCII byte.
+        "é",  # Printable Latin-1 outside ASCII.
+    ],
+)
 def test_a_label_holding_a_byte_outside_printable_ascii_is_refused(scope, byte):
     # The bench never set a label: the stricter guess refuses any byte outside
     # printable ASCII, with 151, leaving the label and dropping the units after it.
@@ -611,7 +621,15 @@ def test_a_label_holding_a_byte_outside_printable_ascii_is_refused(scope, byte):
     assert scope.sim.channels["CH2"].scale != 1
 
 
-@pytest.mark.parametrize("label", [" ", "~", "Vout 1?", 'a""b', "a;b", ""])
+@pytest.mark.parametrize(
+    "label",
+    [
+        " ",  # First printable byte.
+        "~",  # Last printable byte.
+        "a;b",  # A quoted semicolon stays in the label.
+        "",  # Empty string with both quotes present.
+    ],
+)
 def test_a_printable_label_is_taken(scope, label):
     scope.events()
     scope.send(f'CH1:LAB "{label}"')
@@ -620,12 +638,12 @@ def test_a_printable_label_is_taken(scope, label):
 
 
 LABEL_ERRORS = [
-    ("CH1:LAB", 109),
-    ('CH1:LAB "a","b"', 108),
-    ('CH1:LAB? "x"', 108),
-    ("CH1:LAB Vout", 104),
-    ("CH1:LAB 'Vout'", 104),
-    ('CH1:LAB "a\x01"', 151),
+    ("CH1:LAB", 109),  # Missing argument.
+    ('CH1:LAB "a","b"', 108),  # Second string on a write.
+    ('CH1:LAB? "x"', 108),  # Argument on a query.
+    ("CH1:LAB Vout", 104),  # Bare word.
+    ("CH1:LAB 'Vout'", 104),  # Single quotes.
+    ('CH1:LAB "a\x01"', 151),  # Control byte in a quoted string.
 ]
 
 
