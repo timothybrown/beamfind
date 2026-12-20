@@ -1214,12 +1214,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 continue
             bounds = resolve_limits(row, policy)
             current = self._channel(ctx, ch, output=output)
-            if not current.within(row, bounds.limits):
-                why = (
-                    "unknown" if current.peaks is None else "outside the proposed range"
-                )
+            if current.peaks is None:
                 raise ToolError(
-                    f"{ch} output is {output} and its peaks are {why}. {change}",
+                    f"{ch} output is {output} and its peaks are unknown. {change}",
+                    next_step=f"Check {unit}_status. Use {unit}_configure with an "
+                    "empty change to restore the declared load and Vpp display, "
+                    "even while the output is on.",
+                )
+            if not current.within(row, bounds.limits):
+                raise ToolError(
+                    f"{ch} output is {output} and its peaks are outside the proposed "
+                    f"range. {change}",
                     next_step=f"Turn it off with {unit}_output_off or narrow its levels "
                     f"first with {unit}_configure while off.",
                 )

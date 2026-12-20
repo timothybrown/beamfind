@@ -923,8 +923,14 @@ async def limits_lower_refuses_a_live_output_outside_the_new_limits_naming_the_w
         result = await r.client.call_tool(
             "wave_limits_lower", {"limits": {r.channel: fields}}
         )
-        assert result.is_error and "wave_output_off" in text(result)
-        assert "wave_configure" in text(result)
+        assert result.is_error and "wave_configure" in text(result)
+        if garbled == r.adapter.amplitude:
+            assert "peaks are unknown" in text(result)
+            assert "wave_status" in text(result) and "empty" in text(result)
+            assert "wave_output_off" not in text(result)
+        else:
+            assert "outside the proposed range" in text(result)
+            assert "wave_output_off" in text(result)
     assert r.path.read_bytes() == original and not events
     assert r.app.arming.active(r.session.token) and not r.app.journal.operations()
 
