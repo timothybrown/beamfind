@@ -62,6 +62,17 @@ def _transfer_ms(size: int) -> int:
     return math.ceil(size / _SLOWEST_RATE * 1000)
 
 
+def _is_identity(reply: bytes) -> bool:
+    """Whether ``reply`` has the form of an *IDN? reply: four fields of text."""
+    line = reply.removesuffix(b"\n")
+    return (
+        reply.endswith(b"\n")
+        and line.isascii()
+        and line.count(b",") == 3
+        and all(line.split(b","))
+    )
+
+
 class ResyncFailed(TransportError):
     """The resync started and didn't finish, so the link may be out of step.
 
@@ -108,6 +119,11 @@ class TekAFGTransport(UsbtmcTransport):
     _line_ready_by = 0.0
     _last_was_probe = True
     _request_held = False
+    # Set when a binary write may have been cut short. The AFG may still be
+    # reading its block and take every probe as data, so silence proves
+    # nothing: the resync asks for the probe's reply itself, and only an
+    # identity reply shows the link is in step.
+    _block_cut = False
 
     def open(self) -> None:
         self._attach_port()
@@ -131,6 +147,8 @@ class TekAFGTransport(UsbtmcTransport):
             # The write itself sent no read request. A previous query
             # could have been partly collected outside receive().
             self._partial = _PartialReply(from_start=self._partial is None)
+            if command == "binary message":
+                self._block_cut = True
             raise
         self._last_was_probe = False
         # A query alone leaves an unread reply. The next message can
@@ -186,6 +204,10 @@ class TekAFGTransport(UsbtmcTransport):
         self._request_held = False
         try:
             self._drain(port, end)
+            if self._block_cut and not self._request_held:
+                port.set_timeout(min(_REQUEST_MS, self._remaining_ms(end)))
+                port.request_read(_IDN_MAX)
+                self._request_held = True
             self._last_was_probe = True
             while True:
                 # Stay poisoned throughout. Only this fixed query bypasses
@@ -200,6 +222,13 @@ class TekAFGTransport(UsbtmcTransport):
                 # evidence that the last probe found no request.
                 delay_ms = math.ceil((self._line_ready_by - self._clock()) * 1000)
                 transfer = self._raw(port, end, max(_PROBE_MS, delay_ms))
+                if transfer is None and self._block_cut:
+                    # The probe may be part of the cut block. Another would
+                    # only feed it, so stop here, still poisoned.
+                    raise ResyncFailed(
+                        "AFG gave no identity reply after an upload was cut"
+                        " short: it may still be reading the block"
+                    )
                 if transfer is None and self._request_held:
                     # A silent probe: the AFG didn't answer the request the
                     # drain left held, so this empty read proves nothing.
@@ -212,7 +241,10 @@ class TekAFGTransport(UsbtmcTransport):
                     self._why = ""
                     return
                 self._request_held = False
-                self._finish(port, end, _PartialReply(state="probe"), transfer)
+                probe = _PartialReply(state="probe")
+                self._finish(port, end, probe, transfer)
+                if _is_identity(probe.data):
+                    self._block_cut = False
         except DeviceGone, ResyncFailed:
             raise
         except OSError as error:

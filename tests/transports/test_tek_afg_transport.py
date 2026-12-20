@@ -964,6 +964,92 @@ def test_a_fresh_open_turns_off_or_fails_closed_then_recovers(
     assert not link.device.requests_behind
 
 
+UPLOAD = b"TRACe:DATA EMEMory,#42000" + b"\x00\x01" * 1000 + b"\n"
+TEXT = b"SOURce1:FREQuency 2000\n"
+
+
+def cut_next_write(monkeypatch, keep, fault):
+    """The next write delivers its first ``keep`` bytes, then fails."""
+    write = SimKernelPort.write
+
+    def cut(port, data):
+        monkeypatch.setattr(SimKernelPort, "write", write)
+        port.short_write_next = keep
+        written = write(port, data)
+        if fault == "timeout":
+            raise TimeoutError(errno.ETIMEDOUT, "the bulk-OUT transfer timed out")
+        if fault == "eio":
+            raise OSError(errno.EIO, "Input/output error")
+        return written
+
+    monkeypatch.setattr(SimKernelPort, "write", cut)
+
+
+@pytest.mark.parametrize("fault", ["short", "timeout", "eio"])
+def test_an_upload_cut_short_fails_closed_until_identity_answers(monkeypatch, fault):
+    # The AFG may still be reading the declared block, so a probe it took as
+    # data proves nothing: only an identity reply shows the link in step.
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()  # another waveform plays
+    cut_next_write(monkeypatch, 100, fault)
+    with pytest.raises(AmbiguousIO):
+        t.send_bytes(UPLOAD, link.deadline)
+    mark = len(link.port.writes)
+    with pytest.raises(ResyncFailed, match="upload"):
+        t.clear(link.deadline)
+    assert t.poisoned and link.device.output_on
+    assert link.port.writes[mark:] == [PROBE]
+    with pytest.raises(TransportError, match="not open|recovery"):
+        t.send("OUTPut1 OFF", link.deadline)
+    t.close()
+    # Each fresh open, as the worker makes them, fails closed as well.
+    for _ in range(2):
+        link.transport = t = link.new_transport()
+        start = link.clock.now
+        with pytest.raises(ResyncFailed):
+            t.open()
+        assert link.clock.now - start <= t.clear_budget_s + 0.1
+        assert set(link.port.writes) == {PROBE} and link.device.output_on
+
+
+@pytest.mark.parametrize("fault", ["timeout", "eio"])
+@pytest.mark.parametrize("message", [UPLOAD, TEXT], ids=["upload", "text"])
+def test_a_write_fault_after_every_byte_still_resyncs(monkeypatch, message, fault):
+    # A block that arrived whole answers the next probe with its identity.
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    cut_next_write(monkeypatch, len(message), fault)
+    with pytest.raises(AmbiguousIO):
+        if message is UPLOAD:
+            t.send_bytes(message, link.deadline)
+        else:
+            t.send(message.decode().strip(), link.deadline)
+    deadline = link.clock.now + t.clear_budget_s
+    t.clear(deadline)
+    link.stop_and_verify(deadline + TURN_OFF_S)
+
+
+@pytest.mark.parametrize("fault", ["short", "timeout", "eio"])
+def test_a_text_write_cut_short_still_resyncs(monkeypatch, fault):
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    cut_next_write(monkeypatch, 10, fault)
+    with pytest.raises(AmbiguousIO):
+        t.send(TEXT.decode().strip(), link.deadline)
+    deadline = link.clock.now + t.clear_budget_s
+    t.clear(deadline)
+    link.stop_and_verify(deadline + TURN_OFF_S)
+
+
 def test_open_resyncs_before_returning(monkeypatch):
     link = Link()
     old = link.port_for_device()

@@ -1,5 +1,6 @@
 """The AFG2021 adapter, bench replies and command guards."""
 
+import errno
 import math
 
 import pytest
@@ -11,10 +12,12 @@ from beamfind.config import ConfigError
 from beamfind.generator.timer import run_due
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.transports.base import TransportError
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
-from beamfind.workers import Health, Refused
+from beamfind.workers import Health, Refused, UnitUnavailable
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
 from tests.generator.test_timer import FakeStamps, Log, make_book, turn_on
 
@@ -809,3 +812,55 @@ async def test_a_refused_later_setting_is_reported_after_the_endpoints(tmp_path)
             await r.tool("configure", high=0.2, low=-0.1, polarity="inverted")
         assert r.writes.count("SOURce1:VOLTage:HIGH 0.2") == 1
         assert r.writes.count("SOURce1:VOLTage:LOW -0.1") == 1
+
+
+@pytest.mark.anyio
+async def test_an_upload_cut_short_while_an_output_plays_fails_closed(
+    tmp_path, monkeypatch
+):
+    # The AFG may still be reading the block, taking every probe and OFF as
+    # samples: nothing may count the link in step, or the output off.
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        stop = r.driver.panel_stop()
+        r.adapter.turn_on(r.sim)
+        await r.tool("status")
+        opened = []
+        open_transport = TekAFGTransport.open
+
+        def tracked(transport):
+            opened.append(transport)
+            open_transport(transport)
+
+        monkeypatch.setattr(TekAFGTransport, "open", tracked)
+        write = SimKernelPort.write
+
+        def cut(port, data):
+            if not data.startswith(b"TRACe:DATA EMEM"):
+                return write(port, data)
+            monkeypatch.setattr(SimKernelPort, "write", write)
+            port.short_write_next = 100
+            write(port, data)
+            raise TimeoutError(errno.ETIMEDOUT, "the bulk-OUT transfer timed out")
+
+        monkeypatch.setattr(SimKernelPort, "write", cut)
+        mark = len(r.tap.received)
+        with pytest.raises(TransportError):
+            await r.tool("arb_load", points=[8191] * 1000)
+        # The recovery stops at the first probe the AFG takes as samples.
+        sent = r.tap.received[mark:]
+        cut_at = next(i for i, m in enumerate(sent) if m.startswith("TRACe:DATA"))
+        assert sent[cut_at + 1 :] == [r.adapter.identify]
+        assert r.worker.state.health is Health.QUARANTINED
+        with pytest.raises((TransportError, UnitUnavailable)):
+            await r.tool("status")
+        report = await r.bench_safe()
+        assert report.outputs == {r.channel: "unknown"}
+        assert any(stop in note for note in report.notes)
+        assert r.worker.state.health is Health.QUARANTINED
+        assert r.worker.state.snapshot["channels"][r.channel]["live"] != "off"
+        assert r.adapter.is_on(r.sim)
+        # After the cut, only probes went out, each open on a fresh transport.
+        after = r.tap.received[mark:]
+        assert set(after[cut_at + 1 :]) == {r.adapter.identify}
+        assert r.adapter.off not in after
+        assert opened and len(set(map(id, opened))) == len(opened)
