@@ -588,3 +588,21 @@ def test_a_refused_secondary_with_data_lines_is_unknown():
         )
         live = meter.live_predicates(ctx, clr2)
         assert live[CURRENT] is True and refusal(clr2, live) is not None, lines
+
+
+async def test_a_trigger_waits_out_the_slowest_first_reading(tmp_path):
+    # The first *TRG after a change to trigger type 2 takes about 2.7 s, and one
+    # just after a function change waits for the first reading (5.5 s here).
+    for setup in (
+        lambda ctx: ctx.send("trigger", {"type": 2}),
+        lambda ctx: (ctx.send("function.vdc"), ctx.send("trigger", {"type": 2})),
+    ):
+        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+
+            def triggered(ctx, setup=setup):
+                setup(ctx)
+                ctx.send("common.trg")
+
+            await rig.run(triggered, writes=True)
+            assert rig.health is Health.OK, rig.worker.state.health_reason
+            assert rig.lines[-1] == "*TRG"

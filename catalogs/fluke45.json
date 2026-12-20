@@ -202,11 +202,12 @@
       "header": "*TRG",
       "page": "4-17",
       "group": "Common Commands",
-      "description": "Triggers a measurement once parsed, in trigger types 2 and 3.",
+      "description": "Triggers a measurement once parsed, in trigger types 2 and 3. The first after a change of trigger type took 2.7 s on the bench, and one just after a function change waits for its first reading.",
       "pattern": "*TRG",
       "set": {
         "wire": "*TRG",
-        "effect": "CONFIGURE"
+        "effect": "CONFIGURE",
+        "deadline_s": 10.0
       }
     },
     {
