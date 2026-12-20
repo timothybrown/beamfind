@@ -58,6 +58,13 @@ The mutation check passes a plugin to `pytest.main` to inspect exceptions in
 the same process. The automatic worker count is zero for those calls. Leave
 explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
+**Checking a meter change**
+
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
+The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test opts in with `meter=True`. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
+
+Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench and separates meter traffic from scope commands. It has no rule driving the meter or independent meter safety check.
+
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
 - `uv run python tools/build_index.py [--layout tek2000] <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. The default layout reads Keithley's Series 2200 manual; `--layout tek2000` reads Tektronix's MSO2000B/DPO2000B manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).

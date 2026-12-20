@@ -1,5 +1,6 @@
-"""The command indexes of the 2230 and the Tek MSO2000 scope: generated from each
-programmer manual, for command_search.
+"""Check the command indexes used by command_search. The supply and scope
+indexes come from their programmer manuals via build_index. The Fluke 45 family
+index was built by hand from command tables (DRIVERS.md, section 5).
 
 The fixtures are synthetic text in the layout of ``pdftotext -layout`` output of the
 programmer manuals. For the 2230's (Keithley 2220S-907-01 Rev B), ``k2230_page.txt`` has
