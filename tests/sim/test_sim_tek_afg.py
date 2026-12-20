@@ -979,6 +979,26 @@ def test_empty_raw_read_times_out_without_queuing_a_request(afg):
     assert afg.ask("*IDN?") == IDN
 
 
+@pytest.mark.parametrize("poll", [False, True])
+@pytest.mark.parametrize("action", ["write", "clear"])
+def test_ready_reply_survives_without_polling(afg, action, poll):
+    # Run 1's raw drain saw a reply to a held request. Once it has reached
+    # the endpoint, the device no longer has an unread reply to interrupt.
+    with pytest.raises(TimeoutError):
+        afg.port.read(64)
+    afg.send("OUTP1?")
+    afg.clock.sleep(0.020)
+    if poll:
+        assert not afg.sim.reply_pending()
+    if action == "write":
+        afg.send("FREQ 2000")
+    else:
+        afg.port.clear()
+    assert afg.sim.raw_transfer(64) == (b"0\n", True)
+    assert afg.sim.requests_behind == 0
+    assert afg.errors() == ["0"]
+
+
 @pytest.mark.parametrize("points,size", [(2044, 4095), (2045, 4097)])
 def test_reply_latency_either_side_of_four_kib(afg, points, size):
     # Run 1's short queries typically took about 9 ms. The cutoff is assumed.
@@ -1027,6 +1047,31 @@ def test_first_read_timeout_keeps_the_waveform_open_until_drained(size):
     assert afg.ask("OUTP1?") == "1"
     afg.send("OUTP1 OFF")
     assert not afg.sim.real_output().on
+
+
+@pytest.mark.parametrize("blocked_write", [False, True])
+def test_waveform_transfer_time_starts_with_each_read_request(afg, blocked_write):
+    # Run 1's drain still took 0.62 s after the abandoned read. Neither idle
+    # time nor a blocked write can transfer bytes the host hasn't requested.
+    afg.send("OUTP1 ON", "TRAC:DEF EMEM,131072", "TRAC:DATA? EMEM")
+    first = b""
+    if blocked_write:
+        first = afg.port.read(8192)
+        assert len(first) == 8192
+        with pytest.raises(TimeoutError):
+            afg.send("OUTP1 OFF")
+    else:
+        afg.clock.sleep(5)
+    afg.port.set_timeout(100)
+    with pytest.raises(TimeoutError):
+        afg.port.read(300000)
+    assert afg.sim.real_output().on
+    assert afg.sim.reply_open
+    assert afg.sim.raw_transfer(300000) is None
+    afg.clock.sleep(1)
+    rest, eom = afg.sim.raw_transfer(300000)
+    assert len(first) + len(rest) == 262153
+    assert eom and not afg.sim.reply_open
 
 
 def test_a_cut_long_reply_stays_open(afg):

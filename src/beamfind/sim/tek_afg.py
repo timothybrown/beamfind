@@ -263,7 +263,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Wedge errors: -420 is queued once, when a read times out after a query"
         " that had no reply and no other request is held; -410 for each reply the"
-        " next message drops. The bench's counts of each varied from run to run."
+        " next message drops. Assume a transfer already at the endpoint survives"
+        " a message or clear even if the host hasn't polled. The bench's counts"
+        " of each error varied from run to run."
         " Not yet settled on the bench."
     ),
     (
@@ -283,7 +285,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Reply timing: run 1 measured about 0.82 s for a 262 kB waveform and"
         " typically 9 ms for short replies. Assume 10 ms through 4096 bytes and"
-        " a constant transfer rate above that. Individual command delays vary."
+        " a constant transfer rate above that. Run 1's 225 kB drain took 0.62 s."
+        " Start each long transfer only once its request and the data are"
+        " available and the preceding transfer has finished."
         " Not yet settled on the bench."
     ),
     (
@@ -874,19 +878,19 @@ def _parse(text: str) -> list[_Unit]:
 
 @dataclass
 class _Reply:
-    """A reply in the output queue: ``sent`` bytes have gone to the endpoint, each
-    piece as one transfer, ready at ``start`` plus its share of ``rate``."""
+    """A reply available at ``ready_at``. Each long transfer occupies the link
+    until its last byte reaches the endpoint."""
 
     data: bytes
-    start: float
+    ready_at: float
     rate: float | None  # bytes per second, or None for a short reply
     sent: int = 0
 
-    def ready_for(self, size: int, now: float) -> bool:
+    def arrival(self, size: int, requested_at: float) -> float:
         if self.rate is None:
-            return now >= self.start + SHORT_REPLY_S
-        end = min(len(self.data), self.sent + size)
-        return now >= self.start + end / self.rate
+            return self.ready_at
+        count = min(len(self.data) - self.sent, size)
+        return max(self.ready_at, requested_at) + count / self.rate
 
 
 @dataclass
@@ -958,7 +962,8 @@ class SimTekAFG:
         self.sre = 0
         self.psc = True
         self.edit = (ARB_DEFAULT,) * 1000
-        self._requests: deque[tuple[int, int]] = deque()  # (id, size), oldest first
+        # Read requests in arrival order (id, size, time).
+        self._requests: deque[tuple[int, int, float]] = deque()
         self._endpoint: deque[_Transfer] = deque()
         self._reply: _Reply | None = None
         self._current = 0  # the read request the port is waiting on
@@ -1030,6 +1035,9 @@ class SimTekAFG:
             return self._open()
 
     def _open(self) -> bool:
+        # A ready transfer belongs to the endpoint before a write or clear
+        # can interrupt the reply, whether or not the host has polled.
+        self._pump()
         # The first request commits the transfer before any bytes are ready.
         # Its last piece can still be at the endpoint after _pump clears _reply.
         reply = self._reply
@@ -1044,10 +1052,12 @@ class SimTekAFG:
         that is ready."""
         now = self.clock()
         while self._requests and self._reply is not None:
-            request, size = self._requests[0]
+            request, size, requested_at = self._requests[0]
             reply = self._reply
-            if not reply.ready_for(size, now):
+            arrival = reply.arrival(size, requested_at)
+            if now < arrival:
                 return
+            reply.ready_at = arrival
             self._requests.popleft()
             piece = reply.data[reply.sent : reply.sent + size]
             reply.sent += len(piece)
@@ -1061,7 +1071,7 @@ class SimTekAFG:
     def on_read_request(self, size: int) -> None:
         with self._lock:
             self._current = next(self._ids)
-            self._requests.append((self._current, max(1, size)))
+            self._requests.append((self._current, max(1, size), self.clock()))
             self._pump()
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
@@ -1110,7 +1120,7 @@ class SimTekAFG:
     def clear(self) -> None:
         """USBTMC INITIATE_CLEAR: drops an unread reply, nothing else."""
         with self._lock:
-            if self._reply is not None and not self._open():
+            if not self._open() and self._reply is not None:
                 self._reply = None
                 self._queue(-410)
 
@@ -1155,7 +1165,8 @@ class SimTekAFG:
             if response is not None:
                 data = (response + "\n").encode("latin-1")
                 rate = self.rate if len(data) > LONG_REPLY else None
-                self._reply = _Reply(data, self.clock(), rate)
+                delay = SHORT_REPLY_S if rate is None else 0.0
+                self._reply = _Reply(data, self.clock() + delay, rate)
             self._pump()
 
     # --- Running units ----------------------------------------------------------
