@@ -13,6 +13,7 @@ import numpy as np
 import pytest
 from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 
+from beamfind.instruments import tek_mso2000
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.waveform import signed_rails, validity
@@ -43,6 +44,11 @@ def channel_off(sim, ch: str) -> None:
     sim.turn(f"SELect:{ch}", "OFF")
 
 
+def add_to_learn_string(text: str, unit: str) -> str:
+    """``text``, a learn string, with ``unit`` as one more message unit after it."""
+    return f"{text};{unit}"
+
+
 async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
     # Run without only=, a check that skips (a staged hook) mustn't keep the
     # checks after it from running; the skip is reported once all have run.
@@ -65,6 +71,7 @@ async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
             tmp_path=tmp_path,
             channel_off=channel_off,
             error_read=ERROR_READ,
+            learn_add=add_to_learn_string,
         )
     assert ran == list(CHECKS)
 
@@ -180,6 +187,47 @@ class TakesLimits(TekMSO2000Family):
         pass
 
 
+class _EveryHeader(frozenset):
+    """A header list that holds every header."""
+
+    def __contains__(self, header):
+        return True
+
+    def __or__(self, other):
+        return self
+
+
+class TakesAnyHeader(TekMSO2000Family):
+    """Checks a setup's form, but not its headers against those a SET? reply
+    holds."""
+
+    def learn_check(self, text):
+        return tek_mso2000._learn_check(text, _EveryHeader())
+
+
+class TakesQueries(TekMSO2000Family):
+    """Checks a setup without the units that ask a question, then sends them
+    too."""
+
+    def learn_check(self, text):
+        units = text.split(";")
+        asks = [unit for unit in units if "?" in unit]
+        check = super().learn_check(";".join(u for u in units if "?" not in u))
+        if not check.ok or not asks:
+            return check
+        return dataclasses.replace(check, body=";".join([check.body, *asks]))
+
+
+class VagueLearnRefusal(TekMSO2000Family):
+    """Refuses what it should, without saying what."""
+
+    def learn_check(self, text):
+        check = super().learn_check(text)
+        if check.ok:
+            return check
+        return dataclasses.replace(check, problem="the setup can't be restored")
+
+
 class IgnoresAnUnreadProbe(TekMSO2000Family):
     """Takes a probe ratio whatever the probe type read."""
 
@@ -290,6 +338,21 @@ class MarksTooBriefly(TekMSO2000Family):
             "TakesLimits took limits in a scope's bench file entry",
         ),
         (
+            TakesAnyHeader,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "learn_check took the family's setup with ':BEAMFIND:NOTAHEADER 1' added",
+        ),
+        (
+            TakesQueries,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "learn_check took the family's setup with 'SELect:CH1?' added",
+        ),
+        (
+            VagueLearnRefusal,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "its refusal doesn't name ':BEAMFIND:NOTAHEADER'",
+        ),
+        (
             IgnoresAnUnreadProbe,
             "probe_ratio_refused_when_not_settable",
             "require_probe_ratio took a probe ratio with the probe type unread",
@@ -388,6 +451,7 @@ async def test_the_check_fails_a_family_that_breaks_it(
             only=check,
             channel_off=channel_off,
             error_read=ERROR_READ,
+            learn_add=add_to_learn_string,
         )
     assert message in str(failure.value)
 
@@ -402,6 +466,7 @@ async def test_the_sound_family_passes_every_check(tmp_path, check):
         only=check,
         channel_off=channel_off,
         error_read=ERROR_READ,
+        learn_add=add_to_learn_string,
     )
 
 
@@ -416,6 +481,7 @@ async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
         only=name,
         channel_off=channel_off,
         error_read=ERROR_READ,
+        learn_add=add_to_learn_string,
     )
 
 

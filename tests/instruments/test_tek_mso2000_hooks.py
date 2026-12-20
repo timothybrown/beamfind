@@ -72,6 +72,12 @@ def channel_off(sim, ch: str) -> None:
     sim.turn(f"SELect:{ch}", "OFF")
 
 
+def add_to_learn_string(text: str, unit: str) -> str:
+    """``text``, a learn string, with ``unit`` as one more message unit after it,
+    after a semicolon."""
+    return f"{text};{unit}"
+
+
 def rig(tmp_path, **options):
     return scope_rig(FAMILY, make_sim, tmp_path, **options)
 
@@ -108,6 +114,7 @@ async def test_conformance(check, tmp_path):
         only=check,
         channel_off=channel_off,
         error_read=ERROR_READ,
+        learn_add=add_to_learn_string,
     )
 
 

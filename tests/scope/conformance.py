@@ -1,7 +1,7 @@
 """The scope class's conformance suite (design 13), written once for every family.
 
 ``run_conformance(family, make_sim, tmp_path=..., only=..., channel_off=...,
-error_read=...)`` runs
+error_read=..., learn_add=...)`` runs
 the class's contract against ``family`` driving its own simulator, as the server
 runs it: a real ``InstrumentWorker`` over a ``UsbtmcTransport`` reading blind,
 around a ``SimKernelPort`` and the family's simulated device, all on one fake
@@ -16,6 +16,7 @@ clock. A family's test module runs each check as its own test::
             only=check,
             channel_off=off,
             error_read=("*ESR?", "ALLEv?"),
+            learn_add=add,
         )
 
 ``make_sim(clock=..., serial=...)`` builds the family's simulated device on that
@@ -25,8 +26,10 @@ up as each connection opens.
 ``error_read`` is the family's error read as its error model sends it (the
 messages of ``collect_errors``, which the worker sends after every call's hook,
 empty for ``error_model`` ``"none"``): a call's whole traffic is checked against
-the hook's own messages and exactly these. Run without ``only``, a check that
-skips ends only itself.
+the hook's own messages and exactly these. ``learn_add(text, unit)`` is the
+family's setup text ``text`` with one more message unit, ``unit``, added where the
+family's learn string takes one (for a family without setups, it is never
+called). Run without ``only``, a check that skips ends only itself.
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -44,6 +47,11 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
   answers. The setup hooks and ``screen_image`` are staged for later tasks:
   ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
+- ``learn_check_refuses_unknown_headers_and_queries``: the family's own setup text
+  passes ``learn_check``; with a header added that no family defines
+  (``UNKNOWN_HEADER``), and separately with a query added (``channel_on``'s own,
+  and ``*IDN?``), it is refused, and the refusal names what was added; and the
+  class's restore of either refuses with nothing sent to the instrument.
 - ``writing_hooks_save_first``: each hook that writes the scope's settings keeps
   the setup first (the class's ``before_write``): in a new lease epoch, the
   setup read (``setup_text``'s messages) comes before the hook's first write and
@@ -125,6 +133,8 @@ to widen when a family can't:
 - ``*IDN?``'s reply is the four fields maker, model, serial and firmware, and the
   family identifies a model by its maker and model; channels in the catalog are
   named by a ``CH{x}`` infix or an argument whose values are ``CH<n>``.
+- A setup text is SCPI message units, and the family's learn string takes one
+  more, a header with a value or a query, wherever ``learn_add`` puts it.
 - A record is had by ``channel_set(enabled=True)``, then ``arm_single``, forced
   once ``trigger_state`` reads ``ready``, ending within 30 s of the fake clock.
 - The setters: a channel takes 0.1234 V/div to within 2 % and coupling ``ac``; the
@@ -169,8 +179,10 @@ import re
 from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
+import anyio
 import numpy as np
 import pytest
 from conftest import FakeClock, make_unit_config
@@ -182,7 +194,12 @@ from beamfind.catalog.scpi import ParsedCommand, parse, render
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
-from beamfind.scope.driver import ScopeDriver, ScopeModelRow, Unsupported
+from beamfind.scope.driver import (
+    ScopeDriver,
+    ScopeModelRow,
+    SetupRestoreArgs,
+    Unsupported,
+)
 from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
@@ -216,6 +233,8 @@ CALLABLE_OPTIONAL = (
     "record_triggered",
 )
 
+# A header no family defines, for the learn-string check.
+UNKNOWN_HEADER = ":BEAMFIND:NOTAHEADER"
 # The hooks that take a channel, with the rest of their arguments.
 CHANNEL_HOOKS: tuple[tuple[str, tuple, dict[str, Any]], ...] = (
     ("channel_get", (), {}),
@@ -229,6 +248,7 @@ _CHANNEL_VALUE = re.compile(r"CH([0-9]+)", re.IGNORECASE)
 
 type MakeSim = Callable[..., SimDevice]
 type ChannelOff = Callable[[SimDevice, str], None]
+type LearnAdd = Callable[[str, str], str]
 
 
 class DeviceTap:
@@ -813,6 +833,70 @@ async def check_setups(family, make_sim, tmp_path, **_) -> None:
         text = await rig.call("setup_text")
         check = rig.driver.learn_check(text)
         assert check.ok, check.problem
+
+
+async def check_learn_check_refuses_unknown_headers_and_queries(
+    family, make_sim, tmp_path, *, learn_add: LearnAdd, **_
+) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        if not family.supports("learn_check"):
+            return  # optional_hooks_follow_their_flags checks it refuses
+        text = await rig.call("setup_text")
+        check = rig.driver.learn_check(text)
+        assert check.ok, f"the family's own setup text is refused: {check.problem}"
+        _, on_check = await rig.counted("channel_on", channels(rig)[0])
+        queries = [message for message in on_check if "?" in message][:1]
+        assert queries, f"channel_on sent no query: {on_check}"
+        # Each unit added, and what its refusal must name: the header, or the
+        # query's header.
+        added = [
+            (f"{UNKNOWN_HEADER} 1", UNKNOWN_HEADER),
+            *((query, query.partition("?")[0]) for query in [*queries, "*IDN?"]),
+        ]
+        for unit, name in added:
+            changed = learn_add(text, unit)
+            assert unit in changed and changed != text, (unit, changed)
+            check = rig.driver.learn_check(changed)
+            assert not check.ok, (
+                f"learn_check took the family's setup with {unit!r} added"
+            )
+            problem = check.problem or ""
+            assert name.lstrip(":").upper() in problem.upper(), (
+                f"learn_check refused the setup with {unit!r} added, but its"
+                f" refusal doesn't name {name!r}: {problem!r}"
+            )
+            await _restore_sends_nothing(rig, changed, unit)
+
+
+async def _restore_sends_nothing(rig: ScopeRig, text: str, unit: str) -> None:
+    """The class's restore (``setup_restore``) of ``text``, kept as one of the
+    unit's setups, is refused with nothing sent to the instrument."""
+    identity = rig.worker.state.identity
+    assert identity is not None
+    store = rig.driver.setups
+    record = store.save(
+        text,
+        unit=rig.unit.name,
+        model=identity.row.idn_model,
+        firmware=identity.firmware,
+        session_public_id=None,
+        reason="asked for",
+    )
+    kept = len(store.list(rig.unit.name))
+    mark = len(rig.received)
+    call = SimpleNamespace(
+        app=SimpleNamespace(disk_read_limiter=anyio.CapacityLimiter(1))
+    )
+    try:
+        await rig.driver.setup_restore(call, SetupRestoreArgs(setup_id=record.id))
+    except ToolError:
+        pass
+    else:
+        raise AssertionError(f"the restore took the setup with {unit!r} added")
+    assert rig.received[mark:] == [], (
+        f"the restore of the setup with {unit!r} added sent {rig.received[mark:]}"
+    )
+    assert len(store.list(rig.unit.name)) == kept, "the refused restore kept a setup"
 
 
 # Each hook that writes the scope's settings, with arguments every family takes.
@@ -1632,6 +1716,9 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "setters_return_the_readback": check_setters_return_the_readback,
     "optional_hooks_follow_their_flags": check_optional_hooks_follow_their_flags,
     "setups": check_setups,
+    "learn_check_refuses_unknown_headers_and_queries": (
+        check_learn_check_refuses_unknown_headers_and_queries
+    ),
     "writing_hooks_save_first": check_writing_hooks_save_first,
     "screen_image": check_screen_image,
     "arm_single_then_running_turns_false": check_arm_single_then_running_turns_false,
@@ -1659,28 +1746,27 @@ async def run_conformance(
     only: str | None = None,
     channel_off: ChannelOff,
     error_read: Sequence[str],
+    learn_add: LearnAdd,
 ) -> None:
     """Run the class's checks (``CHECKS``), or only the one named, against
     ``family`` on the devices ``make_sim`` builds; ``channel_off(device, ch)``
-    turns a channel off at the simulated device's front panel, and ``error_read``
-    is the family's error read (the module docstring). Each check's state
-    stays under ``tmp_path``. A check that skips (a staged hook) ends only itself:
-    the rest still run, and the skips are reported together once they have."""
+    turns a channel off at the simulated device's front panel, ``error_read``
+    is the family's error read and ``learn_add(text, unit)`` adds a unit to its
+    setup text (the module docstring). Each check's state stays under
+    ``tmp_path``. A check that skips (a staged hook) ends only itself: the rest
+    still run, and the skips are reported together once they have."""
+    options = {
+        "channel_off": channel_off,
+        "error_read": error_read,
+        "learn_add": learn_add,
+    }
     if only is not None:
-        await CHECKS[only](
-            family, make_sim, tmp_path, channel_off=channel_off, error_read=error_read
-        )
+        await CHECKS[only](family, make_sim, tmp_path, **options)
         return
     skipped = []
     for name in list(CHECKS):
         try:
-            await CHECKS[name](
-                family,
-                make_sim,
-                tmp_path,
-                channel_off=channel_off,
-                error_read=error_read,
-            )
+            await CHECKS[name](family, make_sim, tmp_path, **options)
         except pytest.skip.Exception as e:
             skipped.append(f"{name}: {e.msg}")
     if skipped:
