@@ -275,9 +275,14 @@ def checked_text_problem(
     given: list[str], expected: list[str], *, mismatch: str
 ) -> str | None:
     """Allow a minus or a space to fold, but never read e.g. 10³ Ω as 103 Ω.
-    Check both sides since the expected lines can include wiring from the file.
+    Only the caller's text is checked for characters that change under
+    normalization, and a line copied exactly from the server's passes as it
+    is: the server's own text, such as wiring from the bench file with a µ in
+    it, is never what makes a copy refused.
     """
-    for line in (*given, *expected):
+    for index, line in enumerate(given):
+        if index < len(expected) and line == expected[index]:
+            continue
         for char in line:
             if char.isascii() or char == "−":
                 continue

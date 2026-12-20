@@ -1,6 +1,7 @@
 """Signed generator levels, independent of any instrument protocol."""
 
 from dataclasses import replace
+from functools import partial
 
 import pytest
 
@@ -8,6 +9,7 @@ from beamfind.generator.levels import (
     GeneratorModelRow,
     Levels,
     at_load,
+    checked_text_problem,
     contains,
     format_range,
     moved_settings,
@@ -130,3 +132,18 @@ def test_a_range_is_shown_signed_at_the_load():
     assert "high" in shown(-1, "none", "high_z")
     assert shown(-0.1236, 1.0009, 50) == "CH1 −0.1236 V to +1.0009 V at 50 Ω"
     assert shown("none", "none", 1000).startswith("CH1 −9.523 V to +9.523 V at 1000 Ω")
+
+
+def test_only_the_callers_text_is_checked_for_characters_normalization_changes():
+    shown = ["Trigger Out (to scope CH3 through 10 µs of cable) is always live."]
+    problem = partial(checked_text_problem, mismatch="Copy the lines.")
+    # The server's own µ, copied exactly, passes; so do a hyphen for the minus
+    # and a nonbreaking space, which fold.
+    assert problem(shown, shown) is None
+    assert problem(["CH1 -0.5\u00a0V"], ["CH1 −0.5 V"]) is None
+    # A character of the caller's own that normalization would change is
+    # refused, naming it, even beside a µ the server wrote.
+    retyped = [shown[0].replace("µ", "μ").replace("10", "1０")]
+    assert "０" in problem(retyped, shown)
+    assert "³" in problem(["10³ Ω"], ["103 Ω"])
+    assert problem(["CH1 −0.5 V"], ["CH1 −0.6 V"]) == "Copy the lines."
