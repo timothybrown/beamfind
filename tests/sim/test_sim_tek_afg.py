@@ -1070,6 +1070,25 @@ def test_excess_block_payload_preserves_edit_memory(afg, excess):
     assert afg.errors() == ["32", '-104,"Data type error;  - DATA:DATA EMEM,#..."']
 
 
+@pytest.mark.parametrize("excess", [b";\x00", b"; ", b";;", b";A", b";\t", b";\r"])
+def test_excess_sample_starting_with_semicolon_preserves_edit_memory(afg, excess):
+    # A 14-bit sample can have 0x3b as its high byte. No command follows.
+    afg.send("TRAC:DEF EMEM,2")
+    before = afg.sim.edit
+    afg.port.write(b"TRAC:DATA EMEM,#14\x00\x00\x00\x01" + excess + b"\n")
+    assert afg.sim.edit == before
+    assert afg.errors() == ["32", '-104,"Data type error;  - TRAC:DATA EMEM,#..."']
+
+
+def test_block_accepts_relative_and_common_commands_after_the_payload(afg):
+    # Combine run 1's continued path with run 4's upload and completion query.
+    afg.send("DATA:DEF EMEM,2")
+    afg.port.write(b"DATA:DATA EMEM,#14\x00\x00\x00\x01; COPY USER1,EMEM;*OPC?\n")
+    assert afg.read() == b"1\n"
+    assert afg.sim.user["USER1"] == afg.sim.edit == (0, 1)
+    assert afg.errors() == ["0"]
+
+
 @pytest.mark.parametrize("end", [b"", b"\n", b"\r\n", b";:DATA:POIN? EMEM\n"])
 def test_block_length_protects_binary_whitespace_and_semicolons(afg, end):
     # Run 1's framing and run 4's upload, combined.

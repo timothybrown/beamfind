@@ -63,7 +63,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
 from itertools import count
 
@@ -299,7 +299,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Waveform refusals: assume 2 to 131072 points initialized to 8191."
         " Refuse a byte count mismatch with -104, including excess bytes apart"
-        " from a final LF or CR LF. Refuse the wrong point count or a code over"
+        " from a final LF or CR LF. After a block, treat a semicolon as data"
+        " unless it introduces a recognised command header (run 1 tested"
+        " compound text only). Refuse the wrong point count or a code over"
         " 16382 with -222. Refuse copying to a playing or locked slot and playing"
         " an empty slot with -221. Not yet settled on the bench."
     ),
@@ -816,18 +818,45 @@ def _parse(text: str) -> list[_Unit]:
     units: list[_Unit] = []
     prefix: list[str] = []
     parts = _split_units(text)
+    after_block = False
     for index, part in enumerate(parts):
         m = re.match(r"\s*(\S*)\s*", part)
         assert m is not None
         header, arg_text = m[1], part[m.end() :]
-        if not header:
+        if not header and not after_block:
             continue
         query = header.endswith("?")
         name = header.removesuffix("?")
+        path = prefix
+        if name.startswith("*"):
+            command = _Command(name.upper(), "", "") if name.upper() in COMMON else None
+            suffix = None
+        else:
+            words = (
+                name[1:].split(":")
+                if name.startswith(":")
+                else prefix + name.split(":")
+            )
+            path = words[:-1]
+            try:
+                command, suffix = _recognise([w.upper() for w in words])
+            except LookupError:
+                command, suffix = None, None
+        if after_block and (command is None or suffix not in (None, command.suffix)):
+            # 0x3b can start another sample. Put it and the unrecognised tail
+            # back in the block so _s_data checks the whole byte count.
+            previous = units.pop()
+            trace, data = previous.args
+            units.append(replace(previous, args=(trace, data + ";" + part)))
+            after_block = False
+            continue
+        prefix = path
         block = BLOCK.match(arg_text)
         digits = int(block[3]) if block else 0
         length = arg_text[block.end() : block.end() + digits] if block else ""
-        if block is not None and length.isdigit() and len(length) == digits:
+        after_block = block is not None and length.isdigit() and len(length) == digits
+        if after_block:
+            assert block is not None
             # Only a final terminator can follow the block. Keep any excess
             # for the byte count check in _s_data, even if it is whitespace.
             end = block.end() + digits + int(length)
@@ -839,18 +868,6 @@ def _parse(text: str) -> list[_Unit]:
             arg_text = arg_text.strip()
             args = tuple(a.strip() for a in split(arg_text, ",")) if arg_text else ()
             unit_text = part.strip()
-        if name.startswith("*"):
-            known = name.upper() in COMMON
-            command = _Command(name.upper(), "", "") if known else None
-            units.append(_Unit(unit_text, header, query, args, command, None))
-            continue
-        relative = name.split(":")
-        words = name[1:].split(":") if name.startswith(":") else prefix + relative
-        prefix = words[:-1]
-        try:
-            command, suffix = _recognise([w.upper() for w in words])
-        except LookupError:
-            command, suffix = None, None
         units.append(_Unit(unit_text, header, query, args, command, suffix))
     return units
 
