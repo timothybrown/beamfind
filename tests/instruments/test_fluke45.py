@@ -39,7 +39,7 @@ from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, InstrumentRefused, TransportError
 from beamfind.transports.discovery import DeviceNode
-from beamfind.workers import Health
+from beamfind.workers import TAKEN_BACK, Health
 
 pytestmark = pytest.mark.anyio
 
@@ -934,3 +934,59 @@ async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
 
         result = await rig.run(refused_wire)
         assert any("bit 4" in n for n in result.notes), result.notes
+
+async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
+    # Held; a change the meter refuses (!>): the baseline stands, read back after
+    # it, so a panel change after it is a takeover and the next change sends no
+    # setter.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+
+        def refuse(args, t):
+            raise sim_module._execution_error()
+
+        rate = rig.sim._settings["RATE"]
+        rig.sim._settings["RATE"] = refuse
+        with pytest.raises(ToolError):
+            await rig.set("RATE M")
+        rig.sim._settings["RATE"] = rate  # the panel's own key works
+        PANEL.take_back(rig.sim)
+        PANEL.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        await rig.settle()
+        assert _setters(rig.since(count)) == ["LOCS"], rig.since(count)
+        assert rig.worker.takeovers() == 1
+    # Held; the meter goes silent as a change goes, so it is never read back: the
+    # next comparison, on the link opened again, can't rule a panel change out.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        rate = rig.sim._settings["RATE"]
+
+        def silent(args, t):
+            rate(args, t)
+            rig.sim.mute(True)
+
+        rig.sim._settings["RATE"] = silent
+        with pytest.raises(Exception):  # noqa: B017 - it went silent
+            await rig.set("RATE M")
+        assert rig.health is Health.ABSENT
+        rig.sim._settings["RATE"] = rate
+        rig.sim.mute(False)
+        PANEL.take_back(rig.sim)
+        rig.sim.turn("rate", "S")
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+        assert rig.worker.takeovers() == 1
+    # Not held: a refused change goes on as before, with no takeover.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim._settings["RATE"] = refuse
+        with pytest.raises(ToolError):
+            await rig.set("RATE M")
+        await rig.set("TRIGGER 2")
+        assert rig.worker.takeovers() == 0

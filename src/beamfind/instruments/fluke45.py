@@ -132,7 +132,6 @@ STREAM_STEPS = (
     "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
     " in its own mode), then try again"
 )
-
 MENU_STEPS = (
     "the panel may be in a menu, which drops command lines: close it and try again"
 )
@@ -217,6 +216,9 @@ class Fluke45Family(MeterDriver):
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
         self._read_in: SequenceContext | None = None  # read ``remembered`` in it
+        # Wrote in it, and ``remembered`` not read back since: until it is, a
+        # difference can't be ruled out (``_compare`` fails closed).
+        self._unread: SequenceContext | None = None
         self._stream_stopped = False  # PRINT 0 answered: readings can be told apart
         self._setup_due = True  # the stream is still to be stopped on this link
         self._power_on_pending = False  # bit 7 seen, its meaning still to come
@@ -354,9 +356,9 @@ class Fluke45Family(MeterDriver):
         """The connect sequence, after the opening Ctrl-C and ``*IDN?``: ``*ESR?``
         read and cleared (bit 7 here means a power-up before this connection, so
         the meter is identified once more, a meter held in remote before this
-        call counts it as a takeover, and an approved call is refused); the stream stopped (``_set_up_link``); then
-        LOCS, unless the meter is recorded held in remote, so the panel is free and
-        its remote state known."""
+        call counts it as a takeover, and an approved call is refused); the stream
+        stopped (``_set_up_link``); then LOCS, unless the meter is recorded held in
+        remote, so the panel is free and its remote state known."""
         self.forget()
         self._stream_stopped = False
         self._setup_due = True
@@ -405,6 +407,8 @@ class Fluke45Family(MeterDriver):
         hand-back gives the panel back then)."""
         frame, self._frame = self._frame, None
         entered, self._entered = self._entered, None
+        if self._unread is ctx:
+            self.snapshot(ctx)  # read back what this sequence wrote
         if frame is None or frame[0] is not ctx or frame[1] == "read":
             return
         if entered is not ctx and ctx.unit.remote != "held":
@@ -612,15 +616,25 @@ class Fluke45Family(MeterDriver):
                 ctx.send("remote")
         fresh = self._configuration(ctx, trigger)
         changed = _differences(self.remembered, fresh)
+        unread, self._unread = self._unread, None
         self.remembered = fresh
         self._read_in = ctx
-        if not changed:
-            return
         unit = self.unit.name
-        detail = (
-            f"{unit}'s settings changed at its panel since Beamfind last read them:"
-            f" {'; '.join(changed)}"
-        )
+        if changed:
+            detail = (
+                f"{unit}'s settings changed at its panel since Beamfind last read"
+                f" them: {'; '.join(changed)}"
+            )
+        elif unread is not None:
+            # Never "no change" from a baseline that wasn't read back.
+            detail = (
+                f"{unit}'s settings couldn't be read back after Beamfind's last"
+                " change, so a change at its panel can't be ruled out"
+            )
+            if ctx.remote_at_start != "held":
+                return
+        else:
+            return
         if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
             ctx.report_takeover(detail, remote="unknown")
             if kind in ("setting", "approved"):
@@ -709,11 +723,14 @@ class Fluke45Family(MeterDriver):
     # Writes, errors and recovery
 
     def before_write(self, ctx: SequenceContext, form: Form) -> None:
-        """A write of the caller's may change what the comparison reads: forget it,
-        so the sequence's own read-back (or the next sequence's read) sets it, and
-        Beamfind's change is never taken for the panel's."""
-        self.forget()
+        """A write of the caller's may change what the comparison reads, so it must
+        be read back before the next comparison, and Beamfind's change is never
+        taken for the panel's: the sequence's own read-back (``snapshot``) or
+        ``end_write`` reads it. The baseline is kept until then: a write that is
+        refused, never goes or fails leaves it standing, and one never read back
+        makes the next comparison fail closed."""
         self._read_in = None
+        self._unread = ctx
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The comparison set as read now (once per sequence, unless written since),
@@ -721,6 +738,7 @@ class Fluke45Family(MeterDriver):
         if self._read_in is not ctx:
             self.remembered = self._configuration(ctx, self._number(ctx, "trigger"))
             self._read_in = ctx
+            self._unread = None
         return self.remembered.model_dump(mode="json")
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
