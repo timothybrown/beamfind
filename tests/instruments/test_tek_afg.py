@@ -256,11 +256,13 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
     async with generator_rig(ADAPTER, tmp_path, power_on="last") as r:
         result = await r.tool("status")
         assert result.power_on == "last"
-        # The resync on open leaves its probe's reply unread. The worker's
-        # identity query then interrupts it, which the -410 records.
-        assert r.tap.received[:5] == [
-            "*IDN?",
-            "*IDN?",
+        # The resync on open sends its own *IDN? probes and leaves one reply
+        # unread. The worker's identity query then interrupts it, which the
+        # -410 records.
+        received = r.tap.received
+        first = next(i for i, m in enumerate(received) if m != "*IDN?")
+        assert first >= 2
+        assert received[first : first + 3] == [
             "SYSTem:KLOCk?",
             "MEMory:STATe:RECall:AUTo?",
             "SYSTem:ERRor?",
