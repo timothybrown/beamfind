@@ -83,7 +83,7 @@ from beamfind.config import (
     UsbId,
 )
 from beamfind.effects import Effect
-from beamfind.generator.levels import normalize_checked_text
+from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -798,16 +798,14 @@ def _check_holder(app: App, unit: str, authority: Authority) -> None:
 
 def _check_shown(shown: list[str] | None, expected: list[str]) -> None:
     """Check an addition against the file as prepared, before journaling it."""
-    if [normalize_checked_text(line) for line in shown or []] == [
-        normalize_checked_text(line) for line in expected
-    ]:
-        return
-    if not expected:
-        raise ToolError("This instrument needs no shown lines. Omit shown.")
-    raise ToolError(
+    mismatch = (
         "Copy these lines from bench_file_read into shown in this order.\n"
         + "\n".join(expected)
+        if expected
+        else "This instrument needs no shown lines. Omit shown."
     )
+    if problem := checked_text_problem(shown or [], expected, mismatch=mismatch):
+        raise ToolError(problem)
 
 
 def _write(

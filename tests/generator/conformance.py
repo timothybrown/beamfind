@@ -954,6 +954,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     for wrong, why in (
         ({"change": change + " "}, change),
         ({"change": change.replace("−", "+")}, change),
+        ({"change": change.replace("+", "＋")}, "＋"),
         ({"before": after}, "in force"),
         ({"after": after | {ch: {"high": 3}}}, "required"),
         ({"after": r.before | {ch: after[ch] | {"low": -1}}}, "split"),
@@ -993,7 +994,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
         and load_bench(r.path).units["wave"].limits == r.before
     )
     r.adapter.turn_on(r.sim)
-    copied = change.replace("−", "-").replace("+", "＋")
+    copied = change.replace("−", "-").replace(" ", "\u00a0")
     result = await r.client.call_tool("wave_limits_raise", args | {"change": copied})
     assert not result.is_error, text(result)
     assert result.structured_content["change"] == change

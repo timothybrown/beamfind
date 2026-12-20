@@ -441,6 +441,19 @@ async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
     assert op["outcome_detail"]["reason"].startswith(AFTER_INTENT)
 
 
+@pytest.mark.parametrize("load, character", [("10³ Ω", "³"), ("１０３ Ω", "１")])
+async def test_bench_arm_refuses_a_load_that_changes_under_nfkc(bench, load, character):
+    app, session = bench
+    publish(app, AFG_LIMITS["CH1"] | {"load": 103})
+    notes = [RANGE_LINE.replace("High Z", load), *NOTES[1:]]
+    refused = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, notes)
+    )
+    assert refused.is_error, text(refused)
+    assert character in text(refused) and "Nothing was granted" in text(refused)
+    assert app.arming.active(session.token) is None
+
+
 async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
     app, session = bench
     envelope = {"afg": {"CH1": RANGE}}
@@ -450,8 +463,11 @@ async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
         said = text(refused)
         assert json.dumps(NOTES, ensure_ascii=False) in said, said
         assert app.arming.active(session.token) is None
-    # Compared after NFKC with the minus sign read as a hyphen; shown as written.
-    copied = [line.replace("−", "-").replace("+", "＋") for line in NOTES]
+    wide = [line.replace("+", "＋") for line in NOTES]
+    refused = await call(app, session, "bench_arm", arm_args(envelope, wide))
+    assert refused.is_error and "＋" in text(refused)
+    # A hyphen for the minus and nonbreaking spaces still compare equal.
+    copied = [line.replace("−", "-").replace(" ", "\u00a0") for line in NOTES]
     granted = await call(app, session, "bench_arm", arm_args(envelope, copied))
     assert not granted.is_error, text(granted)
     assert granted.structured_content["shown"] == {"afg": [RANGE_LINE]}
@@ -553,9 +569,12 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
                 "bench_file_edit", {**args, "shown": wrong}
             )
             assert refused.is_error and line in text(refused)
+        args["shown"] = [line.replace("+", "＋")]
+        refused = await client.call_tool("bench_file_edit", args)
+        assert refused.is_error and "＋" in text(refused)
         assert path.read_bytes() == original
         assert not bench_edits(setup)
-        args["shown"] = [line.replace("−", "-").replace("+", "＋")]
+        args["shown"] = [line.replace("−", "-").replace(" ", "\u202f")]
         added = await client.call_tool("bench_file_edit", args)
         assert not added.is_error, text(added)
         changes = added.structured_content["changes"]

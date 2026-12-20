@@ -1,12 +1,12 @@
 """Signed, settled signal levels at the load declared for each output."""
 
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import ROUND_HALF_UP, Decimal
 from fractions import Fraction
 from math import isfinite
 from typing import Literal
-from unicodedata import normalize
 
 from beamfind.instruments.base import ModelRow
 from beamfind.limits import (
@@ -268,7 +268,29 @@ def load_text(load: Load) -> str:
 
 def normalize_checked_text(text: str) -> str:
     """Compare copied approval text without changing what the server shows."""
-    return normalize("NFKC", text).replace("−", "-")
+    return unicodedata.normalize("NFKC", text).replace("−", "-")
+
+
+def checked_text_problem(
+    given: list[str], expected: list[str], *, mismatch: str
+) -> str | None:
+    """Allow a minus or a space to fold, but never read e.g. 10³ Ω as 103 Ω.
+    Check both sides since the expected lines can include wiring from the file.
+    """
+    for line in (*given, *expected):
+        for char in line:
+            if char.isascii() or char == "−":
+                continue
+            if normalize_checked_text(char) not in (char, " "):
+                return (
+                    f"Approval text contains {char!r} (U+{ord(char):04X}"
+                    f" {unicodedata.name(char)}), which changes under Unicode normalization"
+                )
+    if [normalize_checked_text(line) for line in given] != [
+        normalize_checked_text(line) for line in expected
+    ]:
+        return mismatch
+    return None
 
 
 def format_range(

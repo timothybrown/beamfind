@@ -92,7 +92,7 @@ from beamfind.arming import (
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import normalize_checked_text
+from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
@@ -1468,17 +1468,13 @@ def _notes_problem(
         for unit in sorted(envelope)
         for line in app.drivers[unit].grant_notes(envelope[unit])
     ]
-    given = notes or []
-    if [normalize_checked_text(line) for line in given] == [
-        normalize_checked_text(line) for line in expected
-    ]:
-        return None
-    if not expected:
-        return "this grant needs no notes: leave notes out"
-    return (
+    mismatch = (
         "notes must be these lines, word for word and in this order, which the"
         f" user sees in the prompt: {json.dumps(expected, ensure_ascii=False)}"
+        if expected
+        else "this grant needs no notes: leave notes out"
     )
+    return checked_text_problem(notes or [], expected, mismatch=mismatch)
 
 
 def _shown_ranges(
