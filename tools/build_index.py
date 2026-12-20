@@ -47,6 +47,7 @@ class Layout:
     # A labelled field of an entry: the label (group 1), indented, then its value in
     # a column (group 2).
     field: re.Pattern[str]
+    title: str = ALPHABETICAL
 
 
 _FIELD_LABELS = "Group|Syntax|Related Commands|Arguments|Returns|Examples"
@@ -68,7 +69,11 @@ TEK2000 = Layout(
     ),
     field=re.compile(rf"\s+({_FIELD_LABELS}|Conditions)\s{{2,}}(\S.*)"),
 )
-LAYOUTS = {"k2200": K2200, "tek2000": TEK2000}
+# The Tektronix AFG2021 Programmer Manual (077-0587-01).
+TEKAFG = Layout(
+    heading=TEK2000.heading, field=TEK2000.field, title="Command Descriptions"
+)
+LAYOUTS = {"k2200": K2200, "tek2000": TEK2000, "tekafg": TEKAFG}
 
 _TABLE_HEAD = re.compile(r"(?:Commands?|Header)\s{2,}Description")
 _TABLE_ROW = re.compile(r"(\S+)\s{2,}\S.*")
@@ -107,7 +112,7 @@ def build_index(manual_text: str, layout: Layout = K2200) -> list[IndexEntry]:
     kept: it is only checked to be there, as a sign that the heading was read as one.
     """
     entries: list[tuple[str, str, list[str]]] = []  # header, page, lines after it
-    for number, lines in _pages(manual_text, ALPHABETICAL):
+    for number, lines in _pages(manual_text, layout.title):
         for line in lines:
             heading = layout.heading.fullmatch(line.rstrip())
             if heading:
