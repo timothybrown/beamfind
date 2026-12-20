@@ -50,13 +50,14 @@ def coverage(catalog: Catalog) -> str:
     rows = ["| Header | Page | Set | Query |", "|---|---|---|---|"]
     for entry in catalog.entries:
         cells = [
-            f"`{entry.header}`",
             entry.page,
             form_status(catalog, entry, "set"),
             form_status(catalog, entry, "query"),
         ]
         rows.append(
-            "| " + " | ".join(cell.replace("|", r"\|") for cell in cells) + " |"
+            f"| `{entry.header}` | "
+            + " | ".join(cell.replace("|", r"\|") for cell in cells)
+            + " |"
         )
     return "\n".join(rows) + "\n"
 
