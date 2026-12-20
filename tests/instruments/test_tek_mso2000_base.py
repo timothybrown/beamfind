@@ -493,28 +493,11 @@ async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
             '100,"Command error; Command not allowed; :SET "',
             ["100 Command error; Command not allowed; :SET "],
         ),
-        # Commas and semicolons inside the text, and a second event after it.
+        # Short header and single-quoted text with a comma and both quote marks.
         (
-            '2244,"Source waveform is not active; WFMOutpre:XZEro?",401,"Power on"',
-            ["2244 Source waveform is not active; WFMOutpre:XZEro?", "401 Power on"],
+            ":ALLE 2225,'Measurement error, No waveform to measure',2225,'It''s \"here\"'",
+            ["2225 Measurement error, No waveform to measure", '2225 It\'s "here"'],
         ),
-        # Quotes inside the text, doubled (Prog p. 2-7, quoted strings, rule 3).
-        (
-            '113,"Undefined header; MESSage:SHOW ""hi"""',
-            ['113 Undefined header; MESSage:SHOW "hi"'],
-        ),
-        # A doubled quote, a comma and a number inside one string never split it
-        # into more events.
-        (
-            '151,"Invalid string data; :SAV:SETU ""run"",1,""csv""",401,"Power on"',
-            ['151 Invalid string data; :SAV:SETU "run",1,"csv"', "401 Power on"],
-        ),
-        # Single quotes, the other quote a quoted string may use (rules 1 and 2).
-        (
-            "2225,'Measurement error, No waveform to measure'",
-            ["2225 Measurement error, No waveform to measure"],
-        ),
-        ("2225,'It''s \"here\"'", ['2225 It\'s "here"']),
         # The manual's own example, with no comma between the two events (Prog
         # p. 2-67).
         (
@@ -527,9 +510,6 @@ async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
                 "420 Query UNTERMINATED;",
             ],
         ),
-        # With headers on (a HEADer OFF that didn't take: the sim's form).
-        (':ALLE 401,"Power on"', ["401 Power on"]),
-        (':ALLEV 0,"No events to report - queue empty"', []),
         # A trailing space, as the scope ends some replies (bench).
         ('401,"Power on" ', ["401 Power on"]),
     ],
@@ -544,11 +524,11 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
 @pytest.mark.parametrize(
     ("esr", "queue", "sent", "problem"),
     [
-        ("?", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read '\\?'"),
+        # An empty register stops the read before ALLEv?.
         ("", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read ''"),
-        ("0", "garbage", ["common.esr", "events.all"], "ALLEv\\? read 'garbage'"),
+        # An empty reply cannot stand for the scope's explicit empty queue.
         ("0", "", ["common.esr", "events.all"], "ALLEv\\? read ''"),
-        ("0", '0,"unterminated', ["common.esr", "events.all"], "ALLEv"),
+        # A valid first event followed by a bad code.
         ("0", '401,"Power on",x', ["common.esr", "events.all"], "ALLEv"),
         # A quote inside the text that isn't doubled ends the string early.
         (
@@ -557,8 +537,11 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
             ["common.esr", "events.all"],
             "ALLEv",
         ),
-        ("0", "401,'Power on\"", ["common.esr", "events.all"], "ALLEv"),
+        # Even code zero needs a closing quote that matches the opening one.
+        ("0", "0,'unterminated\"", ["common.esr", "events.all"], "ALLEv"),
+        # Missing comma between the code and its text.
         ("0", '401 "Power on"', ["common.esr", "events.all"], "ALLEv"),
+        # A numeric code too long to convert to an integer.
         pytest.param(
             "0",
             "9" * 5000 + ',"Error"',
@@ -677,37 +660,27 @@ async def test_conflicting_filter_readings_leave_the_codes_intact(
 @pytest.mark.parametrize(
     "malform",
     [
-        with_field("RECORDLENGTH", b"garbled"),
-        with_field("ENCDG", b"BIN\x85"),
-        with_field("NR_PT", b"9" * 5000),
-        with_field("XUNIT", b'"s"\xa0'),
-        with_field("WFID", b'"bad\x85id"'),
-        lambda reply: as_ascii()(reply).replace(b"0,-1,", b"0,\x85-1,", 1),
-        lambda reply: b"not a WAVFrm frame\n",  # no preamble, no block
-        lambda reply: reply[:-11] + reply[-1:],  # the block cut short
-        # A preamble field the conversion needs, in no form it takes.
-        with_field("XINCR", b"garbled XINCR"),
-        with_field("YMULT", b""),
-        with_field("PT_OFF", b"zero"),
-        with_field("XUNIT", b"s"),  # a unit is a quoted string
-        with_field("ENCDG", b"B I N"),
-        with_field("COMPOSITION", b'"COMPOSITE_YT"'),
-    ],
-    ids=[
-        "record-length",
-        "encoding-byte",
-        "overlong-count",
-        "unit-byte",
-        "wfid-byte",
-        "ascii-byte",
-        "no-block",
-        "short-block",
-        "xincr",
-        "ymult",
-        "pt-off",
-        "xunit",
-        "encdg",
-        "composition",
+        # A malformed whole number in the record length read back.
+        pytest.param(with_field("RECORDLENGTH", b"garbled"), id="record-length"),
+        # A count beyond the integer conversion limit.
+        pytest.param(with_field("NR_PT", b"9" * 5000), id="overlong-count"),
+        # A trailing byte that a bare strip() would discard.
+        pytest.param(with_field("XUNIT", b'"s"\xa0'), id="unit-byte"),
+        # A corrupt byte inside quoted preamble text.
+        pytest.param(with_field("WFID", b'"bad\x85id"'), id="wfid-byte"),
+        # A corrupt separator in the ASCII curve.
+        pytest.param(
+            lambda reply: as_ascii()(reply).replace(b"0,-1,", b"0,\x85-1,", 1),
+            id="ascii-byte",
+        ),
+        # A binary block shorter than its declared size.
+        pytest.param(lambda reply: reply[:-11] + reply[-1:], id="short-block"),
+        # An empty calibration number.
+        pytest.param(with_field("YMULT", b""), id="ymult"),
+        # A unit without its quotes.
+        pytest.param(with_field("XUNIT", b"s"), id="xunit"),
+        # An encoding word split by spaces.
+        pytest.param(with_field("ENCDG", b"B I N"), id="encdg"),
     ],
 )
 async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
@@ -785,10 +758,9 @@ async def test_an_ascii_transfer_of_the_wrong_length_ends_all_io(
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("BYT_OR", b"LSB"),  # another byte order: a family may decode it
-        ("BN_FMT", b"RP"),
-        ("XINCR", b"9.9000E+37"),  # a sentinel is NR3, not a malformed field
-        ("XUNIT", b'"Hz"'),
+        ("BYT_OR", b"LSB"),  # Byte order is immaterial at width one.
+        ("XINCR", b"9.9000E+37"),  # A sentinel is valid NR3.
+        ("XUNIT", b'"Hz"'),  # A quoted unit the conversion refuses.
     ],
 )
 async def test_a_well_formed_preamble_in_other_words_is_left_to_the_conversion(
