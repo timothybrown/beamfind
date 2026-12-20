@@ -45,7 +45,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.discovery import DeviceNode
-from beamfind.workers import TAKEN_BACK, Health
+from beamfind.workers import TAKEN_BACK, Health, Refused
 
 pytestmark = pytest.mark.anyio
 
@@ -1206,3 +1206,17 @@ async def test_a_recovery_keeps_a_held_meter_s_baseline(tmp_path):
         with pytest.raises(ToolError, match=TAKEN_BACK):
             await rig.set("TRIGGER 2")
         assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+
+
+async def test_a_refused_rems_never_records_the_meter_held(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+
+        def refuse(t):
+            raise sim_module._execution_error()
+
+        rig.sim._actions["REMS"] = refuse
+        with pytest.raises(Refused, match="refused 'REMS'"):
+            await rig.set("TRIGGER 1")
+        assert "TRIGGER 1" not in rig.lines
+        assert rig.worker.state.remote != "held"

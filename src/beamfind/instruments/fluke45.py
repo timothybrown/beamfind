@@ -789,7 +789,8 @@ class Fluke45Family(MeterDriver):
         """REMS for a change, unless the meter is held in remote already (it is
         never sent again then), the sequence only reads, or the trigger type is 4,
         5 or unknown (the panel's way out of remote in types 4 and 5 isn't its
-        usual keys, and setters work in local)."""
+        usual keys, and setters work in local). Recorded unknown before it; only
+        once it is answered does the framing count as having taken remote."""
         frame, seen = self._frame, self._trigger
         if (
             self._entered is ctx
@@ -802,10 +803,10 @@ class Fluke45Family(MeterDriver):
             or seen[1] not in TRIGGER_TYPES
         ):
             return
-        self._entered = ctx
         ctx.record_remote("unknown")
         with ctx.framing():
             ctx.send("remote")
+        self._entered = ctx
 
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
         """The direct set's first hook: its comparison, with REMS unless it is
