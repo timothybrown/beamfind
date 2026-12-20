@@ -132,3 +132,44 @@ async def test_recover_and_emergency_off_use_the_audited_clear(
         note = next(n for n in report["notes"] if "escalated" in n)
         assert transport.clear_text in note
         assert "USBTMC clear" not in note and "master" not in note
+
+
+@pytest.mark.parametrize("first_contact", [True, False])
+async def test_a_failed_open_leaves_a_standing_panel_notice(
+    bench, monkeypatch, first_contact
+):
+    app = bench()
+    sim = app.sims["afg"]
+    session = new_session()
+
+    def jam(_size):
+        raise OSError("raw read failed")
+
+    if first_contact:
+        sim.panel_channel_on_off()
+        monkeypatch.setattr(sim, "raw_transfer", jam)
+    async with running(app, session):
+        await settle(app)
+        state = app.workers["afg"].state
+        if not first_contact:
+            assert state.snapshot["channels"]["CH1"]["live"] == "off"
+            sim.panel_channel_on_off()
+            sim.gone = True
+            sim.gone = False
+            monkeypatch.setattr(sim, "raw_transfer", jam)
+            async with connected(app, "legacy", session) as client:
+                failed = await client.call_tool("afg_status")
+                assert failed.is_error and "raw read failed" in text(failed)
+        assert not state.connected and not state.off_verified
+        panel = app.drivers["afg"].panel_stop()
+        assert sum(panel in n for n in state.notices) == 1
+        async with connected(app, "legacy", session) as client:
+            status = await client.call_tool("bench_status")
+            assert status.structured_content["units"][0]["outputs"] == {
+                "CH1": "unknown"
+            }
+            assert sim.output_on
+            monkeypatch.undo()
+            off = await client.call_tool("afg_output_off")
+            assert not off.is_error, text(off)
+            assert not sim.output_on and not any(panel in n for n in state.notices)

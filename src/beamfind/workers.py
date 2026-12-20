@@ -3501,6 +3501,12 @@ class InstrumentWorker:
                 )
                 if tried is None and isinstance(error, TransportError):
                     tried = "closed the transport; the next call opens it again"
+        if not self._identified and (error is not None or tried is not None):
+            # Open can fail before the driver's first call. Let the driver
+            # invalidate readings and give the operator its stop instructions.
+            failed = getattr(self._driver, "on_link_failure", None)
+            if failed is not None:
+                failed(ctx)
         if tried is not None and self._reenumerates:
             with self._lock:
                 begins = (

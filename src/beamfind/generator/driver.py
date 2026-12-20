@@ -96,6 +96,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     """A family owns its instrument operations. All generators share these gates."""
 
     models: ClassVar[tuple[GeneratorModelRow, ...]]
+    instrument_label = "generator"
     output_bearing = True
     quarantine_exit = "safe"
     limits_model = GENERATOR_LIMITS
@@ -820,10 +821,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels = list(channels)
         stay = "stays" if len(channels) == 1 else "stay"
         return (
-            f"{self.unit.name}: Beamfind couldn't clear the link, so it can't send"
-            f" or verify a turn-off, and {_listed(channels)} {stay} unknown until"
-            f" read off. At the panel: {self.panel_stop()}"
+            f"Beamfind can't reach {self.unit.name} to send or verify a turn-off."
+            f" {_listed(channels)} {stay} unknown until read. {self.panel_stop()}"
         )
+
+    def on_link_failure(self, ctx: SequenceContext) -> None:
+        """The worker couldn't establish or recover the connection."""
+        self._record(ctx, {}, whole=True)
+        ctx.unit.off_verified = False
+        self._stand_panel_notice(ctx)
+        ctx.note(self._panel_notice(self.unit.limits))
 
     def _stand_panel_notice(self, ctx: SequenceContext) -> None:
         text = self._panel_notice(self.unit.limits)
@@ -866,8 +873,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise
         except Exception as e:  # noqa: BLE001 - a failed clear quarantines
             ctx.note(f"recovery couldn't clear the link: {_described(e)}")
-            ctx.note(self._panel_notice(list(self.unit.limits)))
-            self._stand_panel_notice(ctx)
             return Health.QUARANTINED
         unidentified = ctx.unit.identity is None
         try:
