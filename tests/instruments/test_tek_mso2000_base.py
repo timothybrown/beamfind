@@ -822,80 +822,8 @@ def test_the_quarantine_settings():
     assert SERIAL not in step and not re.search(r"\d{5,}", step)
 
 
-async def test_hang_quarantines_then_worker_reauthorizes_once(scope_app):
-    # A hung scope stayed hung through waiting and a rebind; re-authorizing its USB
-    # device brought it back as a new connection, its settings kept (bench
-    # 2026-12-13 13:10Z and 13:36Z). The worker's quarantine incident re-authorizes
-    # it once and probes the reset link: identity, then on_connect.
-    s = scope_app()
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        generation = s.worker.state.generation
-        s.sim.channels["CH1"].scale = 2.0
-        error = await s.hang()
-        assert s.worker.state.health is Health.OK
-        assert await s.running() is False
-        after = s.worker.state.generation
-    [reauthorization] = kinds(s.sim, "reauthorize")
-    assert reauthorization.detail["was_hung"] and not reauthorization.detail["hung"]
-    fault = error.fault
-    assert "recover returned quarantined" in fault.tried
-    assert "re-authorized its USB device at 1-1" in fault.tried
-    assert "back in service" in fault.tried
-    assert fault.kernel_lines == (NO_KERNEL_LOG,)  # the fault's kernel log lines
-    assert after == generation + 1
-    probe = commands(s.sim, reauthorization.detail["connection"])
-    assert probe[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]  # the new connection's
-    assert "ACQuire:STATE?" in probe
-    assert s.sim.header is False
-    assert s.sim.channels["CH1"].scale == 2.0  # its settings kept
-    assert s.class_requests() == NO_CLASS_REQUESTS
-
-
-async def test_reauthorize_that_doesnt_recover_asks_for_power_cycle(scope_app):
-    # The branch the bench hasn't shown: re-authorizing re-enumerates the scope but
-    # leaves it hung (the sim's reauthorize_recovers=False). The probe fails, the
-    # quarantine stands, and every refusal asks for a power cycle.
-    s = scope_app(reauthorize_recovers=False)
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        error = await s.hang()
-        assert s.worker.state.health is Health.QUARANTINED
-        with pytest.raises(UnitUnavailable) as refused:
-            await s.running()
-    assert len(kinds(s.sim, "reauthorize")) == 1
-    assert "didn't pass" in error.fault.tried
-    assert FAMILY.quarantine_next_step in error.fault.next_step
-    assert FAMILY.quarantine_next_step in str(refused.value)
-    assert "bench_safe" not in str(refused.value)
-    assert s.class_requests() == NO_CLASS_REQUESTS
-
-
-async def test_power_cycle_ends_quarantine_by_reenumeration(scope_app):
-    # A power cycle keeps the settings and loses the acquisition (bench
-    # 2026-12-09), and re-enumerates the scope on a new devnum: the next call
-    # probes that link, and once on_connect has run, the unit is back.
-    s = scope_app(reauthorize_recovers=False)
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        await s.hang()
-        assert s.worker.state.health is Health.QUARANTINED
-        devnum = s.worker._usb.current.devnum
-        s.sim.power_cycle()
-        assert s.sim.header is True  # a power cycle turns headers on again
-        assert await s.running() is False
-        assert s.worker.state.health is Health.OK
-        assert s.worker._usb.current.devnum == devnum + 1
-    assert len(kinds(s.sim, "reauthorize")) == 1  # none for the power cycle
-    [cycle] = kinds(s.sim, "power_cycle")
-    after = commands(s.sim, cycle.detail["connection"])
-    assert after[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
-    assert s.sim.header is False
-    assert s.class_requests() == NO_CLASS_REQUESTS
-
-
 async def test_no_clear_abort_or_stb_ever_sent(scope_app):
-    """Through every path above on one unit: a locked panel at connect, a hang that
+    """Through every recovery path on one unit: a locked panel at connect, a hang that
     a re-authorization ends, one it doesn't, and the power cycle after it. A
     USBTMC clear sent to a busy MSO2024B hung its USB link until a power cycle
     (bench 2026-12-09), so neither a clear nor a status-byte read (READ_STB, a
@@ -905,14 +833,53 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
     s.sim.lock = "ALL"
     async with srv.running(s.app):
         await srv.settle(s.app)
-        await s.hang()
+
+        # Re-authorization restored the link and kept the settings on the bench
+        # (2026-12-13). The worker identifies the scope on the new connection.
+        generation = s.worker.state.generation
+        s.sim.channels["CH1"].scale = 2.0
+        error = await s.hang()
         assert s.worker.state.health is Health.OK
+        assert await s.running() is False
+        assert s.worker.state.generation == generation + 1
+        [reauthorization] = kinds(s.sim, "reauthorize")
+        assert reauthorization.detail["was_hung"] and not reauthorization.detail["hung"]
+        fault = error.fault
+        assert "recover returned quarantined" in fault.tried
+        assert "re-authorized its USB device at 1-1" in fault.tried
+        assert "back in service" in fault.tried
+        assert fault.kernel_lines == (NO_KERNEL_LOG,)
+        probe = commands(s.sim, reauthorization.detail["connection"])
+        assert probe[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
+        assert "ACQuire:STATE?" in probe
+        assert s.sim.header is False
+        assert s.sim.channels["CH1"].scale == 2.0
+
+        # If the probe fails, every refusal must ask for a power cycle.
         s.sim.reauthorize_recovers = False
-        await s.hang()
+        error = await s.hang()
         assert s.worker.state.health is Health.QUARANTINED
+        assert len(kinds(s.sim, "reauthorize")) == 2
+        assert "didn't pass" in error.fault.tried
+        assert FAMILY.quarantine_next_step in error.fault.next_step
+        for _ in range(2):
+            with pytest.raises(UnitUnavailable) as refused:
+                await s.running()
+            assert FAMILY.quarantine_next_step in str(refused.value)
+            assert "bench_safe" not in str(refused.value)
+
+        # A power cycle assigns a new device number and turns headers back on.
+        devnum = s.worker._usb.current.devnum
         s.sim.power_cycle()
+        assert s.sim.header is True
         assert await s.running() is False
         assert s.worker.state.health is Health.OK
+        assert s.worker._usb.current.devnum == devnum + 1
+    [cycle] = kinds(s.sim, "power_cycle")
+    after = commands(s.sim, cycle.detail["connection"])
+    assert after[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
+    assert s.sim.header is False
+    assert s.sim.channels["CH1"].scale == 2.0
     assert len(kinds(s.sim, "reauthorize")) == 2
     assert len(s.ports) >= 4
     assert s.class_requests() == NO_CLASS_REQUESTS
