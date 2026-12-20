@@ -77,6 +77,13 @@ RateName = Literal["S", "M", "F"]
 RangeCode = Annotated[int, Field(ge=1, le=7)]
 
 
+DISPLAY_ONLY_WITH_FUNCTION = (
+    "display names the display a function goes on, so it needs a function: a"
+    " range, autorange, rate, modifier or trigger acts on the primary display or"
+    " the whole meter"
+)
+
+
 class ConfigureArgs(ToolInput):
     """meter_configure's settings, each optional. At most one function change: a
     ``function`` on ``display``, or ``clear_secondary``. The rest follow in this
@@ -113,6 +120,15 @@ class ConfigureArgs(ToolInput):
             raise ValueError("give range (which fixes it) or autorange, not both")
         if self.rel is not None and self.rel_base is not None:
             raise ValueError("give rel or rel_base (REL with that base), not both")
+        if "display" in self.model_fields_set:
+            if self.clear_secondary:
+                if self.display != "secondary":
+                    raise ValueError(
+                        "clear_secondary clears the secondary display, not the"
+                        " display given"
+                    )
+            elif self.function is None:
+                raise ValueError(DISPLAY_ONLY_WITH_FUNCTION)
         given = self.model_dump(exclude={"display", "clear_secondary"})
         if self.clear_secondary or any(v is not None for v in given.values()):
             return self
@@ -162,6 +178,20 @@ class CurrentPathArgs(ToolInput):
         if self.range is not None and self.autorange is not None:
             raise ValueError("give range (which fixes it) or autorange, not both")
         ranged = self.range is not None or self.autorange is not None
+        if "display" in self.model_fields_set:
+            if self.clear == "secondary":
+                if self.display != "secondary":
+                    raise ValueError(
+                        "clear secondary clears the secondary display, not the"
+                        " display given"
+                    )
+            elif self.function is None:
+                raise ValueError(DISPLAY_ONLY_WITH_FUNCTION)
+            elif self.display == "secondary" and (ranged or self.rate is not None):
+                raise ValueError(
+                    "a range, autorange or rate acts on the primary display, so it"
+                    " can't go with a function on the secondary display"
+                )
         if self.function is not None:
             if self.clear is not None:
                 raise ValueError("do one thing: a function change or a clear, not both")

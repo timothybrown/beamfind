@@ -22,6 +22,8 @@ from beamfind.instruments.base import (
 )
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter.driver import (
+    ConfigureArgs,
+    CurrentPathArgs,
     MeterDriver,
     MeterModelRow,
     ReadArgs,
@@ -163,3 +165,43 @@ async def test_meter_tools_and_effects_are_declared_once(unit_config):
         if name in ARGS:
             with pytest.raises(ToolError, match="isn't built yet, so nothing was sent"):
                 await getattr(driver, name)(None, ARGS[name])
+
+
+def test_a_display_given_must_mean_something():
+    # The display names where a function goes; a range, autorange, rate or
+    # modifier acts on the primary, and clearing acts on the secondary.
+    expect = {
+        "expect": {"primary": "ADC", "secondary": "VDC"},
+        "current_path": "changes range",
+        "jack": "mA",
+        "wiring_mismatch": False,
+        "profile": "fluke45",
+    }
+    for args in (
+        {"display": "secondary", "range": 3},
+        {"display": "secondary", "autorange": True},
+        {"display": "secondary", "rate": "F"},
+        {"display": "primary", "clear": "secondary"},
+        {"display": "secondary", "clear": "rel"},
+        {"display": "secondary", "function": "ADC", "rate": "F"},
+        {"display": "secondary", "function": "ADC", "range": 2},
+    ):
+        with pytest.raises(ValueError, match="display"):
+            CurrentPathArgs(**expect, **args)
+    for args in (
+        {"display": "secondary", "range": 3},
+        {"display": "secondary", "trigger": 2},
+        {"display": "primary", "clear_secondary": True},
+        {"display": "secondary", "hold": True},
+    ):
+        with pytest.raises(ValueError, match="display"):
+            ConfigureArgs(**args)
+    # What is meaningful still passes.
+    CurrentPathArgs(**expect, range=3)
+    CurrentPathArgs(**expect, clear="secondary")
+    CurrentPathArgs(**expect, display="secondary", clear="secondary")
+    CurrentPathArgs(**expect, display="secondary", function="AAC")
+    CurrentPathArgs(**expect, function="AAC", range=2, rate="F")
+    ConfigureArgs(display="secondary", function="VDC", rate="F")
+    ConfigureArgs(clear_secondary=True, display="secondary")
+    ConfigureArgs(range=3)
