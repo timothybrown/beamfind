@@ -30,6 +30,7 @@ class LimitField:
     needs_numeric: tuple[str, ...] = ()
     words: tuple[str, ...] = ()
     default: LimitValue | None = None
+    change_is_raise: bool = False
 
     def __post_init__(self) -> None:
         try:
@@ -52,6 +53,10 @@ class LimitField:
             raise LimitsError(f"{self.name}: needs_numeric is only for cap fields")
         if self.words and kind is not FieldKind.FIXED:
             raise LimitsError(f"{self.name}: words are only for fixed fields")
+        if not isinstance(self.change_is_raise, bool):
+            raise LimitsError(f"{self.name}: change_is_raise must be a boolean")
+        if self.change_is_raise and kind is not FieldKind.FIXED:
+            raise LimitsError(f"{self.name}: change_is_raise is only for fixed fields")
         if NONE in self.words:
             raise LimitsError(
                 f'{self.name}: "none" is reserved for ceilings and floors'
@@ -279,7 +284,11 @@ def classify(
         for name, old in policy.items():
             path = f"{channel}.{name}"
             direction = _compare_values(path, fields[name].kind, old, new_policy[name])
-            if direction == "changed":
+            # Only the tool gate treats an opted-in change as a raise.
+            # Hand edits still report a fixed field as changed.
+            if direction == "changed" and fields[name].change_is_raise:
+                direction = "looser"
+            elif direction == "changed":
                 raise LimitsError(
                     f"{path}: a fixed field changes only by adding the unit again or by a hand edit"
                 )

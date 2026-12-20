@@ -223,7 +223,7 @@ GENERATOR_LIMITS = LimitsModel(
     fields=(
         LimitField("high", FieldKind.CEILING),
         LimitField("low", FieldKind.FLOOR),
-        LimitField("load", FieldKind.FIXED, words=("high_z",)),
+        LimitField("load", FieldKind.FIXED, words=("high_z",), change_is_raise=True),
     ),
     caps=frozenset(),
     cross_check=_order,
