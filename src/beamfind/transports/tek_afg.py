@@ -227,11 +227,29 @@ class TekAFGTransport(UsbtmcTransport):
             port.set_timeout(MIN_TIMEOUT_MS)
             if not port.read_stb() & MAV:
                 return
-            # MAV covers both a pending transfer and a reply waiting for
-            # its next request. Split the drain time between those cases.
-            wait_ms = max(MIN_TIMEOUT_MS, self._drain_ms(end) // 2)
-            queued = self._raw(port, end, wait_ms)
+            # MAV cannot tell us whether the last request was sent. An
+            # ordinary read could discard its reply on a tag mismatch.
+            queued = self._request_raw(port, end, reply)
         self._finish(port, end, reply, queued)
+
+    def _request_raw(
+        self, port: KernelPort, end: float, reply: _PartialReply
+    ) -> tuple[bytes, bool]:
+        """Allow either the old request or this one to supply the next piece.
+
+        If the old request reaches EOM, the probes spend the spare request.
+        """
+        left = reply.remaining()
+        if left <= 0:
+            raise TransportError("AFG reply reached its length before EOM")
+        port.set_timeout(self._drain_ms(end))
+        reply.request_pending = True
+        port.request_read(left)
+        transfer = self._raw(port, end, self._drain_ms(end), left)
+        if transfer is None:
+            raise TransportError("AFG raw read timed out before EOM")
+        reply.request_pending = False
+        return transfer
 
     def _finish(
         self,
@@ -268,8 +286,8 @@ class TekAFGTransport(UsbtmcTransport):
             if eom:
                 self._partial = None
                 return
-            # Collect any other outstanding transfers before issuing a new
-            # request for the rest of the old message.
             if queued is not None:
-                wait_ms = _PROBE_MS if reply.raw_only else _WAVEFORM_MS
-                queued = self._raw(port, end, wait_ms, left)
+                if reply.raw_only:
+                    queued = self._raw(port, end, _PROBE_MS, left)
+                else:
+                    queued = self._request_raw(port, end, reply)

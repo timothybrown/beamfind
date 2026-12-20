@@ -433,21 +433,35 @@ def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeyp
         assert port.read_calls == 0
 
 
-def test_open_collects_a_slow_transfer_requested_before_reopening():
+@pytest.mark.parametrize("rate", [131072, 65536])
+@pytest.mark.parametrize("pending", [262153, 65536, None])
+def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending):
     link = Link()
-    link.device.rate = 131072
+    link.device.rate = rate
     link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
     old = link.port_for_device()
     old.write((WAVEFORM + "\n").encode("ascii"))
-    old.set_timeout(100)
-    with pytest.raises(TimeoutError):
-        old.read(262153)
+    if pending is None:
+        # The same status byte, but nothing will arrive without a request.
+        assert old.read(8192).startswith(b"#6262144")
+    else:
+        old.set_timeout(100)
+        with pytest.raises(TimeoutError):
+            old.read(pending)
     old.close()
 
-    link.transport.open()
+    t = link.transport
+    deadline = link.clock.now + t.clear_budget_s
+    t.open()
     assert not link.device.reply_open and not link.device.requests_behind
     assert link.port.read_calls == 0
+    assert link.port.writes == [PROBE] * (1 if pending is None else 2)
     assert link.ask("*IDN?") == IDN
+    t.send("OUTPut1 OFF", deadline)
+    t.send("OUTPut1?", deadline)
+    assert t.receive(LINE, deadline) == b"0"
+    assert link.clock.now < deadline
 
 
 def test_open_budgets_for_a_stalled_status_read(monkeypatch):
