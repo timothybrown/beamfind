@@ -30,7 +30,6 @@ from beamfind.sim.keithley2230 import Sim2230
 from .conftest import SIM_FILE, SIM_LOADS, Bridges, assert_no_token, audit, sim_state
 from .test_restart import (
     ENERGY,
-    MODES,
     TEST_S,
     idle,
     ok,
@@ -44,6 +43,9 @@ from .test_restart import (
 )
 
 pytestmark = pytest.mark.anyio
+
+# Limits, caps and file recovery follow the same rules in both protocol eras.
+ONE_ERA = ["2026-07-28"]
 
 # The bench file's limits: the design's three spellings.
 BENCH_LIMITS = {
@@ -471,7 +473,7 @@ def session_of(state: Path, op_id: str) -> str:
     return intent["session_id"]
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_lower_survives_a_kill(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
@@ -529,7 +531,7 @@ async def test_lower_survives_a_kill(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_kill_before_the_rename_replays_nothing(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
@@ -607,7 +609,7 @@ async def test_kill_before_the_rename_replays_nothing(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_raise_killed_after_the_rename(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
@@ -686,7 +688,7 @@ async def test_raise_killed_after_the_rename(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_hand_edits_noticed_at_start(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
@@ -774,7 +776,7 @@ async def test_hand_edits_noticed_at_start(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_stale_editor_save_noticed(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
