@@ -27,10 +27,23 @@ LINE = ReplyContract(ReplyKind.LINE, max_bytes=256)
 WAVEFORM = "TRACe:DATA? EMEMory"
 
 
+@pytest.fixture(autouse=True, params=["status_eio", "status_mav"])
+def status_byte(request, monkeypatch):
+    """Run every case both ways: READ_STB failing while a reply waits, as the
+    2230's did on the bench (the sim's default), and answering with MAV."""
+    monkeypatch.setattr(Link, "answers_status", request.param == "status_mav")
+    return request.param
+
+
 class Link:
+    answers_status = False
+
     def __init__(self):
         self.clock = FakeClock()
-        self.device = SimTekAFG(clock=self.clock.monotonic)
+        self.device = SimTekAFG(
+            clock=self.clock.monotonic,
+            answers_read_stb_while_waiting=self.answers_status,
+        )
         self.transport = TekAFGTransport(
             self.port_for_device,
             StbMode.NONE,
@@ -742,6 +755,61 @@ def test_open_budgets_for_a_stalled_status_read(monkeypatch):
     assert t.poisoned and not link.port.writes
     with pytest.raises(TransportError, match="not open"):
         t.send("OUTPut1 OFF", link.deadline)
+
+
+@pytest.mark.parametrize("behind", [0, 1])
+def test_open_resyncs_when_the_status_byte_always_fails(behind, monkeypatch):
+    # Stricter than the sim's assumption: READ_STB fails even while idle.
+    link = Link()
+    link.device.panel_channel_on_off()
+    old = link.port_for_device()
+    for _ in range(behind):
+        with pytest.raises(TimeoutError):
+            old.read(256)
+    old.close()
+    failure = OSError(errno.EIO, "READ_STB failed")
+    monkeypatch.setattr(link.device, "stb", Mock(side_effect=failure))
+    t = link.transport
+    deadline = link.clock.now + t.clear_budget_s
+    t.open()
+    assert link.port.stb_calls == 1 and link.port.read_calls == 0
+    # The resync's own request is left held. A probe spends it, and one
+    # more finds nothing.
+    assert link.port.writes == [PROBE] * (2 + behind)
+    assert not link.device.requests_behind
+    assert link.ask("*IDN?") == IDN
+    link.stop_and_verify(deadline)
+
+
+def test_a_retry_after_a_failed_status_byte_does_not_read_it_again(monkeypatch):
+    link = Link()
+    link.device.edit = (9000,) * 131072
+    link.device.panel_channel_on_off()
+    old = link.port_for_device()
+    old.write((WAVEFORM + "\n").encode("ascii"))
+    assert old.read(8192).startswith(b"#6262144")
+    old.close()
+    t = link.transport
+
+    def stalled():
+        link.clock.sleep(5)
+        raise TimeoutError(errno.ETIMEDOUT, "status byte stalled")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(link.device, "stb", stalled)
+        with pytest.raises(ResyncFailed, match="status byte stalled"):
+            t.open()
+        assert not link.port.writes and link.device.reply_open
+        # The next descriptor asks for the rest of the reply instead.
+        deadline = link.clock.now + t.clear_budget_s
+        t.open()
+        assert link.port.stb_calls == 0 and link.port.writes == [PROBE]
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
+    # Once a resync finishes, the next one reads the status byte again.
+    t.close()
+    t.open()
+    assert link.port.stb_calls == 1 and link.port.writes == [PROBE]
 
 
 def test_open_resyncs_before_returning(monkeypatch):

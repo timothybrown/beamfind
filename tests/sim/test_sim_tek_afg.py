@@ -11,6 +11,7 @@ The sim is reached as the server reaches the real generator: through a
 SimKernelPort that waits on the same fake clock.
 """
 
+import errno
 import struct
 
 import pytest
@@ -1336,3 +1337,22 @@ def test_the_link_assumptions_live_with_the_afg():
     assert "EIO" in by_name["Read errors"]
     for name in ("Raw requests", "Read errors"):
         assert "Not yet settled" in by_name[name]
+
+
+@pytest.mark.parametrize("answers", [False, True])
+def test_read_stb_while_a_reply_waits(answers):
+    # The bench saw READ_STB read 0 only while the AFG was idle. The 2230
+    # failed it with EIO after *IDN?, so assume the AFG may too.
+    afg = AFG(answers_read_stb_while_waiting=answers)
+    assert afg.port.read_stb() == 0
+    afg.send("*IDN?")
+    if answers:
+        assert afg.port.read_stb() == 16
+    else:
+        with pytest.raises(OSError) as raised:
+            afg.port.read_stb()
+        assert raised.value.errno == errno.EIO
+    assert afg.read().decode() == IDN + "\n"
+    assert afg.port.read_stb() == 0
+    by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
+    assert "Not yet settled" in by_name["READ_STB while a reply waits"]

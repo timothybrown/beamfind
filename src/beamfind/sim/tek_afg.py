@@ -42,7 +42,8 @@ What it models:
   cycle, or the resync (a query written with no read request, its reply collected
   by ``raw_transfer``, until one finds nothing), puts it back in step. An unread
   reply is dropped by the next message with ``-410``; a long reply that has started
-  stays open, refusing writes, until it is read to its end.
+  stays open, refusing writes, until it is read to its end. READ_STB reads 0 while
+  idle and fails with EIO while a reply waits (``SIM_ASSUMPTIONS``).
 - **Arbitrary waveforms:** edit memory (``TRACe:DEFine``, ``TRACe:DATA`` blocks of
   14-bit big-endian codes), copies to and from the user slots, playing either, and
   the catalog.
@@ -322,9 +323,16 @@ SIM_ASSUMPTIONS: list[str] = [
         " Not yet settled on the bench."
     ),
     (
-        "Status byte: READ_STB and *STB? read 0 when idle, as on the bench; MAV"
-        " (16) is set while a reply waits, and ESB (32) when an enabled event bit"
-        " is set. Not yet settled on the bench."
+        "Status byte: READ_STB and *STB? read 0 when idle, as on the bench, and"
+        " ESB (32) is set when an enabled event bit is set. Not yet settled on"
+        " the bench."
+    ),
+    (
+        "READ_STB while a reply waits: assume it fails with EIO, as the 2230's"
+        " did after *IDN? on the bench (2026-12-10). The AFG was only seen to"
+        " answer it while idle. answers_read_stb_while_waiting=True sets MAV"
+        " (16) instead, for tests of a generator that answers. Not yet settled"
+        " on the bench."
     ),
     (
         "Arbitrary waveforms: define, upload 14-bit big-endian codes, copy and"
@@ -980,7 +988,9 @@ class SimTekAFG:
       ``panel_set_offset()``, ``panel_set_unit()``, ``panel_default_setup()``,
       ``panel_set_power_on()`` and ``panel_cancel_twice()``, each returning whether
       it acted (the lock refuses every key but Cancel);
-    - the power switch: ``switch_off()``, ``switch_on()`` and ``power_cycle()``.
+    - the power switch: ``switch_off()``, ``switch_on()`` and ``power_cycle()``;
+    - ``answers_read_stb_while_waiting``: READ_STB gives MAV while a reply waits,
+      instead of failing with EIO (``SIM_ASSUMPTIONS``).
     """
 
     tracks_request_tags = True  # next_transfer checks the request each piece answers
@@ -992,8 +1002,10 @@ class SimTekAFG:
         firmware: str = "1.1.9",
         power_on: str = "default",
         rate: float = BENCH_RATE,
+        answers_read_stb_while_waiting: bool = False,
     ) -> None:
         self.clock = clock
+        self.answers_read_stb_while_waiting = answers_read_stb_while_waiting
         self.serial = serial
         self.firmware = firmware
         self.rate = rate
@@ -1192,6 +1204,8 @@ class SimTekAFG:
     def stb(self) -> int:
         with self._lock:
             waiting = self._reply is not None or bool(self._endpoint)
+            if waiting and not self.answers_read_stb_while_waiting:
+                raise OSError(errno.EIO, "READ_STB failed while a reply waits")
             return (16 if waiting else 0) | self._esb()
 
     def _esb(self) -> int:

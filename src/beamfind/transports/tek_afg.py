@@ -4,6 +4,10 @@ A read without an answer leaves a request on the AFG. Every ordinary read
 then adds another request while collecting an answer to the previous one.
 Only the raw bulk-IN read lets a query spend a request without replacing it.
 Reopening and a USBTMC clear both left the requests in place on the bench.
+
+The status byte only spares the resync a wait on an idle link (the AFG read 0
+while idle). If READ_STB fails, as the 2230's did while a reply waited, the
+resync asks for a transfer instead and waits to see whether one comes.
 """
 
 import math
@@ -43,6 +47,9 @@ _STB_MS = 5000 + MIN_TIMEOUT_MS
 # Run 1 measured 977 ms after switching from AM to FM. A held request
 # can still be waiting for a line, even the probe's, during that second.
 _SLOW_LINE_S = 1.0
+# Without the status byte, keep a write and an empty check for each of two
+# probes: the first may only answer a request the resync left held.
+_UNKNOWN_RESERVE_MS = 2 * (MIN_TIMEOUT_MS + _PROBE_MS)
 
 
 class ResyncFailed(TransportError):
@@ -63,6 +70,9 @@ class _PartialReply:
     # A timeout can leave a transfer pending. Other I/O errors can also
     # mean the request never arrived. A probe must only be collected raw.
     state: Literal["idle", "pending", "uncertain", "attributes", "probe"] = "idle"
+    # READ_STB failed, so nobody knows if a reply waits (the 2230 fails it
+    # with EIO while one does). A request then finds out.
+    status_unknown: bool = False
 
     def remaining(self) -> int:
         # The contract's cap only ends the caller's read. The rest of the reply
@@ -88,12 +98,17 @@ class TekAFGTransport(UsbtmcTransport):
     _partial: _PartialReply | None = None
     _line_ready_by = 0.0
     _last_was_probe = True
+    # READ_STB failed since the last resync that finished. A retry on a new
+    # descriptor mustn't wait on the status byte again.
+    _status_failed = False
 
     def open(self) -> None:
         self._attach_port()
         # A previous descriptor may have consumed the header. Even a valid
         # block prefix can just be the next few bytes of waveform samples.
-        self._partial = _PartialReply(from_start=False)
+        self._partial = _PartialReply(
+            from_start=False, status_unknown=self._status_failed
+        )
         self._line_ready_by = 0.0
         self._last_was_probe = True
         try:
@@ -181,6 +196,7 @@ class TekAFGTransport(UsbtmcTransport):
                     # The AFG now has one unread reply. The next command
                     # interrupts it (-410), including the worker's own *IDN?.
                     self._line_ready_by = 0.0
+                    self._status_failed = False
                     self.poisoned = False
                     self._why = ""
                     return
@@ -231,6 +247,11 @@ class TekAFGTransport(UsbtmcTransport):
                 self._finish(port, end, late, queued)
             return
         left = reply.remaining()
+        if reply.status_unknown and not reply.data:
+            # The status byte failed. Whatever a previous request did, one
+            # more can only add a request that the probes then spend.
+            self._request_unknown(port, end, reply, retry=True)
+            return
         if reply.state == "attributes":
             if port.transfer_attributes() & EOM:
                 self._partial = None
@@ -273,13 +294,54 @@ class TekAFGTransport(UsbtmcTransport):
             if self._remaining_ms(end) < _STB_MS:
                 raise ResyncFailed("AFG resync lacks the budget for READ_STB")
             port.set_timeout(MIN_TIMEOUT_MS)
-            if not port.read_stb() & MAV:
+            try:
+                status = port.read_stb()
+            except OSError as error:
+                # DeviceGone isn't an OSError, so an unplug still ends here.
+                self._status_failed = reply.status_unknown = True
+                self._request_unknown(port, end, reply, error)
+                return
+            if not status & MAV:
                 self._partial = None
                 return
             # MAV cannot tell us whether the last request was sent. An
             # ordinary read could discard its reply on a tag mismatch.
             queued = self._request_raw(port, end, reply)
         self._finish(port, end, reply, queued)
+
+    def _request_unknown(
+        self,
+        port: KernelPort,
+        end: float,
+        reply: _PartialReply,
+        error: OSError | None = None,
+        *,
+        retry: bool = False,
+    ) -> None:
+        """Without the status byte, request a transfer and see if one comes.
+
+        A transfer means a reply was waiting, so drain it as usual. If none
+        comes in the wait, none was waiting, and the first probe's reply
+        answers the request left held. Only a reply slower than the whole
+        wait, several seconds against the bench's 0.82 s for the longest,
+        could still be coming. Its probe write then meets an open reply.
+        """
+        wait_ms = self._remaining_ms(end) - _UNKNOWN_RESERVE_MS
+        if wait_ms < MIN_TIMEOUT_MS:
+            if not retry:
+                why = f" (status byte: {_describe(error)})" if error else ""
+                raise ResyncFailed(f"AFG resync lacks the time to request a reply{why}")
+            # An earlier request may have its answer waiting by now. Take
+            # what fits, keeping the time for one probe, as any drain does.
+            wait_ms = self._drain_ms(end)
+        left = reply.remaining()
+        reply.state = "uncertain"
+        port.set_timeout(wait_ms)
+        port.request_read(max(left, _IDN_MAX))
+        reply.state = "pending"
+        queued = self._raw(port, end, wait_ms, left)
+        if queued is not None:
+            self._finish(port, end, reply, queued)
 
     def _request_raw(
         self, port: KernelPort, end: float, reply: _PartialReply
