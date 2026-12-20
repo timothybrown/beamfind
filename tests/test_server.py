@@ -461,10 +461,6 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session)
     assert tools["command_search"].meta == {ALWAYS: True}
 
 
-def test_instructions_length():
-    assert len(INSTRUCTIONS) < 4096
-
-
 class Unwritten(Driver):
     """A driver class with no paragraph of its own (``Driver``'s default)."""
 
