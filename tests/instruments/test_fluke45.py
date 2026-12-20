@@ -1242,3 +1242,20 @@ async def test_an_unreadable_trigger_type_refuses_the_change(tmp_path):
         assert lines[lines.index("TRIGGER?") + 1 :] == ["*ESR?"], lines
         await rig.set("OHMS")
         assert rig.sim.state.function == "OHMS"
+
+
+async def test_a_refused_change_gives_the_panel_back_under_a_reservation(tmp_path):
+    # Reserved, local, current on: a direct OHMS is refused by its function check
+    # after REMS. No setter went, so the panel is given back at once (LOCS) and
+    # the meter stays recorded local.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("function", "ADC")
+        rig.hold = "held"
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="wasn't sent"):
+            await rig.set("OHMS")
+        lines = rig.since(count)
+        assert "OHMS" not in lines and "REMS" in lines, lines
+        assert lines.index("REMS") < lines.index("LOCS"), lines
+        assert rig.worker.state.remote == "local"
+        assert rig.sim.state.remote == "local"

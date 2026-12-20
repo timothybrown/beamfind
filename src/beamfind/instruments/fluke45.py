@@ -221,6 +221,8 @@ class Fluke45Family(MeterDriver):
         # The session's state, on the worker's thread (see ``_start``).
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
+        # A setter of the caller's went (or was about to) in it.
+        self._changed: SequenceContext | None = None
         # A change's comparison, due at its first hook (``settle``).
         self._due: tuple[SequenceContext, SequenceKind] | None = None
         # The trigger type the comparison read, in that sequence.
@@ -428,7 +430,8 @@ class Fluke45Family(MeterDriver):
 
     def end_write(self, ctx: SequenceContext) -> None:
         """A change's framing ends: in remote under a session's hold, the meter
-        stays there (recorded held); otherwise LOCS, recorded unknown before and
+        stays there (recorded held) once a setter of the caller's has gone or it
+        was held before; otherwise LOCS, recorded unknown before and
         local after. A read, a framing that never took remote on a meter not
         held, one whose meter the user took back (the worker's hand-back gives
         the panel back then) and one whose meter powered up during it send
@@ -450,9 +453,11 @@ class Fluke45Family(MeterDriver):
         hold = ctx.remote_hold()
         if hold == "taken_back":
             return
-        if hold == "held":
+        if hold == "held" and (self._changed is ctx or ctx.remote_at_start == "held"):
             ctx.record_remote("held")
             return
+        # Not held, or a sequence that began local and sent no setter of the
+        # caller's (refused, say): the panel goes back now, reservation or not.
         self._to_local(ctx)
 
     def hand_back(self, ctx: SequenceContext) -> None:
@@ -793,6 +798,7 @@ class Fluke45Family(MeterDriver):
             return
         self.settle(ctx)
         self._take_remote(ctx)
+        self._changed = ctx
         self._read_in = None
         self._unread = ctx
 
