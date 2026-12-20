@@ -1323,3 +1323,16 @@ def test_unsettled_trigger_timing_and_level_assumptions(name, details):
     by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
     assert "Not yet settled" in by_name[name]
     assert all(detail in by_name[name] for detail in details)
+
+
+def test_the_link_assumptions_live_with_the_afg():
+    # The kernel port models the driver for every device. What only the AFG
+    # was seen to do belongs with the AFG's own assumptions.
+    from beamfind.sim import kernel
+
+    assert not hasattr(kernel, "SIM_ASSUMPTIONS")
+    by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
+    assert "0x55" in by_name["Raw requests"]
+    assert "EIO" in by_name["Read errors"]
+    for name in ("Raw requests", "Read errors"):
+        assert "Not yet settled" in by_name[name]

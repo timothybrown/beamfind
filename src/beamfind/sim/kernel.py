@@ -81,20 +81,6 @@ from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort, RawReadT
 DEFAULT_TIMEOUT_MS = 5000  # USBTMC_TIMEOUT: every descriptor starts with it
 _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
 
-SIM_ASSUMPTIONS = [
-    (
-        "Raw requests: the AFG held the request tagged 0x55 behind a previous"
-        " one (2026-12-13). Assume it also keeps both requests during a slow"
-        " waveform, even if the host fails to collect the first transfer."
-        " Not yet settled on the bench."
-    ),
-    (
-        "Read errors: allow EIO before or after the AFG accepts a request."
-        " Assume an accepted request can still deliver its whole transfer"
-        " after the failed read. Not yet settled on the bench."
-    ),
-]
-
 
 class SimDevice(Protocol):
     """A simulated instrument, as the simulated kernel port drives it.

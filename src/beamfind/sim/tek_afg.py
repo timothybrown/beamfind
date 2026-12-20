@@ -284,6 +284,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " to the waiting kernel. Settled on the bench (2026-12-13)."
     ),
     (
+        "Raw requests: the AFG held the request tagged 0x55 behind a previous"
+        " one (2026-12-13). Assume it also keeps both requests during a slow"
+        " waveform, even if the host fails to collect the first transfer."
+        " Not yet settled on the bench."
+    ),
+    (
+        "Read errors: allow EIO before or after the AFG accepts a request."
+        " Assume an accepted request can still deliver its whole transfer"
+        " after the failed read. Not yet settled on the bench."
+    ),
+    (
         "Open replies: run 1c cut a waveform read at 100 ms. Two *IDN? writes"
         " completed without a usable reply before writes including OFF timed"
         " out. Completion alone cannot show that a command acted. From the first"
