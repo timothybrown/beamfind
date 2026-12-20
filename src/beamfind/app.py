@@ -29,9 +29,11 @@ App is built once, before the first is accepted (Design 5.1).
   bench_status. Start-up
   builds the workers, lends each driver its services (``Driver.attach``: the
   leases, the stimulus stamps, the wall clock, the state directory and its
-  worker's background schedule), starts the workers, freezes the registry and
-  queues each worker's initialization. It never waits for a device, so the tool
-  list answers while units initialize. A unit without outputs whose driver
+  worker's background schedule), restores generator timers on a thread, starts
+  the workers, freezes the registry and queues each worker's initialization.
+  The timer loops then submit due stops on the safe route. Startup never waits
+  for a device, so the tool list answers while instruments initialize.
+  An instrument without outputs whose driver
   couldn't attach takes no call but bench_safe's (``unattached``).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
@@ -125,6 +127,7 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -154,7 +157,13 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.generator.timer import suspend_counting_clock
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.timer import (
+    TimerBook,
+    Wakeup,
+    run_timer,
+    suspend_counting_clock,
+)
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
@@ -250,6 +259,7 @@ class App:
         drivers_dir: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        boot: Callable[[], float] | None = None,
         wall: Callable[[], float] = time.time,
         hand_back_poll_s: float | None = HAND_BACK_POLL_S,
         bench_file: BenchFile | None = None,
@@ -321,6 +331,7 @@ class App:
         self.arming = Arming(monotonic, boot)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        self._timer_tasks: list[asyncio.Task[None]] = []
         # The units whose drivers attached their services (``Driver.attach``), and
         # why calls to each unit without outputs whose driver didn't are refused,
         # or to each scope unit whose opener gave a transport the guard can't bar.
@@ -441,6 +452,7 @@ class App:
             self.workers[name].state.notices.extend(notices)
         try:
             self._attach_drivers()
+            timers = await self._restore_timers()
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).
@@ -453,11 +465,48 @@ class App:
             self.registry.freeze()
             for worker in self.workers.values():
                 worker.initialize()
+            for driver, book, wakeup in timers:
+                loop = run_timer(
+                    book,
+                    wakeup,
+                    submit=self.workers[book.unit].submit,
+                    stamps=self,
+                    turn_off=driver.turn_off_channel,
+                )
+                self._timer_tasks.append(asyncio.create_task(loop))
         except BaseException:
             # Nothing is left half-started: every worker started is stopped again.
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
+
+    async def _restore_timers(self) -> list[tuple[GeneratorDriver, TimerBook, Wakeup]]:
+        """Replay before the workers take their first readings. Each generator
+        wakes independently so a slow stop on one never delays another."""
+        assert self.journal is not None
+        timers = []
+        for name, driver in self.drivers.items():
+            if not isinstance(driver, GeneratorDriver):
+                continue
+            wakeup = Wakeup()
+            worker = self.workers[name]
+            book = TimerBook(
+                name,
+                driver.unit.instrument_serial,
+                driver.unit.limits,
+                self.config.state_dir,
+                clock=self.boot,
+                wall=self.wall,
+                edit_notices=worker._edit_notices,
+                on_change=wakeup.set,
+                on_update=partial(driver.refresh_timers, worker.state),
+            )
+            driver.timer = book
+            problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
+            for problem in problems:
+                self.notices.append(f"{name} service timer reported {problem}")
+            timers.append((driver, book, wakeup))
+        return timers
 
     def _open_state(self) -> None:
         """The state directory, made if missing, with its entry and those of its
@@ -938,9 +987,19 @@ class App:
                     why,
                 )
 
-        async with anyio.create_task_group() as tg:
-            for worker in workers:
-                tg.start_soon(stop_one, worker)
+        try:
+            async with anyio.create_task_group() as tg:
+                for worker in workers:
+                    tg.start_soon(stop_one, worker)
+        finally:
+            # Keep safe items running through the drain. Cancelling a submit
+            # before the worker stops would cancel its queued turn-off too.
+            if self._timer_tasks:
+                for task in self._timer_tasks:
+                    task.cancel()
+                with anyio.CancelScope(shield=True):
+                    await asyncio.gather(*self._timer_tasks, return_exceptions=True)
+                self._timer_tasks.clear()
         return all(finished.get(worker.unit.name, False) for worker in workers)
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
@@ -1449,6 +1508,9 @@ class App:
         """A new connection to ``unit``: end the grants covering it, and refuse a
         grant later recorded on an older one."""
         self.arming.revoke_unit(unit, generation)
+        driver = self.drivers.get(unit)
+        if isinstance(driver, GeneratorDriver) and driver.timer is not None:
+            driver.timer.on_generation(generation)
 
     # For the server and the tools
 

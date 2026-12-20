@@ -1,15 +1,21 @@
 """Generator connections, service timers and the scope's view of a turn-off."""
 
+import json
+import threading
+
 import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
+from beamfind.generator.timer import TIMER_LABEL, TimerBook
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
+from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Health
 from tests.conftest import FakeClock
-from tests.test_server import connected, new_session, running, settle, text
+from tests.generator.test_timer import journal_op, turn_on
+from tests.test_server import connected, new_session, running, settle, text, wait_for
 
 pytestmark = pytest.mark.anyio
 
@@ -204,3 +210,204 @@ async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch
         assert "SET_TIMEOUT failed" in text(result)
         assert "link unavailable" in text(result)
         assert "bench_safe" in text(result)
+
+
+def due(app, clock):
+    book = app.drivers["afg"].timer
+    turn_on(book, "start", 1)
+    clock.sleep(1)
+    return book
+
+
+async def test_a_due_timer_turns_off_a_leased_quarantined_generator_with_a_sessionless_stamp(
+    bench, clock, monkeypatch
+):
+    app = bench()
+    sim = app.sims["afg"]
+    owner = new_session()
+    async with running(app, owner), connected(app, "legacy", owner) as client:
+        await settle(app)
+        worker = app.workers["afg"]
+        await app.lease_call(
+            app.leases.reserve, ["afg"], owner.token, owner.label, 5, "test"
+        )
+        sim.panel_channel_on_off()
+
+        # Lose a reply and fail the recovery, so only the emergency route can act.
+        def jam(size):
+            raise OSError("no raw transfer")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim, "raw_transfer", jam)
+            worker._transport._port.fail_attributes_next = True
+            failed = await client.call_tool("afg_status")
+            assert failed.is_error
+            assert worker.state.health is Health.QUARANTINED
+        worker.drain()
+        writes = []
+        handle = sim.handle
+
+        def observe(message):
+            if message == b"OUTPut1 OFF\n":
+                writes.append(
+                    (clock.wall(), app.running_elsewhere("observer", "scope"))
+                )
+            handle(message)
+
+        monkeypatch.setattr(sim, "handle", observe)
+        book = due(app, clock)
+        await wait_for(lambda: book.pending_op("CH1") is None)
+        await settle(app)
+        assert not sim.output_on and worker.state.health is Health.OK
+        assert book.connections == worker.state.generation == 2
+        [(sent, active)] = writes
+        assert active == [("afg", TIMER_LABEL)]
+        for token in (owner.token, "observer"):
+            assert app.stimulus_snapshot(token, "scope", 0) == (
+                [],
+                ("afg", sent, TIMER_LABEL),
+            )
+        assert app.leases.holds_lease("afg", owner.token)
+        assert worker.state.snapshot["channels"]["CH1"] == {
+            "live": "off",
+            "timer_on": False,
+        }
+        assert not book.notices()
+        assert json.loads(book.path.read_text())["ended"][0]["op_id"] == "start"
+
+
+async def test_an_overdue_timer_fires_at_the_first_connection_after_a_restart(
+    bench, clock, monkeypatch
+):
+    first = bench()
+    sim = first.sims["afg"]
+    async with running(first):
+        await settle(first)
+        sim.panel_channel_on_off()
+        journal_op(first.journal, first.drivers["afg"].timer, "start", 60, "done")
+    clock.sleep(61)
+    assert sim.output_on
+    # Both replay and the end record must run off the event loop.
+    loop = threading.current_thread()
+    threads = []
+    restore, write = TimerBook.restore_from, TimerBook.write_end_record
+
+    def replay(book, journal):
+        threads.append(threading.current_thread())
+        return restore(book, journal)
+
+    def end(book):
+        threads.append(threading.current_thread())
+        assert not sim.output_on
+        return write(book)
+
+    monkeypatch.setattr(TimerBook, "restore_from", replay)
+    monkeypatch.setattr(TimerBook, "write_end_record", end)
+    app = bench(sims={"afg": sim})
+    async with running(app):
+        assert threads and threads[0] is not loop
+        book = app.drivers["afg"].timer
+        await wait_for(lambda: not sim.output_on)
+        await settle(app)
+        worker = app.workers["afg"]
+        assert threads == [threads[0], worker._thread]
+        assert worker.state.generation == 1
+        assert worker.state.identity.serial == "1234567"
+        assert book.pending_op("CH1") is None
+        assert book.path.exists()
+    # A verified end must not stop an unrelated output turned on at the panel.
+    sim.panel_channel_on_off()
+    async with running(bench(sims={"afg": sim})) as again:
+        await settle(again)
+        assert not again.drivers["afg"].timer.obligations("CH1") and sim.output_on
+
+
+async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
+    bench, clock
+):
+    first = bench()
+    sim = first.sims["afg"]
+    async with running(first):
+        await settle(first)
+        sim.panel_channel_on_off()
+        journal_op(first.journal, first.drivers["afg"].timer, "start", 120, "done")
+        turn_on(first.drivers["afg"].timer, "start", 120)
+        [task] = first._timer_tasks
+        deadline = clock.wall() + 120
+    assert task.done() and sim.output_on
+    clock.sleep(10)
+    app = bench(sims={"afg": sim}, boot=clock.monotonic)
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        driver, state = app.drivers["afg"], app.workers["afg"].state
+        assert driver.timer.clock == app.boot == clock.monotonic
+        await settle(app)
+        assert sim.output_on and state.turned_on_by == {"CH1": "start"}
+        assert state.snapshot["channels"]["CH1"]["timer_on"] is True
+        result = await client.call_tool("afg_status")
+        assert not result.is_error, text(result)
+        channel = result.structured_content["channels"]["CH1"]
+        assert channel["cover"] is None and channel["timer"]["operation"] == "start"
+        assert 0 < channel["timer"]["seconds_left"] < 110
+        # Passive evidence of off never ends a timer, even across a reconnect.
+        sim.panel_channel_on_off()
+        await client.call_tool("afg_status")
+        assert state.turned_on_by == {}
+        assert any("afg_output_off" in line for line in driver.busy_reasons(state))
+        sim.gone = True
+        sim.gone = False
+        sim.panel_channel_on_off()
+        clock.sleep(deadline - clock.wall())
+        await client.call_tool("afg_status")
+        await wait_for(lambda: not sim.output_on)
+        await settle(app)
+        assert driver.timer.connections == state.generation == 2
+        assert driver.busy_reasons(state) == []
+
+
+async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
+    bench, clock
+):
+    app = bench()
+    sim = app.sims["afg"]
+    session = new_session()
+    sim.panel_channel_on_off()
+    sim.gone = True
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        book = due(app, clock)
+        await wait_for(lambda: book.next_wake() == clock.monotonic() + 10)
+        state = app.workers["afg"].state
+        assert book.pending_op("CH1") == "start"
+        assert any("was due" in n for n in state.notices)
+        assert any(app.drivers["afg"].panel_stop() in n for n in state.notices)
+        assert app.stimulus_snapshot(session.token, "scope", 0) == ([], None)
+        sim.gone = False
+        before = clock.monotonic()
+        status = await client.call_tool("afg_status")
+        assert not status.is_error, text(status)
+        await wait_for(lambda: book.pending_op("CH1") is None)
+        await settle(app)
+        assert clock.monotonic() - before < 10
+        assert not sim.output_on and not book.notices()
+
+
+async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
+    scope = SimMSO2000(clock=clock.monotonic, serial="1234567")
+    scope.trigger_source = "CH4"
+    app = bench(sims={"scope": scope})
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        app.sims["afg"].panel_channel_on_off()
+        arm = await client.call_tool("scope_arm", {"channels": ["CH4"]})
+        assert not arm.is_error, text(arm)
+        book = due(app, clock)
+        sent = clock.wall()
+        await wait_for(lambda: book.pending_op("CH1") is None)
+        await settle(app)
+        scope.signals["CH4"] = LINE
+        clock.sleep(1)
+        fetch = await client.call_tool("scope_fetch")
+        assert not fetch.is_error, text(fetch)
+        assert fetch.structured_content["stimulus"] == ["afg", sent, TIMER_LABEL]

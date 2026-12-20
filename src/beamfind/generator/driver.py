@@ -33,6 +33,7 @@ from beamfind.generator.limit_changes import (
     prepare_limits,
     yield_to_turn_off,
 )
+from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -100,6 +101,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     output_bearing = True
     quarantine_exit = "safe"
     limits_model = GENERATOR_LIMITS
+    timer: TimerBook | None = None
     # The connection whose error queue was drained since the link's last clear.
     _quiet_generation: int | None = None
     # A direct identity query's call, with the readings from before it.
@@ -322,6 +324,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         signal = peaks(row, settings, bounds.load, instrument_limits=limits)
         return ChannelStatus(
             output=output,
+            timer=self.timer.view(channel) if self.timer else None,
             output_reason="The output state could not be read."
             if output == "unknown"
             else None,
@@ -712,26 +715,38 @@ class GeneratorDriver(GeneratorHooks, Driver):
         one change."""
         old = ctx.unit.snapshot if isinstance(ctx.unit.snapshot, dict) else {}
         kept = {} if whole else dict(old.get("channels") or {})
-        channels = {
-            ch: kept.get(ch, {"live": "unknown", "timer_on": None})
-            for ch in self.unit.limits
-        }
-        for ch, live in readings.items():
-            # Timer point: timer_on is the service timer's pending state for
-            # the channel (book.view), unknown until the timer is wired in.
-            channels[ch] = {"live": live, "timer_on": None}
-        observed = time.time()
+        channels = {}
+        owners = dict(ctx.unit.turned_on_by)
+        for ch in self.unit.limits:
+            live = readings.get(ch, kept.get(ch, {}).get("live", "unknown"))
+            pending = self.timer.pending_op(ch) if self.timer else None
+            channels[ch] = {
+                "live": live,
+                "timer_on": pending is not None if self.timer else None,
+            }
+            if live == "off":
+                owners.pop(ch, None)
+            elif live == "on" and pending is not None:
+                # A reconnect drops ownership, but the timer follows the instrument.
+                owners[ch] = pending
+        observed = self.timer.wall() if self.timer else time.time()
         ctx.unit.snapshot = {"observed_at": observed, "channels": channels}
         ctx.unit.snapshot_at = observed
-        off = {ch for ch, live in readings.items() if live == "off"}
-        if off & ctx.unit.turned_on_by.keys():
-            ctx.unit.turned_on_by = {
-                ch: op for ch, op in ctx.unit.turned_on_by.items() if ch not in off
-            }
-        # Timer point: a channel read on while its obligation is pending is
-        # Beamfind's, also after a reconnect: turned_on_by[ch] = its operation.
+        ctx.unit.turned_on_by = owners
         if readings and all(c["live"] == "off" for c in channels.values()):
             self._withdraw_panel_notice(ctx)
+
+    def refresh_timers(self, state: UnitState) -> None:
+        """A commit or verified OFF can change a timer after the last reading.
+        Keep that reading and its time, including an unknown after a fault."""
+        snapshot = state.snapshot
+        if self.timer is None or snapshot is None:
+            return
+        channels = {
+            ch: {**entry, "timer_on": self.timer.pending_op(ch) is not None}
+            for ch, entry in snapshot["channels"].items()
+        }
+        state.snapshot = {**snapshot, "channels": channels}
 
     def _read_outputs(self, ctx: SequenceContext) -> dict[str, OutputState]:
         """Read every output afresh. Whatever happens, store what was read and
@@ -820,7 +835,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 reasons.append(
                     f"{unit} {ch} last read unknown: {unit}_status reads it again"
                 )
-        # Timer point: each pending timer, with its way out (book.busy_reasons).
+        if self.timer is not None:
+            reasons.extend(self.timer.busy_reasons())
         return reasons
 
     def _panel_notice(self, channels: Iterable[str]) -> str:

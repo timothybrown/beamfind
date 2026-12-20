@@ -476,7 +476,10 @@ class TimerBook:
     ``on_change`` (``Wakeup.set``) is called, with no lock of the book's held,
     whenever a turn-off may have come sooner: ``begin``, ``settle``,
     ``release``, ``attempt_failed``, ``on_generation`` and ``restore``. It may
-    be called from any thread, and must not block."""
+    be called from any thread, and must not block.
+
+    ``on_update`` refreshes the cached timer flags after the worker changes
+    obligations, outside the lock and before any end record goes to disk."""
 
     def __init__(
         self,
@@ -490,6 +493,7 @@ class TimerBook:
         write: Callable[[Path, Any], None] = write_json_atomic,
         edit_notices: Callable[[Callable[[list[str]], list[str]]], None] | None = None,
         on_change: Callable[[], None] | None = None,
+        on_update: Callable[[], None] | None = None,
     ) -> None:
         if not isinstance(serial, str) or not serial:
             raise ValueError(
@@ -503,6 +507,7 @@ class TimerBook:
         self._write = write
         self._edit_notices = edit_notices
         self._on_change = on_change
+        self._on_update = on_update
         self._lock = threading.Lock()
         self._channels = {name: _Channel() for name in _check_channels(channels)}
         self._seq = 0
@@ -565,12 +570,14 @@ class TimerBook:
                         timer_s=plan.timer_s,
                     )
                 channel.obligations = _apply(channel.obligations, own, seq, "pending")
+        self._updated()
         self._changed()
 
     def settle(self, op_id: str, status: str) -> bool:
         """The commit's outcome, as journaled: done, failed or unknown. False if
         ``op_id`` hadn't begun or has already settled; it then changes nothing."""
         settled = self._settle(op_id, status)
+        self._updated()
         self.publish()
         self._changed()
         return settled
@@ -714,6 +721,7 @@ class TimerBook:
         newest of them. A read of off with no OFF (``mark`` None) ends nothing.
         True if an obligation ended; then call ``write_end_record``."""
         ended = self._verified_off(channel, mark)
+        self._updated()
         self.publish()
         return ended
 
@@ -852,6 +860,13 @@ class TimerBook:
         if wake is None:
             return RETRY_S
         return min(RETRY_S, max(0.0, wake - self.clock()))
+
+    def _updated(self) -> None:
+        if self._on_update is not None:
+            try:
+                self._on_update()
+            except Exception:
+                log.exception("%s: couldn't update the timer flags", self.unit)
 
     def _changed(self) -> None:
         """Tell the App's wait that a turn-off may have come sooner; never
