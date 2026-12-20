@@ -15,6 +15,7 @@ tool on the generator that commits a signed range exactly as a turn-on will.
 import dataclasses
 import json
 import threading
+import time
 
 import anyio
 import pytest
@@ -33,7 +34,7 @@ from test_server import (
 
 import beamfind.app as app_module
 from beamfind.app import App
-from beamfind.arming import EXPIRED, NO_TIMER, Arming, LevelRange
+from beamfind.arming import EXPIRED, NO_SLEEP_CLOCK, NO_TIMER, Arming, LevelRange
 from beamfind.cli import render_status
 from beamfind.config import BenchConfig, ChannelLimit
 from beamfind.effects import Effect
@@ -669,3 +670,37 @@ def test_a_limits_change_ends_a_range_grant_it_leaves_outside():
     ranged = grant("g", "afg", LevelRange(**RANGE))
     assert arming.revoke_exceeding("supply", exact, reason="lowered") == []
     assert arming.active("g") == ranged
+
+
+async def test_no_generator_is_armed_without_a_clock_that_counts_sleep(
+    bench, clock, monkeypatch, tmp_path
+):
+    app, session = bench
+    config = BenchConfig(
+        units={"supply": make_unit_config()}, state_dir=tmp_path / "other"
+    )
+    # The service counts on the system's clock that counts time asleep...
+    monkeypatch.setattr(time, "CLOCK_BOOTTIME", time.CLOCK_MONOTONIC, raising=False)
+    service = App(config)
+    assert service.arming.counts_sleep and isinstance(service.boot(), float)
+    # ...and where there is none, never on the monotonic clock in its place.
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME")
+    service = App(config)
+    assert service.boot is None and not service.arming.counts_sleep
+    with pytest.raises(ValueError, match="no clock that counts time asleep"):
+        service.arming.grant(
+            "t", "l", {"afg": {"CH1": LevelRange(**RANGE)}}, 10, {"afg": 1}
+        )
+    supply = {"supply": {"CH1": ChannelLimit(volts=1, amps=1)}}
+    assert service.arming.grant("t", "l", supply, 10, {"supply": 1}) is not None
+    # bench_arm refuses a range there, before asking for its notes; a supply's
+    # grant is given as before.
+    monkeypatch.setattr(app, "arming", Arming(clock.monotonic))
+    refused = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert refused.is_error and NO_SLEEP_CLOCK in text(refused), text(refused)
+    refused = await call(app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}))
+    assert refused.is_error and NO_SLEEP_CLOCK in text(refused), text(refused)
+    granted = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}))
+    assert not granted.is_error, text(granted)

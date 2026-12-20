@@ -83,7 +83,7 @@ App is built once, before the first is accepted (Design 5.1).
   stimulus stamps below: one wall clock for them and for whatever is compared with
   them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
   well as on ``monotonic`` (``Arming``). Given only ``monotonic`` (a test), it is
-  that one clock.
+  that one clock. A system with no such clock arms no generator.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a
@@ -269,12 +269,11 @@ class App:
             if not callable(value):
                 raise TypeError(f"{name} must be callable, not {value!r}")
         if boot is None:
-            # The clock that counts time asleep, which a grant with a range and the
-            # generator's timer count on: the system's own with the real monotonic
-            # clock, and a test's one fake clock when it gives only that.
-            boot = (
-                suspend_counting_clock() if monotonic is time.monotonic else monotonic
-            )
+            # The clock that counts time asleep, which a grant with a range counts
+            # on: the system's own with the real monotonic clock (none where the
+            # system has none, and then no range is granted), and a test's one fake
+            # clock when it gives only that.
+            boot = _sleep_clock() if monotonic is time.monotonic else monotonic
         elif not callable(boot):
             raise TypeError(f"boot must be callable, not {boot!r}")
         given = dict(sims or {})
@@ -1497,6 +1496,20 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _sleep_clock() -> Callable[[], float] | None:
+    """The system's clock that counts time asleep (``CLOCK_BOOTTIME``, which Linux
+    has), or None where it has none: never ``time.monotonic`` in its place, which
+    stops while the computer sleeps, so a grant with a range is refused there
+    (``arming.NO_SLEEP_CLOCK``)."""
+    if getattr(time, "CLOCK_BOOTTIME", None) is None:
+        log.warning(
+            "this system has no clock that counts time asleep, so no generator can"
+            " be armed"
+        )
+        return None
+    return suspend_counting_clock()
 
 
 def _shown_as(

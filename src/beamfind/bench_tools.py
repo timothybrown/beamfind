@@ -82,6 +82,7 @@ from pydantic import (
 from beamfind.arming import (
     MAX_MINUTES,
     MIN_MINUTES,
+    NO_SLEEP_CLOCK,
     NO_TIMER,
     NO_TIMER_UNDER_GRANT,
     LevelRange,
@@ -1367,8 +1368,15 @@ def _envelope_problems(
     a "none" is the channel's rating), and each unit in it the user took back
     (``taken_back``, the lease manager's snapshot). Each channel's entry must be
     the kind its driver resolves: volts and amps for a supply, a signed range for
-    a generator, inside its signed limits, bounds included."""
+    a generator, inside its signed limits, bounds included. With no clock that
+    counts time asleep, no signed range is granted at all."""
     problems = []
+    if not app.arming.counts_sleep and any(
+        isinstance(limit, LevelRange)
+        for channels in envelope.values()
+        for limit in channels.values()
+    ):
+        problems.append(NO_SLEEP_CLOCK)
     if not (
         isinstance(minutes, (int, float))
         and not isinstance(minutes, bool)

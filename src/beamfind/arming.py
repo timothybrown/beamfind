@@ -81,6 +81,12 @@ NO_TIMER_UNDER_GRANT = (
     " call the tool directly, for the user's approval"
 )
 SUPERSEDED = "bench_safe (or a newer bench_arm) ran while arming; nothing was granted"
+# Where the system has no clock that counts time asleep, a grant with a range is
+# refused rather than counted on a clock that stops while the computer sleeps.
+NO_SLEEP_CLOCK = (
+    "this computer has no clock that counts time asleep, and a generator's grant"
+    " must count that time too, so a generator can't be armed here"
+)
 
 # What ``epochs`` gives: the global epoch, the session's, and each unit's takeover
 # epoch (a unit missing from it had none then).
@@ -333,10 +339,13 @@ class Arming:
         boot: Callable[[], float] | None = None,
     ) -> None:
         """``clock`` is the monotonic clock every grant counts on; ``boot`` counts
-        time asleep too, and a grant with a range also counts on it (``clock``
-        itself when not given, the one fake clock of a test)."""
+        time asleep too, and a grant with a range also counts on it. Without
+        ``boot`` (a system with no clock that counts time asleep) a grant with a
+        range is refused (``NO_SLEEP_CLOCK``), never counted on ``clock`` alone,
+        which stops while the computer sleeps. A test gives its one fake clock as
+        both."""
         self._clock = clock
-        self._boot = clock if boot is None else boot
+        self._boot = boot
         self._lock = threading.Lock()
         self._grants: dict[str, Grant] = {}  # grant ID -> grant
         self._by_session: dict[str, str] = {}  # session token -> grant ID
@@ -480,6 +489,8 @@ class Arming:
             for channels in checked.values()
             for limit in channels.values()
         )
+        if ranged and self._boot is None:
+            raise ValueError(NO_SLEEP_CLOCK)
         if not isinstance(generations, dict):
             raise TypeError(f"generations must be a dict, not {_show(generations)}")
         recorded: dict[str, int] = {}
@@ -528,13 +539,21 @@ class Arming:
             self._session_changed(session)  # an older request in flight is stale
             return self._effective(grant, self._clock())
 
+    @property
+    def counts_sleep(self) -> bool:
+        """Whether a grant with a range can be given: there is a clock that counts
+        time asleep (``boot``)."""
+        return self._boot is not None
+
     def _left(self, grant: Grant, now: float) -> float:
         """Under the lock: the grant's seconds left, ``now`` being the monotonic
         clock's reading; for a grant with a range, the smaller of that and its time
         left on the clock that counts time asleep."""
         left = grant.expires_monotonic - now
         if grant.expires_boot is not None:
-            left = min(left, grant.expires_boot - self._boot())
+            # Never reached without boot (such a grant is refused): ended if it is.
+            boot = 0.0 if self._boot is None else grant.expires_boot - self._boot()
+            left = min(left, boot)
         return left
 
     def _effective(self, grant: Grant, now: float) -> Grant:
