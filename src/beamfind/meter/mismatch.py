@@ -21,16 +21,15 @@ path: a meter has none.
 import json
 import math
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 
-from beamfind.config import UnitConfig
+from beamfind.config import IDN_FIELD, UnitConfig
 from beamfind.stores import PublishUncertain, StoreRefused, write_json_atomic
 
 SUFFIX = ".jack-mismatch.json"
-RECORDED_JACK = "10A"  # a mismatch is only recorded on a declared 10 A jack
 _KEYS = {
     "unit": str,
     "instrument_serial": str,
@@ -102,11 +101,13 @@ class Mismatch:
         return self.record is not None and self.record.applies(unit)
 
 
-def _parse(text: str, unit: UnitConfig) -> Record:
-    """A record from its file, each field in its domain: this unit's name, a
-    serial, the 10 A jack (the only declaration a mismatch is recorded against),
-    a real date and a wall time. Anything else is damage, not a record that no
-    longer applies, so it counts as unreadable (and so as recorded)."""
+def _parse(text: str, unit: UnitConfig, jacks: Collection[str] | None) -> Record:
+    """A record from its file, each field in its domain, as the bench file
+    writes it: this unit's name, an *IDN? serial (no spaces or commas), one of
+    the family's current jacks (``jacks``; any non-empty word if not given), a
+    date in YYYY-MM-DD form and a wall time. Anything else is damage, not a
+    record that no longer applies, so it counts as unreadable (and so as
+    recorded). A record this module writes always passes."""
     data = json.loads(text)
     if not isinstance(data, dict):
         raise TypeError("it isn't a JSON object")
@@ -117,21 +118,28 @@ def _parse(text: str, unit: UnitConfig) -> Record:
     record = Record(**{key: data[key] for key in _KEYS})
     if record.unit != unit.name:
         raise ValueError(f"its unit is {record.unit!r}, not {unit.name!r}")
-    if not record.instrument_serial.strip():
-        raise ValueError("its instrument_serial is empty")
-    if record.current_jack != RECORDED_JACK:
+    if not IDN_FIELD.fullmatch(record.instrument_serial):
+        raise ValueError(f"its instrument_serial is {record.instrument_serial!r}")
+    if not record.current_jack.strip() or (
+        jacks is not None and record.current_jack not in jacks
+    ):
         raise ValueError(f"its current_jack is {record.current_jack!r}")
     try:
-        date.fromisoformat(record.wiring_date)
+        canonical = date.fromisoformat(record.wiring_date).isoformat()
     except ValueError:
-        raise ValueError(f"its wiring_date is {record.wiring_date!r}") from None
+        canonical = None
+    if canonical != record.wiring_date:
+        raise ValueError(f"its wiring_date is {record.wiring_date!r}")
     if not math.isfinite(record.recorded_at) or record.recorded_at < 0:
         raise ValueError(f"its recorded_at is {record.recorded_at!r}")
     return record
 
 
 def load(
-    state_dir: Path | None, unit: UnitConfig, wall: Callable[[], float]
+    state_dir: Path | None,
+    unit: UnitConfig,
+    wall: Callable[[], float],
+    jacks: Collection[str] | None = None,
 ) -> Mismatch:
     """Read ``unit``'s record. None there: nothing recorded. One that can't be read
     (or no state directory to read it from) counts as recorded: the file is
@@ -156,7 +164,7 @@ def load(
     except (OSError, UnicodeError) as e:
         return _replace(state_dir, unit, wall, f"{type(e).__name__}: {e}")
     try:
-        return Mismatch(_parse(text, unit))
+        return Mismatch(_parse(text, unit, jacks))
     except (ValueError, TypeError) as e:  # json's errors are ValueErrors
         return _replace(state_dir, unit, wall, f"it isn't a record ({e})")
 

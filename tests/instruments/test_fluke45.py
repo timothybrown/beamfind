@@ -37,11 +37,14 @@ from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     CHANGES_CURRENT_PATH,
     COMP,
+    DB,
+    DBPOWER,
     DISPLAYS_UNREAD,
     HOLD,
     HOLD_BEYOND_PROFILE,
     NEEDS_PROBE,
     ON_DMM4020,
+    REL,
     ON_FLUKE45,
     Fluke45Family,
     stream_line,
@@ -2045,6 +2048,9 @@ def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
         {"unit": "other"},
         {"instrument_serial": ""},
         {"recorded_at": -1.0},
+        {"instrument_serial": "1234567 "},  # not a serial the bench file takes
+        {"instrument_serial": "12,34567"},
+        {"wiring_date": "20261209"},  # a date, but not as the bench file writes it
     ):
         path.write_text(json.dumps(good | broken))
         found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
@@ -2093,3 +2099,23 @@ async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_p
             **common,
         )
         assert result.sent == ["CLR2"], result.sent
+
+
+def test_a_replaced_record_always_loads_again(tmp_path):
+    # Repaired while mA (or no jack) is declared: the replacement holds that
+    # declaration, loads as a record, and clears once 10 A is declared.
+    for jack in ("mA", "none", "10A"):
+        declared = meter_unit(FAMILY, current_jack=jack)
+        path = jack_record.path_for(tmp_path, "meter")
+        path.write_text("{not json")
+        first = jack_record.load(tmp_path, declared, lambda: 2.0, FAMILY.current_jacks)
+        assert first.unreadable is not None and first.recorded(declared)
+        again = jack_record.load(tmp_path, declared, lambda: 3.0, FAMILY.current_jacks)
+        assert again.unreadable is None and again.recorded(declared), jack
+        if jack != "10A":
+            ten_amp = meter_unit(FAMILY, current_jack="10A")
+            corrected = jack_record.load(
+                tmp_path, ten_amp, lambda: 4.0, FAMILY.current_jacks
+            )
+            assert corrected.unreadable is None and not corrected.recorded(ten_amp)
+

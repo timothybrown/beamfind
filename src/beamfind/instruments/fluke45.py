@@ -1358,7 +1358,9 @@ class Fluke45Family(MeterDriver):
         if self._mismatch is None:
             services = self.services
             state_dir = None if services is None else services.state_dir
-            self._mismatch = jack_record.load(state_dir, self.unit, self._wall)
+            self._mismatch = jack_record.load(
+                state_dir, self.unit, self._wall, type(self).current_jacks
+            )
             for note in self._mismatch.notes:
                 ctx.note(note)
         return self._mismatch
