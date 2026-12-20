@@ -11,6 +11,7 @@ from beamfind.generator.timer import TIMER_LABEL, TimerBook, Wakeup, run_due
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
+from beamfind.transports.base import DeviceGone
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Authority, Health, Priority
 from tests.conftest import FakeClock
@@ -457,6 +458,48 @@ async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
         await settle(app)
         assert clock.monotonic() - before < 10
         assert not sim.output_on and not book.notices()
+
+
+@pytest.mark.parametrize("error", [DeviceGone, OSError])
+@pytest.mark.parametrize("during_write", [False, True])
+async def test_a_timer_stamps_only_a_possible_write(
+    bench, clock, monkeypatch, error, during_write
+):
+    app = bench()
+    sim = app.sims["afg"]
+    async with running(app):
+        await settle(app)
+        sim.panel_channel_on_off()
+        worker = app.workers["afg"]
+        port = worker._transport._port
+        off = b"OUTPut1 OFF\n"
+        write = port.write
+
+        def lose_write(message):
+            size = write(message)
+            if message == off:
+                sim.gone = True
+                raise error("lost contact during the write")
+            return size
+
+        def fail_timeout(ms):
+            raise OSError("SET_TIMEOUT failed")
+
+        if during_write:
+            monkeypatch.setattr(port, "write", lose_write)
+        elif error is DeviceGone:
+            sim.gone = True
+        else:
+            monkeypatch.setattr(port, "set_timeout", fail_timeout)
+        book = due(app, clock)
+        sent = clock.wall()
+        await wait_for(lambda: book.next_wake() == clock.monotonic() + 10)
+        await settle(app)
+        assert book.pending_op("CH1") == "start" and not worker.state.off_verified
+        assert port.writes.count(off) == int(during_write)
+        assert sim.output_on is not during_write
+        stimulus = ("afg", sent, TIMER_LABEL) if during_write else None
+        assert app.stimulus_snapshot("observer", "scope", 0) == ([], stimulus)
 
 
 async def test_a_late_open_failure_does_not_delay_the_reconnected_timer(bench, clock):

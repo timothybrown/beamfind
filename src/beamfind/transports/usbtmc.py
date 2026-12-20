@@ -367,7 +367,13 @@ class UsbtmcTransport(Transport):
     def _write(
         self, port: KernelPort, message: bytes, command: str, deadline: float
     ) -> None:
-        port.set_timeout(self._timeout_until(deadline))
+        try:
+            port.set_timeout(self._timeout_until(deadline))
+        except (DeviceGone, OSError) as error:
+            # The same failure during port.write can mean the command arrived.
+            # Keep the original error for the worker's recovery decision.
+            error.write_not_started = True  # type: ignore[attr-defined]
+            raise
         self._command = command
         try:
             written = port.write(message)

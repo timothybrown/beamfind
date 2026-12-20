@@ -79,7 +79,7 @@ import anyio
 from beamfind.arming import NO_TIMER
 from beamfind.journal import INTENTS, Journal
 from beamfind.stores import write_json_atomic
-from beamfind.transports.base import DeadlineExceeded
+from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.workers import Authority, Priority
 
 if TYPE_CHECKING:
@@ -1093,10 +1093,13 @@ class TimerItem:
                     sent_wall = book.wall()
                     try:
                         yield
-                    except DeadlineExceeded:
-                        # Refused before any I/O: that OFF never went out.
-                        marks.pop()
-                        sent_wall = before
+                    except (DeadlineExceeded, DeviceGone, OSError) as error:
+                        if isinstance(error, DeadlineExceeded) or getattr(
+                            error, "write_not_started", False
+                        ):
+                            # This OFF never went out. Keep any earlier stamp.
+                            marks.pop()
+                            sent_wall = before
                         raise
 
                 reading: Reading = "unknown"
