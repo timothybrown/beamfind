@@ -82,8 +82,30 @@ class InstrumentRefused(TransportError):
         super().__init__(message)
 
 
+@dataclass(frozen=True)
+class ClearAttempt:
+    """A clear a transport sent by itself, such as the one its ``open()`` sends
+    first: the text the audit log names it by, and the error that ended it, or None
+    once it was answered."""
+
+    text: str
+    error: BaseException | None = None
+
+
 class Transport(Protocol):
     """One open connection to one instrument, used by one worker thread.
+
+    A transport whose every line gets a prompt back, which a set reads as a query
+    does, says so in ``prompt_dialect`` (True); the worker reads it with
+    ``getattr``, so a transport without it reads nothing after a set.
+
+    A transport whose clear the worker may send through ``SequenceContext.clear``
+    also describes it, in two attributes the worker reads with ``getattr`` (they
+    aren't members of the protocol, so a transport without them has no such clear):
+    ``clear_text``, the clear as the audit log names it, and ``clear_budget_s``, the
+    most time it may take. One whose ``open()`` sends a clear by itself reports it
+    in ``opening_clear`` (a ClearAttempt, or None when none was sent), even when the
+    open fails, so the worker audits it.
 
     Every ``deadline`` is a ``time.monotonic()`` value: the sequence's deadline. No
     call starts I/O after it; each blocking call gets the time left, but at least the

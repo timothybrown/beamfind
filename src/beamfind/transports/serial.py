@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from beamfind.transports.base import (
     AmbiguousIO,
+    ClearAttempt,
     ContractViolation,
     DeadlineExceeded,
     DeviceGone,
@@ -235,7 +236,13 @@ class SerialTransport(Transport):
     re-identification). While it's on, the family sends no reading query, so a
     reading that ``stream_line`` matches is never a reply. ``echo`` is off at each
     open(), and the family sets it once it sees the meter repeat a line.
+
+    ``prompt_dialect`` says whether lines get prompts. Its clear is the clear byte
+    (Ctrl-C), named ``clear_text`` in the audit log and given ``clear_budget_s``;
+    ``opening_clear`` reports the one open() sends.
     """
+
+    clear_budget_s = OPEN_CLEAR_S  # Ctrl-C answers at once (bench, 2026-12-13)
 
     def __init__(
         self,
@@ -253,6 +260,9 @@ class SerialTransport(Transport):
         self.usb_path = usb_path
         self.poisoned = False
         self.opened_with: bytes | None = None  # the clear byte, once it got its =>
+        # The clear byte the last open() sent, and how it ended; None if it sent
+        # none.
+        self.opening_clear: ClearAttempt | None = None
         self.just_cleared = False  # a clear got its =>, and nothing was sent since
         self.echo = False  # the meter repeats each line first: receive drops it
         # Lines set aside on this connection and then dropped, oldest first, to keep
@@ -274,10 +284,13 @@ class SerialTransport(Transport):
         """Open the port, then clear the link: the clear byte is the first byte sent.
 
         If the family has prompts and the clear gets no ``=>``, the port is closed
-        and the line settings are the likely cause.
+        and the line settings are the likely cause. Once the clear byte's write has
+        begun, ``opening_clear`` reports it, with the error that ended it if any,
+        whether or not open() returns.
         """
         if self._port is not None:
             raise TransportError("already open")
+        self.opening_clear = None
         port = self._open_port()
         self._port = port
         self.poisoned = False
@@ -294,20 +307,48 @@ class SerialTransport(Transport):
         framing = self.settings.framing
         if framing.clear_byte is None:
             return
+        attempted = False
         try:
             deadline = self._clock() + OPEN_CLEAR_S
             self._command = _clear_name(framing.clear_byte)
             self._discard_until_quiet(port, deadline)
+            attempted = True
             self._write_clear_byte(port, framing.clear_byte, deadline)
             if not framing.prompts:
-                return  # nothing comes back to confirm it
+                # Nothing comes back to confirm it.
+                self.opening_clear = ClearAttempt(
+                    self.clear_text,
+                    TransportError("this family sends no prompt to confirm a clear"),
+                )
+                return
             if not self._await_ready(port, deadline):
                 raise TransportError(NO_ANSWER)
-        except BaseException:
+        except BaseException as error:
+            if attempted:
+                self.opening_clear = ClearAttempt(self.clear_text, error)
             self.close()
             raise
+        self.opening_clear = ClearAttempt(self.clear_text)
         self.opened_with = framing.clear_byte
         self.just_cleared = True
+
+    @property
+    def prompt_dialect(self) -> bool:
+        """Whether every line sent gets a prompt back (the family's framing has
+        prompts), so a set reads its prompt as a query does."""
+        return bool(self.settings.framing.prompts)
+
+    @property
+    def clear_text(self) -> str:
+        """The clear as the audit log names it: ``<clear byte 0x03>`` for Ctrl-C."""
+        clear_byte = self.settings.framing.clear_byte
+        return "<no clear byte>" if clear_byte is None else _clear_name(clear_byte)
+
+    def poison(self, reason: str) -> None:
+        """Refuse all I/O, giving ``reason``, until clear() gets its ``=>`` or the
+        port is reopened: what the family read leaves the meter's state unknown.
+        Nothing is sent."""
+        self._poison(reason)
 
     def close(self) -> None:
         port, self._port = self._port, None
