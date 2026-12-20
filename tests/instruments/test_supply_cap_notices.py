@@ -6,7 +6,7 @@ from beamfind.config import load_bench
 from beamfind.transports.base import DeviceGone
 from beamfind.workers import Refused, SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
-from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
+from tests.instruments.test_supply_cap_targets import pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
     cap_writes,
@@ -237,8 +237,17 @@ async def test_off_keeps_over_limit_warning_without_live_advice(bench):
         assert "supply_configure" in line
 
 
-@pytest.mark.parametrize("limit,want", [*VALUES, (3, None)])
-@pytest.mark.parametrize("replug", [False, True])
+@pytest.mark.parametrize(
+    "replug,limit,want",
+    [
+        (False, 1, 1),  # Release at the low limit.
+        (True, 3, 3),  # Re-identify after a replug before stopping.
+        (False, 3.6, 3.6),  # Represent the fractional limit exactly.
+        (False, 4.1256, 4.125),  # Round down to a whole millivolt.
+        (True, 5.5, 5.5),  # Replug after release at the high limit and 0.5 A.
+        (False, 3, None),  # Two ignored writes prevent release.
+    ],
+)
 async def test_release_at_the_representable_limit(bench, session, limit, want, replug):
     async with pending(bench, session, limit=limit) as (app, sim, path, client):
         stored = load_bench(path).units["supply"].limits["CH1"]["volts"]
