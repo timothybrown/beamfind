@@ -349,6 +349,23 @@ def test_link_loss_discards_only_bytes_due_while_disconnected(unplug):
     assert lines(meter.waiting())
 
 
+def test_extra_serial_digit_lasts_until_power_or_mode_changes():
+    meter = Meter()
+    assert meter.ask("*IDN?") == IDENTITY
+    for digit in (0, 5):
+        meter.sim.set_extra_serial_digit(digit)
+        for _ in range(2):
+            assert meter.ask("*IDN?") == f"TEKTRONIX, DMM4020, 1234567{digit}, 2.5 D2.0"
+        assert meter.ask("SERIAL?") == "1234567"
+    meter.sim.power_cycle()
+    assert meter.ask("*IDN?") == IDENTITY
+    meter.sim.set_extra_serial_digit(3)
+    meter.sim.emulation_switch()
+    assert meter.ask("*IDN?") == "FLUKE, 45, 1234567, 2.5 D2.0"
+    meter.sim.emulation_switch()
+    assert meter.ask("*IDN?") == IDENTITY
+
+
 @pytest.mark.parametrize(
     ("model", "identity"),
     [
@@ -1716,6 +1733,7 @@ SETTLED_BY = {
     "Status byte:": None,
     "Power-on bit:": "2026-12-13 runs 1 and 2",
     "DMM4020 identity:": "2026-12-13 run 1",
+    "Extra serial digit:": "2026-12-20",
     "Other identities:": None,
     "A new sim:": "2026-12-13 run 1",
     "Secondary pairs:": None,

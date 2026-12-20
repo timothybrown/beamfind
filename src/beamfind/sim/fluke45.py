@@ -75,6 +75,7 @@ Test hooks:
 - ``gone`` unplugs the cable (the port raises ENODEV); the meter keeps its state.
 - Setting ``serial`` puts another meter of the same model on the cable: bit 7 is set,
   as at its power-up, and the first meter's partial line goes with it.
+- ``set_extra_serial_digit(digit)`` appends a digit to the DMM4020's native identity.
 
 The log (``log``) holds a ``SimEvent`` for each line received, each prompt sent,
 each Ctrl-C, each power cycle, each change to ``state``, field by field, and each
@@ -278,6 +279,14 @@ SIM_ASSUMPTIONS: list[str] = [
         "DMM4020 identity: *IDN? answers TEKTRONIX, DMM4020, its serial and 2.5 D2.0,"
         " with a comma and a space between fields, and SERIAL? the serial alone."
         " Settled on the bench (2026-12-13 run 1)."
+    ),
+    (
+        "Extra serial digit: the DMM4020 sometimes appended a changing eighth digit"
+        " to the seven digits in its native *IDN? serial field (p. 4-16). A power"
+        " cycle or a switch into or out of Fluke 45 mode cleared it. Settled on the"
+        " bench (2026-12-20). The trigger and whether it happens in Fluke 45 mode"
+        " are unknown. Only a test sets the digit. SERIAL? keeps the label serial"
+        " in the sim, a guess."
     ),
     (
         "Other identities: an 8808A answers FLUKE, 8808A, <serial>, 2.5 D2.0, its"
@@ -682,6 +691,7 @@ class MeterState:
     echo: bool = False
     line_settings: LineSettings = BENCH_LINE_SETTINGS
     serial: str = SERIAL
+    extra_serial_digit: str = ""
     esr: int = PON
     ese: int = 0
     sre: int = 0
@@ -945,11 +955,21 @@ class SimDMM4020:
             self._running = None
             self._free_at = now
             self._set("serial", value, now, "power")
+            self._set("extra_serial_digit", "", now, "power")
             self._set("esr", self.state.esr | PON, now, "power")
             self._restart(now, FIRST_READING_S)
             self._watch_path(now, "power")
 
     # --- Test hooks: the circuit, the panel and the power ---------------------------
+
+    def set_extra_serial_digit(self, digit: int) -> None:
+        """Reproduce the extra digit without changing the meter or setting bit 7."""
+        with self._acting("meter") as now:
+            if self.model != "DMM4020" or self.state.emulating:
+                raise ValueError("only a DMM4020 in its own mode showed the digit")
+            if type(digit) is not int or not 0 <= digit <= 9:
+                raise ValueError("expected a single digit")
+            self._set("extra_serial_digit", str(digit), now)
 
     def set_input(self, kind: InputKind, value: float) -> None:
         """Put ``value`` on an input, from now: volts (``"volts_dc"``,
@@ -1056,6 +1076,7 @@ class SimDMM4020:
                 ("ese", 0),
                 ("sre", 0),
                 ("esr", PON),
+                ("extra_serial_digit", ""),
                 ("remote", "local"),
                 ("menu", False),
             ):
@@ -1075,6 +1096,7 @@ class SimDMM4020:
             self._set("range_code", 5, now)
             self._set("autorange", False, now)
             self._set("emulating", not self.state.emulating, now)
+            self._set("extra_serial_digit", "", now)
             self._set("esr", self.state.esr | PON, now)
             self._restart(now, FIRST_READING_S)
 
@@ -1447,7 +1469,8 @@ class SimDMM4020:
         maker, model, firmware = IDENTITIES[self.model]
         if self.state.emulating:
             maker, model = EMULATED
-        return f"{maker}, {model}, {self.state.serial}, {firmware}"
+        serial = self.state.serial + self.state.extra_serial_digit
+        return f"{maker}, {model}, {serial}, {firmware}"
 
     def _read_esr(self, t: float) -> str:
         value = self.state.esr

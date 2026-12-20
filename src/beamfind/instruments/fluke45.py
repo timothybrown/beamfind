@@ -235,6 +235,15 @@ _READING = rf"{_NUMBER}(?: [A-Z]+)?"
 _VALUE = re.compile(rf"({_NUMBER})(?: ([A-Z]+))?")
 _STREAMED = re.compile(rf"{_READING}(?:, ?{_READING})?")
 _ECHO = "*IDN?"
+SERIAL_NOTE = (
+    "The meter's *IDN? serial field had extra characters after its seven-digit"
+    " serial. Beamfind compared the first seven digits with the bench file."
+    " A power cycle clears the extra characters."
+)
+
+
+class _ExtendedSerial(Identity):
+    """The accepted label serial had trailing characters in the reply."""
 
 
 def stream_line(line: str) -> bool:
@@ -322,6 +331,7 @@ class Fluke45Family(MeterDriver):
         self._expected_bits = 0  # *ESR? bits expected refusals set since the read
         self._last_esr: int | None = None
         self._pending_notes: list[str] = []  # for the next sequence's result
+        self._serial_notice_due: int | None = None  # generation without a notice
         # The current path: the last probe of the current jack, and the
         # wiring-mismatch record once loaded (lazily, on the worker). The wire mode
         # as last sent is the class's (``wire_mode_as_sent``).
@@ -370,7 +380,34 @@ class Fluke45Family(MeterDriver):
                 command="*IDN?",
                 next_step=IDENTITY_NEXT_STEP,
             )
-        return super().check_identity(kept[0])
+        line = kept[0]
+        fields = [field.strip(self.idn_padding) for field in line.split(",")]
+        if len(fields) != 4:
+            return super().check_identity(line)
+        maker, model, serial, firmware = fields
+        row = self.row_for(maker, model)
+        if row is None or row.profile != DMM4020_PROFILE:
+            return super().check_identity(line)
+
+        # DMM4020 pp. 4-6, 4-16. On the bench (2026-12-20) the meter
+        # sometimes appended a changing digit to the serial on its label.
+        label = serial[:7]
+        if len(label) != 7 or label != self.unit.instrument_serial:
+            raise ToolError(
+                f"{self.unit.name}'s serial doesn't match the bench file."
+                " The DMM4020's serial is the seven digits on its label"
+                " (DMM4020 Users Manual, p. 4-16).",
+                unit=self.unit.name,
+                command="*IDN?",
+                next_step=IDENTITY_NEXT_STEP,
+            )
+        if serial == label:
+            return super().check_identity(line)
+        identity = super().check_identity(f"{maker},{model},{label},{firmware}")
+        return _ExtendedSerial(identity.row, identity.serial, identity.firmware)
+
+    def connection_notes(self, identity: Identity) -> list[str]:
+        return [SERIAL_NOTE] if isinstance(identity, _ExtendedSerial) else []
 
     @classmethod
     def untested(cls, identity: Identity) -> str | None:
@@ -510,6 +547,8 @@ class Fluke45Family(MeterDriver):
         call counts it as a takeover, and an approved call is refused); the stream
         stopped (``_set_up_link``); then LOCS, unless the meter is recorded held in
         remote, so the panel is free and its remote state known."""
+        if not isinstance(ctx.unit.identity, _ExtendedSerial):
+            self._serial_notice_due = ctx.unit.generation
         if ctx.unit.remote != "held":
             self.forget()
         self.wire_mode_as_sent = None
@@ -1339,7 +1378,15 @@ class Fluke45Family(MeterDriver):
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """An ``*IDN?`` reply that begins with the command itself shows the meter
         echoes each line: the transport then drops the echo from every reply."""
-        if entry_id == IDN_ENTRY and reply.split("\n", 1)[0].strip() == _ECHO:
+        if entry_id != IDN_ENTRY:
+            return
+        # A suffix can first appear after the connection's initial notices.
+        if self._serial_notice_due == ctx.unit.generation and isinstance(
+            ctx.unit.identity, _ExtendedSerial
+        ):
+            self._serial_notice_due = None
+            ctx.note(SERIAL_NOTE)
+        if reply.split("\n", 1)[0].strip() == _ECHO:
             transport = ctx.transport
             if transport is not None and hasattr(transport, "echo"):
                 transport.echo = True

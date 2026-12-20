@@ -23,7 +23,14 @@ import pytest
 import test_server as srv
 from conftest import FakeClock
 from mcp import Client
-from meter.conformance import CHECKS, Panel, meter_rig, meter_unit, run_conformance
+from meter.conformance import (
+    CHECKS,
+    MeterRig,
+    Panel,
+    meter_rig,
+    meter_unit,
+    run_conformance,
+)
 from meter_check import MeterLog, assert_meter_safe
 
 from beamfind.app import App
@@ -151,6 +158,76 @@ def test_models_map_to_profiles():
         identity = meter.check_identity(reply)
         assert identity.row.idn_model == model
         assert identity.serial == "1234567"
+
+
+@pytest.mark.parametrize("model", ["DMM4020", "8808A"])
+def test_dmm4020_profile_compares_the_label_serial(model):
+    meter = driver()
+    for suffix in ("0", "5", "extra"):
+        reply = IDN[model].replace("1234567", "1234567" + suffix)
+        identity = meter.check_identity(f"*IDN?\n{reply}\n+1E+9")
+        assert identity.serial == "1234567" and identity.firmware == "2.5 D2.0"
+        [notice] = meter.connection_notes(identity)
+        assert "*IDN?" in notice and "extra characters" in notice
+        assert "compared" in notice and "seven digits" in notice
+        assert "power cycle" in notice and "unit" not in notice
+        assert "1234567" + suffix not in notice
+    assert meter.connection_notes(meter.check_identity(IDN[model])) == []
+
+
+@pytest.mark.parametrize(
+    ("bench", "field"),
+    [("1234567", "12345605"), ("123456", "123456"), ("12345675", "12345675")],
+)
+def test_dmm4020_profile_refuses_a_wrong_label_serial(bench, field):
+    for model in ("DMM4020", "8808A"):
+        with pytest.raises(ToolError, match="seven digits.*label.*4-16"):
+            driver(instrument_serial=bench).check_identity(
+                IDN[model].replace("1234567", field)
+            )
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "FLUKE, 45, 12345675, 1.0 D1.0",
+        "FLUKE, 45, 12345675, 2.5 D2.0",
+        "FLUKE, DMM4020, 12345675, 2.5 D2.0",
+        "TEKTRONIX, dmm4020, 12345675, 2.5 D2.0",
+        "TEKTRONIX, DMM4020, 12345675, ",
+        "TEKTRONIX, DMM4020, 12345675, 2.5, D2.0",
+    ],
+)
+def test_extra_serial_digit_does_not_excuse_other_identity_failures(reply):
+    with pytest.raises(ToolError):
+        driver().check_identity(reply)
+
+
+@pytest.mark.parametrize("at_start", [True, False])
+async def test_extra_serial_digit_on_connection_and_after_bit_7(tmp_path, at_start):
+    # The independent meter check expects the whole wire field to match.
+    # Check the wire order here for the bench's longer field.
+    rig = MeterRig(FAMILY, make_sim, tmp_path)
+    rig.worker.start()
+    try:
+        if at_start:
+            rig.sim.set_extra_serial_digit(0)
+        await rig.initialize()
+        first = await rig.status()
+        assert first.serial == "1234567" and first.health is Health.OK
+        assert rig.lines[:4] == ["*IDN?", "*ESR?", "*IDN?", "PRINT 0"]
+        start = len(rig.lines)
+        rig.sim.power_cycle()
+        rig.sim.set_extra_serial_digit(5)
+        again = await rig.status()
+        assert rig.since(start)[:3] == ["*ESR?", "*IDN?", "PRINT 0"]
+        assert again.serial == "1234567" and again.health is Health.OK
+        for status, expected in ((first, at_start), (again, not at_start)):
+            notices = [n for n in status.notes if "extra characters" in n]
+            assert len(notices) == int(expected)
+        assert not any("extra characters" in n for n in (await rig.status()).notes)
+    finally:
+        await rig.stop()
 
 
 async def test_model_outside_table_refused_nothing_written(tmp_path):
