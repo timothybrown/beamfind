@@ -411,7 +411,11 @@ def test_frequency_uses_the_readback_resolution(afg):
     "stop,at_limit,beyond",
     [
         ("3", "FREQ:CENT 1.001", "FREQ:CENT 1.000999"),
+        ("3", "FREQ:CENT 1.001", "FREQ:CENT 1.0009999"),
+        ("3", "FREQ:CENT 1.001", "FREQ:CENT 1.00099999999999999"),
         ("1.002", "FREQ:SPAN 2", "FREQ:SPAN 2.000001"),
+        ("1.002", "FREQ:SPAN 2", "FREQ:SPAN 2.0000001"),
+        ("1.002", "FREQ:SPAN 2", "FREQ:SPAN 0.0020000000000000001KHZ"),
     ],
 )
 def test_sweep_accepts_an_exact_millihertz_endpoint(afg, stop, at_limit, beyond):
@@ -424,6 +428,12 @@ def test_sweep_accepts_an_exact_millihertz_endpoint(afg, stop, at_limit, beyond)
     assert afg.errors() == ["16", refused(-222, beyond)]
     assert float(afg.ask("FREQ:STAR?")) == 0.001
     assert float(afg.ask("FREQ:STOP?")) == 2.001
+
+
+def test_zero_sweep_span_ignores_the_exponent(afg):
+    afg.send("FREQ:SPAN 0E1000100")
+    assert afg.errors() == ["0"]
+    assert afg.ask("FREQ:STAR?") == afg.ask("FREQ:STOP?") == "550.000000E3"
 
 
 @pytest.mark.parametrize(

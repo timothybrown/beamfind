@@ -64,7 +64,7 @@ import time
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
-from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal
+from decimal import ROUND_CEILING, ROUND_FLOOR, ROUND_HALF_UP, Decimal, InvalidOperation
 from itertools import count
 
 from beamfind.sim._tek_mso2000_wire import (
@@ -157,8 +157,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Sweep endpoints: run 4 read 505 kHz centre and 990 kHz span for"
         " 10 kHz to 1 MHz. Assume changing centre preserves span and vice"
-        " versa. Compare the resulting decimal endpoints against inclusive"
-        " 1 mHz and 20 MHz bounds. Not yet settled on the bench."
+        " versa. Allow zero span at the centre. Require both endpoints inside"
+        " inclusive 1 mHz and 20 MHz bounds before and after rounding the"
+        " decimal input. Not yet settled on the bench."
     ),
     (
         "Run modes: AM, FM, PM, FSK, PWM, sweep and burst exclude each other, so"
@@ -456,6 +457,12 @@ def quantised(value: float, sig: int, resolution: float) -> float:
     return float(fmt(value, sig, resolution, "0"))
 
 
+def _rounded_frequency(value: Decimal) -> Decimal:
+    """The coarser of 1 microhertz and 12 digits (manual p. 2-48)."""
+    step = Decimal(1).scaleb(max(-6, value.adjusted() - 11))
+    return value.quantize(step, ROUND_HALF_UP)
+
+
 @dataclass(frozen=True)
 class SimEvent:
     """One entry of the log: ``origin`` is ``server``, ``panel`` or ``power``.
@@ -668,9 +675,15 @@ class _Unit:
             return round(value) != 0
         raise self.refuse(-141)
 
-    def number(self, units: tuple[str, ...] = (), arg: str | None = None):
+    def number(
+        self,
+        units: tuple[str, ...] = (),
+        arg: str | None = None,
+        *,
+        exact: bool = False,
+    ):
         """The argument as a number and the unit it named (or None). MINimum and
-        MAXimum come back as those words."""
+        MAXimum come back as those words. Keep decimal digits for exact bounds."""
         given = (self.one() if arg is None else arg).strip()
         upper = given.upper()
         for word in ("MINimum", "MAXimum"):
@@ -683,16 +696,25 @@ class _Unit:
         value, suffix = float(m[0]), upper[m.end() :].strip()
         if not math.isfinite(value):
             raise self.refuse(-222)
+        if exact:
+            try:
+                value = Decimal(m[0])
+            except InvalidOperation:
+                raise self.refuse(-222) from None
+            if value.is_zero():
+                value = Decimal(0)  # A zero span's exponent sets no resolution.
         if not suffix:
             return value, None
         for unit in units:
             if suffix == unit:
                 return value, unit
             if unit == "HZ" and suffix == "MHZ":
-                return value * 1e6, unit
+                return value * 1_000_000, unit
             prefix = suffix.removesuffix(unit)
             scalable = unit not in ("DBM", "DEG", "RAD", "PCT")
             if scalable and suffix.endswith(unit) and prefix in PREFIXES:
+                if exact:
+                    return value * Decimal(str(PREFIXES[prefix])), unit
                 if unit == "S":
                     # Keep equal pulse boundaries equal across SI prefixes.
                     return float(
@@ -1401,24 +1423,19 @@ class SimTekAFG:
     def _max_frequency(self, shape: str) -> float:
         return MAX_FREQ.get(shape, OTHER_MAX_FREQ)
 
-    def _frequency(self, unit: _Unit, low: float, high: float, arg=None) -> float:
-        value, _ = unit.number(("HZ",), arg)
-        if value == "MIN":
-            return low
-        if value == "MAX":
-            return high
-        assert isinstance(value, float)
-        if not low <= value <= high:
+    def _frequency(self, unit: _Unit, low: float, high: float) -> Decimal:
+        value, _ = unit.number(("HZ",), exact=True)
+        lower, upper = Decimal(str(low)), Decimal(str(high))
+        if isinstance(value, str):
+            return lower if value == "MIN" else upper
+        if not lower <= value <= upper:
             raise unit.refuse(-222)
-        # The coarser of 1 microhertz and 12 digits (manual p. 2-48).
-        exact = Decimal(str(value))
-        step = Decimal(1).scaleb(max(-6, exact.adjusted() - 11))
-        return float(exact.quantize(step, ROUND_HALF_UP))
+        return value
 
     def _s_frequency(self, unit: _Unit) -> None:
         shape = self.setup.shape
         frequency = self._frequency(unit, MIN_FREQ, self._max_frequency(shape))
-        self._set_frequency(unit, shape, frequency)
+        self._set_frequency(unit, shape, float(_rounded_frequency(frequency)))
 
     def _set_frequency(self, unit: _Unit, shape: str, frequency: float) -> None:
         if shape == "PULS":
@@ -1473,22 +1490,26 @@ class SimTekAFG:
         return unit.header.removesuffix("?").split(":")[-1].upper()[:4]
 
     def _s_sweep(self, unit: _Unit) -> None:
-        start, stop = self.setup.sweep
         which = self._leaf(unit)
-        frequency = self._frequency(unit, 0 if which == "SPAN" else MIN_FREQ, 20e6)
-        value = Decimal(str(frequency))
-        if which == "STAR":
-            start = value
-        elif which == "STOP":
-            stop = value
-        elif which == "CENT":
-            half = (stop - start) / 2
-            start, stop = value - half, value + half
-        else:
-            centre = (start + stop) / 2
-            start, stop = centre - value / 2, centre + value / 2
-        if min(start, stop) < Decimal(str(MIN_FREQ)) or max(start, stop) > 20_000_000:
-            raise unit.refuse(-222)
+        requested = self._frequency(unit, 0 if which == "SPAN" else MIN_FREQ, 20e6)
+        # Rounding a centre or span must not hide an out-of-range endpoint.
+        for value in (requested, _rounded_frequency(requested)):
+            start, stop = self.setup.sweep
+            if which == "STAR":
+                start = value
+            elif which == "STOP":
+                stop = value
+            elif which == "CENT":
+                half = (stop - start) / 2
+                start, stop = value - half, value + half
+            else:
+                centre = (start + stop) / 2
+                start, stop = centre - value / 2, centre + value / 2
+            if (
+                min(start, stop) < Decimal(str(MIN_FREQ))
+                or max(start, stop) > 20_000_000
+            ):
+                raise unit.refuse(-222)
         self.setup.sweep = start, stop
 
     def _q_sweep(self, unit: _Unit) -> str:
