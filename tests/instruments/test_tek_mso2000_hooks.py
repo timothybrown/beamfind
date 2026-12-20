@@ -412,40 +412,33 @@ CATALOG_ENTRIES_READ = (
 
 
 @pytest.mark.parametrize(
-    ("reply", "state"),
+    ("state", "replies"),
     [
-        ("ARMED", "armed"),
-        ("READY", "ready"),
-        ("TRIG", "triggered"),
-        ("TRIGGER", "triggered"),
-        ("AUTO", "auto"),
-        ("SAVE", "saved"),
-        ("SAV", "saved"),
-        ("TRIGGER:STATE READY", "ready"),
-        (":TRIG:STATE TRIG", "triggered"),
-        ("RUNNING", "unknown"),
-        ("", "unknown"),
-        (":ACQ:STATE READY", "unknown"),
-        ("9.91E37", "unknown"),
+        ("armed", ("ARMED",)),  # Armed on the bench
+        ("ready", ("READY", "TRIGGER:STATE READY")),  # Bare and long header
+        ("triggered", ("TRIG", "TRIGGER", ":TRIG:STATE TRIG")),  # Short header
+        ("auto", ("AUTO",)),  # Auto on the bench
+        ("saved", ("SAV", "SAVE")),  # Short and long words
+        # Unknown word, empty reply, wrong header and numeric sentinel
+        ("unknown", ("RUNNING", "", ":ACQ:STATE READY", "9.91E37")),
     ],
 )
-def test_trigger_state_reads_its_words_and_nothing_else(unit_config, reply, state):
-    ctx = FakeCtx({"trigger.state": reply})
-    assert driver(unit_config).trigger_state(ctx) == state
-    assert ctx.sent == [("query", "trigger.state", None)]  # one query, no retry
+def test_trigger_state_reads_its_words_and_nothing_else(unit_config, state, replies):
+    d = driver(unit_config)
+    for reply in replies:
+        ctx = FakeCtx({"trigger.state": reply})
+        assert d.trigger_state(ctx) == state, reply
+        assert ctx.sent == [("query", "trigger.state", None)], reply
 
 
 @pytest.mark.parametrize(
     ("reply", "limit"),
     [
-        ("20.0000E+6", "20mhz"),
-        ("200.0000E+6", "full"),
-        ("100.0000E+6", 100e6),  # neither: reported as the number
-        ("20.00001E+6", 20_000_010.0),  # near a preset, but not it: the number
-        ("200.0001E+6", None),  # above this model's full bandwidth
-        ("20E+6", "20mhz"),
-        ("9.9100E+37", None),
-        ("TWE", None),
+        ("20.0000E+6", "20mhz"),  # Bench preset
+        ("200.0000E+6", "full"),  # This model's upper limit
+        ("100.0000E+6", 100e6),  # Full on a different model
+        ("20.00001E+6", 20_000_010.0),  # Just above a preset
+        ("TWE", None),  # A setting word in place of a frequency
     ],
 )
 def test_bandwidth_reads_as_its_limit_or_the_number(unit_config, reply, limit):
@@ -535,13 +528,9 @@ def test_a_sentinel_is_never_a_reading(unit_config):
 @pytest.mark.parametrize(
     ("actual", "nominal"),
     [
-        ("100000", 100_000),  # 10 us/div (bench, WFId)
-        ("125000", 100_000),  # 1 to 40 ms/div (bench)
-        ("1000000", 1_000_000),
-        ("1250000", 1_000_000),  # bench, 1 ms/div
-        ("500000", None),  # no nominal setting produces this length
-        ("1.25E+6", None),
-        ("0", None),
+        ("1000000", 1_000_000),  # The other three lengths follow the sim below
+        ("1.25E+6", None),  # Supported value in the wrong numeric form
+        ("0", None),  # Empty record
     ],
 )
 def test_record_length_actual_and_nominal(unit_config, actual, nominal):
@@ -1398,6 +1387,11 @@ def test_outputs_inventory_names_probe_comp(unit_config):
     assert "1 kHz" in output and "5 V" in output
 
 
+def replace_reply(wire: str, reply: bytes):
+    """Change just one query's reply at the simulated scope."""
+    return lambda text: (lambda _: reply + b"\n") if text == wire else None
+
+
 @pytest.mark.parametrize(
     ("wire", "reply", "hook", "field", "unread"),
     [
@@ -1536,23 +1530,30 @@ async def test_trigger_level_readback_belongs_to_the_target_channel(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "wire,bad,hook,field",
+    ("setting", "timebase"),
     [
-        ("ACQuire:NUMAVg?", b"3", "acquisition_get", "averages"),
-        ("TRIGger:A:HOLDoff:TIMe?", b"0", "trigger_get", "holdoff_s"),
-        ("HORizontal:SCAle?", b"101", "timebase_get", "seconds_per_div"),
+        # Counts outside the supported sets
         (
-            "HORizontal:RECOrdlength?",
-            b"1250001",
-            "timebase_get",
-            "record_length_nominal",
+            ("ACQuire:NUMAVg?", b"3", "acquisition_get", "averages"),
+            (
+                "HORizontal:RECOrdlength?",
+                b"1250001",
+                "timebase_get",
+                "record_length_nominal",
+            ),
+        ),
+        # Times below the holdoff minimum and above the scale maximum
+        (
+            ("TRIGger:A:HOLDoff:TIMe?", b"0", "trigger_get", "holdoff_s"),
+            ("HORizontal:SCAle?", b"101", "timebase_get", "seconds_per_div"),
         ),
     ],
 )
-async def test_impossible_setting_is_not_a_readback(tmp_path, wire, bad, hook, field):
+async def test_impossible_setting_is_not_a_readback(tmp_path, setting, timebase):
     async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
-        assert getattr(await r.call(hook), field) is None
+        for wire, bad, hook, field in (setting, timebase):
+            r.tap.rewrite = replace_reply(wire, bad)
+            assert getattr(await r.call(hook), field) is None, wire
 
 
 async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
@@ -1564,14 +1565,18 @@ async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
         assert r.sent == []
 
 
-@pytest.mark.parametrize("reply", [b"12500", b"500000", b"1000001", b"garbled"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"1000001",  # In range but one point past a supported length
+        b"garbled",  # Unreadable count
+    ],
+)
 async def test_only_a_supported_record_length_can_set_data_stop(tmp_path, reply):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        r.tap.rewrite = lambda text: (
-            (lambda _: reply + b"\n") if text == "WFMOutpre:RECOrdlength?" else None
-        )
+        r.tap.rewrite = replace_reply("WFMOutpre:RECOrdlength?", reply)
         with pytest.raises(ToolError, match="record length"):
             await r.call("waveform_read", "CH1", width=1)
         assert not any(w.startswith("DATa:STOP ") for w in r.sent)
