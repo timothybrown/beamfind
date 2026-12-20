@@ -388,7 +388,9 @@ def meter_text(**fields: str | None) -> str:
     ],
 )
 def test_serial_unit_fields_validate(tmp_path, field, value, accepted):
-    path = write_bench(tmp_path, meter_text(**{field: value}))
+    # The state directory under tmp_path, never the real one (test hygiene).
+    state = f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n"
+    path = write_bench(tmp_path, state + meter_text(**{field: value}))
     if not accepted:
         with pytest.raises(ConfigError, match=rf"units\.meter\.{field}: "):
             load_bench(path)
@@ -397,5 +399,5 @@ def test_serial_unit_fields_validate(tmp_path, field, value, accepted):
     assert getattr(unit, field) == json.loads(value)
     assert (unit.usb_vid, unit.usb_serial) == ("0403", "A1B2C3D4")
     # Each is optional to the file, and a unit that leaves them all out has None.
-    supply = load_bench(write_bench(tmp_path, SUPPLY)).units["supply"]
+    supply = load_bench(write_bench(tmp_path, state + SUPPLY)).units["supply"]
     assert all(getattr(supply, name) is None for name in METER_FIELDS)
