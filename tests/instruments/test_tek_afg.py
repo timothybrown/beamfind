@@ -63,6 +63,9 @@ ADAPTER = Adapter(
     ),
     slot_lock="TRACe:LOCK? USER2",
     copy="TRACe:COPY USER2,EMEMORY",
+    offset="SOURce1:VOLTage:OFFSet?",
+    on="OUTPut1 ON",
+    trigger="TRIGger:SEQuence:IMMediate",
 )
 
 
@@ -867,3 +870,20 @@ async def test_an_upload_cut_short_while_an_output_plays_fails_closed(
         assert set(after[cut_at + 1 :]) == {r.adapter.identify}
         assert r.adapter.off not in after
         assert opened and len(set(map(id, opened))) == len(opened)
+
+
+@pytest.mark.anyio
+async def test_levels_are_written_in_vpp_after_the_unit_is_set_and_verified(tmp_path):
+    # Programmer pp. 2-75 and 2-77: amplitude is in the unit VOLTage:UNIT sets, so a
+    # level goes out only once the unit reads back as Vpp.
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure")
+        assert r.sim.panel_set_unit("VRMS")
+        mark = len(r.tap.received)
+        result = await r.tool("configure", amplitude=1, offset=0)
+        assert result.after.settings["unit"] == "Vpp"
+        sent = r.tap.received[mark:]
+        unit = sent.index("SOURce1:VOLTage:UNIT VPP")
+        read = sent.index("SOURce1:VOLTage:UNIT?", unit)
+        level = next(i for i, m in enumerate(sent) if m.startswith("SOURce1:VOLTage "))
+        assert unit < read < level

@@ -1,13 +1,15 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
 import inspect
+import json
+import math
 import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
-from typing import ClassVar
+from typing import ClassVar, NoReturn
 
-from beamfind.arming import LevelRange
+from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.effects import Effect
@@ -33,6 +35,22 @@ from beamfind.generator.limit_changes import (
     prepare_limits,
     yield_to_turn_off,
 )
+from beamfind.generator.live import (
+    DEFAULT_TIMER_S,
+    GRANT_SLACK_S,
+    LEVEL_SETTINGS,
+    Cover,
+    approval_notes,
+    clock_text,
+    describe,
+    final_settings,
+    hull,
+    intersect,
+    level_order,
+    predict,
+    predicted_peaks,
+    proposed_envelope,
+)
 from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
@@ -48,8 +66,19 @@ from beamfind.generator.types import (
     LimitTables,
     LowerArgs,
     OutputOffArgs,
+    OutputOnArgs,
+    OutputOnResult,
+    PreviewOnArgs,
+    PreviewOnResult,
+    PreviewSetLiveArgs,
+    PreviewSetLiveResult,
     RaiseArgs,
+    SetLiveArgs,
+    SetLiveResult,
+    SignalChange,
     StatusArgs,
+    TriggerArgs,
+    TriggerResult,
 )
 from beamfind.instruments.base import (
     IDN_ENTRY,
@@ -59,15 +88,20 @@ from beamfind.instruments.base import (
     OutputState,
     SafeReport,
     ToolError,
-    ToolInput,
-    ToolResult,
     equipment_class,
     tool,
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.transports.base import AmbiguousIO, DeviceGone
-from beamfind.workers import Cancelled, Health, Priority, SequenceContext, UnitState
+from beamfind.workers import (
+    Cancelled,
+    Health,
+    Priority,
+    Refused,
+    SequenceContext,
+    UnitState,
+)
 
 # What a turn-off that didn't read off says (the 2230's wording).
 STILL_OFF = "bench_safe still turns the outputs off"
@@ -301,11 +335,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             transport = ctx.transport
             lost = isinstance(e, (AmbiguousIO, DeviceGone))
             if lost or transport is None or transport.poisoned:
+                self._end_covers()
                 self._record(ctx, {}, whole=True)
                 raise
             ctx.note(f"the error queue couldn't be read at the end: {e}")
             return []
         except BaseException:
+            self._end_covers()
             self._record(ctx, {}, whole=True)
             raise
 
@@ -378,12 +414,20 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise ToolError(str(e)) from e
 
     def _status(
-        self, ctx: SequenceContext, after: LimitTables | None = None
+        self,
+        ctx: SequenceContext,
+        after: LimitTables | None = None,
+        arming: object | None = None,
     ) -> GeneratorStatus:
         identity = ctx.unit.identity
         assert identity is not None
         change = self._proposed_change(after) if after is not None else None
         channels = {ch: self._channel(ctx, ch) for ch in self.unit.limits}
+        for ch, current in channels.items():
+            # The caller's own cover, while it may still be used.
+            cover = self._usable_cover(ctx, ch, arming)[0]
+            if cover is not None:
+                channels[ch] = current.model_copy(update={"cover": cover.envelope})
         notices = [*ctx.unit.notices, *self.limit_notices()]
         if (
             after is not None
@@ -424,7 +468,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         try:
             return await call.app.workers[unit].submit(
-                lambda ctx: self._status(ctx, args.after),
+                lambda ctx: self._status(
+                    ctx, args.after, getattr(call.app, "arming", None)
+                ),
                 label=f"{unit}_status",
                 authority=call.authority,
                 writes=False,
@@ -576,11 +622,20 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return order
 
     def _configure(
-        self, ctx: SequenceContext, channel: str, changes: dict[str, Setting]
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        changes: dict[str, Setting],
+        arming: object | None = None,
     ) -> ConfigureResult:
         row = self._configured_row(self.unit)
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             before = self._channel(ctx, channel)
+            if changes and before.output != "off":
+                # Only under this session's cover, from a signal inside it.
+                return self._live_configure(
+                    ctx, channel, changes, before, list(found), arming
+                )
             if changes:
                 current = self.prepare_off(ctx, channel, before, changes)
             else:
@@ -673,8 +728,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
         """Change the generator's signal settings.
-        With the output off, give frequencies in Hz, times in seconds, phase in
-        radians, levels in volts and amplitude in Vpp. Modulation must be internal.
+        Give frequencies in Hz, times in seconds, phase in radians, levels in
+        volts and amplitude in Vpp. Modulation must be internal. While on, only
+        within your cover from output_on or set_live, every step inside it.
         An empty change restores the declared load and Vpp display, even while on.
         Check the readback for changes to other settings."""
         channel = args.channel
@@ -686,9 +742,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         for name, value in changes.items():
             changes[name] = self.check_setting(call.app.catalogs[unit], name, value)
+        arming = getattr(call.app, "arming", None)
         try:
             return await call.app.workers[unit].submit(
-                lambda ctx: self._configure(ctx, channel, changes),
+                lambda ctx: self._configure(ctx, channel, changes, arming),
                 label=f"{unit}_configure",
                 authority=call.authority,
                 writes=True,
@@ -763,10 +820,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Read the channel's output. ``observe_reply`` stores the reading; a
         read that fails leaves the output unknown."""
         try:
-            return self.read_output(ctx, channel)
+            reading = self.read_output(ctx, channel)
         except BaseException:
+            self._end_covers([channel])
             self._forget(ctx, channel)
             raise
+        if reading != "on":
+            self._end_covers([channel])
+        return reading
 
     def _forget(self, ctx: SequenceContext, channel: str) -> None:
         """Before a write to the channel: unknown until read again."""
@@ -783,7 +844,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # Every output reading, the class's own and direct ones, is the latest.
         channel = self.output_entry(entry_id)
         if channel in self.unit.limits:
-            self._record(ctx, {channel: self.output_state(reply)})
+            reading = self.output_state(reply)
+            if reading != "on":
+                self._end_covers([channel])
+            self._record(ctx, {channel: reading})
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         # A direct reading replaces the output's, even if it fails; an identity
@@ -888,6 +952,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Clear the link, identify, then read every output afresh. Until read,
         each is unknown. A link that can't be cleared quarantines the unit, and
         a standing notice names the panel way."""
+        self._end_covers()
         self._record(ctx, {}, whole=True)
         try:
             self._clear_link(ctx)
@@ -928,6 +993,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         output_off is still refused at admission as any ordinary call is; only
         bench_safe goes past that. Nothing here waits on the disk before an
         OFF."""
+        # Any turn-off, by any route, ends the covers on its channels.
+        self._end_covers(channels)
         unit = self.unit.name
         transport = ctx.transport
         if transport is None:
@@ -938,6 +1005,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             except DeviceGone:
                 raise
             except Exception as e:
+                self._end_covers()
                 self._record(ctx, {}, whole=True)
                 self._stand_panel_notice(ctx)
                 stop = self._panel_notice(channels)
@@ -1154,11 +1222,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
             error = error.__cause__ or error.__context__
         return False
 
-    @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)
-    async def trigger(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Send the generator a manual trigger for a burst or sweep."""
-        raise ToolError("Manual triggering is unavailable.")
-
     def _waveforms(self) -> WaveformHooks:
         if not isinstance(self, WaveformHooks):
             raise ToolError("Waveform memory is unavailable on this generator.")
@@ -1246,33 +1309,1101 @@ class GeneratorDriver(GeneratorHooks, Driver):
             deadline_s=30,
         )
 
+    # Turning on and live changes. The envelope a person approves bounds the
+    # turn-on; the cover it leaves bounds every unmarked live write after it.
+
+    def _book(self) -> TimerBook:
+        """The service timer every turn-on and live change arms. Without it,
+        nothing is turned on or changed live."""
+        if self.timer is None:
+            raise ToolError(
+                "The service timer isn't running for this generator, so nothing is"
+                " turned on or changed live.",
+                unit=self.unit.name,
+                next_step="Restart the Beamfind service.",
+            )
+        return self.timer
+
+    def _send_on(self, ctx: SequenceContext, channel: str) -> None:
+        """The one way the class turns a channel on: only after this call's
+        commit, whatever the family's own check."""
+        if ctx.op_id is None:
+            raise Refused("An output is turned on only after the call's commit.")
+        self.send_on(ctx, channel)
+
+    def _covers(self) -> dict[str, Cover]:
+        covers = self.__dict__.get("_cover_map")
+        if covers is None:
+            covers = self.__dict__["_cover_map"] = {}
+        return covers
+
+    def _end_covers(self, channels: Iterable[str] | None = None) -> None:
+        """End the covers on ``channels`` (every channel by default): a reading
+        that isn't on, a failed read, a lost link or any OFF ends them."""
+        covers = self._covers()
+        for channel in list(covers) if channels is None else list(channels):
+            covers.pop(channel, None)
+
+    def _usable_cover(
+        self, ctx: SequenceContext, channel: str, arming: object | None
+    ) -> tuple[Cover | None, str]:
+        """This session's cover on ``channel`` if it may still be used, else None
+        and why not. A cover that has ended for every session is dropped."""
+        cover = self._covers().get(channel)
+        if cover is None:
+            return None, f"no turn-on or live change of this session's covers {channel}"
+        if cover.session != ctx.authority.session:
+            return None, f"another session's turn-on covers {channel}"
+        why = None
+        if cover.generation != ctx.unit.generation:
+            why = f"{self.unit.name} reconnected since {channel}'s cover began"
+        elif cover.safe_epoch != ctx.unit.safe_epoch:
+            why = f"bench_safe ran since {channel}'s cover began"
+        elif cover.deadline is not None and (
+            self.timer is None or self.timer.clock() >= cover.deadline
+        ):
+            why = f"{channel}'s timer deadline has passed"
+        elif cover.grant_id is not None:
+            active = getattr(arming, "active", None)
+            grant = active(ctx.authority.session) if active is not None else None
+            if grant is None or grant.id != cover.grant_id:
+                why = f"the grant {channel}'s cover was armed under has ended"
+        if why is not None:
+            self._end_covers([channel])
+            return None, why
+        return cover, ""
+
+    def _refuse_live(self, channel: str, output: OutputState, why: str) -> NoReturn:
+        """No usable cover, or the output isn't on: only a turn-off and the
+        display-basis writes reach the channel."""
+        unit = self.unit.name
+        if output == "on":
+            raise ToolError(
+                f"{channel} is on and {why}. Use {unit}_set_live.",
+                unit=unit,
+                next_step=f"{unit}_preview_set_live prepares it.",
+            )
+        self.require_off(channel, output)
+        raise ToolError(f"{channel} is off: nothing live to change.", unit=unit)
+
+    def _require_no_external(self, channel: str, current: ChannelStatus) -> None:
+        found = [mode for mode, external in current.external_inputs.items() if external]
+        unread = [m for m, e in current.external_inputs.items() if e is None]
+        if found or unread:
+            what = _listed([*found, *(f"{m} (unread)" for m in unread)])
+            raise ToolError(
+                f"{channel} has an external input on or unread: {what}.",
+                unit=self.unit.name,
+                next_step=f"Select internal sources with {self.unit.name}_configure.",
+            )
+
+    def _show(self, channel: str, bounds: Levels) -> str:
+        """A range as a person sees it, at the channel's declared load."""
+        row = self._configured_row(self.unit)
+        return format_range(row, None, bounds, self.signed_limits(channel).load)
+
+    def _envelope_problem(
+        self, channel: str, current: ChannelStatus, envelope: Levels
+    ) -> str | None:
+        """Why a turn-on's envelope can't be approved: it isn't within the signed
+        limits in force, or it doesn't contain the peaks as the generator
+        displays them. Bounds included."""
+        row = self._configured_row(self.unit)
+        limits = self.signed_limits(channel).limits
+        if not contains(row, limits, envelope, resolved=True):
+            return (
+                f"{channel}'s envelope {self._show(channel, envelope)} isn't within the"
+                f" limits {self._show(channel, limits)}"
+            )
+        if not current.within(row, envelope):
+            judged = current.judged_peaks(row)
+            shown = "unknown" if judged is None else self._show(channel, judged)
+            return (
+                f"{channel}'s peaks {shown} aren't inside the envelope"
+                f" {self._show(channel, envelope)}"
+            )
+        return None
+
+    def _turn_on_problem(self, channel: str, current: ChannelStatus) -> str | None:
+        """Why the preview proposes nothing for ``channel``, naming the way."""
+        unit = self.unit.name
+        if current.output == "on":
+            return f"{channel} is on: {unit}_set_live changes a live signal"
+        if current.output != "off":
+            return f"{channel}'s output is unknown: {unit}_status reads it"
+        settings = current.settings
+        if settings["load"] != current.declared_load or settings["unit"] != "Vpp":
+            return (
+                f"{channel}'s display isn't the declared"
+                f" {load_text(current.declared_load)} and Vpp: {unit}_configure with"
+                " an empty change sets it back"
+            )
+        if any(e is not False for e in current.external_inputs.values()):
+            return (
+                f"{channel} has an external input on or unread: {unit}_configure"
+                " selects internal sources"
+            )
+        if current.judged_peaks(self._configured_row(self.unit)) is None:
+            return f"{channel}'s peaks are unknown: {unit}_status reads them"
+        return None
+
+    def _checked_grant(
+        self, grant: Mapping[str, LevelRange] | None
+    ) -> list[str] | None:
+        """The notes bench_arm will require for a proposed grant, checked the way
+        bench_arm checks it: each channel the generator's, inside its signed
+        limits."""
+        if grant is None:
+            return None
+        unit = self.unit.name
+        for channel, bounds in grant.items():
+            if channel not in self.unit.limits:
+                raise ToolError(
+                    f"{unit} has no channel {channel}: a grant names"
+                    f" {_listed(self.unit.limits)}."
+                )
+            if problem := outside_limits(bounds, self.ceilings(channel)):
+                raise ToolError(f"bench_arm would refuse {unit} {channel}: {problem}.")
+        return self.grant_notes(dict(grant))
+
+    def _session_grant(
+        self, call: CallContext
+    ) -> tuple[dict[str, Levels], float] | None:
+        """This session's grant on this generator, if one is in force: its ranges
+        and its seconds left."""
+        arming = getattr(call.app, "arming", None)
+        session = call.authority.session
+        grant = arming.active(session) if arming is not None and session else None
+        if grant is None or self.unit.name not in grant.envelope:
+            return None
+        ranges = {
+            ch: Levels(bounds.low, bounds.high)
+            for ch, bounds in grant.envelope[self.unit.name].items()
+            if isinstance(bounds, LevelRange)
+        }
+        return ranges, grant.expires_monotonic - call.app.monotonic()
+
+    def _proposed_timer(
+        self,
+        timer_s: float | str | None,
+        grant: tuple[dict[str, Levels], float] | None,
+        notes: list[str],
+        blocked: list[str],
+    ) -> float | str:
+        """The timer a preview proposes: the one asked for, or the default; under
+        this session's grant, no longer than its seconds left less a slack."""
+        proposed: float | str = DEFAULT_TIMER_S if timer_s is None else timer_s
+        if grant is None:
+            return proposed
+        left = grant[1]
+        cap = math.floor(left - GRANT_SLACK_S)
+        if cap < 1:
+            blocked.append(
+                f"this session's grant has {left:.0f} s left, too little for an armed"
+                " call's timer: bench_arm asks for a new one"
+            )
+            return proposed
+        if proposed == "none" or proposed > cap:
+            notes.append(
+                f"timer_s is {cap} s: this session's grant has {left:.0f} s left, and an"
+                " armed call's timer must end within it"
+            )
+            return float(cap)
+        return proposed
+
+    def _preview_on(
+        self,
+        ctx: SequenceContext,
+        channels: list[str],
+        args: PreviewOnArgs,
+        clips: Mapping[str, Levels],
+        timer_s: float | str,
+        blocked: list[str],
+    ) -> PreviewOnResult:
+        row = self._configured_row(self.unit)
+        envelopes: dict[str, LevelRange] = {}
+        expect: dict[str, str] = {}
+        shown: dict[str, Levels | None] = {}
+        loads = {}
+        for channel in channels:
+            current = self._channel(ctx, channel)
+            judged = current.judged_peaks(row)
+            shown[channel] = judged
+            if problem := self._turn_on_problem(channel, current):
+                blocked.append(problem)
+                continue
+            assert judged is not None and current.nominal_peaks is not None
+            limits = self.signed_limits(channel).limits
+            if args.envelope is not None and channel in args.envelope:
+                given = args.envelope[channel]
+                envelope = Levels(given.low, given.high)
+            else:
+                clip = [limits, *([clips[channel]] if channel in clips else [])]
+                envelope = proposed_envelope(row, judged, clip)
+                if envelope.low > envelope.high or not contains(
+                    row, envelope, judged, resolved=True
+                ):
+                    blocked.append(
+                        f"{channel}'s peaks {self._show(channel, judged)} aren't inside the"
+                        f" limits {self._show(channel, limits)}"
+                        + (" and the grant" if channel in clips else "")
+                        + f": {self.unit.name}_configure changes them while off"
+                    )
+                    continue
+            if problem := self._envelope_problem(channel, current, envelope):
+                blocked.append(problem)
+                continue
+            envelopes[channel] = LevelRange(high=envelope.high, low=envelope.low)
+            loads[channel] = current.declared_load
+            expect[channel] = describe(
+                row, current.settings, current.nominal_peaks, current.declared_load
+            )
+        if self.timer is None:
+            blocked.append("the service timer isn't running: restart Beamfind")
+        arguments = None
+        if not blocked:
+            levels = {ch: Levels(e.low, e.high) for ch, e in envelopes.items()}
+            arguments = OutputOnArgs(
+                channels=channels,
+                envelope=envelopes,
+                timer_s=timer_s,
+                expect=expect,
+                notes=approval_notes(row, levels, loads, timer_s, self.always_live()),
+            )
+        return PreviewOnResult(arguments=arguments, blocked=blocked, peaks=shown)
+
+    def _channels_named(self, names: list[str] | None) -> list[str]:
+        if not names:
+            return list(self.unit.limits)
+        unknown = [n for n in names if n not in self.unit.limits]
+        if unknown:
+            raise ToolError(
+                f"{self.unit.name} has no channel {_listed(unknown)}. It has"
+                f" {_listed(self.unit.limits)}."
+            )
+        if len(set(names)) != len(names):
+            raise ToolError("Name each channel once.")
+        return list(names)
+
+    def _one_channel(self, name: str | None) -> str:
+        if name is None and len(self.unit.limits) == 1:
+            return next(iter(self.unit.limits))
+        if name not in self.unit.limits:
+            raise ToolError(f"Choose a channel from {', '.join(self.unit.limits)}.")
+        return name
+
     @tool(
         name="preview_output_on",
         title="Preview generator turn-on",
         effect=Effect.PASSIVE,
     )
-    async def preview_output_on(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Prepare the exact arguments for turning the generator's output on."""
-        raise ToolError("Generator turn-on previews are unavailable.")
+    async def preview_output_on(
+        self, call: CallContext, args: PreviewOnArgs
+    ) -> PreviewOnResult:
+        """Prepare the exact arguments for turning the generator's output on.
+        Reads the generator and writes nothing. Pass arguments to output_on
+        exactly. blocked says why it proposes nothing and what to use. The
+        envelope proposed is the peaks with a margin, within the limits and this
+        session's grant. Give grant to get the notes bench_arm will need."""
+        unit = self.unit.name
+        channels = self._channels_named(args.channels)
+        if args.envelope is not None:
+            self._channels_named(list(args.envelope))
+        grant_notes = self._checked_grant(args.grant)
+        grant = self._session_grant(call)
+        clips = (
+            grant[0]
+            if grant is not None
+            else {ch: Levels(r.low, r.high) for ch, r in (args.grant or {}).items()}
+        )
+        notes: list[str] = []
+        blocked: list[str] = []
+        timer_s = self._proposed_timer(args.timer_s, grant, notes, blocked)
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._preview_on(ctx, channels, args, clips, timer_s, blocked),
+            label=f"{unit}_preview_output_on",
+            authority=call.authority,
+            writes=False,
+            deadline_s=30,
+        )
+        result.grant_notes = grant_notes
+        result.notes = [*notes, *result.notes]
+        return result
+
+    def _check_copied(
+        self, given: list[str], expected: list[str], what: str, tool_name: str
+    ) -> None:
+        unit = self.unit.name
+        mismatch = (
+            f"{what} must be these lines, word for word and in this order, which"
+            f" the user sees in the prompt: {json.dumps(expected, ensure_ascii=False)}"
+        )
+        if problem := checked_text_problem(given, expected, mismatch=mismatch):
+            raise ToolError(
+                problem, unit=unit, next_step=f"Copy them from {unit}_{tool_name}."
+            )
+
+    def _output_on(
+        self, ctx: SequenceContext, args: OutputOnArgs
+    ) -> OutputOnResult | FailedRaise:
+        """Read every channel off, set the display basis back, read the whole
+        signal, check the envelope and the server's text, commit, record the
+        timer and the unknown state, then send ON and read it back. Nothing the
+        call asks for is sent before the commit."""
+        book = self._book()
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        channels = list(args.channels)
+        op_id: str | None = None
+        status = "unknown"
+        try:
+            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+                currents: dict[str, ChannelStatus] = {}
+                for channel in channels:
+                    current = self._channel(ctx, channel)
+                    self.require_off(channel, current.output)
+                    current = self.display_basis(ctx, channel, current)
+                    self.require_basis(current)
+                    self._require_no_external(channel, current)
+                    currents[channel] = current
+                self._check_errors(ctx)
+                envelopes = {
+                    ch: Levels(args.envelope[ch].low, args.envelope[ch].high)
+                    for ch in channels
+                }
+                problems = [
+                    problem
+                    for ch in channels
+                    if (
+                        problem := self._envelope_problem(
+                            ch, currents[ch], envelopes[ch]
+                        )
+                    )
+                ]
+                if problems:
+                    raise ToolError(
+                        f"{'; '.join(problems)}. Nothing was turned on.",
+                        unit=unit,
+                        next_step=f"{unit}_preview_output_on proposes an envelope.",
+                    )
+                loads = {ch: currents[ch].declared_load for ch in channels}
+                expect = {
+                    ch: describe(
+                        row,
+                        currents[ch].settings,
+                        currents[ch].nominal_peaks,
+                        loads[ch],
+                    )
+                    for ch in channels
+                }
+                given = [args.expect.get(ch, "") for ch in channels]
+                self._check_copied(
+                    given,
+                    [expect[ch] for ch in channels],
+                    "expect",
+                    "preview_output_on",
+                )
+                notes = approval_notes(
+                    row, envelopes, loads, args.timer_s, self.always_live()
+                )
+                self._check_copied(args.notes, notes, "notes", "preview_output_on")
+                identity = ctx.unit.identity
+                assert identity is not None
+                # The one clock reading: the obligation's deadline, the cover's
+                # and the stop line before ON.
+                plan = book.plan(channels, args.timer_s)
+                detail = {
+                    "channels": channels,
+                    "envelope": {
+                        ch: {"high": e.high, "low": e.low}
+                        for ch, e in envelopes.items()
+                    },
+                    "load": loads,
+                    "expect": expect,
+                    "timer_s": args.timer_s,
+                    "serial": identity.serial,
+                    **plan.detail(),
+                }
+                values = {
+                    ch: LevelRange(high=e.high, low=e.low)
+                    for ch, e in envelopes.items()
+                }
+                op_id = ctx.commit(
+                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s
+                )
+                book.begin(op_id, plan)
+                # Until read on, each channel is unknown.
+                self._record(ctx, dict.fromkeys(channels, "unknown"))
+                sent = []
+                for channel in channels:
+                    if book.expired(plan):
+                        break
+                    self._send_on(ctx, channel)
+                    sent.append(channel)
+                if not sent:
+                    status = "failed"
+                    reason = "the timer's deadline passed before ON was sent"
+                    ctx.set_outcome("failed", {"reason": reason})
+                    return FailedRaise(
+                        ToolError(
+                            f"{reason.capitalize()}, so nothing was turned on.",
+                            unit=unit,
+                            next_step=f"{unit}_preview_output_on proposes a new call.",
+                        )
+                    )
+                readings = {ch: self.output_now(ctx, ch) for ch in channels}
+                on = [ch for ch in channels if readings[ch] == "on"]
+                status = "done" if on == channels else "unknown"
+                ctx.set_outcome(status, {"outputs": readings})
+                grant_id = (
+                    ctx.authority.grant_id if ctx.authority.route == "arming" else None
+                )
+                for channel in on:
+                    self._covers()[channel] = Cover(
+                        channel=channel,
+                        session=ctx.authority.session,
+                        op_id=op_id,
+                        generation=ctx.unit.generation,
+                        safe_epoch=ctx.unit.safe_epoch,
+                        deadline=plan.deadline,
+                        envelope=envelopes[channel],
+                        grant_id=grant_id,
+                    )
+                ctx.unit.turned_on_by = {
+                    **ctx.unit.turned_on_by,
+                    **dict.fromkeys(on, op_id),
+                }
+                for channel in channels:
+                    if channel not in sent:
+                        ctx.note(
+                            f"{channel} wasn't turned on: the timer's deadline passed"
+                            " first"
+                        )
+                    elif readings[channel] != "on":
+                        ctx.note(
+                            f"{channel} reads {readings[channel]} after ON; {STILL_OFF}"
+                        )
+                result = OutputOnResult(
+                    op_id=op_id,
+                    outputs=readings,
+                    envelope=args.envelope,
+                    timer_s=args.timer_s,
+                    deadline=clock_text(plan.deadline_wall),
+                    notes=list(found),
+                )
+            return result
+        except BaseException:
+            status = "unknown"
+            raise
+        finally:
+            if op_id is not None:
+                book.settle(op_id, status)
 
     @tool(name="output_on", title="Turn the generator on", effect=Effect.ENERGIZE)
-    async def output_on(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Turn on the generator's output within the voltage range you approve."""
-        raise ToolError("Generator turn-on is unavailable.")
+    async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
+        """Turn on the generator's output within the voltage range you approve.
+        Pass preview_output_on's arguments exactly. The envelope must contain the
+        peaks and lie within the limits. Each channel must read off. Beamfind
+        turns the output off when timer_s ends. Reports each output as read."""
+        unit = self.unit.name
+        channels = self._channels_named(args.channels)
+        if set(args.envelope) != set(channels) or set(args.expect) != set(channels):
+            raise ToolError(
+                f"Give envelope and expect for exactly {_listed(channels)}.",
+                unit=unit,
+                next_step=f"Copy them from {unit}_preview_output_on.",
+            )
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._output_on(ctx, args),
+            label=f"{unit}_output_on",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30 + 5 * len(channels),
+        )
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result
+
+    # Live writes
+
+    def _live_order(
+        self,
+        current: ChannelStatus,
+        changes: dict[str, Setting],
+        bound: Levels,
+    ) -> list[str] | None:
+        """The level writes in an order that keeps every state inside ``bound``,
+        then the writes that leave the peaks where they are, in the family's
+        order. None if no order of the level writes works."""
+        row = self._configured_row(self.unit)
+        levels = {n: v for n, v in changes.items() if n in LEVEL_SETTINGS}
+        order = level_order(row, current.settings, levels, current.declared_load, bound)
+        if order is None:
+            return None
+        rest = {n: v for n, v in changes.items() if n not in LEVEL_SETTINGS}
+        if rest:
+            order += [
+                n
+                for n in self.setting_order(rest, current.settings)
+                if n not in LEVEL_SETTINGS
+            ]
+        return order
+
+    def _live_writes(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        changes: dict[str, Setting],
+        order: list[str],
+        current: ChannelStatus,
+        bound: Levels,
+        stop: Callable[[], str | None],
+        sent: list[str],
+    ) -> tuple[ChannelStatus, set[str], set[str]]:
+        """Write ``order`` to a live channel. Before each write the next state is
+        predicted from the latest reading and must lie inside ``bound``; after
+        each, the channel is read back and must read on, as asked, inside
+        ``bound``, with no level the write wasn't expected to move. Anything else
+        stops the call before the next write. ``sent`` collects each write as it
+        goes out."""
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        load = current.declared_load
+        side_effects: set[str] = set()
+        unexpected: set[str] = set()
+        shown = self._show(channel, bound)
+        for name in order:
+            value = changes[name]
+            if why := stop():
+                raise ToolError(
+                    f"{why}, so {name} wasn't sent.",
+                    unit=unit,
+                    next_step=f"Check {unit}_status.",
+                )
+            if name in LEVEL_SETTINGS:
+                state = predict(current.settings, name, value)
+                if not contains(
+                    row, bound, predicted_peaks(row, state, load), resolved=True
+                ):
+                    raise ToolError(
+                        f"From {channel}'s latest reading, {name} would leave {shown},"
+                        " so it wasn't sent.",
+                        unit=unit,
+                        next_step=f"Check {unit}_status.",
+                    )
+            if value is True:
+                self.require_internal(current, name)
+            ctx.check_cancelled()
+            previous = current.settings
+            self._forget(ctx, channel)
+            sent.append(name)
+            expected = self.write_setting(ctx, channel, name, value, previous)
+            self._check_errors(ctx)
+            current = self._channel(ctx, channel)
+            moved = moved_settings(row, previous, current.settings) - {name}
+            side_effects |= moved & expected
+            unexpected |= moved - expected
+            problem = None
+            if current.output != "on":
+                problem = f"{channel} read {current.output} after {name}"
+            elif current.settings[name] is None or not self.setting_matches(
+                name, value, current.settings
+            ):
+                problem = (
+                    f"{name} did not read back as requested: sent {value!r}, read"
+                    f" {current.settings[name]!r}"
+                )
+            elif not current.within(row, bound):
+                judged = current.judged_peaks(row)
+                read = "unknown" if judged is None else self._show(channel, judged)
+                problem = f"{channel}'s peaks read {read} after {name}, outside {shown}"
+            elif (moved - expected) & set(LEVEL_SETTINGS):
+                problem = (
+                    f"{_listed(sorted((moved - expected) & set(LEVEL_SETTINGS)))}"
+                    f" moved unexpectedly after {name}"
+                )
+            if problem is not None:
+                raise ToolError(
+                    f"{problem}. Nothing more was sent.",
+                    unit=unit,
+                    next_step=f"Check {unit}_status.",
+                )
+        return current, side_effects, unexpected
+
+    def _live_start(
+        self, ctx: SequenceContext, channel: str, before: ChannelStatus
+    ) -> ChannelStatus:
+        """A live write starts from the present signal: the display basis set
+        back and verified, every peak known and no external input on."""
+        current = self.display_basis(ctx, channel, before)
+        self.require_basis(current)
+        self._require_no_external(channel, current)
+        return current
+
+    def _covered_bound(
+        self, channel: str, cover: Cover, current: ChannelStatus
+    ) -> Levels:
+        """The cover and the limits in force, which the present signal must lie
+        inside before any unmarked live write."""
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        limits = self.signed_limits(channel).limits
+        bound = intersect(cover.envelope, limits)
+        if bound is None or not current.within(row, bound):
+            judged = current.judged_peaks(row)
+            read = "unknown" if judged is None else self._show(channel, judged)
+            raise ToolError(
+                f"{channel}'s present peaks, {read}, aren't inside your cover"
+                f" {self._show(channel, cover.envelope)} and the limits"
+                f" {self._show(channel, limits)}.",
+                unit=unit,
+                next_step=f"Use {unit}_set_live to approve the signal as it is.",
+            )
+        return bound
+
+    def _live_configure(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        changes: dict[str, Setting],
+        before: ChannelStatus,
+        found: list[str],
+        arming: object | None,
+    ) -> ConfigureResult:
+        """An unmarked change to a live channel, under this session's cover."""
+        unit = self.unit.name
+        cover, why = self._usable_cover(ctx, channel, arming)
+        if before.output != "on" or cover is None:
+            self._refuse_live(channel, before.output, why)
+        assert cover is not None
+        current = self._live_start(ctx, channel, before)
+        bound = self._covered_bound(channel, cover, current)
+        order = self._live_order(current, changes, bound)
+        if order is None:
+            raise ToolError(
+                f"No order of these level writes keeps every state inside"
+                f" {self._show(channel, bound)}, your cover within the limits.",
+                unit=unit,
+                next_step=(
+                    f"Use {unit}_set_live, or turn the output off with"
+                    f" {unit}_output_off, configure it, then preview the next"
+                    f" turn-on with {unit}_preview_output_on."
+                ),
+            )
+
+        def stop() -> str | None:
+            # The cover is checked again before each write: its deadline or
+            # grant may end between them.
+            why = self._usable_cover(ctx, channel, arming)[1]
+            return why or None
+
+        sent: list[str] = []
+        after, side_effects, unexpected = self._live_writes(
+            ctx, channel, changes, order, current, bound, stop, sent
+        )
+        return ConfigureResult(
+            channel=channel,
+            before=before,
+            after=after,
+            side_effects=sorted(side_effects),
+            unexpected=sorted(unexpected),
+            notes=[*found, f"Sent under your cover: {', '.join(sent)}."],
+        )
+
+    def _armed_range(
+        self, ctx: SequenceContext, channel: str, arming: object | None
+    ) -> Levels:
+        """The range of the grant an armed call runs under, on ``channel``."""
+        active = getattr(arming, "active", None)
+        grant = active(ctx.authority.session) if active is not None else None
+        if grant is None or grant.id != ctx.authority.grant_id:
+            raise ToolError(
+                "The arming grant this call runs under has ended.", unit=self.unit.name
+            )
+        bounds = grant.envelope.get(self.unit.name, {}).get(channel)
+        if not isinstance(bounds, LevelRange):
+            raise ToolError(
+                f"The arming grant gives {channel} no signed range.",
+                unit=self.unit.name,
+            )
+        return Levels(bounds.low, bounds.high)
+
+    def _set_live_plan(
+        self,
+        channel: str,
+        change: dict[str, Setting],
+        current: ChannelStatus,
+        envelope: Levels,
+        grant: Levels | None,
+    ) -> tuple[list[str], Levels]:
+        """The order of a live change's writes and the bound every state they
+        leave lies inside: the hull of the present peaks and the new envelope,
+        and under a grant also the grant and the limits, so a write may bring an
+        outside signal straight inside but never leave one outside. Refuses a new
+        envelope outside the limits or not containing the new peaks."""
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        limits = self.signed_limits(channel).limits
+        load = current.declared_load
+        if not contains(row, limits, envelope, resolved=True):
+            raise ToolError(
+                f"The new envelope {self._show(channel, envelope)} isn't within the"
+                f" limits {self._show(channel, limits)}.",
+                unit=unit,
+                next_step=f"{unit}_preview_set_live proposes one.",
+            )
+        new = predicted_peaks(row, final_settings(current.settings, change), load)
+        if not contains(row, envelope, new, resolved=True):
+            shown = "unknown" if new is None else self._show(channel, new)
+            raise ToolError(
+                f"The new peaks, {shown}, aren't inside the new envelope"
+                f" {self._show(channel, envelope)}.",
+                unit=unit,
+                next_step=f"{unit}_preview_set_live proposes one.",
+            )
+        judged = current.judged_peaks(row)
+        assert judged is not None
+        bound: Levels | None = hull(judged, envelope)
+        if grant is not None:
+            assert bound is not None
+            bound = intersect(bound, limits, grant)
+        order = None if bound is None else self._live_order(current, change, bound)
+        if order is None or bound is None:
+            inside = "nothing" if bound is None else self._show(channel, bound)
+            what = (
+                "the present peaks and the new envelope, within the grant"
+                if grant is not None
+                else "the present peaks and the new envelope"
+            )
+            raise ToolError(
+                f"No order of these writes keeps every state inside {inside}, {what}.",
+                unit=unit,
+                next_step=(
+                    f"Turn the output off with {unit}_output_off, configure it, then"
+                    f" preview the next turn-on with {unit}_preview_output_on"
+                    + (
+                        f", or call {unit}_set_live directly for the user's approval."
+                        if grant is not None
+                        else "."
+                    )
+                ),
+            )
+        return order, bound
+
+    def _set_live(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        args: SetLiveArgs,
+        change: dict[str, Setting],
+        arming: object | None,
+    ) -> SetLiveResult | FailedRaise:
+        """Read the channel on, set the display basis back, check ``before``, the
+        notes and the new envelope, choose an order, commit, record the new
+        timer, then write each setting and read it back. Never sends ON."""
+        book = self._book()
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        op_id: str | None = None
+        status = "unknown"
+        sent: list[str] = []
+        try:
+            with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+                before = self._channel(ctx, channel)
+                if before.output != "on":
+                    way = "output_on" if before.output == "off" else "status"
+                    raise ToolError(
+                        f"{channel} is {before.output}. Use {unit}_{way}.", unit=unit
+                    )
+                current = self._live_start(ctx, channel, before)
+                load = current.declared_load
+                assert current.nominal_peaks is not None
+                text = describe(row, current.settings, current.nominal_peaks, load)
+                if problem := checked_text_problem(
+                    [args.before],
+                    [text],
+                    mismatch=f"{channel} now reads: {text}",
+                ):
+                    raise ToolError(
+                        f"before doesn't match a fresh reading. {problem}",
+                        unit=unit,
+                        next_step=f"{unit}_preview_set_live prepares it again.",
+                    )
+                envelope = Levels(args.envelope.low, args.envelope.high)
+                notes = approval_notes(
+                    row,
+                    {channel: envelope},
+                    {channel: load},
+                    args.timer_s,
+                    self.always_live(),
+                    change=True,
+                )
+                self._check_copied(args.notes, notes, "notes", "preview_set_live")
+                grant = (
+                    self._armed_range(ctx, channel, arming)
+                    if ctx.authority.route == "arming"
+                    else None
+                )
+                order, bound = self._set_live_plan(
+                    channel, change, current, envelope, grant
+                )
+                self._check_errors(ctx)
+                identity = ctx.unit.identity
+                assert identity is not None
+                plan = book.plan([channel], args.timer_s)
+                detail = {
+                    "channels": [channel],
+                    "before": text,
+                    "change": change,
+                    "envelope": {channel: {"high": envelope.high, "low": envelope.low}},
+                    "load": {channel: load},
+                    "timer_s": args.timer_s,
+                    "serial": identity.serial,
+                    **plan.detail(),
+                }
+                op_id = ctx.commit(
+                    Effect.ENERGIZE,
+                    detail,
+                    {channel: LevelRange(high=envelope.high, low=envelope.low)},
+                    timer_s=args.timer_s,
+                )
+                book.begin(op_id, plan)
+
+                def stop() -> str | None:
+                    if book.expired(plan):
+                        return "the change's timer deadline has passed"
+                    return None
+
+                try:
+                    after, _, _ = self._live_writes(
+                        ctx, channel, change, order, current, bound, stop, sent
+                    )
+                except ToolError as error:
+                    if sent:
+                        raise
+                    # Nothing of the change went out: it changed nothing, and any
+                    # cover stands as it was.
+                    status = "failed"
+                    ctx.set_outcome("failed", {"reason": str(error)})
+                    return FailedRaise(error)
+                status = "done"
+                ctx.set_outcome("done", {"sent": sent})
+                self._covers()[channel] = Cover(
+                    channel=channel,
+                    session=ctx.authority.session,
+                    op_id=op_id,
+                    generation=ctx.unit.generation,
+                    safe_epoch=ctx.unit.safe_epoch,
+                    deadline=plan.deadline,
+                    envelope=envelope,
+                    grant_id=ctx.authority.grant_id
+                    if ctx.authority.route == "arming"
+                    else None,
+                )
+                ctx.unit.turned_on_by = {**ctx.unit.turned_on_by, channel: op_id}
+                result = SetLiveResult(
+                    op_id=op_id,
+                    channel=channel,
+                    sent=sent,
+                    envelope=args.envelope,
+                    timer_s=args.timer_s,
+                    deadline=clock_text(plan.deadline_wall),
+                    before=before,
+                    after=after,
+                    notes=list(found),
+                )
+            return result
+        except BaseException:
+            if op_id is not None:
+                status = "unknown"
+                if sent:
+                    # What was sent isn't established: no unmarked live
+                    # authority until a read does.
+                    self._end_covers([channel])
+            raise
+        finally:
+            if op_id is not None:
+                book.settle(op_id, status)
+
+    @tool(name="set_live", title="Change the live signal", effect=Effect.ENERGIZE)
+    async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
+        """Change the generator's live signal and approve its new voltage range.
+        Pass preview_set_live's arguments exactly. The channel must read on. Each
+        write keeps the signal within the present peaks and the new envelope.
+        Never turns an output on. The new timer replaces the old once it works."""
+        unit = self.unit.name
+        channel = self._one_channel(args.channel)
+        change = self._checked_change(call, args.change)
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._set_live(
+                ctx, channel, args, change, getattr(call.app, "arming", None)
+            ),
+            label=f"{unit}_set_live",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30 + 2 * len(change),
+        )
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result
+
+    def _checked_change(
+        self, call: CallContext, change: SignalChange
+    ) -> dict[str, Setting]:
+        changes = change.model_dump(exclude_none=True)
+        if not changes:
+            raise ToolError("Give at least one setting to change.")
+        unit = self.unit.name
+        return {
+            name: self.check_setting(call.app.catalogs[unit], name, value)
+            for name, value in changes.items()
+        }
+
+    def _preview_set_live(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        change: dict[str, Setting],
+        args: PreviewSetLiveArgs,
+        clip: Levels | None,
+        timer_s: float | str,
+        blocked: list[str],
+    ) -> PreviewSetLiveResult:
+        row = self._configured_row(self.unit)
+        unit = self.unit.name
+        current = self._channel(ctx, channel)
+        new = None
+        arguments = None
+        if current.output != "on":
+            way = "output_on" if current.output == "off" else "status"
+            blocked.append(f"{channel} is {current.output}: use {unit}_{way}")
+        elif problem := self._turn_on_problem(
+            channel, current.model_copy(update={"output": "off"})
+        ):
+            blocked.append(problem)
+        else:
+            assert current.nominal_peaks is not None
+            load = current.declared_load
+            limits = self.signed_limits(channel).limits
+            new = predicted_peaks(row, final_settings(current.settings, change), load)
+            if args.envelope is not None:
+                envelope = Levels(args.envelope.low, args.envelope.high)
+            elif new is None:
+                envelope = None
+                blocked.append(f"{channel}'s new peaks can't be predicted")
+            else:
+                envelope = proposed_envelope(
+                    row, new, [limits, *([clip] if clip else [])]
+                )
+            if envelope is not None:
+                try:
+                    self._set_live_plan(channel, change, current, envelope, clip)
+                except ToolError as error:
+                    blocked.append(str(error))
+            if self.timer is None:
+                blocked.append("the service timer isn't running: restart Beamfind")
+            if not blocked and envelope is not None:
+                arguments = SetLiveArgs(
+                    channel=channel,
+                    change=SignalChange.model_validate(change),
+                    before=describe(row, current.settings, current.nominal_peaks, load),
+                    envelope=LevelRange(high=envelope.high, low=envelope.low),
+                    timer_s=timer_s,
+                    notes=approval_notes(
+                        row,
+                        {channel: envelope},
+                        {channel: load},
+                        timer_s,
+                        self.always_live(),
+                        change=True,
+                    ),
+                )
+        return PreviewSetLiveResult(arguments=arguments, blocked=blocked, peaks=new)
 
     @tool(
         name="preview_set_live",
         title="Preview a live generator change",
         effect=Effect.PASSIVE,
     )
-    async def preview_set_live(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Prepare the exact arguments for changing the generator's live signal."""
-        raise ToolError("Live signal previews are unavailable.")
+    async def preview_set_live(
+        self, call: CallContext, args: PreviewSetLiveArgs
+    ) -> PreviewSetLiveResult:
+        """Prepare the exact arguments for changing the generator's live signal.
+        Reads the generator and writes nothing. Pass arguments to set_live
+        exactly. blocked says why it proposes nothing and what to use. Give grant
+        to get the notes bench_arm will need."""
+        unit = self.unit.name
+        channel = self._one_channel(args.channel)
+        change = self._checked_change(call, args.change)
+        grant_notes = self._checked_grant(args.grant)
+        grant = self._session_grant(call)
+        ranges = (
+            grant[0]
+            if grant is not None
+            else {ch: Levels(r.low, r.high) for ch, r in (args.grant or {}).items()}
+        )
+        notes: list[str] = []
+        blocked: list[str] = []
+        timer_s = self._proposed_timer(args.timer_s, grant, notes, blocked)
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._preview_set_live(
+                ctx,
+                channel,
+                change,
+                args,
+                ranges.get(channel),
+                timer_s,
+                blocked,
+            ),
+            label=f"{unit}_preview_set_live",
+            authority=call.authority,
+            writes=False,
+            deadline_s=30,
+        )
+        result.grant_notes = grant_notes
+        result.notes = [*notes, *result.notes]
+        return result
 
-    @tool(name="set_live", title="Change the live signal", effect=Effect.ENERGIZE)
-    async def set_live(self, call: CallContext, args: ToolInput) -> ToolResult:
-        """Change the generator's live signal and approve its new voltage range."""
-        raise ToolError("Live signal changes are unavailable.")
+    def _trigger(
+        self, ctx: SequenceContext, channel: str, arming: object | None
+    ) -> TriggerResult:
+        """A manual trigger is judged as a live write: on a live channel only
+        under this session's cover, from a signal inside it."""
+        with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
+            before = self._channel(ctx, channel)
+            if before.output != "off":
+                cover, why = self._usable_cover(ctx, channel, arming)
+                if before.output != "on" or cover is None:
+                    self._refuse_live(channel, before.output, why)
+                assert cover is not None
+                current = self._live_start(ctx, channel, before)
+                self._covered_bound(channel, cover, current)
+            ctx.check_cancelled()
+            self.send_trigger(ctx, channel)
+            self._check_errors(ctx)
+            return TriggerResult(
+                channel=channel, output=self.output_now(ctx, channel), notes=found
+            )
+
+    @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)
+    async def trigger(self, call: CallContext, args: TriggerArgs) -> TriggerResult:
+        """Send the generator a manual trigger for a burst or sweep.
+        On a live output it needs your cover from a turn-on or live change, with
+        the present signal inside it."""
+        unit = self.unit.name
+        channel = self._one_channel(args.channel)
+        arming = getattr(call.app, "arming", None)
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._trigger(ctx, channel, arming),
+            label=f"{unit}_trigger",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
 
     def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
         model = self.limits_model

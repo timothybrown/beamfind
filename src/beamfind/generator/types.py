@@ -12,6 +12,7 @@ from pydantic import (
     model_validator,
 )
 
+from beamfind.arming import LevelRange
 from beamfind.generator.levels import (
     GeneratorModelRow,
     Levels,
@@ -20,6 +21,7 @@ from beamfind.generator.levels import (
     at_load,
     contains,
 )
+from beamfind.generator.timer import MAX_TIMER_S, MIN_TIMER_S
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
 
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
@@ -50,10 +52,9 @@ class LimitsResult(ToolResult):
     after: LimitTables
 
 
-class ConfigureArgs(ToolInput):
-    """One channel. Frequencies in Hz, times in seconds and phases in radians."""
+class SignalChange(ToolInput):
+    """Signal settings. Frequencies in Hz, times in seconds and phases in radians."""
 
-    channel: str | None = None
     shape: str | None = Field(
         None, description="Waveform name, edit memory or user slot"
     )
@@ -127,6 +128,12 @@ class ConfigureArgs(ToolInput):
         return self
 
 
+class ConfigureArgs(SignalChange):
+    """One channel. Frequencies in Hz, times in seconds and phases in radians."""
+
+    channel: str | None = None
+
+
 class ArbLoadArgs(ToolInput):
     points: list[StrictInt] = Field(
         default_factory=list, description="One cycle in integer sample codes"
@@ -185,21 +192,26 @@ class ChannelStatus(BaseModel):
     timer: dict | None = None
     settings: Settings
 
-    def within(self, row: GeneratorModelRow, bounds: Levels) -> bool:
-        """Compare the readings at the row's resolution, keeping coarser uncertainty."""
+    def judged_peaks(self, row: GeneratorModelRow) -> Levels | None:
+        """The peaks every check compares, at the row's resolution: the displayed
+        ones where the display resolves a step or better, else the readback's
+        bounds, which keep a coarser display's uncertainty. None if unknown."""
         if self.peaks is None:
-            return False
+            return None
         errors = row.readback_errors(self.settings)
         if errors is None:
-            return False
+            return None
         # A reading already resolved to a step or better needs no second
         # rounding allowance at that step. A coarser display can conceal
         # whole steps. Keep the full bounds in the report in either case.
         amplitude, offset = errors
         error = offset if self.settings["shape"] == "dc" else max(amplitude, offset)
         step = at_load(row, 2 * error, self.settings["load"], self.declared_load)
-        signal = self.nominal_peaks if step <= row.resolution_v else self.peaks
-        return contains(row, bounds, signal, resolved=True)
+        return self.nominal_peaks if step <= row.resolution_v else self.peaks
+
+    def within(self, row: GeneratorModelRow, bounds: Levels) -> bool:
+        """Compare the readings at the row's resolution, keeping coarser uncertainty."""
+        return contains(row, bounds, self.judged_peaks(row), resolved=True)
 
 
 class GeneratorStatus(ToolResult):
@@ -222,3 +234,106 @@ class ConfigureResult(ToolResult):
     unexpected: list[str]
     after: ChannelStatus
     before: ChannelStatus
+
+
+# Seconds from 1 to 60,000, or "none" (prompted calls only: a grant refuses it).
+TimerSeconds = (
+    Annotated[
+        float,
+        Field(strict=True, ge=MIN_TIMER_S, le=MAX_TIMER_S, allow_inf_nan=False),
+    ]
+    | Literal["none"]
+)
+Envelope = dict[str, LevelRange]
+
+
+class OutputOnArgs(ToolInput):
+    channels: list[str] = Field(min_length=1, description="The channels to turn on")
+    envelope: Envelope = Field(
+        description="High and low per channel in volts at the declared load"
+    )
+    timer_s: TimerSeconds = Field(
+        description='Seconds until Beamfind turns the outputs off, or "none"'
+    )
+    expect: dict[str, str] = Field(description="Copy exactly from the preview")
+    notes: list[str] = Field(description="Copy exactly from the preview")
+
+
+class PreviewOnArgs(ToolInput):
+    channels: list[str] | None = Field(
+        None, description="The channels to turn on; leave out for every channel"
+    )
+    envelope: Envelope | None = Field(
+        None, description="Your own high and low per channel, at the declared load"
+    )
+    timer_s: TimerSeconds | None = None
+    grant: Envelope | None = Field(
+        None, description="A grant's high and low per channel, for its notes"
+    )
+
+
+class PreviewOnResult(ToolResult):
+    arguments: OutputOnArgs | None = Field(
+        description="The exact output_on arguments, or null while blocked"
+    )
+    blocked: list[str]
+    peaks: dict[str, Levels | None]
+    grant_notes: list[str] | None = None
+
+
+class OutputOnResult(ToolResult):
+    op_id: str
+    outputs: dict[str, OutputState]
+    envelope: Envelope
+    timer_s: float | Literal["none"]
+    deadline: str | None
+
+
+class SetLiveArgs(ToolInput):
+    channel: str
+    change: SignalChange
+    before: str = Field(description="Copy exactly from the preview")
+    envelope: LevelRange = Field(
+        description="The new high and low in volts at the declared load"
+    )
+    timer_s: TimerSeconds
+    notes: list[str] = Field(description="Copy exactly from the preview")
+
+
+class PreviewSetLiveArgs(ToolInput):
+    channel: str | None = None
+    change: SignalChange
+    envelope: LevelRange | None = None
+    timer_s: TimerSeconds | None = None
+    grant: Envelope | None = Field(
+        None, description="A grant's high and low per channel, for its notes"
+    )
+
+
+class PreviewSetLiveResult(ToolResult):
+    arguments: SetLiveArgs | None = Field(
+        description="The exact set_live arguments, or null while blocked"
+    )
+    blocked: list[str]
+    peaks: Levels | None = Field(description="The new peaks, as the change sets them")
+    grant_notes: list[str] | None = None
+
+
+class SetLiveResult(ToolResult):
+    op_id: str
+    channel: str
+    sent: list[str]
+    envelope: LevelRange
+    timer_s: float | Literal["none"]
+    deadline: str | None
+    before: ChannelStatus
+    after: ChannelStatus
+
+
+class TriggerArgs(ToolInput):
+    channel: str | None = None
+
+
+class TriggerResult(ToolResult):
+    channel: str
+    output: OutputState

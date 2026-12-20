@@ -5,7 +5,7 @@ from abc import ABC, abstractmethod
 from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
 from beamfind.generator.types import InstrumentError
-from beamfind.instruments.base import OutputState
+from beamfind.instruments.base import OutputState, ToolError
 from beamfind.workers import SequenceContext
 
 
@@ -111,6 +111,11 @@ class GeneratorHooks(ABC):
 
     @abstractmethod
     def panel_stop(self) -> str: ...
+
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's manual trigger for a burst or sweep, and nothing else.
+        A family with no manual trigger keeps this refusal."""
+        raise ToolError("This generator has no manual trigger.")
 
 
 class WaveformHooks(GeneratorHooks):

@@ -560,6 +560,11 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             raise Refused("The output is turned on only after the call's commit.")
         ctx.send("output.state", {"x": 1, "state": True})
 
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        # Programmer p. 2-95: one trigger event for a burst or sweep.
+        self._check_channel(channel)
+        ctx.send("trigger.immediate", {})
+
     def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
         self._check_channel(channel)
         settings = {name: field.read(ctx) for name, field in _FIELDS.items()}
