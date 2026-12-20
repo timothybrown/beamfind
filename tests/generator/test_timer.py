@@ -532,12 +532,13 @@ async def test_none_arms_no_timer(tmp_path):
         book.plan([], 60)
 
 
-def journal_op(journal, book, op_id, timer_s, status, *, serial=SERIAL):
-    """A generator commit in ``journal``, its detail as ``book``'s plan writes it;
-    ``status`` None leaves it with no outcome."""
+def journal_op(journal, book, op_id, timer_s, status, *, serial=SERIAL, damage=None):
+    """A generator commit in ``journal``, its detail as ``book``'s plan writes it,
+    with ``damage`` replacing fields of its timer detail; ``status`` None leaves it
+    with no outcome."""
     plan = book.plan(["CH1"], timer_s)
     detail = {"expect": "sine", "serial": serial} | plan.detail()
-    detail[TIMER_DETAIL] = detail[TIMER_DETAIL] | {"serial": serial}
+    detail[TIMER_DETAIL] = detail[TIMER_DETAIL] | {"serial": serial} | (damage or {})
     journal.intent(
         op_id,
         session=None,
@@ -606,11 +607,44 @@ CASE_PROBLEMS = {
 }
 
 
-@pytest.mark.parametrize("case", [*CASES, "unreadable", "swapped back"])
+@pytest.mark.parametrize("case", [*CASES, "unreadable", "swapped back", "damaged"])
 async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
     clock = FakeClock()
     before = make_book(tmp_path, clock)
     journal = Journal(tmp_path)
+    if case == "damaged":
+        # Damaged but parseable history: a deadline no clock can show, one too
+        # large for a float, and one far beyond its own timer. Start-up goes on,
+        # the readable obligations work, and a notice that can't be published
+        # never keeps a claim from its OFF.
+        journal_op(journal, before, "A", 600, "done")
+        journal_op(journal, before, "B", 60, "unknown", damage={"deadline_wall": -1e20})
+        journal_op(
+            journal, before, "C", 60, "unknown", damage={"deadline_wall": 10**400}
+        )
+        journal_op(journal, before, "D", 60, None, damage={"deadline_wall": 1e300})
+        journal_op(journal, before, "E", 60, None, damage={"timer_s": 10**400})
+
+        def broken_notices(edit):
+            raise RuntimeError("the notices can't be edited")
+
+        book = make_book(tmp_path, clock, edit_notices=broken_notices)
+        problems = book.restore(journal.operations())
+        assert [p.split(":")[0] for p in problems] == ["operation C", "operation E"]
+        assert standing(book) == ["A", "B", "D"]
+        late = book.obligations("CH1")[2]
+        assert late.deadline_wall == clock.wall() + 60
+        assert late.deadline == clock.monotonic() + 60
+        assert len(book.notices()) == 2  # unreadable details, and B overdue
+        assert all("afg_output_off" in line for line in book.busy_reasons())
+        assert book.view("CH1")["overdue"] is True
+        [claim] = book.claim_due()
+        assert claim.op_id == "B"
+        book.release("CH1")
+        attempts, _ = await fire(book, FakeCtx(), Log(), ["off"])
+        assert [a.result for a in attempts] == ["off"]
+        assert standing(book) == []
+        return
     if case == "swapped back":
         # One unit, CH1: instrument A's timer ended by a verified off, then
         # instrument B's, then A is back. A's end must still stand.

@@ -112,7 +112,24 @@ def suspend_counting_clock() -> Callable[[], float]:
 
 
 def _clock_text(wall: float) -> str:
-    return time.strftime("%H:%M:%S", time.localtime(wall))
+    """A wall time as a clock time; one the system can't show (from damaged
+    history) is shown as unknown rather than stopping a notice."""
+    try:
+        return time.strftime("%H:%M:%S", time.localtime(wall))
+    except OverflowError, OSError, ValueError:
+        return "an unknown time"
+
+
+def _seconds(value: object) -> float | None:
+    """``value`` as a finite float, or None if it isn't a number that is one (a
+    bool, a string, NaN, infinity, or an integer too large for a float)."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    try:
+        found = float(value)
+    except OverflowError:
+        return None
+    return found if math.isfinite(found) else None
 
 
 def _describe(error: BaseException) -> str:
@@ -125,18 +142,17 @@ def _check_timer(timer_s: object, *, bounded: bool = True) -> float | str:
     positive number: it is history, and a timer it armed stands whatever it was."""
     if timer_s == NO_TIMER and isinstance(timer_s, str):
         return NO_TIMER
+    seconds = _seconds(timer_s)
     if (
-        isinstance(timer_s, bool)
-        or not isinstance(timer_s, int | float)
-        or not math.isfinite(timer_s)
-        or timer_s <= 0
-        or (bounded and not MIN_TIMER_S <= timer_s <= MAX_TIMER_S)
+        seconds is None
+        or seconds <= 0
+        or (bounded and not MIN_TIMER_S <= seconds <= MAX_TIMER_S)
     ):
         raise ValueError(
             f"a timer is {MIN_TIMER_S:.0f} to {MAX_TIMER_S:.0f} seconds, or"
             f' "none", not {timer_s!r}'
         )
-    return timer_s
+    return timer_s if isinstance(timer_s, float) or bounded else seconds
 
 
 def _check_channels(
@@ -279,15 +295,13 @@ def _plan_from_detail(found: object) -> TimerPlan:
         raise BadTimerDetail(f"its timer detail has no channel list ({channels!r})")
     channels = _check_channels(channels)
     timer_s = _check_timer(found.get("timer_s"), bounded=False)
-    wall = found.get("deadline_wall")
-    if timer_s == NO_TIMER:
-        wall = None
-    elif (
-        isinstance(wall, bool)
-        or not isinstance(wall, int | float)
-        or not math.isfinite(wall)
-    ):
-        raise BadTimerDetail(f"its timer detail has no deadline ({wall!r})")
+    wall = None
+    if timer_s != NO_TIMER:
+        wall = _seconds(found.get("deadline_wall"))
+        if wall is None:
+            raise BadTimerDetail(
+                f"its timer detail has no deadline ({found.get('deadline_wall')!r})"
+            )
     return TimerPlan(serial, channels, timer_s, None, wall)
 
 
@@ -304,7 +318,9 @@ def replay(
     serial and channel, every obligation at or before the operation it names
     ends, if that operation is one of the timers of that serial and channel; one
     that isn't ends nothing, and is reported. Deadlines are put back on the
-    clock from their wall times, as of ``clock_now`` and ``wall_now``."""
+    clock from their wall times, as of ``clock_now`` and ``wall_now``. A deadline
+    later than its own timer from now can't be one a commit made, so it is brought
+    in to that, the earlier, safer time."""
     standing: dict[tuple[str, str], list[Obligation]] = {}
     # For each serial and channel, the place of each operation with its timer.
     places: dict[tuple[str, str], dict[str, int]] = {}
@@ -320,7 +336,7 @@ def replay(
             continue
         try:
             plan = _plan_from_detail(detail[TIMER_DETAIL])
-        except ValueError as e:
+        except (ValueError, OverflowError, TypeError) as e:
             problems.append(f"operation {op_id}: {e}")
             continue
         status = str(operation.get("status"))
@@ -329,13 +345,14 @@ def replay(
             own = None
             if plan.deadline_wall is not None:
                 assert not isinstance(plan.timer_s, str)
+                wall = min(plan.deadline_wall, wall_now + plan.timer_s)
                 own = Obligation(
                     op_id=op_id,
                     serial=plan.serial,
                     channel=channel,
                     seq=seq,
-                    deadline=clock_now + (plan.deadline_wall - wall_now),
-                    deadline_wall=plan.deadline_wall,
+                    deadline=clock_now + (wall - wall_now),
+                    deadline_wall=wall,
                     timer_s=plan.timer_s,
                 )
             key = (plan.serial, channel)
@@ -596,18 +613,24 @@ class TimerBook:
 
     def publish(self, ctx: SequenceContext | None = None) -> None:
         """Replace the unit's standing timer notices with ``notices()``, through
-        ``edit_notices``, or else ``ctx``'s; with neither, nothing."""
+        ``edit_notices``, or else ``ctx``'s; with neither, nothing. It never
+        raises: a notice that can't be published never stops a turn-off."""
         edit = self._edit_notices
         if edit is None and ctx is not None:
             edit = ctx.edit_notices
         if edit is None:
             return
-        lines = self.notices()
-        edit(
-            lambda notices: (
-                [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines
+        try:
+            lines = self.notices()
+            edit(
+                lambda notices: (
+                    [n for n in notices if not n.startswith(NOTICE_PREFIX)] + lines
+                )
             )
-        )
+        except Exception:
+            log.exception(
+                "%s: the service timer's notices couldn't be published", self.unit
+            )
 
     def notices(self) -> list[str]:
         """The standing notices: each channel whose turn-off is due and hasn't read
