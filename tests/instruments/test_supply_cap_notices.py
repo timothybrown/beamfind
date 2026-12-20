@@ -20,11 +20,16 @@ from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
-layout = lowers.layout
 session = lowers.session
 
 
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
+
+
 @pytest.mark.parametrize("mode", ["status", "local", "series", "ignored", "recheck"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_verbatim(bench, session, mode):
     async with bench(audit=True) as (app, sim, _, client):
         result, off = await with_a_turn_off_waiting(
@@ -179,6 +184,7 @@ async def test_unsent_cap_command(bench, monkeypatch, op, fault):
 
 
 @pytest.mark.parametrize("mode", ["NONE", "PARALLEL"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_a_changed_mode_retires_the_old_reason(bench, session, mode):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         before = await supply_notices(client)
@@ -320,6 +326,7 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
         ("raise", {"volts": 6}, 6),
     ],
 )
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_paired_limit_change_explains_the_pending_cap(
     bench, change, fields, target
 ):
@@ -345,6 +352,7 @@ async def test_paired_limit_change_explains_the_pending_cap(
         assert reason not in confirmed and not targets(confirmed)
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_unchanged_mode_and_failed_write_keep_their_reasons(bench, session):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         before = await supply_notices(client)
@@ -378,6 +386,7 @@ async def test_ordinary_live_lower_keeps_its_reason_and_single_target(bench):
         assert any(n.startswith("CH1 is on:") for n in await supply_notices(client))
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_first_write_retains_the_original_local_target(bench, session):
     async with pending(bench, session) as (_, sim, _, client):
         [original] = [
@@ -552,6 +561,7 @@ async def test_a_queued_stop_keeps_each_channels_reason_and_one_target(bench, se
 
 
 @pytest.mark.parametrize("call", ["supply_status", "supply_output_on"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_track_read_retires_series_even_on_a_refusal(bench, session, call):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         sim.panel_combine("TRACK")
