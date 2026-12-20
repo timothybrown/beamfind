@@ -11,15 +11,16 @@ edit and a restart); a record for another instrument serial doesn't apply.
 
 It is read lazily, on the meter's worker, the first time a decision or the
 meter's status needs it, never as the driver attaches. A record that can't be read
-counts as recorded: it is moved aside and replaced by one against the bench file's
-present values, so it clears the ordinary way. A failed write keeps the mismatch in
+counts as recorded: it is copied aside and replaced by one against the bench
+file's present values, so it clears the ordinary way (a replacement that can't be
+written leaves it in place). A failed write keeps the mismatch in
 memory for the process, and says it wasn't saved. Nothing here is on any turn-off
 path: a meter has none.
 """
 
 import json
 import math
-import os
+import shutil
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import date
@@ -133,8 +134,9 @@ def load(
     state_dir: Path | None, unit: UnitConfig, wall: Callable[[], float]
 ) -> Mismatch:
     """Read ``unit``'s record. None there: nothing recorded. One that can't be read
-    (or no state directory to read it from) counts as recorded: the file is moved
-    aside and replaced by a record against the bench file's present values."""
+    (or no state directory to read it from) counts as recorded: the file is
+    copied aside and replaced by a record against the bench file's present
+    values."""
     if state_dir is None:
         found = Mismatch(
             Record.against(unit, wall()),
@@ -167,17 +169,23 @@ def _replace(
     aside = path.with_name(f"{path.name}.unreadable-{int(when)}")
     found = Mismatch(Record.against(unit, when), unreadable=why)
     try:
-        os.replace(path, aside)
-        moved = f"moved aside to {aside.name}"
+        shutil.copyfile(path, aside)
+        moved = f"copied aside to {aside.name}"
     except OSError as e:
-        moved = f"couldn't be moved aside ({e})"
+        moved = f"couldn't be copied aside ({e})"
+    # Written over the original, atomically: a write that fails leaves the
+    # unreadable file in place, so the next load still counts it as recorded.
     found.saved = _write(found.record, path, found.notes, unit.name)
+    replaced = (
+        "and replaced by a record against the bench file's present current_jack"
+        " and wiring_date, which an approved bench file edit clears"
+        if found.saved
+        else "and left in place, since its replacement couldn't be written"
+    )
     found.notes.insert(
         0,
         f"{unit.name}'s wiring-mismatch record couldn't be read ({why}), so a"
-        f" mismatch counts as recorded: the file {moved}, and replaced by a record"
-        " against the bench file's present current_jack and wiring_date, which an"
-        " approved bench file edit clears",
+        f" mismatch counts as recorded: the file was {moved}, {replaced}",
     )
     return found
 

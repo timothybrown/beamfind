@@ -1656,7 +1656,7 @@ async def test_an_unreadable_record_refuses_only_the_unmarked_entry(tmp_path):
         assert rig.requested(rig.since(count)) == []
         status = await rig.jack()
         assert status.mismatch.state == "unreadable", status
-        assert "moved aside" in (status.mismatch.note or "")
+        assert "copied aside" in (status.mismatch.note or "")
         assert [p.name for p in state.iterdir() if "unreadable" in p.name]
         assert json.loads(record.read_text())["current_jack"] == "10A"
         # Through the prompt, saying a mismatch is recorded: the entry goes.
@@ -1989,6 +1989,23 @@ def test_a_record_out_of_its_domain_counts_as_unreadable(tmp_path):
     path.write_text(json.dumps(good | {"instrument_serial": "7654321"}))
     found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
     assert found.unreadable is None and not found.recorded(ten_amp)
+
+
+def test_an_unreadable_record_stays_in_place_when_its_replacement_fails(
+    tmp_path, monkeypatch
+):
+    ten_amp = meter_unit(FAMILY, current_jack="10A")
+    path = jack_record.path_for(tmp_path, "meter")
+    path.write_text("{not json")
+
+    def full(path, value, **_):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(jack_record, "write_json_atomic", full)
+    found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
+    assert found.recorded(ten_amp) and found.saved is False
+    assert path.read_text() == "{not json"  # still there for the next load
+    assert [p for p in tmp_path.iterdir() if "unreadable" in p.name]
 
 
 async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_path):
