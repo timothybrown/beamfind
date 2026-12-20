@@ -424,19 +424,6 @@ async def raising_app(example_config, session, clock):
 
 
 @pytest.mark.parametrize("mode", MODES)
-async def test_marks_and_hints(mode, app, session):
-    async with Client(server=build_server(app), mode=mode) as c:
-        tools = {t.name: t for t in (await c.list_tools()).tools}
-    assert tools["supply_output_on"].meta["anthropic/requiresUserInteraction"] is True
-    assert "anthropic/requiresUserInteraction" not in (
-        tools["supply_status"].meta or {}
-    )
-    assert tools["supply_status"].annotations.read_only_hint is True
-    assert tools["supply_configure"].annotations.read_only_hint is False
-    assert all(t.annotations.destructive_hint is None for t in tools.values())
-
-
-@pytest.mark.parametrize("mode", MODES)
 async def test_every_tool_is_marked_and_hinted_by_its_effect(mode, app, session):
     """Global Constraints: requiresUserInteraction on exactly the ENERGIZE and
     DESTRUCTIVE tools; readOnlyHint true on exactly the PASSIVE ones; no
