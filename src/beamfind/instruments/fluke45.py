@@ -92,6 +92,7 @@ from beamfind.meter.types import (
     JackMismatch,
     JackStatus,
     MeterConfiguration,
+    ProbeOutcome,
     ProbeRecord,
     Reading,
     Validity,
@@ -1369,82 +1370,128 @@ class Fluke45Family(MeterDriver):
     def _probe(self, ctx: SequenceContext) -> ProbeRecord:
         """Probe the current jack (the DMM4020 profile only): in a primary DC or
         AC current function with no range-fixing modifier on, send the range only
-        the 10 A jack allows (2 A), read RANGE1? back, then put back the range or
-        autorange it had, reading it back. Confirmed 10 A: accepted, read back and
-        put back. Confirmed mismatch: refused with a bare !> (the bench's answer in
-        the mA jack or with no lead), with nothing else on that could refuse it;
-        on a declared 10 A jack it is recorded. Anything else is inconclusive,
-        saying what blocked it, and records nothing."""
+        the 10 A jack allows (2 A), read RANGE1? back, read FUNC1? again, then put
+        back the range or autorange it had, reading it back. Confirmed 10 A:
+        accepted, read back and put back, in the function it started in.
+        Confirmed mismatch: refused with a bare !> (the bench's answer in the mA
+        jack or with no lead), in that function, with nothing else on that could
+        refuse it; on a declared 10 A jack it is recorded. Anything else is
+        inconclusive, saying what blocked it, and records nothing: an S key
+        recalls a setup even in remote, so a function that changed during the
+        probe makes its answer no proof."""
         unit = self.unit.name
-        when = self._wall()
-        function: str | None = None
-
-        def done(outcome, detail: str) -> ProbeRecord:
-            probe = ProbeRecord(
-                outcome=outcome, function=function, probed_at=when, detail=detail
-            )
-            self.last_probe = probe
-            if outcome == "mismatch" and self.unit.current_jack == "10A":
-                self._record_mismatch(ctx, probe)
-            return probe
-
+        seen = _ProbeSeen(when=self._wall())
         if ctx.unit.profile != DMM4020_PROFILE:
-            return done("inconclusive", "the probe runs only on the DMM4020 profile")
-        function = self._function(ctx, 1)
+            return self._probe_done(
+                ctx, seen, "inconclusive", "the probe runs only on the DMM4020 profile"
+            )
+        function = seen.function = self._function(ctx, 1)
         code = PROBE_RANGE.get(function or "")
         if code is None:
-            return done(
+            return self._probe_done(
+                ctx,
+                seen,
                 "inconclusive",
                 f"the primary display reads {function or 'unknown'}, not DC or AC"
                 " current, where the probe runs",
             )
         modifiers = self._number(ctx, "modifier.query")
+        blocked = None
         if modifiers is None:
-            return done("inconclusive", "MOD? couldn't be read")
-        if modifiers & REL:
-            return done("inconclusive", "REL fixes the range: clear REL first")
-        if modifiers & MINMAX:
-            return done("inconclusive", "MIN MAX fixes the range: clear MIN MAX first")
-        auto = self._number(ctx, "range.auto")
-        fixed = None if auto != 0 else self._number(ctx, "range.query", {"n": 1})
-        if auto not in (0, 1) or (auto == 0 and fixed is None):
-            return done("inconclusive", "the range in use couldn't be read")
+            blocked = "MOD? couldn't be read"
+        elif modifiers & REL:
+            blocked = "REL fixes the range: clear REL first"
+        elif modifiers & MINMAX:
+            blocked = "MIN MAX fixes the range: clear MIN MAX first"
+        if blocked is not None:
+            return self._probe_done(ctx, seen, "inconclusive", blocked)
+        seen.auto = self._number(ctx, "range.auto")
+        if seen.auto == 0:
+            seen.fixed = self._number(ctx, "range.query", {"n": 1})
+        if seen.auto not in (0, 1) or (seen.auto == 0 and seen.fixed is None):
+            return self._probe_done(
+                ctx, seen, "inconclusive", "the range in use couldn't be read"
+            )
         sent = f"RANGE {code}"
         try:
+            seen.sent = True
             ctx.send("range.set", {"code": code})
         except InstrumentRefused as refused:
-            if refused.prompt == "!>" and not refused.lines:
+            seen.sent = False
+            bare = refused.prompt == "!>" and not refused.lines
+            if bare:
                 # The bench's answer sets *ESR? bit 4: the error read doesn't
                 # report it.
                 self._expected_bits |= EXECUTION_ERROR
-                return done(
+            moved = self._moved(ctx, function)
+            if bare and moved is None:
+                return self._probe_done(
+                    ctx,
+                    seen,
                     "mismatch",
                     f"{sent} was refused (!>) in {function}: the lead is in the mA"
                     " jack or in neither",
                 )
-            return done(
+            return self._probe_done(
+                ctx,
+                seen,
                 "inconclusive",
-                f"{sent} answered {refused.prompt}"
-                + (f" after {list(refused.lines)!r}" if refused.lines else ""),
+                moved
+                or (
+                    f"{sent} answered {refused.prompt}"
+                    + (f" after {list(refused.lines)!r}" if refused.lines else "")
+                ),
             )
         read = self._number(ctx, "range.query", {"n": 1})
-        restore = self._restore_range(ctx, auto == 1, fixed)
-        put_back = "autorange" if auto == 1 else f"range {fixed}"
+        moved = self._moved(ctx, function)
+        restore = self._restore_range(ctx, seen.auto == 1, seen.fixed)
+        put_back = seen.put_back
+        failed = f"; putting back {put_back} failed: {restore}" if restore else ""
+        if moved is not None:
+            return self._probe_done(
+                ctx, seen, "inconclusive", f"{moved}, so {sent} proves nothing{failed}"
+            )
         if read != code:
-            return done(
+            return self._probe_done(
+                ctx,
+                seen,
                 "inconclusive",
-                f"{sent} was accepted but RANGE1? read {read}"
-                + (f"; putting back {put_back} failed: {restore}" if restore else ""),
+                f"{sent} was accepted but RANGE1? read {read}{failed}",
             )
         if restore is not None:
-            return done(
+            return self._probe_done(
+                ctx,
+                seen,
                 "inconclusive",
                 f"{sent} was accepted, but putting back {put_back} failed"
                 f" ({restore}): {unit} may be left on range {code}",
             )
-        return done(
-            "10A", f"{sent} was accepted in {function}, and {put_back} put back"
+        return self._probe_done(
+            ctx, seen, "10A", f"{sent} was accepted in {function}, and {put_back} put back"
         )
+
+    def _moved(self, ctx: SequenceContext, function: str | None) -> str | None:
+        """None if the primary still reads ``function``, else what it reads."""
+        again = self._function(ctx, 1)
+        if again == function:
+            return None
+        return (
+            f"the primary display changed from {function} to {again or 'unknown'}"
+            " during the probe (an S key recalls a setup even in remote)"
+        )
+
+    def _probe_done(
+        self, ctx: SequenceContext, seen: _ProbeSeen, outcome: ProbeOutcome, detail: str
+    ) -> ProbeRecord:
+        """The probe's outcome, kept as the last probe; a confirmed mismatch on a
+        declared 10 A jack is recorded."""
+        probe = ProbeRecord(
+            outcome=outcome, function=seen.function, probed_at=seen.when, detail=detail
+        )
+        self.last_probe = probe
+        if outcome == "mismatch" and self.unit.current_jack == "10A":
+            self._record_mismatch(ctx, probe)
+        return probe
 
     def _restore_range(
         self, ctx: SequenceContext, autorange: bool, fixed: int | None
@@ -1495,7 +1542,9 @@ class Fluke45Family(MeterDriver):
             sent: list[str] = []
             probes: list[ProbeRecord] = []
             stopped = None
+            state = displays
             for step, judged in planned:
+                expected = after(step.op, state)
                 if "before" in judged.probe:
                     probe = self._probe(ctx)
                     probes.append(probe)
@@ -1510,7 +1559,7 @@ class Fluke45Family(MeterDriver):
                                 " make the change anyway"
                             ),
                         )
-                stopped = self._run_step(ctx, step, sent)
+                stopped = self._run_step(ctx, step, sent, expected)
                 if stopped is None and "after" in judged.probe:
                     probe = self._probe(ctx)
                     probes.append(probe)
@@ -1522,6 +1571,7 @@ class Fluke45Family(MeterDriver):
                         )
                 if stopped is not None:
                     break
+                state = expected
             after_read = self._read_back(ctx)
         notes = _found_notes(unit, found)
         if stopped is not None:
@@ -1574,10 +1624,12 @@ class Fluke45Family(MeterDriver):
         )
 
     def _run_step(
-        self, ctx: SequenceContext, step: _Step, sent: list[str]
+        self, ctx: SequenceContext, step: _Step, sent: list[str], expected: Displays
     ) -> str | None:
-        """Send one step and read it back: None if it did what it was expected to,
-        else why the call stops."""
+        """Send one step and read it back: its own setting, and both displays,
+        which the next step was judged by (an S key recalls a setup even in
+        remote). None if it did what it was expected to, else why the call
+        stops."""
         try:
             ctx.send(step.entry, step.args)
         except InstrumentRefused as refused:
@@ -1587,12 +1639,18 @@ class Fluke45Family(MeterDriver):
         sent.append(step.text)
         if isinstance(step.op, Wires):
             self.wire_mode_as_sent = step.op.wires
-        if step.check is None:
-            return None
-        problem = step.check(self, ctx)
-        if problem is None:
-            return None
-        return f"after {step.text}, {problem}"
+        problems = [] if step.check is None else [step.check(self, ctx)]
+        read = Displays(
+            self._known(self._function(ctx, 1)), self._known(self._function(ctx, 2))
+        )
+        if read != expected:
+            problems.append(
+                f"the displays read primary {read.primary or 'unknown'}, secondary"
+                f" {read.secondary or 'unknown'}, not primary {expected.primary},"
+                f" secondary {expected.secondary}"
+            )
+        found = [problem for problem in problems if problem is not None]
+        return f"after {step.text}, {'; '.join(found)}" if found else None
 
     def _read_now(self, ctx: SequenceContext) -> MeterConfiguration:
         """The settings as this sequence read them (the comparison, after
@@ -1664,7 +1722,7 @@ class Fluke45Family(MeterDriver):
                 Function("primary", function),
                 f"function.{function.lower()}",
                 None,
-                _check_functions(function, OFF),
+                None,  # the displays' read-back covers it
                 profile,
             )
         if function == OFF:
@@ -1681,7 +1739,7 @@ class Fluke45Family(MeterDriver):
             Function("secondary", function),
             entry,
             {"d": 2},
-            _check_functions(None, function),
+            None,  # the displays' read-back covers it
             profile,
         )
 
@@ -1929,7 +1987,7 @@ class Fluke45Family(MeterDriver):
             probe = None
             state = displays
             for step in steps:
-                stopped = self._run_step(ctx, step, sent)
+                stopped = self._run_step(ctx, step, sent, after(step.op, state))
                 if stopped is not None:
                     break
                 entered = (
@@ -2245,6 +2303,23 @@ class _Step:
     check: _Check | None
 
 
+@dataclass
+class _ProbeSeen:
+    """What a probe has found so far: when it began, the function it runs in, the
+    range it found (autorange, or the fixed range), and whether its own range
+    command went out."""
+
+    when: float
+    function: str | None = None
+    auto: int | None = None
+    fixed: int | None = None
+    sent: bool = False
+
+    @property
+    def put_back(self) -> str:
+        return "autorange" if self.auto == 1 else f"range {self.fixed}"
+
+
 @functools.cache
 def _family_catalog(path) -> Catalog:
     return load_catalog(path)
@@ -2296,26 +2371,6 @@ def _direct_operation(parsed: ParsedCommand) -> Operation:
     if wire == "TRIGGER":
         return Trigger(int(args.get("type", 0)))
     return Neutral(wire)
-
-
-def _check_functions(primary: str | None, secondary: str | None) -> _Check:
-    def check(meter: Fluke45Family, ctx: SequenceContext) -> str | None:
-        found = []
-        if primary is not None:
-            read = meter._function(ctx, 1)
-            if read != primary:
-                found.append(
-                    f"FUNC1? read {read or 'nothing it could decode'}, not {primary}"
-                )
-        if secondary is not None:
-            read = meter._function(ctx, 2)
-            if read != secondary:
-                found.append(
-                    f"FUNC2? read {read or 'nothing it could decode'}, not {secondary}"
-                )
-        return "; ".join(found) or None
-
-    return check
 
 
 def _check_number(entry: str, value: int) -> _Check:

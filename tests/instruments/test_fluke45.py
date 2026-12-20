@@ -36,7 +36,9 @@ from beamfind.instruments import fluke45 as family_module
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     CHANGES_CURRENT_PATH,
+    COMP,
     DISPLAYS_UNREAD,
+    HOLD,
     HOLD_BEYOND_PROFILE,
     NEEDS_PROBE,
     ON_DMM4020,
@@ -1794,3 +1796,82 @@ async def test_the_current_path_tool_is_refused_after_a_power_cycle(tmp_path):
         sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
         assert "*IDN?" in sent and "ADC" not in sent, sent
         assert sim.state.function == "VDC"
+
+
+# --- The probe's evidence, and what a call says when it stops -----------------------
+
+
+def ten_amp_rig(tmp_path, **options):
+    return meter_rig(
+        FAMILY,
+        lambda **o: make_sim(**options, **o),
+        tmp_path,
+        unit=meter_unit(FAMILY, current_jack="10A"),
+    )
+
+
+def during_probe(rig, entry: str, action, *, times: int = 1):
+    """Run ``action`` once (or ``times`` times) when the probe next reads
+    ``entry`` through ``_number``, just after the read."""
+    driver = rig.driver
+    number, probe = driver._number, driver._probe
+    armed = {"on": False, "left": times}
+
+    def watched(ctx, name, args=None):
+        reply = number(ctx, name, args)
+        if armed["on"] and name == entry and armed["left"] > 0:
+            armed["left"] -= 1
+            return action(ctx, name, reply)
+        return reply
+
+    def probing(ctx):
+        armed["on"] = True
+        try:
+            return probe(ctx)
+        finally:
+            armed["on"] = False
+
+    driver._number = watched
+    driver._probe = probing
+
+
+async def test_a_recall_during_the_probe_proves_nothing(tmp_path):
+    # An S key recalls a VDC setup in remote after the probe read FUNC1?: VDC
+    # takes range 5 too, so the probe must see the primary changed, prove
+    # nothing, and the secondary entry it was for is never sent.
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("mA")
+        rig.sim.turn("function", "ADC")
+        rig.sim.save_slot(1, function="VDC")
+
+        def recall(ctx, name, reply):
+            rig.sim.press_s(1)
+            return reply
+
+        during_probe(rig, "range.auto", recall)
+        with pytest.raises(ToolError, match="meter_current_path") as caught:
+            await rig.configure(display="secondary", function="AAC")
+        assert "changed" in str(caught.value), caught.value
+        assert "AAC2" not in rig.lines
+        assert rig.driver.last_probe.outcome == "inconclusive"
+        assert (await rig.jack()).mismatch.state == "none"
+
+
+async def test_a_step_read_back_checks_the_displays_it_rests_on(tmp_path):
+    # A recall during an ordinary step's read-back: the rate reads back right,
+    # but the primary isn't what the next step was judged for, so it stops.
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.save_slot(1, function="OHMS")
+        reply = rig.driver._reply
+
+        def recalling(ctx, entry, args=None):
+            if entry == "rate" and "RATE F" in rig.lines:
+                rig.sim.press_s(1)
+            return reply(ctx, entry, args)
+
+        rig.driver._reply = recalling
+        result = await rig.configure(rate="F", trigger=2)
+        assert result.sent == ["RATE F"], result.sent
+        assert result.stopped and "OHMS" in result.stopped, result.stopped
+        assert "TRIGGER 2" not in rig.lines
+
