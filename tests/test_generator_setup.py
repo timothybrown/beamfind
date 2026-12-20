@@ -8,7 +8,7 @@ from beamfind.sim.tek_afg import SimTekAFG
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, text
-from tests.test_setup_tools import edit, edited
+from tests.test_setup_tools import REASON, edit, edited
 
 
 @pytest.mark.anyio
@@ -35,7 +35,17 @@ async def test_bench_file_edit_adds_a_generator_with_its_first_limits(tmp_path):
     async with running(app, session), connected(app, "legacy", session) as client:
         missing = await edit(client, "afg", after=after)
         assert missing.is_error and "limits" in text(missing)
-        result = edited(await edit(client, "afg", after=after | {"limits": limits}))
+        line = "CH1 \u22120.5 V to +1 V at High Z"
+        unshown = await edit(client, "afg", after=after | {"limits": limits})
+        assert unshown.is_error and line in text(unshown)
+        assert "afg" not in load_bench(path).units
+        arguments = {
+            "unit": "afg",
+            "reason": REASON,
+            "after": after | {"limits": limits},
+            "shown": [line],
+        }
+        result = edited(await client.call_tool("bench_file_edit", arguments))
         assert result["action"] == "add"
         assert load_bench(path).units["afg"].limits == limits
         assert "afg" not in app.workers
