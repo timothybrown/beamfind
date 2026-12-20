@@ -12,6 +12,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
     may define ``on_read_request(size)``, and the port then calls it at the start of
     each read, before it waits, so a device that paces a long reply knows how big a
     transfer the read is waiting for.
+- **Raw bulk-IN:** ``read_raw(size)`` waits for a transfer the device has already
+  been asked for. Only a device with ``raw_transfer(size)`` models this endpoint.
+  A timeout adds no request and leaves the ordinary read's attributes alone.
 - **The 2230's wedge:** a read with no reply ready or coming calls
   ``device.on_unanswered_read()`` and raises TimeoutError. A write while the device is
   stalled raises BrokenPipeError until ``clear()``. That is the 2230's behaviour on
@@ -69,7 +72,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from beamfind.transports.base import DeviceGone
-from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort
+from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort, RawReadTimeout
 
 DEFAULT_TIMEOUT_MS = 5000  # USBTMC_TIMEOUT: every descriptor starts with it
 _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
@@ -231,6 +234,21 @@ class SimKernelPort(KernelPort):
         self._sleep_until(end)
         self.device.on_unanswered_read()
         raise TimeoutError(errno.ETIMEDOUT, "no reply")
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        self._check()
+        collect = getattr(self.device, "raw_transfer", None)
+        if collect is None:
+            raise OSError(errno.ENOTSUP, "device has no raw bulk-IN endpoint")
+        end = self.clock() + self.timeout_ms / 1000
+        self._wait_while_coming(end)
+        self._check()
+        transfer = collect(size)
+        if transfer is not None:
+            return transfer
+        self._sleep_until(end)
+        self._check()
+        raise RawReadTimeout(errno.ETIMEDOUT, "no bulk-IN data")
 
     def transfer_attributes(self) -> int:
         self._check()

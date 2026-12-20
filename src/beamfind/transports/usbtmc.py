@@ -4,6 +4,7 @@ What the driver does, from its source (7.2.15's ``drivers/usb/class/usbtmc.c``):
 - ``write()`` sends one message with EOM set.
 - Every ``read()`` sends a new REQUEST_DEV_DEP_MSG_IN and returns one device transfer,
   of at most the size asked for. ``MSG_IN_ATTR`` then gives that transfer's EOM bit.
+- ``USBTMC_IOCTL_READ`` collects bulk-IN data, header included, without a request.
 - A late reply to an earlier request carries an old tag, and ``read()`` returns
   nothing for it. So a zero-length read always means something went wrong.
 - ``READ_STB`` reads the status byte as it is at that moment.
@@ -18,6 +19,7 @@ takes only a UsbtmcTransport over a kernel port this package knows, the real nod
 or the simulator's, since only their paths to the device it can bar.
 """
 
+import ctypes
 import errno
 import fcntl
 import math
@@ -56,6 +58,7 @@ def _ioc(direction: int, nr: int, size: int) -> int:
 
 
 SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
+READ = _ioc(_IOC_READ | _IOC_WRITE, 14, 12 + struct.calcsize("P"))
 MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
 CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
 CLEAR_OUT_HALT = _ioc(_IOC_NONE, 6, 0)
@@ -76,6 +79,10 @@ MAV = 0x10  # bit 4 of the status byte: a reply is waiting
 _GONE_ERRNOS = frozenset({errno.ENODEV, errno.ENOENT, errno.ESHUTDOWN})
 
 
+class RawReadTimeout(TimeoutError):
+    """A raw bulk-IN read timed out after transferring exactly zero bytes."""
+
+
 class KernelPort(Protocol):
     """One open descriptor on the usbtmc driver, as user space sees it."""
 
@@ -85,6 +92,14 @@ class KernelPort(Protocol):
 
     def read(self, size: int) -> bytes:
         """One request: up to ``size`` bytes of one device transfer."""
+        ...
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        """Collect a queued transfer (payload, EOM) without sending a request.
+
+        RawReadTimeout means no transfer arrived. Even an empty payload arrived
+        with a header, so it is a transfer.
+        """
         ...
 
     def transfer_attributes(self) -> int:
@@ -160,6 +175,35 @@ class FdKernelPort(KernelPort):
     def read(self, size: int) -> bytes:
         with _signals_blocked():
             return self._call(os.read, self._fd, size)
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        # linux/usb/tmc.h: packed usbtmc_message. Allow a DEV_DEP_MSG_IN
+        # header and up to three bytes of padding after the payload.
+        capacity = 12 + ((size + 3) & ~3)
+        buffer = ctypes.create_string_buffer(capacity)
+        # Give ioctl a buffer larger than Python's 1024-byte scratch space so
+        # the kernel's transferred count is visible even on error. Require it
+        # to have been filled in before accepting zero.
+        message = bytearray(1025)
+        struct.pack_into("=III", message, 0, capacity, 0xFFFFFFFF, 0)
+        struct.pack_into("P", message, 12, ctypes.addressof(buffer))
+        with _signals_blocked():
+            try:
+                self._call(fcntl.ioctl, self._fd, READ, message)
+            except TimeoutError as error:
+                count = struct.unpack_from("=I", message, 4)[0]
+                if error.errno == errno.ETIMEDOUT and count == 0:
+                    raise RawReadTimeout(error.errno, "no bulk-IN data") from error
+                raise
+        count = struct.unpack_from("=I", message, 4)[0]
+        if not 12 <= count <= capacity:
+            raise OSError(errno.EIO, f"invalid raw transfer size: {count}")
+        kind, tag, inverse, length, attributes = struct.unpack_from("<BBBxIB", buffer)
+        if kind != 2 or not tag or tag ^ inverse != 0xFF:
+            raise OSError(errno.EIO, "invalid DEV_DEP_MSG_IN header")
+        if length > size or not 0 <= count - 12 - length <= (-length % 4):
+            raise OSError(errno.EIO, "raw transfer doesn't match its declared length")
+        return buffer[12 : 12 + length], bool(attributes & EOM)
 
     def transfer_attributes(self) -> int:
         result = bytearray(1)
