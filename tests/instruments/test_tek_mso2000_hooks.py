@@ -606,6 +606,8 @@ async def test_probe_ratio_refused_unless_no_probe(tmp_path):
                 "CH1",
                 ChannelChange(volts_per_div=1.0, probe_ratio=10.0),
             )
+        assert all("?" in m for m in r.sent), "nothing written"
+        only_the_hook(r)
         assert r.sim.channels["CH1"].gain == 1.0
 
 
@@ -859,6 +861,21 @@ async def test_an_unreadable_select_is_refused_not_reported_off(
         assert len(waveform_queries(sent)) == max(0, garbled_check - 2)
         assert "WAVFrm?" not in sent
         assert r.sim.channels["CH1"].on
+        assert r.health is Health.OK
+
+
+async def test_channel_on_refuses_an_unreadable_reply(tmp_path):
+    # channel_on answers bool, and unknown is never off: a SELect:CH1? reply in
+    # neither form raises, as the read's own checks do.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.tap.rewrite = lambda text: (
+            (lambda reply: b"?GARBLED?\n") if text == "SELect:CH1?" else None
+        )
+        with pytest.raises(ToolError, match="couldn't read whether CH1 is on"):
+            await r.call("channel_on", "CH1")
+        r.tap.rewrite = None
+        assert await r.call("channel_on", "CH1") is True
         assert r.health is Health.OK
 
 
@@ -1192,6 +1209,29 @@ async def test_a_clipped_average_reads_as_clipped_at_either_width(tmp_path):
             wf = r.driver.to_waveform(raw)
             assert wf.provenance["composition"] == "SINGULAR_YT"
             assert not wf.valid.any(), width
+
+
+async def test_width2_decodes_big_endian(tmp_path, unit_config):
+    async with rig(tmp_path) as r:
+        r.sim.signals["CH1"] = Signal("sine", amplitude_v=1.0, freq_hz=1e3)
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        one = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=1))
+        two = r.driver.to_waveform(await r.call("waveform_read", "CH1", width=2))
+    assert two.codes.dtype.itemsize == 2
+    assert (two.codes == one.codes.astype("i2") * 256).all()
+    assert two.volts() == pytest.approx(one.volts())
+
+    # RIBinary sends the most significant byte first (Prog 2-127).
+    raw = RawWaveform(
+        "CH1",
+        preamble(BYT_NR="2", BIT_NR="16", NR_PT="3"),
+        b"\x01\x00\xff\x00\x00\x01",
+        2,
+        None,
+    )
+    wf = driver(unit_config).to_waveform(raw)
+    assert wf.codes.tolist() == [256, -256, 1]
 
 
 @pytest.mark.parametrize(

@@ -204,6 +204,32 @@ async def test_notice_in_three_places_only(scope_app):
                     assert notice not in json.dumps(result.structured_content)
 
 
+async def test_unchecked_model_carries_notice(scope_app):
+    # Only the MSO2024B on v1.56 has been on the bench: any other row carries the
+    # untested notice (the base's builder, untested_notice; its text is Task 26's).
+    s = scope_app(model="DPO2002B")
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        identity = s.worker.state.identity
+        notices = list(s.worker.state.notices)
+    assert s.worker.state.health is Health.OK
+    assert identity.row.idn_model == "DPO2002B"
+    notice = FAMILY.untested(identity)
+    assert notice is not None and "DPO2002B" in notice
+    assert notice in notices
+
+
+async def test_checked_combination_has_no_notice(scope_app):
+    s = scope_app()
+    async with srv.running(s.app):
+        await srv.settle(s.app)
+        identity = s.worker.state.identity
+        notices = list(s.worker.state.notices)
+    assert identity.bench_checked
+    assert FAMILY.untested(identity) is None
+    assert not [n for n in notices if FAMILY.family_label in n]
+
+
 # --- on_connect: headers off, and the panel ---------------------------------------
 
 
@@ -215,6 +241,20 @@ async def test_connect_turns_headers_off_first(tmp_path):
         assert r.sim.header is False
         assert r.received[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
         assert await r.call("stop_after") in ("sequence", "runstop")
+
+
+async def test_header_off_is_not_a_write(tmp_path):
+    # HEADer OFF is framing: in a call's own sequence it counts as no write of the
+    # call's, so it leaves no lease (the worker's framing rule).
+    async with rig(tmp_path) as r:
+
+        def connect(ctx) -> bool:
+            r.driver.on_connect(ctx)
+            return ctx._wrote
+
+        mark = len(r.received)
+        assert await r.run(connect) is False
+        assert r.received[mark : mark + 2] == ["HEADer OFF", "LOCk?"]
 
 
 async def test_connect_releases_a_locked_panel_with_notice(scope_app):
