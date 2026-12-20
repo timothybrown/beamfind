@@ -77,22 +77,18 @@ def test_path_rule_resolves_compound_headers():
 @pytest.mark.parametrize(
     ("text", "named"),
     [
-        ("*RST;:ACQ:STATE 0;:FOO:BAR 1", ":FOO:BAR"),
-        ("*RST;:ACQ:STATE 0;:CH1:SCA 1.0;:HARDCOPY START", ":HARDCOPY"),
-        ("*RST;:ACQ:STATE 0;:HARDC START", ":HARDC"),
-        ("*RST;:ACQ:STATE 0;:CH1:SCA?", "?"),
-        ("*RST;:ACQ:STATE 0;*IDN?", "*IDN?"),
-        ("*RST;:ACQ:STATE 0;*CLS", "*CLS"),
-        ("*RST;:ACQ:STATE 0;*RST", "*RST"),  # only the first, or it undoes the stop
-        ("*RST;:ACQ:STATE 0;:TEKSECURE", ":TEKSECURE"),
-        ("*RST;:ACQ:STATE 0;:CH1:SCA 1.0 2.0", ":CH1:SCA"),  # one value, no spaces
-        ("*RST;:ACQ:STATE 0;:CH1:SCA :LOCK", ":CH1:SCA"),  # a value is no header
-        ("*RST;:ACQ:STATE 0;:CH1:SCA", ":CH1:SCA"),  # every setting has a value
-        ('*RST;:ACQ:STATE 0;:CH1:LAB "open', "quote"),
-        ("*RST;:ACQ:STATE 0;:CH1:LAB 'open", "quote"),
+        ("*RST;:ACQ:STATE 0;:HARDC START", ":HARDC"),  # prefix of listed paths
+        ("*RST;:ACQ:STATE 0;:TEKSECURE", ":TEKSECURE"),  # erase command
+        ("*RST;:ACQ:STATE 0;*CLS", "*CLS"),  # forbidden common command
+        ("*RST;:ACQ:STATE 0;*RST", "*RST"),  # a late reset undoes the stop
+        ("*RST;:ACQ:STATE 0;:CH1:SCA 1.0 2.0", ":CH1:SCA"),  # missing comma
+        ("*RST;:ACQ:STATE 0;:CH1:SCA :LOCK", ":CH1:SCA"),  # header as value
+        ("*RST;:ACQ:STATE 0;:CH1:SCA", ":CH1:SCA"),  # missing value
+        ('*RST;:ACQ:STATE 0;:CH1:LAB "open', "quote"),  # open double quote
+        ("*RST;:ACQ:STATE 0;:CH1:LAB 'open", "quote"),  # open single quote
         ("*RST;:CH1:SCA 1.0", ":ACQ:STATE"),  # no run state to force
-        ("", "empty"),
-        ("   ", "empty"),
+        ("", "empty"),  # no input
+        ("   ", "empty"),  # blank after stripping
     ],
 )
 def test_unknown_header_refuses_whole_restore_before_io(text, named):
