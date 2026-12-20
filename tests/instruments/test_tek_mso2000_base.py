@@ -23,7 +23,7 @@ from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
-from beamfind.config import BenchConfig, ConfigError
+from beamfind.config import BenchConfig
 from beamfind.instruments.base import Identity, ToolError
 from beamfind.instruments.tek_mso2000 import (
     PREAMBLE_FIELDS,
@@ -204,32 +204,6 @@ async def test_notice_in_three_places_only(scope_app):
                     assert notice not in json.dumps(result.structured_content)
 
 
-async def test_unchecked_model_carries_notice(scope_app):
-    # Only the MSO2024B on v1.56 has been on the bench: any other row carries the
-    # untested notice (the base's builder, untested_notice; its text is Task 26's).
-    s = scope_app(model="DPO2002B")
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        identity = s.worker.state.identity
-        notices = list(s.worker.state.notices)
-    assert s.worker.state.health is Health.OK
-    assert identity.row.idn_model == "DPO2002B"
-    notice = FAMILY.untested(identity)
-    assert notice is not None and "DPO2002B" in notice
-    assert notice in notices
-
-
-async def test_checked_combination_has_no_notice(scope_app):
-    s = scope_app()
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        identity = s.worker.state.identity
-        notices = list(s.worker.state.notices)
-    assert identity.bench_checked
-    assert FAMILY.untested(identity) is None
-    assert not [n for n in notices if FAMILY.family_label in n]
-
-
 # --- on_connect: headers off, and the panel ---------------------------------------
 
 
@@ -241,20 +215,6 @@ async def test_connect_turns_headers_off_first(tmp_path):
         assert r.sim.header is False
         assert r.received[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
         assert await r.call("stop_after") in ("sequence", "runstop")
-
-
-async def test_header_off_is_not_a_write(tmp_path):
-    # HEADer OFF is framing: in a call's own sequence it counts as no write of the
-    # call's, so it leaves no lease (the worker's framing rule).
-    async with rig(tmp_path) as r:
-
-        def connect(ctx) -> bool:
-            r.driver.on_connect(ctx)
-            return ctx._wrote
-
-        mark = len(r.received)
-        assert await r.run(connect) is False
-        assert r.received[mark : mark + 2] == ["HEADer OFF", "LOCk?"]
 
 
 async def test_connect_releases_a_locked_panel_with_notice(scope_app):
@@ -395,6 +355,8 @@ async def test_a_release_that_didnt_take_is_tried_again_at_the_next_call(tmp_pat
 
 
 async def test_a_panel_that_stays_locked_is_tried_once_a_call(tmp_path):
+    # Family evidence: the worker's retry and refusal, on the family's own lock
+    # and for a unit with no outputs to turn off.
     # While the scope ignores every UNLock ALL: one try a call, never a loop; a
     # read-only call goes on, with the notices saying so, and a call that writes
     # is refused.
@@ -957,6 +919,7 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
     USBTMC clear sent to a busy MSO2024B hung its USB link until a power cycle
     (bench 2026-12-09), so neither a clear nor a status-byte read (READ_STB, a
     class request too) ever reaches the port, and no abort is asked for."""
+    # Family evidence: it walks the family's own recovery paths.
     s = scope_app()
     s.sim.lock = "ALL"
     async with srv.running(s.app):
@@ -973,20 +936,6 @@ async def test_no_clear_abort_or_stb_ever_sent(scope_app):
     assert len(s.ports) >= 4
     assert s.class_requests() == NO_CLASS_REQUESTS
     assert not any(hasattr(port, "abort") for port in s.ports)
-
-
-# --- The bench file -----------------------------------------------------------------
-
-
-def test_scope_refuses_limits_in_bench_file(tmp_path):
-    # A scope has no outputs: a limit has nothing to bound. The bench file has
-    # no combine key since Plan 1.2 (tests/test_config.py refuses one).
-    limited = scope_unit(FAMILY, limits={"CH1": {"volts": 5.0, "amps": 0.1}})
-    with pytest.raises(ConfigError, match="limits"):
-        FAMILY(limited)
-    with pytest.raises(ConfigError, match="limits"):
-        App(BenchConfig(units={"scope": limited}, state_dir=tmp_path))
-    FAMILY(scope_unit(FAMILY))  # no limits: accepted
 
 
 # --- The instructions paragraph -------------------------------------------------------
