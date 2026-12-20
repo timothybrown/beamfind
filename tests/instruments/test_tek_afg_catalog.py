@@ -1,0 +1,297 @@
+"""AFG2021 Programmer Manual 077-0587-01, pp. 2-17 to 2-97, and the bench check."""
+
+from collections import Counter
+from pathlib import Path
+
+import pytest
+
+from beamfind.catalog.index import load_index
+from beamfind.catalog.model import ArgType, for_unit, load_catalog
+from beamfind.catalog.scpi import CommandRefused, parse, render
+from beamfind.command_tools import check_form
+from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError
+from beamfind.transports.base import ReplyKind
+
+CATALOGS = Path(__file__).resolve().parents[2] / "catalogs"
+
+# Exact messages answered by firmware 1.1.9 on 2026-12-13 that render unchanged.
+# The review record lists the argument spellings the renderer would uppercase.
+VERIFIED = set(
+    """\
+*IDN?
+*ESE?
+*ESR?
+*OPC?
+*OPT?
+*PSC?
+*SRE?
+*STB?
+DISPlay:BRIGhtness?
+DISPlay:SAVer?
+MEMory:STATe:LOCK? 1
+MEMory:STATe:LOCK? 2
+MEMory:STATe:LOCK? 3
+MEMory:STATe:LOCK? 4
+MEMory:STATe:RECall:AUTo?
+MEMory:STATe:VALid? 1
+MEMory:STATe:VALid? 2
+MEMory:STATe:VALid? 3
+MEMory:STATe:VALid? 4
+OUTPut1?
+OUTPut1:IMPedance?
+OUTPut1:POLarity?
+OUTPut:TRIGger:MODE?
+SOURce1:AM:DEPTh?
+SOURce1:AM:INTernal:FREQuency?
+SOURce1:AM:INTernal:FUNCtion?
+SOURce1:AM:SOURce?
+SOURce1:AM:STATe?
+SOURce1:BURSt:MODE?
+SOURce1:BURSt:NCYCles?
+SOURce1:BURSt:STATe?
+SOURce1:BURSt:TDELay?
+SOURce1:COMBine:FEED?
+SOURce1:FM:DEViation?
+SOURce1:FM:INTernal:FREQuency?
+SOURce1:FM:INTernal:FUNCtion?
+SOURce1:FM:SOURce?
+SOURce1:FM:STATe?
+SOURce1:FREQuency?
+SOURce1:FREQuency:CENTer?
+SOURce1:FREQuency:MODE?
+SOURce1:FREQuency:SPAN?
+SOURce1:FREQuency:STARt?
+SOURce1:FREQuency:STOP?
+SOURce1:FSKey:FREQuency?
+SOURce1:FSKey:INTernal:RATE?
+SOURce1:FSKey:SOURce?
+SOURce1:FSKey:STATe?
+SOURce1:FUNCtion?
+SOURce1:FUNCtion:EFILe?
+SOURce1:FUNCtion:RAMP:SYMMetry?
+SOURce1:PHASe?
+SOURce1:PM:DEViation?
+SOURce1:PM:INTernal:FREQuency?
+SOURce1:PM:INTernal:FUNCtion?
+SOURce1:PM:SOURce?
+SOURce1:PM:STATe?
+SOURce3:POWer?
+SOURce1:PULSe:DCYCle?
+SOURce1:PULSe:DELay?
+SOURce1:PULSe:HOLD?
+SOURce1:PULSe:PERiod?
+SOURce1:PULSe:TRANsition?
+SOURce1:PULSe:TRANsition:TRAiling?
+SOURce1:PULSe:WIDTh?
+SOURce1:PWM:DEViation:DCYCle?
+SOURce1:PWM:INTernal:FREQuency?
+SOURce1:PWM:INTernal:FUNCtion?
+SOURce1:PWM:SOURce?
+SOURce1:PWM:STATe?
+SOURce:ROSCillator:SOURce?
+SOURce1:SWEep:HTIMe?
+SOURce1:SWEep:MODE?
+SOURce1:SWEep:RTIMe?
+SOURce1:SWEep:SPACing?
+SOURce1:SWEep:TIME?
+SOURce1:VOLTage?
+SOURce1:VOLTage:HIGH?
+SOURce1:VOLTage:LOW?
+SOURce1:VOLTage:OFFSet?
+SOURce1:VOLTage:LIMit:HIGH?
+SOURce1:VOLTage:LIMit:LOW?
+SOURce1:VOLTage:UNIT?
+STATus:OPERation:CONDition?
+STATus:OPERation:ENABle?
+STATus:QUEStionable:CONDition?
+STATus:QUEStionable:ENABle?
+SYSTem:BEEPer:STATe?
+SYSTem:ERRor?
+SYSTem:KCLick?
+SYSTem:KLOCk?
+SYSTem:ULANguage?
+SYSTem:VERSion?
+TRACe:CATalog?
+TRACe:LOCK? USER1
+TRACe:LOCK? USER2
+TRACe:LOCK? USER3
+TRACe:LOCK? USER4
+TRIGger:SEQuence:SLOPe?
+TRIGger:SEQuence:SOURce?
+TRIGger:SEQuence:TIMer?
+""".splitlines()
+)
+
+FORBIDDEN_SETS = {
+    "*RST",
+    "*RCL",
+    "*SAV",
+    "CALibration",
+    "DIAGnostic",
+    "MEMory:STATe:DELete",
+    "MEMory:STATe:LOCK",
+    "MEMory:STATe:RECall:AUTo",
+    "MMEMory:CDIRectory",
+    "MMEMory:DELete",
+    "MMEMory:LOAD:STATe",
+    "MMEMory:LOAD:TRACe",
+    "MMEMory:LOCK",
+    "MMEMory:MDIRectory",
+    "MMEMory:STORe:STATe",
+    "MMEMory:STORe:TRACe",
+    "SOURce1:VOLTage:LIMit:HIGH",
+    "SOURce1:VOLTage:LIMit:LOW",
+    "SYSTem:PASSword:CDISable",
+    "SYSTem:PASSword",
+    "SYSTem:PASSword:NEW",
+    "SYSTem:SECurity:IMMediate",
+    "TRACe:DELete",
+}
+REFUSED_QUERIES = {
+    "*CAL?",
+    "CALibration?",
+    "DIAGnostic?",
+    "MMEMory:CDIRectory?",
+    "SOURce1:PM:DEViation:DCYCle?",
+    "SYSTem:PASSword:STATe?",
+    "*TST?",
+}
+INTERNAL = {
+    "OUTPut1": ("output_on", "output_off"),
+    "OUTPut1:IMPedance": ("configure",),
+    "OUTPut:IMPedance": ("configure",),
+    "TRACe:COPY": ("arb_save",),
+    "TRACe:DEFine": ("arb_load",),
+    "*ESR?": ("status",),
+    "SYSTem:ERRor?": ("status",),
+}
+
+
+@pytest.fixture
+def catalog():
+    return load_catalog(CATALOGS / "tek_afg.json")
+
+
+def header(entry, form):
+    # Each suffixed command addresses one fixed source on this model.
+    assert entry.infixes in ({}, {"x": (1, 1)}, {"x": (3, 3)})
+    return form.wire.format(**{key: lo for key, (lo, _) in entry.infixes.items()})
+
+
+def test_classes(catalog):
+    assert catalog.model == "tek_afg"
+    assert catalog.entry("common.idn").query.wire == "*IDN?"
+    index = {e.header: e for e in load_index(CATALOGS / "tek_afg.index.json")}
+    # Every non-query heading has a set except the binary upload. The two
+    # load spellings take different argument types (pp. 2-7 and 2-33).
+    expected = Counter(
+        h for h in index if not h.endswith("?") and h != "TRACe|DATA[:DATA]"
+    )
+    expected["OUTPut[1]:IMPedance"] += 1
+    assert Counter(e.header for e in catalog.entries if e.set) == expected
+    for entry in catalog.entries:
+        printed = index[entry.header]
+        assert (entry.group, entry.page) == (printed.group, printed.page)
+        if form := entry.set:
+            wire = header(entry, form)
+            assert not form.raw and form.reply is ReplyKind.NONE
+            if wire in FORBIDDEN_SETS:
+                assert form.effect is Effect.FORBIDDEN
+            elif wire == "OUTPut1":
+                assert form.effect is Effect.ENERGIZE and form.internal
+                assert render(form, {"x": 1, "state": True}) == "OUTPut1 ON"
+                assert render(form, {"x": 1, "state": False}) == "OUTPut1 OFF"
+            elif wire == "TRACe:COPY":
+                assert form.effect is Effect.DESTRUCTIVE
+            else:
+                assert form.effect is Effect.CONFIGURE
+                if wire not in INTERNAL:
+                    assert "<unit>_configure" in form.refuse_when["output_live"]
+            if wire in {
+                "SOURce1:VOLTage",
+                "SOURce1:VOLTage:HIGH",
+                "SOURce1:VOLTage:LOW",
+                "SOURce1:VOLTage:OFFSet",
+            }:
+                [level] = form.args
+                assert level.safety and level.type is ArgType.NUMBER
+        if form := entry.query:
+            clears = header(entry, form) in {"*ESR?", "SYSTem:ERRor?"}
+            assert form.effect is (Effect.CONFIGURE if clears else Effect.PASSIVE)
+
+    for text, wire in [
+        ("OUTP1:IMP 1000", "OUTPut1:IMPedance 1000"),
+        ("OUTP:IMP INF", "OUTPut:IMPedance INFINITY"),
+        ("SOUR1:PHAS 1.5708", "SOURce1:PHASe 1.5708"),
+        ("SOUR1:VOLT 0.5", "SOURce1:VOLTage 0.5"),
+    ]:
+        parsed = parse(catalog, text)
+        assert render(parsed.form, parsed.args) == wire
+    assert parse(catalog, "SOUR1:PHAS 0").form.args[0].unit == "rad"
+    for text in ("OUTP1:IMP 0", "OUTP1:IMP 10001", "SOUR1:PHAS 90DEG", "SOUR1:VOLT 5V"):
+        with pytest.raises(CommandRefused):
+            parse(catalog, text)
+
+
+def test_refused_and_internal_forms_carry_their_reasons(catalog):
+    internal = {}
+    refused = set()
+    for entry in catalog.entries:
+        for form in (entry.set, entry.query):
+            if form is None:
+                continue
+            wire = header(entry, form)
+            if form.internal:
+                internal[wire] = for_unit(form.internal, "afg")
+            if form.refused or entry.refused:
+                refused.add(wire)
+    assert refused == FORBIDDEN_SETS
+    for text in FORBIDDEN_SETS | REFUSED_QUERIES:
+        with pytest.raises(CommandRefused, match="never sent") as exc:
+            parse(catalog, text)
+        assert exc.value.catalog
+    assert internal.keys() == INTERNAL.keys()
+    for wire, tools in INTERNAL.items():
+        for tool in tools:
+            assert f"afg_{tool}" in internal[wire]
+    for state in ("ON", "OFF"):
+        with pytest.raises(ToolError, match="afg_output_on.*afg_output_off"):
+            check_form("command_set", catalog, parse(catalog, f"OUTP1 {state}"), "afg")
+
+
+def test_verified_queries_match_the_bench_list(catalog):
+    assert catalog.queries_require_verification
+    rendered = set()
+    for entry in catalog.entries:
+        form = entry.query
+        if not form:
+            continue
+        assert form.reply is ReplyKind.LINE
+        assert form.verified_on_bench == "2026-12-13 fw 1.1.9"
+        wire = header(entry, form)
+        inputs = [{key: lo for key, (lo, _) in entry.infixes.items()}]
+        if form.args:
+            [arg] = form.args
+            assert not arg.optional
+            if wire == "TRACe:LOCK?":
+                assert arg.type is ArgType.ENUM
+                values = arg.values
+            else:
+                assert wire in {"MEMory:STATe:LOCK?", "MEMory:STATe:VALid?"}
+                assert arg.type is ArgType.INT and (arg.min, arg.max) == (1, 4)
+                values = range(1, 5)
+            inputs = [inputs[0] | {arg.name: value} for value in values]
+        for args in inputs:
+            text = render(form, args)
+            parsed = parse(catalog, text)
+            assert parsed.form is form and render(form, parsed.args) == text
+            rendered.add(text)
+    assert rendered == VERIFIED
+
+
+def test_notes_fit_and_use_the_unit_placeholder(catalog):
+    assert 0 < len(catalog.notes) <= 300
+    assert "<unit>_configure" in catalog.notes
+    assert "Trigger Out" in catalog.notes and "3.5 V" in catalog.notes
+    assert "afg_" not in (CATALOGS / "tek_afg.json").read_text()
