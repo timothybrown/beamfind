@@ -462,7 +462,7 @@
       "header": "OUTPut[1]:IMPedance",
       "page": "2-33",
       "group": "Output",
-      "description": "Reads the display load in ohms. High Z reads 99.0E36 on the bench. The class uses a number or INFinity to set the display basis without changing the signal.",
+      "description": "Reads the display load in ohms. Both setters are internal and leave the signal unchanged. OUTPut:IMPedance INFinity selects High Z on channel 1 (pp. 2-7, 2-33). High Z read 99.0E36 on the bench.",
       "pattern": "OUTPut<x>:IMPedance",
       "infixes": {"x": [1, 1]},
       "set": {
@@ -1339,7 +1339,7 @@
       "header": "[SOURce[1]]:PM[:DEViation]:DCYCle",
       "page": "2-57",
       "group": "Source",
-      "description": "Peak phase deviation is limited to π radians (p. 2-57). The largest six-decimal setting is 3.141592 rad. The bench answered PM:DEViation? and rejected the printed suffix DCYCle.",
+      "description": "Peak phase deviation is limited to π radians (p. 2-57). The largest six-decimal setting is 3.141592 rad. The bench answered SOURce1:PM:DEViation? without the printed suffix. SOURce1:PM:DEViation:DCYCle? is never sent because it gave no reply.",
       "pattern": "SOURce<x>:PM[:DEViation]",
       "infixes": {"x": [1, 1]},
       "set": {

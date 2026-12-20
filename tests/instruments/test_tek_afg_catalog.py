@@ -3,13 +3,14 @@
 import math
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.model import ArgType, for_unit, load_catalog
 from beamfind.catalog.scpi import CommandRefused, parse, refusal, render
-from beamfind.command_tools import check_form
+from beamfind.command_tools import SearchArgs, _command_search, check_form
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
 from beamfind.transports.base import ReplyKind
@@ -272,6 +273,44 @@ def test_infinite_burst_uses_the_default_channel(catalog):
     for text in ("SOUR1:BURS:NCYC 0", "SOUR1:BURS:NCYC 1000001", "SOUR:BURS:NCYC?"):
         with pytest.raises(CommandRefused):
             parse(catalog, text)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "query,primary,alternate",
+    [
+        ("impedance", "output.impedance", ("OUTPut:IMPedance INFinity", "internal")),
+        (
+            "pm deviation",
+            "pm.deviation",
+            ("SOURce1:PM:DEViation:DCYCle?", "never sent"),
+        ),
+        (
+            "burst cycles",
+            "burst.cycles",
+            ("SOURce:BURSt:NCYCles INFinity", "output off"),
+        ),
+    ],
+)
+async def test_search_shows_alternate_spellings(catalog, query, primary, alternate):
+    # Search joins one catalog entry to each printed heading. Keep the
+    # verified query visible and explain the other spelling in the same hit.
+    driver = SimpleNamespace(index_path=lambda: CATALOGS / "tek_afg.index.json")
+    app = SimpleNamespace(
+        config=SimpleNamespace(units={"gen"}),
+        workers={"gen"},
+        catalogs={"gen": catalog},
+        drivers={"gen": driver},
+        disk_read_limiter=None,
+    )
+    args = SearchArgs(unit="gen", query=query)
+    result = await _command_search(SimpleNamespace(app=app), args)
+    entry = catalog.entry(primary)
+    [hit] = [hit for hit in result.hits if hit.header == entry.header]
+    assert hit.pattern == entry.pattern
+    assert {entry.set.wire, entry.query.wire} <= {form.wire for form in hit.forms}
+    for detail in alternate:
+        assert detail in hit.description
 
 
 def test_refused_and_internal_forms_carry_their_reasons(catalog):
