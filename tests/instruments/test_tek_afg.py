@@ -1,0 +1,221 @@
+"""The AFG2021 adapter, bench replies and command guards."""
+
+import pytest
+
+from beamfind.catalog.scpi import parse
+from beamfind.instruments.base import ToolError, untested_notice
+from beamfind.instruments.tek_afg import TekAFGFamily
+from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.workers import Health
+from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
+
+ADAPTER = Adapter(
+    family=TekAFGFamily,
+    make_sim=SimTekAFG,
+    lock=lambda sim: setattr(sim, "klock", True),
+    turn_on=lambda sim: sim.panel_channel_on_off(),
+    identify="*IDN?",
+    output="OUTPut1?",
+    amplitude="SOURce1:VOLTage?",
+    unlock="SYSTem:KLOCk OFF",
+    panel_load=50,
+    displayed_vpp=1,
+    change={"shape": "ramp"},
+    frequency_after=200000,
+    external={"am_source": "external"},
+    wiring={"TRIGGER_OUT": "scope CH3"},
+)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("check", CHECKS)
+async def test_conformance(check, tmp_path):
+    await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+
+
+def test_firmware_comes_from_fv(unit_config):
+    unit = unit_config(
+        driver="tek_afg", limits={"CH1": {"high": 1, "low": -1, "load": 50}}, wiring={}
+    )
+    driver = TekAFGFamily(unit)
+    reply = "Tektronix,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
+    assert driver.check_identity(reply).bench_checked
+    assert driver.parse_firmware("1.1.9") is None
+    assert driver.parse_firmware("FV:") is None
+    assert driver.parse_firmware("FV:1 FV:2") is None
+    with pytest.raises(ToolError, match="model"):
+        driver.check_identity(reply.replace("AFG2021", "afg2021"))
+    with pytest.raises(ToolError, match="maker"):
+        driver.check_identity(reply.replace("Tektronix", "Unknown"))
+    assert driver.simulator(unit, None, None, None).serial == "1234567"
+
+
+@pytest.mark.anyio
+async def test_unchecked_firmware_gets_the_standard_notice(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, firmware="1.2.0") as r:
+        first = await r.tool("status")
+        notice = untested_notice(
+            family="Tek AFG",
+            checked="an AFG2021 on firmware 1.1.9",
+            identity=r.worker.state.identity,
+            sentence=r.driver.untested_sentence,
+        )
+        assert notice in first.notes and notice in first.notices
+        again = await r.tool("status")
+        assert notice in again.notices and notice not in again.notes
+        assert first.firmware == "1.2.0"
+
+
+def test_the_row():
+    [row] = TekAFGFamily.models
+    assert (row.idn_maker, row.idn_model) == ("TEKTRONIX", "AFG2021")
+    assert row.bench_checked == {"1.1.9"} and row.name_seen
+    assert (TekAFGFamily.vid, row.pid) == ("0699", "0349")
+    assert row.channels == ("CH1",)
+    assert (row.source_ohms, row.open_peak_v, row.load_range) == (50, 10, (1, 10000))
+    assert row.resolution_v == 0.001
+
+
+@pytest.mark.anyio
+async def test_the_power_on_setting_is_read_never_written(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path, power_on="last") as r:
+        result = await r.tool("status")
+        assert result.power_on == "last"
+        assert r.tap.received[:4] == [
+            "*IDN?",
+            "SYSTem:KLOCk?",
+            "MEMory:STATe:RECall:AUTo?",
+            "SYSTem:ERRor?",
+        ]
+        assert r.worker.state.remote == "local"
+        assert "Trigger Out" in result.fixed_outputs["TRIGGER_OUT"]
+        assert "scope CH3" in result.fixed_outputs["TRIGGER_OUT"]
+        assert "3.5 V" in result.fixed_outputs["TRIGGER_OUT"]
+        assert result.channels["CH1"].instrument_limits["high"] == 5
+        assert result.channels["CH1"].instrument_limits["low"] == -5
+        assert all(v is not None for v in result.channels["CH1"].settings.values())
+        assert not r.writes
+        with pytest.raises(ToolError):
+            await r.direct("MEM:STAT:REC:AUTO OFF")
+        r.sim.panel_set_unit("VRMS")
+        assert (await r.tool("status")).channels["CH1"].peaks is None
+        changed = await r.tool(
+            "configure",
+            amplitude=1,
+            phase=0.5,
+            am_source="internal",
+            am=True,
+            noise_add=True,
+        )
+        assert changed.after.settings["noise_add"] is True
+        assert changed.after.settings["am"] is True
+        assert r.writes.index("SOURce1:VOLTage:UNIT VPP") < r.writes.index(
+            "SOURce1:VOLTage 1"
+        )
+        assert all("MEMory" not in w for w in r.writes)
+        lowered = await r.tool("configure", high=-1, low=-2)
+        assert (lowered.after.peaks.low, lowered.after.peaks.high) == (-2, -1)
+        with pytest.raises(ToolError, match="-222.*Data out of range"):
+            await r.tool("configure", shape="ramp", frequency=500000)
+
+
+@pytest.mark.anyio
+async def test_power_on_in_the_error_queue_is_not_a_fault(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.sim.errors.append((-410, "Query INTERRUPTED"))
+        result = await r.tool("status")
+        assert not result.errors and not r.sim.errors
+        assert not result.notes and not result.notices
+        assert r.worker.state.health is Health.OK
+        r.sim.errors.append((-410, "Query INTERRUPTED"))
+        assert "-410" in (await r.tool("status")).errors[0]
+        r.tap.rewrite = lambda m: (
+            (lambda _: b"9.9E37\n")
+            if m in ("SOURce1:VOLTage:LIMit:HIGH?", "SOURce1:VOLTage:OFFSet?")
+            else None
+        )
+        ch = (await r.tool("status")).channels["CH1"]
+        assert ch.instrument_limits["high"] is None and ch.peaks is None
+        r.tap.rewrite = lambda m: (
+            (lambda _: b"1E9\n") if m == ADAPTER.amplitude else None
+        )
+        ch = (await r.tool("status")).channels["CH1"]
+        assert ch.settings["amplitude"] is None and ch.peaks is None
+        with pytest.raises(ToolError, match="peaks"):
+            await r.tool("configure", frequency=1000)
+        assert not r.writes
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "command",
+    [
+        "SYST:KLOC ON",
+        "SYST:KLOC 1",
+        "SOUR1:AM:SOUR EXT",
+        "SOUR1:FM:SOUR EXTERNAL",
+        "SOUR1:PM:SOUR EXT",
+        "SOUR1:FSK:SOUR EXT",
+        "SOUR1:PWM:SOUR EXT",
+        'SOUR1:COMB:FEED "EXT"',
+        'SOUR1:COMB:FEED "BOTH"',
+    ],
+)
+async def test_lock_and_external_values_are_refused_on_every_route(tmp_path, command):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        parsed = parse(r.catalog, command)
+        reason = "lock" if "KLOC" in command else "external"
+        with pytest.raises(ToolError, match=reason):
+            await r.direct(command)
+        assert not r.tap.received
+        with pytest.raises(ToolError, match=reason):
+            await r.run(lambda ctx: ctx.send(parsed.entry.id, parsed.args))
+        with pytest.raises(ToolError, match=reason):
+            await r.run(lambda ctx: ctx.direct(parsed))
+        if reason == "external":
+            key = (
+                "noise_add"
+                if "COMB" in command
+                else command.split(":")[1].lower() + "_source"
+            )
+            with pytest.raises(ToolError, match=reason):
+                await r.tool("configure", **{key: "external"})
+            if key == "am_source":
+                # The panel can select an external input before a later enable.
+                r.tap.rewrite = lambda m: (
+                    (lambda _: b"EXT\n") if m == "SOURce1:AM:SOURce?" else None
+                )
+                with pytest.raises(ToolError, match=reason):
+                    await r.tool("configure", am=True)
+                with pytest.raises(ToolError, match=reason):
+                    await r.direct("SOUR1:AM:STAT ON")
+        assert not r.writes
+
+
+@pytest.mark.anyio
+async def test_direct_sets_are_refused_while_an_output_is_on_or_unknown(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.sim.panel_channel_on_off()
+        assert (await r.direct("OUTP1?")).reply == "1"
+        with pytest.raises(ToolError, match="wave_set_live"):
+            await r.direct("SOUR1:FREQ 1000")
+        r.garble("OUTPut1?")
+        with pytest.raises(ToolError, match="wave_status"):
+            await r.direct("*TRG")
+        assert not r.writes
+        r.sim.panel_channel_on_off()
+        r.garble("SOURce1:VOLTage?")
+        with pytest.raises(ToolError, match="peaks"):
+            await r.direct("SOUR1:FREQ 1000")
+        r.tap.rewrite = None
+        r.sim.panel_set_unit("VRMS")
+        result = await r.direct("SOUR1:VOLT 1.5")
+        assert result.before["channels"]["CH1"]["settings"]["unit"] == "Vrms"
+        assert result.after["channels"]["CH1"]["settings"]["amplitude"] == 1.5
+        assert not result.errors and r.writes[-1] == "SOURce1:VOLTage 1.5"
+        assert r.sim.setup.amplitude == 1.5
+        assert r.sim.setup.unit == "VPP"
+        r.sim.panel_set_unit("VRMS")
+        result = await r.direct("SOUR1:FREQ 1234")
+        assert not result.errors and r.sim.setup.frequency == 1234
+        assert r.sim.setup.unit == "VPP"
