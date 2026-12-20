@@ -12,6 +12,7 @@ checked. Pages are the DMM4020 Users Manual's (077-0364-02) unless marked F45.
 
 import itertools
 from dataclasses import dataclass
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -22,6 +23,7 @@ from beamfind.catalog.index import search as search_index
 from beamfind.catalog.model import ArgType, Form, load_catalog
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, parse, refusal, render
 from beamfind.effects import Effect
+from beamfind.instruments import fluke45 as family_module
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.fluke45 import (
     CURRENT_OR_UNKNOWN,
@@ -34,7 +36,9 @@ from beamfind.instruments.fluke45 import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
-from beamfind.transports.base import InstrumentRefused
+from beamfind.transports import discovery
+from beamfind.transports.base import InstrumentRefused, TransportError
+from beamfind.transports.discovery import DeviceNode
 from beamfind.workers import Health
 
 pytestmark = pytest.mark.anyio
@@ -684,3 +688,34 @@ def test_a_missing_profile_is_named_before_the_current_guard():
         reason = refusal(parsed, live)
         assert reason == parsed.form.refuse_when[named], (text, reason)
         assert "<unit>_" not in reason, (text, reason)
+
+
+def test_open_transport_finds_the_cable_and_passes_the_stream_test(monkeypatch):
+    unit = meter_unit(FAMILY)
+    found = []
+    node = DeviceNode(Path("/dev/ttyUSB3"), "3-2.4", "0403", "6001", "A1B2C3D4")
+
+    def find(vid, pid, usb_serial, **kwargs):
+        found.append((vid, pid, usb_serial))
+        return node
+
+    opened = []
+    monkeypatch.setattr(discovery, "find_serial", find)
+    monkeypatch.setattr(
+        family_module,
+        "open_serial_port",
+        lambda node, settings: opened.append((node, settings)) or "port",
+    )
+    transport = FAMILY.open_transport(unit)
+    assert found == [("0403", "6001", "A1B2C3D4")]
+    settings = FAMILY.line_settings_for(unit)
+    assert transport.settings == settings
+    assert (transport.node, transport.usb_path) == ("/dev/ttyUSB3", "3-2.4")
+    assert transport._stream_line is stream_line
+    assert opened == []  # nothing is opened until the worker opens it
+    assert transport._open_port() == "port"
+    assert opened == [(node, settings)]
+    # No cable with those IDs and serial: a TransportError, naming them.
+    monkeypatch.setattr(discovery, "find_serial", lambda *a, **k: None)
+    with pytest.raises(TransportError, match="0403:6001 with serial 'A1B2C3D4'"):
+        FAMILY.open_transport(unit)
