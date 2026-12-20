@@ -487,6 +487,13 @@ async def bench_safe_turns_off_past_leases_and_quarantine_and_lists_fixed_output
     r.adapter.unjam_link(r)
     r.tap.drop = None
 
+    # A stop admitted just before a drain is refused by the worker.
+    r.worker.drain()
+    with pytest.raises(UnitUnavailable) as refused:
+        await r.tool("output_off")
+    shown = str(refused.value) + "".join(getattr(refused.value, "__notes__", ()))
+    assert "bench_safe" in shown
+
     report = await r.bench_safe()
     assert report.outputs == {r.channel: "off"}, report
     assert not r.adapter.is_on(r.sim)
@@ -547,8 +554,10 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
     assert r.tap.received.count(r.adapter.off) == 1
     assert report.outputs == {r.channel: "unknown"}
     assert report.cannot_switch == r.fixed()
-    assert any(stop in text for text in [*report.errors, *report.notes])
-    assert any(stop in notice for notice in r.worker.state.notices)
+    # The panel way survives the compact summary, which leaves errors out.
+    assert any(stop in note for note in report.notes)
+    [notice] = [n for n in r.worker.state.notices if stop in n]
+    assert "sent no" not in notice  # its OFF went out, unverified
     assert r.worker.state.health is Health.QUARANTINED
 
     # Turned on again at the panel, a link that can't be reopened sends nothing.
@@ -611,6 +620,22 @@ def _live(r):
     return r.worker.state.snapshot["channels"][r.channel]["live"]
 
 
+async def a_bare_channel_name_still_turns_off(r):
+    r.adapter.turn_on(r.sim)
+    report = await r.tool("output_off", channels=r.channel)
+    assert report.outputs == {r.channel: "off"} and not r.adapter.is_on(r.sim)
+
+
+async def a_stop_on_first_contact_with_a_jammed_link_names_the_panel_way(r):
+    r.adapter.turn_on(r.sim)
+    r.adapter.jam_link(r)
+    with pytest.raises(TransportError) as failure:
+        await r.tool("output_off")
+    shown = str(failure.value) + "".join(getattr(failure.value, "__notes__", ()))
+    assert r.driver.panel_stop() in shown and "bench_safe" in shown
+    assert r.adapter.off not in r.tap.received
+
+
 async def a_direct_reading_of_on_is_the_latest_reading(r):
     await r.tool("status")
     assert _live(r) == "off"
@@ -648,6 +673,21 @@ async def a_write_not_checked_after_leaves_the_output_unknown(r):
     assert _live(r) == "unknown"
 
 
+async def a_link_lost_after_the_stop_reads_off_leaves_it_unknown(r):
+    r.adapter.turn_on(r.sim)
+    await r.tool("status")
+    # The stop reads off, then the error queue's reply is lost on a link
+    # that can't be cleared: the verdict must not stay off.
+    r.adapter.jam_link(r)
+    r.lose_next(r.adapter.errors)
+    report = await r.bench_safe()
+    assert not r.adapter.is_on(r.sim)
+    assert report.outputs == {r.channel: "unknown"}
+    assert r.worker.state.health is Health.QUARANTINED
+    assert not r.worker.state.off_verified
+    assert r.worker.state.snapshot["channels"][r.channel]["live"] == "unknown"
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -670,10 +710,13 @@ CHECKS = {
         a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
         busy_reasons_name_on_and_unknown_outputs,
         outputs_not_off_reads_afresh,
+        a_bare_channel_name_still_turns_off,
+        a_stop_on_first_contact_with_a_jammed_link_names_the_panel_way,
         a_direct_reading_of_on_is_the_latest_reading,
         a_failed_output_read_leaves_it_unknown,
         a_refused_identity_leaves_the_outputs_unknown,
         a_write_not_checked_after_leaves_the_output_unknown,
+        a_link_lost_after_the_stop_reads_off_leaves_it_unknown,
     )
 }
 

@@ -51,7 +51,7 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError
-from beamfind.transports.base import AmbiguousIO, DeviceGone
+from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.workers import Health, Priority, SequenceContext, UnitState
 
 # What a turn-off that didn't read off says (the 2230's wording).
@@ -65,6 +65,17 @@ def _listed(names: Iterable[str]) -> str:
     if len(names) < 2:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
+
+
+def _link_failed(error: BaseException | None) -> bool:
+    """Whether a transport fault lies behind ``error``."""
+    seen: set[int] = set()
+    while error is not None and id(error) not in seen:
+        if isinstance(error, TransportError):
+            return True
+        seen.add(id(error))
+        error = error.__cause__ or error.__context__
+    return False
 
 
 def _described(error: BaseException) -> str:
@@ -636,9 +647,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channels = list(channels)
         stay = "stays" if len(channels) == 1 else "stay"
         return (
-            f"{self.unit.name}: Beamfind couldn't clear the link, so it sent no"
-            f" turn-off, and {_listed(channels)} {stay} unknown until read off."
-            f" At the panel: {self.panel_stop()}"
+            f"{self.unit.name}: Beamfind couldn't clear the link, so it can't send"
+            f" or verify a turn-off, and {_listed(channels)} {stay} unknown until"
+            f" read off. At the panel: {self.panel_stop()}"
         )
 
     def _stand_panel_notice(self, ctx: SequenceContext) -> None:
@@ -683,6 +694,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise
         except Exception as e:  # noqa: BLE001 - a failed clear quarantines
             ctx.note(f"recovery couldn't clear the link: {_described(e)}")
+            ctx.note(self._panel_notice(list(self.unit.limits)))
             self._stand_panel_notice(ctx)
             return Health.QUARANTINED
         try:
@@ -719,6 +731,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             except DeviceGone:
                 raise
             except Exception as e:
+                self._record(ctx, {}, whole=True)
                 self._stand_panel_notice(ctx)
                 stop = self._panel_notice(channels)
                 raise ToolError(
@@ -750,6 +763,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # Timer point, not on ``timer_item``: book.write_end_record() once,
         # after every OFF and read, outside any lock; a problem it reports
         # becomes a note. ``timer_item`` matters only once the timer is wired.
+        errors = self._errors_after_off(ctx)
+        ctx.skip_error_collection()
         if readings and all(live == "off" for live in readings.values()):
             ctx.unit.off_verified = True
         return SafeReport(
@@ -764,8 +779,26 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 for ch, live in readings.items()
             },
             cannot_switch=list(self.fixed_outputs().values()),
-            errors=found,
+            errors=[*found, *errors],
         )
+
+    def _errors_after_off(self, ctx: SequenceContext) -> list[str]:
+        """Drain the error queue within the stop, so a link lost here never
+        leaves an off verdict beside the unknown its recovery records. A reply
+        that only fails to decode leaves the link and the readings standing."""
+        try:
+            return [e.text for e in self._errors(ctx)]
+        except Exception as e:
+            transport = ctx.transport
+            lost = isinstance(e, (AmbiguousIO, DeviceGone))
+            if lost or transport is None or transport.poisoned:
+                self._record(ctx, {}, whole=True)
+                raise
+            ctx.note(f"the error queue couldn't be read after the turn-off: {e}")
+            return []
+        except BaseException:
+            self._record(ctx, {}, whole=True)
+            raise
 
     def turn_off_channel(
         self,
@@ -849,9 +882,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 allow_unhealthy=route == "safe",
             )
         except Exception as error:
-            # The worker adds this itself everywhere but on the safe route.
-            if route == "safe":
+            # Every failed stop names what still works. The worker adds the
+            # fallback on most routes, but not on every refusal. A link
+            # that failed may not be cleared: then the panel is the way.
+            stop = self.panel_stop()
+            shown = [
+                str(error),
+                getattr(error, "next_step", None) or "",
+                *getattr(error, "__notes__", ()),
+            ]
+            if not any("bench_safe" in text for text in shown):
                 error.add_note(STILL_OFF)
+            if _link_failed(error) and not any(stop in text for text in shown):
+                error.add_note(f"If {unit}'s output may be on: {stop}")
             raise
 
     @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)

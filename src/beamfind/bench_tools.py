@@ -1173,7 +1173,7 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
         except Exception:
             log.exception("%s: couldn't list its fixed outputs", name)
         else:
-            if not any(stop in text for text in [*errors, *notes]):
+            if not any(stop in note for note in notes):
                 notes.append(f"If {name}'s output may be on: {stop}")
     return SafeReport(
         unit=name,

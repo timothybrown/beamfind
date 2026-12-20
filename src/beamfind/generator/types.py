@@ -3,7 +3,14 @@
 from dataclasses import dataclass
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, StrictBool, StrictInt, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    StrictBool,
+    StrictInt,
+    field_validator,
+    model_validator,
+)
 
 from beamfind.generator.levels import (
     GeneratorModelRow,
@@ -118,7 +125,16 @@ class ArbSaveResult(ToolResult):
 
 
 class OutputOffArgs(ToolInput):
-    channels: list[str] | None = None
+    """A turn-off is never refused for its shape: one name may come bare."""
+
+    channels: list[str] | None = Field(
+        None, description="Channel names; leave out to turn every output off"
+    )
+
+    @field_validator("channels", mode="before")
+    @classmethod
+    def _one_name(cls, value: object) -> object:
+        return [value] if isinstance(value, str) else value
 
 
 @dataclass(frozen=True)
