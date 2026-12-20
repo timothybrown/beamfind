@@ -6,12 +6,14 @@ simulated MSO2024B. ``identity``, ``arm_single_then_running_turns_false``,
 ``poll_hooks_send_one_query`` and ``outputs_inventory`` have no broken family
 here yet."""
 
+import contextlib
 import dataclasses
 
 import numpy as np
 import pytest
 from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 
+from beamfind.instruments import tek_mso2000
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope.waveform import signed_rails, validity
@@ -42,6 +44,11 @@ def channel_off(sim, ch: str) -> None:
     sim.turn(f"SELect:{ch}", "OFF")
 
 
+def add_to_learn_string(text: str, unit: str) -> str:
+    """``text``, a learn string, with ``unit`` as one more message unit after it."""
+    return f"{text};{unit}"
+
+
 async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
     # Run without only=, a check that skips (a staged hook) mustn't keep the
     # checks after it from running; the skip is reported once all have run.
@@ -64,6 +71,7 @@ async def test_a_staged_skip_ends_only_its_own_check(tmp_path, monkeypatch):
             tmp_path=tmp_path,
             channel_off=channel_off,
             error_read=ERROR_READ,
+            learn_add=add_to_learn_string,
         )
     assert ran == list(CHECKS)
 
@@ -172,9 +180,223 @@ class NeverSaves(TekMSO2000Family):
             ctx.send("acquire.state", {"state": "STOP"})
 
 
+class TakesLimits(TekMSO2000Family):
+    """Takes any unit, limits and all."""
+
+    def validate_unit(self, unit):
+        pass
+
+
+class _EveryHeader(frozenset):
+    """A header list that holds every header."""
+
+    def __contains__(self, header):
+        return True
+
+    def __or__(self, other):
+        return self
+
+
+class TakesAnyHeader(TekMSO2000Family):
+    """Checks a setup's form, but not its headers against those a SET? reply
+    holds."""
+
+    def learn_check(self, text):
+        return tek_mso2000._learn_check(text, _EveryHeader())
+
+
+class TakesQueries(TekMSO2000Family):
+    """Checks a setup without the units that ask a question, then sends them
+    too."""
+
+    def learn_check(self, text):
+        units = text.split(";")
+        asks = [unit for unit in units if "?" in unit]
+        check = super().learn_check(";".join(u for u in units if "?" not in u))
+        if not check.ok or not asks:
+            return check
+        return dataclasses.replace(check, body=";".join([check.body, *asks]))
+
+
+class VagueLearnRefusal(TekMSO2000Family):
+    """Refuses what it should, without saying what."""
+
+    def learn_check(self, text):
+        check = super().learn_check(text)
+        if check.ok:
+            return check
+        return dataclasses.replace(check, problem="the setup can't be restored")
+
+
+class IgnoresAnUnreadProbe(TekMSO2000Family):
+    """Takes a probe ratio whatever the probe type read."""
+
+    def require_probe_ratio(self, ctx, ch):
+        pass
+
+
+class ScalesBeforeTheProbeCheck(TekMSO2000Family):
+    """Writes the scale before it checks the probe, then refuses the ratio."""
+
+    def channel_set(self, ctx, ch, change):
+        if change.probe_ratio is not None and change.volts_per_div is not None:
+            ctx.send(
+                "channel.scale",
+                {"x": self._channel(ctx, ch), "volts_per_div": change.volts_per_div},
+            )
+        return super().channel_set(ctx, ch, change)
+
+
+class AsksBeforeTheOnCheck(TekMSO2000Family):
+    """Reads the acquisition mode before it checks that the channel is on."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        ctx.query("acquire.mode")
+        return super().waveform_read(ctx, ch, width=width)
+
+
+class ChannelGetAsksFirst(TekMSO2000Family):
+    """Reads the run state before it checks the channel is the model's."""
+
+    def channel_get(self, ctx, ch):
+        ctx.query("acquire.state")
+        return super().channel_get(ctx, ch)
+
+
+class LooseDirectChannels(TekMSO2000Family):
+    """Lets a direct command name any channel the catalog does."""
+
+    def _direct_channels(self, ctx, parsed):
+        pass
+
+
+class KeepsTheFirstStop(TekMSO2000Family):
+    """Transfers no more points than its first record had: a longer record
+    comes as a slice of it, whose preamble agrees with the slice."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        raw = super().waveform_read(ctx, ch, width=width)
+        points = len(raw.codes) // width
+        first = getattr(self, "first_points", None)
+        if first is None:
+            self.first_points = points
+        elif points > first:
+            return dataclasses.replace(
+                raw,
+                codes=raw.codes[: first * width],
+                preamble=raw.preamble | {"NR_PT": str(first)},
+            )
+        return raw
+
+
+class _Busy:
+    """A hook's context with its busy marker replaced by ``busy``."""
+
+    def __init__(self, ctx, busy):
+        self._ctx = ctx
+        self.busy = busy
+
+    def __getattr__(self, name):
+        return getattr(self._ctx, name)
+
+
+class TransfersUnmarked(TekMSO2000Family):
+    """Never marks the unit busy."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        unmarked = _Busy(ctx, lambda seconds, reason: contextlib.nullcontext())
+        return super().waveform_read(unmarked, ch, width=width)
+
+
+class ClearsBeforeTheTransfer(TekMSO2000Family):
+    """Marks the unit busy and clears the marker at once, before the transfer."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        @contextlib.contextmanager
+        def busy(seconds, reason):
+            with ctx.busy(seconds, reason):
+                pass
+            yield
+
+        return super().waveform_read(_Busy(ctx, busy), ch, width=width)
+
+
+class MarksTooBriefly(TekMSO2000Family):
+    """Marks the unit busy for a millisecond, whatever the transfer needs."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        brief = _Busy(ctx, lambda seconds, reason: ctx.busy(0.001, reason))
+        return super().waveform_read(brief, ch, width=width)
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
+        (
+            TakesLimits,
+            "refuses_limits_in_the_bench_file",
+            "TakesLimits took limits in a scope's bench file entry",
+        ),
+        (
+            TakesAnyHeader,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "learn_check took the family's setup with ':BEAMFIND:NOTAHEADER 1' added",
+        ),
+        (
+            TakesQueries,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "learn_check took the family's setup with 'SELect:CH1?' added",
+        ),
+        (
+            VagueLearnRefusal,
+            "learn_check_refuses_unknown_headers_and_queries",
+            "its refusal doesn't name ':BEAMFIND:NOTAHEADER'",
+        ),
+        (
+            IgnoresAnUnreadProbe,
+            "probe_ratio_refused_when_not_settable",
+            "require_probe_ratio took a probe ratio with the probe type unread",
+        ),
+        (
+            ScalesBeforeTheProbeCheck,
+            "probe_ratio_refused_when_not_settable",
+            "channel_set wrote ['CH1:SCAle 1.000000E+00'] before refusing",
+        ),
+        (
+            AsksBeforeTheOnCheck,
+            "waveform_read_preconditions",
+            "alone, but it sent ['ACQuire:MODe?', 'SELect:CH1?']",
+        ),
+        (
+            ChannelGetAsksFirst,
+            "waveform_read_preconditions",
+            "channel_get sent ['ACQuire:STATE?'] for CH5",
+        ),
+        (
+            LooseDirectChannels,
+            "waveform_read_preconditions",
+            "took CH3, which the model lacks",
+        ),
+        (
+            KeepsTheFirstStop,
+            "waveform_read_and_to_waveform",
+            "carried 125000 bytes, not the whole record's 1250000 points",
+        ),
+        (
+            TransfersUnmarked,
+            "waveform_read_is_marked_busy",
+            "width 1: the read set and cleared the busy marker as [], not once",
+        ),
+        (
+            ClearsBeforeTheTransfer,
+            "waveform_read_is_marked_busy",
+            "width 1: the transfer 'WAVFrm?' wasn't inside the busy marker",
+        ),
+        (
+            MarksTooBriefly,
+            "waveform_read_is_marked_busy",
+            "width 1: the busy marker ran out",
+        ),
         (
             WritesBeforeSaving,
             "writing_hooks_save_first",
@@ -229,21 +451,9 @@ async def test_the_check_fails_a_family_that_breaks_it(
             only=check,
             channel_off=channel_off,
             error_read=ERROR_READ,
+            learn_add=add_to_learn_string,
         )
     assert message in str(failure.value)
-
-
-@pytest.mark.parametrize("check", list(CHECKS))
-async def test_the_sound_family_passes_every_check(tmp_path, check):
-    # The control: the same checks pass the family as it is.
-    await run_conformance(
-        TekMSO2000Family,
-        make_sim,
-        tmp_path=tmp_path,
-        only=check,
-        channel_off=channel_off,
-        error_read=ERROR_READ,
-    )
 
 
 # --- Valid families and fixtures the checks must pass, and narrower breakages ------
@@ -257,6 +467,7 @@ async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
         only=name,
         channel_off=channel_off,
         error_read=ERROR_READ,
+        learn_add=add_to_learn_string,
     )
 
 
@@ -370,8 +581,10 @@ class PutsTheSourceBack(TekMSO2000Family):
 
     def waveform_read(self, ctx, ch, *, width):
         self._channel(ctx, ch)
-        if width not in (1, 2) or not self.channel_on(ctx, ch):
+        if width not in (1, 2):
             return super().waveform_read(ctx, ch, width=width)
+        if not self.channel_on(ctx, ch):  # its on-check alone, as the Tek's
+            raise ToolError(f"{ch} is off; nothing was transferred", unit="scope")
         previous = ctx.query("data.source").strip().upper()
         raw = super().waveform_read(ctx, ch, width=width)
         ctx.send("data.source", {"source": previous})

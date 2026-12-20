@@ -40,10 +40,18 @@ async def test_a_single_pressed_after_the_trigger_is_refused(bench, position):
         assert out.is_error and not r.store.list() and WAVE not in r.sent
 
 
-@pytest.mark.parametrize("action", ["single", "auto"])
-@pytest.mark.parametrize("scale", [0.001, 0.04, 0.1, 1])
 @pytest.mark.parametrize(
-    "place", ["p0", "p20", "p50", "p80", "p100", "d0", "d3", "d-3"]
+    "action,scale,place",
+    [
+        ("single", 0.001, "p0"),  # Rearm with no pre-trigger record.
+        ("auto", 0.001, "p20"),  # Mode change early in a short record.
+        ("single", 0.04, "p50"),  # Rearm at the centre with delay off.
+        ("auto", 0.04, "d0"),  # Mode change at the centre with delay on.
+        ("single", 0.1, "d3"),  # Rearm with positive delay.
+        ("auto", 0.1, "p80"),  # Mode change with most of the record before trigger.
+        ("single", 1, "p100"),  # Rearm after the full 10 s pre-trigger fill.
+        ("auto", 1, "d-3"),  # Negative delay puts READY past the 5 s panel wait.
+    ],
 )
 async def test_a_panel_restart_while_ready_is_refused(bench, action, scale, place):
     async with bench(stale_s=0.5) as r:

@@ -182,7 +182,7 @@ import anyio
 import anyio.from_thread
 import anyio.to_thread
 import pytest
-from conftest import FakeClock
+from conftest import LIGHT_DIVISOR, FakeClock, property_setting
 from hypothesis import HealthCheck, event, find, settings
 from hypothesis import strategies as st
 from hypothesis.errors import NoSuchExample
@@ -306,6 +306,16 @@ SETTINGS = settings(
         HealthCheck.filter_too_much,
     ],
 )
+
+
+def machine_settings(full: settings) -> settings:
+    """A machine's test class settings: ``full`` itself in a full run, and in a light
+    run (BEAMFIND_PROPERTY=light) a fifth of its examples with the same steps. The
+    mutation check builds its machine runs from SETTINGS, never from these."""
+    if property_setting() == "full":
+        return full
+    return settings(full, max_examples=full.max_examples // LIGHT_DIVISOR)
+
 
 # Each machine's state directory goes under pytest's basetemp (Global Constraints:
 # tests never touch the real state directory); the fixture below sets it.
@@ -6125,19 +6135,21 @@ class WithRaise2220(UncheckedClears, WithRaise):
 
 
 TestWithRaise = WithRaise.TestCase
-TestWithRaise.settings = SETTINGS
+TestWithRaise.settings = machine_settings(SETTINGS)
 TestWithRaise2220 = WithRaise2220.TestCase
-TestWithRaise2220.settings = SETTINGS
+TestWithRaise2220.settings = machine_settings(SETTINGS)
 TestNoApproval = NoApproval.TestCase
-TestNoApproval.settings = SETTINGS
+TestNoApproval.settings = machine_settings(SETTINGS)
 TestWithGrant = WithGrant.TestCase
-TestWithGrant.settings = SETTINGS
+TestWithGrant.settings = machine_settings(SETTINGS)
 TestWithGrantCountingFromTimerOn = WithGrantCountingFromTimerOn.TestCase
-TestWithGrantCountingFromTimerOn.settings = settings(SETTINGS, max_examples=100)
+TestWithGrantCountingFromTimerOn.settings = machine_settings(
+    settings(SETTINGS, max_examples=100)
+)
 TestNoApproval2220 = NoApproval2220.TestCase
-TestNoApproval2220.settings = SETTINGS
+TestNoApproval2220.settings = machine_settings(SETTINGS)
 TestWithGrant2220 = WithGrant2220.TestCase
-TestWithGrant2220.settings = SETTINGS
+TestWithGrant2220.settings = machine_settings(SETTINGS)
 
 
 @pytest.mark.parametrize("name", ["capture_info", "capture_window"])

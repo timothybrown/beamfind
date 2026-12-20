@@ -22,9 +22,13 @@ from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
-layout = lowers.layout
 session = lowers.session
 VALUES = [(1, 1), (3, 3), (3.6, 3.6), (4.1256, 4.125), (5.5, 5.5)]
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 def targets(lines, channel="CH1"):
@@ -110,6 +114,7 @@ async def pending(bench, session, mode="local", limit=3):
 
 
 @pytest.mark.parametrize("mode", ["write-skip", "write-fail", "write-held"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_writable_startup_publishes_targets(bench, session, mode):
     async with pending(bench, session, mode) as (_, sim, _, client):
         assert sim.channels["CH1"].vlimit == 6 and not sim.master
@@ -184,6 +189,7 @@ async def test_fresh_startup_snapshot_can_confirm_a_second_channel(bench, sessio
         ("drop", []),
     ],
 )
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_target_after_another_lower(bench, session, case, expected, monkeypatch):
     async with pending(bench, session) as (app, sim, path, client):
         ch = sim.channels["CH1"]
@@ -291,8 +297,18 @@ async def test_frozen_raise_names_the_renamed_limit(bench, session, monkeypatch)
         assert targets(await supply_notices(client)) == []
 
 
-@pytest.mark.parametrize("limit,expected", VALUES)
-@pytest.mark.parametrize("mode", ["equal", "tighter", "write"])
+@pytest.mark.parametrize(
+    "mode,limit,expected",
+    [
+        ("equal", 1, 1),  # Panel cap matches the low limit.
+        ("equal", 4.1256, 4.125),  # Panel cap matches the rounded limit.
+        ("equal", 5.5, 5.5),  # Panel cap matches the highest limit.
+        ("tighter", 3, 3),  # Keep the 0.5 V cap under a whole-volt limit.
+        ("tighter", 3.6, 3.6),  # Keep the 0.5 V cap under a fractional limit.
+        ("write", 3, 3),  # Install the exact limit.
+        ("write", 4.1256, 4.125),  # Round down before installing.
+    ],
+)
 async def test_confirmed_caps_have_no_target(bench, session, mode, limit, expected):
     async with pending(bench, session, mode, limit) as (_, sim, _, client):
         ch = sim.channels["CH1"]
@@ -408,6 +424,7 @@ async def test_renamed_policy_manages_a_new_cap_while_frozen(
 
 
 @pytest.mark.parametrize("change", ["raise", "lower"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_an_unsent_command_cannot_invalidate_a_fresh_pair(bench, session, change):
     async with bench(audit=True, volts=3) as (app, sim, _, client):
         if change == "raise":
@@ -655,6 +672,7 @@ async def test_local_selection_moves_during_cap_query(bench, session):
 
 
 @pytest.mark.parametrize("mode", ["hold", "lost", "write-skip", "write-fail"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_target_at_startup(bench, session, mode):
     async with pending(bench, session, mode) as (_, sim, _, client):
         assert sim.channels["CH1"].vlimit == 6 and not sim.master

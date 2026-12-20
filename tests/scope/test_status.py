@@ -1,5 +1,7 @@
 """Scope status on the simulated Tek, through the server and its worker."""
 
+import json
+
 import pytest
 import test_server as srv
 from scope.bench import read, scope_bench  # noqa: F401 - bench fixture
@@ -93,6 +95,34 @@ async def test_scope_freeze_notice(tmp_path):
         result = await client.call_tool("scope_status", {})
     assert not result.is_error
     assert app.frozen_notice() in result.structured_content["notices"]
+
+
+async def test_notice_in_three_places_only(bench):
+    async with bench(firmware="v1.60") as (_client, sim, _tap, app, _clock):
+        session = srv.current_session.get()
+        notice = app.drivers["scope"].untested(app.workers["scope"].state.identity)
+        assert notice is not None
+        async with srv.connected(app, "legacy", session) as client:
+            for reconnect in (False, True):
+                if reconnect:
+                    sim.power_cycle()
+                args = {"unit": "scope", "command": "CH1:SCAle?"}
+                first = await client.call_tool("command_query", args)
+                later = await client.call_tool("command_query", args)
+                status = await client.call_tool("scope_status")
+                bench = await client.call_tool("bench_status")
+                configure = await client.call_tool("scope_configure", {"run": False})
+                for result in (first, later, status, bench, configure):
+                    assert not result.is_error, srv.text(result)
+                assert first.structured_content["notes"].count(notice) == 1
+                assert status.structured_content["notices"].count(notice) == 1
+                [unit] = bench.structured_content["units"]
+                assert unit["notices"].count(notice) == 1
+                for result in (first, status, bench):
+                    assert json.dumps(result.structured_content).count(notice) == 1
+                for result in (later, configure):
+                    assert notice not in srv.text(result)
+                    assert notice not in json.dumps(result.structured_content)
 
 
 async def test_two_channel_model_lists_two(bench):

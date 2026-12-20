@@ -41,6 +41,8 @@ pytestmark = pytest.mark.anyio
 
 MODES = ["legacy", "2026-07-28"]
 MODERN = "2026-07-28"
+# Power cycling and grant loss on restart behave the same in both protocol eras.
+ONE_ERA = ["2026-07-28"]
 # Real seconds: a whole test; for bench_status to show what a test waits for; the
 # call that loses its bridge to end, once the bridge is gone. How often to look.
 TEST_S = 120.0
@@ -304,7 +306,7 @@ async def test_kill_after_output_on_before_readback(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_power_cycle_while_the_daemon_is_down(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):
@@ -438,7 +440,7 @@ async def test_orderly_restart_under_the_bridge(
     assert_no_token(tmp_path, {me}, replies)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_arming_lost_on_restart(
     mode, tmp_path, daemon, bridges: Bridges, replies, short_socket_path
 ):

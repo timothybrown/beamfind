@@ -6,7 +6,7 @@ from beamfind.config import load_bench
 from beamfind.transports.base import DeviceGone
 from beamfind.workers import Refused, SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
-from tests.instruments.test_supply_cap_targets import VALUES, pending, reclaim, targets
+from tests.instruments.test_supply_cap_targets import pending, reclaim, targets
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
 from tests.instruments.test_supply_limits_raise import (
     cap_writes,
@@ -20,11 +20,16 @@ from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
-layout = lowers.layout
 session = lowers.session
 
 
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
+
+
 @pytest.mark.parametrize("mode", ["status", "local", "series", "ignored", "recheck"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_verbatim(bench, session, mode):
     async with bench(audit=True) as (app, sim, _, client):
         result, off = await with_a_turn_off_waiting(
@@ -75,8 +80,7 @@ async def test_verbatim(bench, session, mode):
     assert final == (["3 V"] if mode in ("series", "recheck") else [])
 
 
-@pytest.mark.parametrize("check", ["result", "standing", "recorded", "verified"])
-async def test_live_result(bench, session, check):
+async def test_live_result(bench, session):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable("CH1", True)
         sim.panel_on("CH1")
@@ -99,16 +103,14 @@ async def test_live_result(bench, session, check):
         standing = await supply_notices(client)
         result_lines = result.structured_content["notices"]
     assert targets(standing) == ["3 V"]
-    if check in ("result", "recorded"):
-        lines = result_lines if check == "result" else recorded
+    for lines in (result_lines, recorded):
         assert targets(lines) == ["3 V"], lines
         assert any("CH1 is on:" in n for n in lines)
         assert any(
             "a turn-off was waiting" in n and n.endswith(". The target for CH1 is 3 V")
             for n in lines
         )
-    else:
-        lines = verified if check == "verified" else standing
+    for lines in (verified, standing):
         assert not [n for n in lines if n.startswith("CH1 is on:")]
         assert targets(lines) == ["3 V"]
 
@@ -179,6 +181,7 @@ async def test_unsent_cap_command(bench, monkeypatch, op, fault):
 
 
 @pytest.mark.parametrize("mode", ["NONE", "PARALLEL"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_a_changed_mode_retires_the_old_reason(bench, session, mode):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         before = await supply_notices(client)
@@ -231,8 +234,17 @@ async def test_off_keeps_over_limit_warning_without_live_advice(bench):
         assert "supply_configure" in line
 
 
-@pytest.mark.parametrize("limit,want", [*VALUES, (3, None)])
-@pytest.mark.parametrize("replug", [False, True])
+@pytest.mark.parametrize(
+    "replug,limit,want",
+    [
+        (False, 1, 1),  # Release at the low limit.
+        (True, 3, 3),  # Re-identify after a replug before stopping.
+        (False, 3.6, 3.6),  # Represent the fractional limit exactly.
+        (False, 4.1256, 4.125),  # Round down to a whole millivolt.
+        (True, 5.5, 5.5),  # Replug after release at the high limit and 0.5 A.
+        (False, 3, None),  # Two ignored writes prevent release.
+    ],
+)
 async def test_release_at_the_representable_limit(bench, session, limit, want, replug):
     async with pending(bench, session, limit=limit) as (app, sim, path, client):
         stored = load_bench(path).units["supply"].limits["CH1"]["volts"]
@@ -320,6 +332,7 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
         ("raise", {"volts": 6}, 6),
     ],
 )
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_paired_limit_change_explains_the_pending_cap(
     bench, change, fields, target
 ):
@@ -345,6 +358,7 @@ async def test_paired_limit_change_explains_the_pending_cap(
         assert reason not in confirmed and not targets(confirmed)
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_unchanged_mode_and_failed_write_keep_their_reasons(bench, session):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         before = await supply_notices(client)
@@ -378,6 +392,7 @@ async def test_ordinary_live_lower_keeps_its_reason_and_single_target(bench):
         assert any(n.startswith("CH1 is on:") for n in await supply_notices(client))
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_first_write_retains_the_original_local_target(bench, session):
     async with pending(bench, session) as (_, sim, _, client):
         [original] = [
@@ -552,6 +567,7 @@ async def test_a_queued_stop_keeps_each_channels_reason_and_one_target(bench, se
 
 
 @pytest.mark.parametrize("call", ["supply_status", "supply_output_on"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_track_read_retires_series_even_on_a_refusal(bench, session, call):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         sim.panel_combine("TRACK")

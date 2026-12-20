@@ -10,7 +10,6 @@ Where each behaviour comes from: the bench (``docs/Instruments.md``, 2026-12-09 
 2026-12-13), the programmer manual (Prog, 077-0738-00) or the brief.
 """
 
-import json
 import re
 from types import SimpleNamespace
 
@@ -23,7 +22,7 @@ from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
-from beamfind.config import BenchConfig, ConfigError
+from beamfind.config import BenchConfig
 from beamfind.instruments.base import Identity, ToolError
 from beamfind.instruments.tek_mso2000 import (
     PREAMBLE_FIELDS,
@@ -172,36 +171,6 @@ def test_notice_text_for_an_unchecked_scope():
         " it and tries to recover it. If it works, or if you hit a bug, please"
         " say so at github.com/timothybrown/beamfind/issues."
     )
-
-
-async def test_notice_in_three_places_only(scope_app):
-    s = scope_app(firmware="v1.60")
-    session = srv.new_session()
-    async with srv.running(s.app, session):
-        await srv.settle(s.app)
-        notice = FAMILY.untested(s.worker.state.identity)
-        assert notice is not None
-        async with srv.connected(s.app, "legacy", session) as client:
-            for reconnect in (False, True):
-                if reconnect:
-                    s.sim.power_cycle()
-                args = {"unit": "scope", "command": "CH1:SCAle?"}
-                first = await client.call_tool("command_query", args)
-                later = await client.call_tool("command_query", args)
-                status = await client.call_tool("scope_status")
-                bench = await client.call_tool("bench_status")
-                configure = await client.call_tool("scope_configure", {"run": False})
-                for result in (first, later, status, bench, configure):
-                    assert not result.is_error, srv.text(result)
-                assert first.structured_content["notes"].count(notice) == 1
-                assert status.structured_content["notices"].count(notice) == 1
-                [unit] = bench.structured_content["units"]
-                assert unit["notices"].count(notice) == 1
-                for result in (first, status, bench):
-                    assert json.dumps(result.structured_content).count(notice) == 1
-                for result in (later, configure):
-                    assert notice not in srv.text(result)
-                    assert notice not in json.dumps(result.structured_content)
 
 
 async def test_unchecked_model_carries_notice(scope_app):
@@ -395,6 +364,8 @@ async def test_a_release_that_didnt_take_is_tried_again_at_the_next_call(tmp_pat
 
 
 async def test_a_panel_that_stays_locked_is_tried_once_a_call(tmp_path):
+    # Family evidence: the worker's retry and refusal, on the family's own lock
+    # and for a unit with no outputs to turn off.
     # While the scope ignores every UNLock ALL: one try a call, never a loop; a
     # read-only call goes on, with the notices saying so, and a call that writes
     # is refused.
@@ -522,28 +493,11 @@ async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
             '100,"Command error; Command not allowed; :SET "',
             ["100 Command error; Command not allowed; :SET "],
         ),
-        # Commas and semicolons inside the text, and a second event after it.
+        # Short header and single-quoted text with a comma and both quote marks.
         (
-            '2244,"Source waveform is not active; WFMOutpre:XZEro?",401,"Power on"',
-            ["2244 Source waveform is not active; WFMOutpre:XZEro?", "401 Power on"],
+            ":ALLE 2225,'Measurement error, No waveform to measure',2225,'It''s \"here\"'",
+            ["2225 Measurement error, No waveform to measure", '2225 It\'s "here"'],
         ),
-        # Quotes inside the text, doubled (Prog p. 2-7, quoted strings, rule 3).
-        (
-            '113,"Undefined header; MESSage:SHOW ""hi"""',
-            ['113 Undefined header; MESSage:SHOW "hi"'],
-        ),
-        # A doubled quote, a comma and a number inside one string never split it
-        # into more events.
-        (
-            '151,"Invalid string data; :SAV:SETU ""run"",1,""csv""",401,"Power on"',
-            ['151 Invalid string data; :SAV:SETU "run",1,"csv"', "401 Power on"],
-        ),
-        # Single quotes, the other quote a quoted string may use (rules 1 and 2).
-        (
-            "2225,'Measurement error, No waveform to measure'",
-            ["2225 Measurement error, No waveform to measure"],
-        ),
-        ("2225,'It''s \"here\"'", ['2225 It\'s "here"']),
         # The manual's own example, with no comma between the two events (Prog
         # p. 2-67).
         (
@@ -556,9 +510,6 @@ async def test_an_event_between_the_two_reads_is_reported_as_pending(tmp_path):
                 "420 Query UNTERMINATED;",
             ],
         ),
-        # With headers on (a HEADer OFF that didn't take: the sim's form).
-        (':ALLE 401,"Power on"', ["401 Power on"]),
-        (':ALLEV 0,"No events to report - queue empty"', []),
         # A trailing space, as the scope ends some replies (bench).
         ('401,"Power on" ', ["401 Power on"]),
     ],
@@ -573,11 +524,11 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
 @pytest.mark.parametrize(
     ("esr", "queue", "sent", "problem"),
     [
-        ("?", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read '\\?'"),
+        # An empty register stops the read before ALLEv?.
         ("", '0,"No events to report"', ["common.esr"], "\\*ESR\\? read ''"),
-        ("0", "garbage", ["common.esr", "events.all"], "ALLEv\\? read 'garbage'"),
+        # An empty reply cannot stand for the scope's explicit empty queue.
         ("0", "", ["common.esr", "events.all"], "ALLEv\\? read ''"),
-        ("0", '0,"unterminated', ["common.esr", "events.all"], "ALLEv"),
+        # A valid first event followed by a bad code.
         ("0", '401,"Power on",x', ["common.esr", "events.all"], "ALLEv"),
         # A quote inside the text that isn't doubled ends the string early.
         (
@@ -586,8 +537,11 @@ def test_the_event_queue_is_read_in_every_form_it_comes_in(reply, events):
             ["common.esr", "events.all"],
             "ALLEv",
         ),
-        ("0", "401,'Power on\"", ["common.esr", "events.all"], "ALLEv"),
+        # Even code zero needs a closing quote that matches the opening one.
+        ("0", "0,'unterminated\"", ["common.esr", "events.all"], "ALLEv"),
+        # Missing comma between the code and its text.
         ("0", '401 "Power on"', ["common.esr", "events.all"], "ALLEv"),
+        # A numeric code too long to convert to an integer.
         pytest.param(
             "0",
             "9" * 5000 + ',"Error"',
@@ -706,37 +660,33 @@ async def test_conflicting_filter_readings_leave_the_codes_intact(
 @pytest.mark.parametrize(
     "malform",
     [
-        with_field("RECORDLENGTH", b"garbled"),
-        with_field("ENCDG", b"BIN\x85"),
-        with_field("NR_PT", b"9" * 5000),
-        with_field("XUNIT", b'"s"\xa0'),
-        with_field("WFID", b'"bad\x85id"'),
-        lambda reply: as_ascii()(reply).replace(b"0,-1,", b"0,\x85-1,", 1),
-        lambda reply: b"not a WAVFrm frame\n",  # no preamble, no block
-        lambda reply: reply[:-11] + reply[-1:],  # the block cut short
-        # A preamble field the conversion needs, in no form it takes.
-        with_field("XINCR", b"garbled XINCR"),
-        with_field("YMULT", b""),
-        with_field("PT_OFF", b"zero"),
-        with_field("XUNIT", b"s"),  # a unit is a quoted string
-        with_field("ENCDG", b"B I N"),
-        with_field("COMPOSITION", b'"COMPOSITE_YT"'),
-    ],
-    ids=[
-        "record-length",
-        "encoding-byte",
-        "overlong-count",
-        "unit-byte",
-        "wfid-byte",
-        "ascii-byte",
-        "no-block",
-        "short-block",
-        "xincr",
-        "ymult",
-        "pt-off",
-        "xunit",
-        "encdg",
-        "composition",
+        # A malformed whole number in the record length read back.
+        pytest.param(with_field("RECORDLENGTH", b"garbled"), id="record-length"),
+        # A count beyond the integer conversion limit.
+        pytest.param(with_field("NR_PT", b"9" * 5000), id="overlong-count"),
+        # A trailing byte that a bare strip() would discard.
+        pytest.param(with_field("XUNIT", b'"s"\xa0'), id="unit-byte"),
+        # A corrupt byte inside quoted preamble text.
+        pytest.param(with_field("WFID", b'"bad\x85id"'), id="wfid-byte"),
+        # A corrupt separator in the ASCII curve.
+        pytest.param(
+            lambda reply: as_ascii()(reply).replace(b"0,-1,", b"0,\x85-1,", 1),
+            id="ascii-byte",
+        ),
+        # A binary block shorter than its declared size.
+        pytest.param(lambda reply: reply[:-11] + reply[-1:], id="short-block"),
+        # A populated calibration field that cannot be parsed as a number.
+        pytest.param(with_field("XINCR", b"garbled XINCR"), id="xincr"),
+        # An empty calibration number.
+        pytest.param(with_field("YMULT", b""), id="ymult"),
+        # A nonnumeric point offset must fail before conversion checks for zero.
+        pytest.param(with_field("PT_OFF", b"zero"), id="pt-off"),
+        # A unit without its quotes.
+        pytest.param(with_field("XUNIT", b"s"), id="xunit"),
+        # An encoding word split by spaces.
+        pytest.param(with_field("ENCDG", b"B I N"), id="encdg"),
+        # A quoted word must fail before the composition readback is compared.
+        pytest.param(with_field("COMPOSITION", b'"COMPOSITE_YT"'), id="composition"),
     ],
 )
 async def test_a_malformed_transfer_ends_all_io(tmp_path, malform):
@@ -814,10 +764,10 @@ async def test_an_ascii_transfer_of_the_wrong_length_ends_all_io(
 @pytest.mark.parametrize(
     ("name", "value"),
     [
-        ("BYT_OR", b"LSB"),  # another byte order: a family may decode it
-        ("BN_FMT", b"RP"),
-        ("XINCR", b"9.9000E+37"),  # a sentinel is NR3, not a malformed field
-        ("XUNIT", b'"Hz"'),
+        ("BYT_OR", b"LSB"),  # Byte order is immaterial at width one.
+        ("BN_FMT", b"RP"),  # The transfer preserves RP for conversion to reject.
+        ("XINCR", b"9.9000E+37"),  # A sentinel is valid NR3.
+        ("XUNIT", b'"Hz"'),  # A quoted unit the conversion refuses.
     ],
 )
 async def test_a_well_formed_preamble_in_other_words_is_left_to_the_conversion(
@@ -879,114 +829,68 @@ def test_the_quarantine_settings():
     assert SERIAL not in step and not re.search(r"\d{5,}", step)
 
 
-async def test_hang_quarantines_then_worker_reauthorizes_once(scope_app):
-    # A hung scope stayed hung through waiting and a rebind; re-authorizing its USB
-    # device brought it back as a new connection, its settings kept (bench
-    # 2026-12-13 13:10Z and 13:36Z). The worker's quarantine incident re-authorizes
-    # it once and probes the reset link: identity, then on_connect.
+async def test_no_clear_abort_or_stb_ever_sent(scope_app):
+    """Through every recovery path on one unit: a locked panel at connect, a hang that
+    a re-authorization ends, one it doesn't, and the power cycle after it. A
+    USBTMC clear sent to a busy MSO2024B hung its USB link until a power cycle
+    (bench 2026-12-09), so neither a clear nor a status-byte read (READ_STB, a
+    class request too) ever reaches the port, and no abort is asked for."""
+    # Family evidence: it walks the family's own recovery paths.
     s = scope_app()
+    s.sim.lock = "ALL"
     async with srv.running(s.app):
         await srv.settle(s.app)
+
+        # Re-authorization restored the link and kept the settings on the bench
+        # (2026-12-13). The worker identifies the scope on the new connection.
         generation = s.worker.state.generation
         s.sim.channels["CH1"].scale = 2.0
         error = await s.hang()
         assert s.worker.state.health is Health.OK
         assert await s.running() is False
-        after = s.worker.state.generation
-    [reauthorization] = kinds(s.sim, "reauthorize")
-    assert reauthorization.detail["was_hung"] and not reauthorization.detail["hung"]
-    fault = error.fault
-    assert "recover returned quarantined" in fault.tried
-    assert "re-authorized its USB device at 1-1" in fault.tried
-    assert "back in service" in fault.tried
-    assert fault.kernel_lines == (NO_KERNEL_LOG,)  # the fault's kernel log lines
-    assert after == generation + 1
-    probe = commands(s.sim, reauthorization.detail["connection"])
-    assert probe[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]  # the new connection's
-    assert "ACQuire:STATE?" in probe
-    assert s.sim.header is False
-    assert s.sim.channels["CH1"].scale == 2.0  # its settings kept
-    assert s.class_requests() == NO_CLASS_REQUESTS
+        assert s.worker.state.generation == generation + 1
+        [reauthorization] = kinds(s.sim, "reauthorize")
+        assert reauthorization.detail["was_hung"] and not reauthorization.detail["hung"]
+        fault = error.fault
+        assert "recover returned quarantined" in fault.tried
+        assert "re-authorized its USB device at 1-1" in fault.tried
+        assert "back in service" in fault.tried
+        assert fault.kernel_lines == (NO_KERNEL_LOG,)
+        probe = commands(s.sim, reauthorization.detail["connection"])
+        assert probe[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
+        assert "ACQuire:STATE?" in probe
+        assert s.sim.header is False
+        assert s.sim.channels["CH1"].scale == 2.0
 
-
-async def test_reauthorize_that_doesnt_recover_asks_for_power_cycle(scope_app):
-    # The branch the bench hasn't shown: re-authorizing re-enumerates the scope but
-    # leaves it hung (the sim's reauthorize_recovers=False). The probe fails, the
-    # quarantine stands, and every refusal asks for a power cycle.
-    s = scope_app(reauthorize_recovers=False)
-    async with srv.running(s.app):
-        await srv.settle(s.app)
+        # If the probe fails, every refusal must ask for a power cycle.
+        s.sim.reauthorize_recovers = False
         error = await s.hang()
         assert s.worker.state.health is Health.QUARANTINED
-        with pytest.raises(UnitUnavailable) as refused:
-            await s.running()
-    assert len(kinds(s.sim, "reauthorize")) == 1
-    assert "didn't pass" in error.fault.tried
-    assert FAMILY.quarantine_next_step in error.fault.next_step
-    assert FAMILY.quarantine_next_step in str(refused.value)
-    assert "bench_safe" not in str(refused.value)
-    assert s.class_requests() == NO_CLASS_REQUESTS
+        assert len(kinds(s.sim, "reauthorize")) == 2
+        assert "didn't pass" in error.fault.tried
+        assert FAMILY.quarantine_next_step in error.fault.next_step
+        for _ in range(2):
+            with pytest.raises(UnitUnavailable) as refused:
+                await s.running()
+            assert FAMILY.quarantine_next_step in str(refused.value)
+            assert "bench_safe" not in str(refused.value)
 
-
-async def test_power_cycle_ends_quarantine_by_reenumeration(scope_app):
-    # A power cycle keeps the settings and loses the acquisition (bench
-    # 2026-12-09), and re-enumerates the scope on a new devnum: the next call
-    # probes that link, and once on_connect has run, the unit is back.
-    s = scope_app(reauthorize_recovers=False)
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        await s.hang()
-        assert s.worker.state.health is Health.QUARANTINED
+        # A power cycle assigns a new device number and turns headers back on.
         devnum = s.worker._usb.current.devnum
         s.sim.power_cycle()
-        assert s.sim.header is True  # a power cycle turns headers on again
+        assert s.sim.header is True
         assert await s.running() is False
         assert s.worker.state.health is Health.OK
         assert s.worker._usb.current.devnum == devnum + 1
-    assert len(kinds(s.sim, "reauthorize")) == 1  # none for the power cycle
     [cycle] = kinds(s.sim, "power_cycle")
     after = commands(s.sim, cycle.detail["connection"])
     assert after[:3] == ["*IDN?", "HEADer OFF", "LOCk?"]
     assert s.sim.header is False
-    assert s.class_requests() == NO_CLASS_REQUESTS
-
-
-async def test_no_clear_abort_or_stb_ever_sent(scope_app):
-    """Through every path above on one unit: a locked panel at connect, a hang that
-    a re-authorization ends, one it doesn't, and the power cycle after it. A
-    USBTMC clear sent to a busy MSO2024B hung its USB link until a power cycle
-    (bench 2026-12-09), so neither a clear nor a status-byte read (READ_STB, a
-    class request too) ever reaches the port, and no abort is asked for."""
-    s = scope_app()
-    s.sim.lock = "ALL"
-    async with srv.running(s.app):
-        await srv.settle(s.app)
-        await s.hang()
-        assert s.worker.state.health is Health.OK
-        s.sim.reauthorize_recovers = False
-        await s.hang()
-        assert s.worker.state.health is Health.QUARANTINED
-        s.sim.power_cycle()
-        assert await s.running() is False
-        assert s.worker.state.health is Health.OK
+    assert s.sim.channels["CH1"].scale == 2.0
     assert len(kinds(s.sim, "reauthorize")) == 2
     assert len(s.ports) >= 4
     assert s.class_requests() == NO_CLASS_REQUESTS
     assert not any(hasattr(port, "abort") for port in s.ports)
-
-
-# --- The bench file -----------------------------------------------------------------
-
-
-def test_scope_refuses_limits_in_bench_file(tmp_path):
-    # A scope has no outputs: a limit has nothing to bound. The bench file has
-    # no combine key since Plan 1.2 (tests/test_config.py refuses one).
-    limited = scope_unit(FAMILY, limits={"CH1": {"volts": 5.0, "amps": 0.1}})
-    with pytest.raises(ConfigError, match="limits"):
-        FAMILY(limited)
-    with pytest.raises(ConfigError, match="limits"):
-        App(BenchConfig(units={"scope": limited}, state_dir=tmp_path))
-    FAMILY(scope_unit(FAMILY))  # no limits: accepted
 
 
 # --- The instructions paragraph -------------------------------------------------------

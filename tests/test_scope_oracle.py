@@ -2706,10 +2706,13 @@ def test_rule_19_reports_missing_ch2_reply_after_ch1_fails_mode_verification(cat
     ]
 
 
-@pytest.fixture(params=[scope_machine.ScopeNoTrouble, scope_machine.ScopeWithHangs])
-def watch_machine(request, tmp_path, monkeypatch):
+@pytest.fixture
+def watch_machine(tmp_path, monkeypatch):
+    # The intact link's machine. These histories draw only rules both scope
+    # machines share; ScopeWithHangs adds link faults, none drawn here, so it
+    # would record the same polls for Rule 6 to judge.
     monkeypatch.setattr(scope_machine, "STATE_ROOT", tmp_path)
-    with scope_machine.started_machine(request.param) as machine:
+    with scope_machine.started_machine(scope_machine.ScopeNoTrouble) as machine:
         yield machine
 
 

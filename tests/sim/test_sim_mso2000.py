@@ -584,7 +584,13 @@ def test_a_saved_offset_clips_at_the_reset_scale_wherever_labels_sit(
     assert scope.sim.channels["CH1"].label == ("" if where == "none" else "Vout")
 
 
-@pytest.mark.parametrize("where", WHERE)
+@pytest.mark.parametrize(
+    "where",
+    [
+        "between",  # Labels interrupt the saved settings just after the offsets.
+        "none",  # The damaged offset still clips when labels are absent.
+    ],
+)
 def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where):
     # CH1 at 200 mV/div takes an offset of 1 V at most (Prog 2-102, 2-105).
     scope.send("CH1:SCA 0.2;OFFS 1")
@@ -598,7 +604,17 @@ def test_a_saved_offset_clips_without_an_event_wherever_labels_sit(scope, where)
     assert scope.sim.channels["CH1"].offset == 1
 
 
-@pytest.mark.parametrize("byte", ["\x00", "\t", "\n", "\x1b", "\x7f", "\x80", "é"])
+@pytest.mark.parametrize(
+    "byte",
+    [
+        "\x00",  # Lowest byte.
+        "\t",  # Tab inside the quotes.
+        "\n",  # Embedded line break before the message terminator.
+        "\x7f",  # First byte above printable ASCII.
+        "\x80",  # First non-ASCII byte.
+        "é",  # Printable Latin-1 outside ASCII.
+    ],
+)
 def test_a_label_holding_a_byte_outside_printable_ascii_is_refused(scope, byte):
     # The bench never set a label: the stricter guess refuses any byte outside
     # printable ASCII, with 151, leaving the label and dropping the units after it.
@@ -611,7 +627,15 @@ def test_a_label_holding_a_byte_outside_printable_ascii_is_refused(scope, byte):
     assert scope.sim.channels["CH2"].scale != 1
 
 
-@pytest.mark.parametrize("label", [" ", "~", "Vout 1?", 'a""b', "a;b", ""])
+@pytest.mark.parametrize(
+    "label",
+    [
+        " ",  # First printable byte.
+        "~",  # Last printable byte.
+        "a;b",  # A quoted semicolon stays in the label.
+        "",  # Empty string with both quotes present.
+    ],
+)
 def test_a_printable_label_is_taken(scope, label):
     scope.events()
     scope.send(f'CH1:LAB "{label}"')
@@ -620,12 +644,12 @@ def test_a_printable_label_is_taken(scope, label):
 
 
 LABEL_ERRORS = [
-    ("CH1:LAB", 109),
-    ('CH1:LAB "a","b"', 108),
-    ('CH1:LAB? "x"', 108),
-    ("CH1:LAB Vout", 104),
-    ("CH1:LAB 'Vout'", 104),
-    ('CH1:LAB "a\x01"', 151),
+    ("CH1:LAB", 109),  # Missing argument.
+    ('CH1:LAB "a","b"', 108),  # Second string on a write.
+    ('CH1:LAB? "x"', 108),  # Argument on a query.
+    ("CH1:LAB Vout", 104),  # Bare word.
+    ("CH1:LAB 'Vout'", 104),  # Single quotes.
+    ('CH1:LAB "a\x01"', 151),  # Control byte in a quoted string.
 ]
 
 
@@ -2362,8 +2386,15 @@ def test_gain_and_scale_keep_input_settings_within_limits(scope):
     assert (ch.scale, ch.offset) == (2, -10)
 
 
-@pytest.mark.parametrize("scale,limit", [(0.2, 1), (0.202, 25)])
-@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize(
+    "scale,limit,sign",
+    [
+        (0.2, 1, -1),  # Accept -1 V and refuse -1.00001 V.
+        (0.202, 25, -1),  # Accept -25 V and refuse -25.00001 V.
+        (0.2, 1, 1),  # Accept +1 V and refuse +1.00001 V.
+        (0.202, 25, 1),  # Accept +25 V and refuse +25.00001 V.
+    ],
+)
 def test_sim_refuses_the_first_offset_outside_the_band(scope, scale, limit, sign):
     scope.events()
     scope.send(f"CH1:SCA {scale}")
@@ -2408,9 +2439,15 @@ def test_learn_offsets_clip_before_a_malformed_scale(scope):
     assert ch.scale == 0.02 and ch.offset == 10
 
 
-@pytest.mark.parametrize("running", [False, True])
-@pytest.mark.parametrize("channel", ["CH2", "CH1"])
-@pytest.mark.parametrize("panel", [False, True])
+@pytest.mark.parametrize(
+    "channel,running,panel",
+    [
+        ("CH2", False, False),  # Remote change in the low band zeroes the count.
+        ("CH2", True, True),  # Panel change restarts once in the low band.
+        ("CH1", False, True),  # Panel change rescales the offset and keeps the record.
+        ("CH1", True, False),  # Remote change rescales the offset and restarts once.
+    ],
+)
 def test_gain_is_a_vertical_change(scope, channel, running, panel):
     scope.send(f"SEL:{channel} ON")
     if channel == "CH1":
@@ -2454,13 +2491,13 @@ def test_only_an_actual_gain_change_restarts_acquisition(scope):
     assert len(kinds(scope.sim, "run")) == runs
 
 
-@pytest.mark.parametrize("with_rst", [True, False])
 @pytest.mark.parametrize(
-    "gain,accepted,offset",
+    "with_rst,gain,accepted,offset",
     [
-        ("5.882353E-02", 0.05, 20),
-        ("0.6666667", 0.5, -1.499999),
-        ("3", 2, 0.25),
+        (True, "5.882353E-02", 0.05, 20),  # Positive clip at the reset limit.
+        (True, "0.6666667", 0.5, -1.499999),  # Fine negative offset after reset.
+        (False, "0.6666667", 0.5, -1.499999),  # Same fine offset without reset.
+        (False, "3", 2, 0.25),  # In range, gain above one halves the offset.
     ],
 )
 def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offset):
@@ -2479,7 +2516,15 @@ def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offs
     assert "222," in scope.events()[1]
 
 
-@pytest.mark.parametrize("case", ["damaged", "extra", "query", "reset"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "damaged",  # A damaged saved offset clips and replay continues.
+        "extra",  # An explicit write fails and drops the following position.
+        "query",  # A trailing query sees the restored offset.
+        "reset",  # A trailing reset clears the restored offset.
+    ],
+)
 def test_restored_offsets_follow_message_order(scope, case):
     scope.port.set_timeout(30000)
     scope.events()

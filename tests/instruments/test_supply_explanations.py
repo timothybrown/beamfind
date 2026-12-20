@@ -19,7 +19,7 @@ from tests.instruments.test_supply_limits_raise import (
 from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
-bench, layout, session = lowers.bench, lowers.layout, lowers.session
+bench, session = lowers.bench, lowers.session
 CH, STATUS, OFF = "CH1", "supply_status", "supply_output_off"
 VALUE, STATE = "VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"
 LIVE = "CH1 is on: its cap isn't installed until it's off"
@@ -28,6 +28,11 @@ OFF_ADVICE = (
     EXCESS + ": supply_output_on refuses CH1 until it is lowered (supply_configure)"
 )
 NEUTRAL = EXCESS + ": its output state is unknown; check supply_status"
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 async def query(client, command):
@@ -496,6 +501,7 @@ async def test_new_write_hides_old_install_before_its_reply(
         assert line not in during and targets(during) == ["4 V"]
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_paired_channel_has_no_fresh_off_verdict(bench):
     async with bench(audit=True) as (_, sim, _, client):
         sim.panel_set("CH2", amps=0.3)
@@ -593,6 +599,7 @@ def assert_no_skip(lines):
 
 
 @pytest.mark.parametrize("source", ["typed", "direct", "combined"])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_no_invented_skip(bench, source):
     async with bench(audit=True) as (_, sim, _, client):
         if source == "combined":
@@ -630,6 +637,7 @@ async def test_only_read(bench, session):
     assert_no_skip(lines)
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_skip_reason_requires_that_obstruction(bench):
     async with bench(audit=True) as (_, sim, _, client):
         sim.panel_enable(CH, True)
@@ -704,6 +712,7 @@ async def test_replug_awaiting_identity(bench, session):
 
 
 @pytest.mark.parametrize("command", [VALUE, STATE])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_lost(bench, session, command):
     async with bench(audit=True) as (app, sim, _, client):
         _, line = await stopped_install(app, sim, session, client, "lower")
@@ -719,6 +728,7 @@ async def test_lost(bench, session, command):
     assert (line in lines, targets(lines)) == (False, ["3 V"])
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_continuous(bench, layout):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 3, True)
@@ -733,6 +743,7 @@ async def test_continuous(bench, layout):
         ) in lines
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_retired_step(bench, layout):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 3, True)
@@ -908,6 +919,7 @@ async def test_unread_after_setting_written(bench, monkeypatch, tool):
         assert not any(EXCESS in n for n in lines)
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_lost_before_recovery_pair(bench, session):
     async with bench(audit=True) as (app, sim, _, client):
         _, line = await stopped_install(app, sim, session, client, "lower")
@@ -983,6 +995,7 @@ async def test_stop_does_not_need_explanations(bench, monkeypatch, stop, damage)
 
 
 @pytest.mark.parametrize("emergency", [False, True])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_damaged_evidence_cannot_interrupt_off_verification(bench, emergency):
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_enable(CH, True)
@@ -1092,6 +1105,7 @@ async def test_stop_without_notice_table(bench, monkeypatch, stop, replug):
         assert data["outputs"][CH] == "off"
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_refused_setup_keeps_each_target(bench, layout, monkeypatch):
     async with bench(audit=True) as (app, sim, _, client):
 

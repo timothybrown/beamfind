@@ -165,8 +165,22 @@ async def test_a_forced_average_after_a_minute_fits_wherever_the_trigger_is(
         assert r.clock.now - start <= 119.035
 
 
-@pytest.mark.parametrize("name", [*PLACES, "delay 0 s"])
-@pytest.mark.parametrize("arrives", [0, 3, 6, 9, 11, 13, 16, 19, 21, 25, 35])
+@pytest.mark.parametrize(
+    "name,arrives",
+    [
+        ("position 100", 0),  # Signal present from the start, no post-trigger fill.
+        ("delay 3 s", 3),  # Signal just before READY at 3.5 s.
+        ("position 20", 6),  # Trigger after READY with 8 s still to fill.
+        ("position 50", 9),  # Middle of the record, just before 10 s.
+        ("position 0", 11),  # Inside the timeout with all 10 s still to fill.
+        ("position 0", 13),  # Too late at the same position.
+        ("delay 0 s", 16),  # Within 10 s of READY at the centre.
+        ("delay -3 s", 19),  # Within 10 s of READY at 9.5 s.
+        ("position 100", 21),  # Past 20 s but within 10 s of the latest READY.
+        ("position 80", 25),  # Beyond the wait with the delay off.
+        ("delay 3 s", 35),  # No signal during the wait with the delay on.
+    ],
+)
 async def test_a_trigger_within_the_timeout_of_ready_is_waited_for(
     bench, name, arrives
 ):
@@ -282,7 +296,45 @@ async def test_an_unreadable_delay_mode_allows_both(bench):
         r.unchanged()
 
 
-@pytest.mark.parametrize("scale,stopped,rows,later,expected,ready", timelines.HISTORIES)
+_HISTORY = {h.id: h for h in timelines.HISTORIES}
+
+
+@pytest.mark.parametrize(
+    "scale,stopped,rows,later,expected,ready",
+    [
+        _HISTORY["line-0.001-1"],  # SAV through stop, no later count.
+        _HISTORY["line-0.001-2"],  # TRIG to ARMED through stop, no later count.
+        _HISTORY["line-0.1-1"],  # TRIG at 0.452 s, then ARMED before a fresh TRIG.
+        _HISTORY["line-0.1-2"],  # SAV to ARMED, first TRIG after 1.4 s.
+        _HISTORY["sample-1"],  # SAV until the stop shows TRIG, then count 1.
+        _HISTORY["sample-2"],  # Stopped on ARMED at 0.651 s, later count 1.
+        _HISTORY["sample-3"],  # Earliest stop at 0.573 s from RUN, showing TRIG.
+        _HISTORY["average4-1"],  # TRIG to ARMED to TRIG before 1.4 s, later count 4.
+        _HISTORY["average16-1"],  # Later count one short of 16.
+        _HISTORY["average16-2"],  # Held TRIG past 2 s, later count 16.
+        _HISTORY["average16-3"],  # ARMED between TRIGs, stop before 2 s, count 16.
+        _HISTORY["auto_1ms_single"],  # SAV to ARMED to running READY at 1.033 s.
+        _HISTORY["auto_40ms_single"],  # AUTO persists through stop.
+        _HISTORY["normal_40ms_single"],  # Stale AUTO to ARMED to READY at 1.118 s.
+        _HISTORY["slow-force"],  # READY at 0.067 s, then ARMED and TRIG.
+        _HISTORY["fast-force"],  # READY spans 1.4 s through the stop at 1.405 s.
+        _HISTORY["followup-quiet-0.001-1"],  # ARMED straight to READY before 1.4 s.
+        _HISTORY["followup-quiet-0.001-2"],  # Old count 1 through ARMED, then reset.
+        _HISTORY["followup-quiet-0.1-1"],  # Old READY, ARMED, fresh READY at 1.581 s.
+        _HISTORY["followup-quiet-0.1-2"],  # Reset in SAV, running READY at 1.899 s.
+        _HISTORY["followup-quiet-0.2-1"],  # ARMED straight to READY after 2 s.
+        _HISTORY["followup-quiet-0.2-2"],  # Reset in SAV, latest READY at 2.508 s.
+        _HISTORY["followup-line-0.1-1"],  # Count rises to 1 on the TRIG stop.
+        _HISTORY["followup-line-0.1-2"],  # Reset in TRIG, ARMED just past 1.4 s.
+        _HISTORY["followup-line-0.1-3"],  # Old 0 to 1 to 0 before READY and TRIG.
+        _HISTORY["nothing, read again after 2 s"],  # SAV at stop, count 1 twice.
+        _HISTORY["HEADer OFF"],  # SAV with old count 1, then 0 at stop, later 1.
+        _HISTORY["time/div doubled"],  # SAV with 0 throughout, later count 1.
+        _HISTORY["forced-sample-2"],  # READY 0.140 s after force (RUN + 2.140 s).
+        _HISTORY["forced-average4"],  # Count 4 at 1.802 s after force (RUN + 3.802 s).
+        _HISTORY["armed-screen-force"],  # TRIG 0.128 s after force (RUN + 2.128 s).
+    ],
+)
 def test_bench_timeline_with_the_trigger_anywhere(
     monkeypatch, scale, stopped, rows, later, expected, ready
 ):

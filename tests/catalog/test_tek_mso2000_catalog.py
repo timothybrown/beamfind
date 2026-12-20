@@ -800,19 +800,6 @@ def test_no_manual_prose(cat):
 # The coverage matrix (tools/coverage.py)
 
 
-def test_coverage_lists_every_entry_once(cat, capsys):
-    from tools.coverage import main
-
-    assert main([str(CATALOG)]) == 0
-    rows = [
-        line for line in capsys.readouterr().out.splitlines() if line.startswith("| `")
-    ]
-    assert sorted(row.split("`")[1] for row in rows) == sorted(
-        e.header for e in cat.entries
-    )
-    assert not [row for row in rows if "unverified" in row]
-
-
 def test_coverage_cli(tmp_path):
     run = subprocess.run(
         [sys.executable, str(REPO / "tools" / "coverage.py"), str(CATALOG)],

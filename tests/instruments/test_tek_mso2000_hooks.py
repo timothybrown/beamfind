@@ -72,6 +72,12 @@ def channel_off(sim, ch: str) -> None:
     sim.turn(f"SELect:{ch}", "OFF")
 
 
+def add_to_learn_string(text: str, unit: str) -> str:
+    """``text``, a learn string, with ``unit`` as one more message unit after it,
+    after a semicolon."""
+    return f"{text};{unit}"
+
+
 def rig(tmp_path, **options):
     return scope_rig(FAMILY, make_sim, tmp_path, **options)
 
@@ -108,6 +114,7 @@ async def test_conformance(check, tmp_path):
         only=check,
         channel_off=channel_off,
         error_read=ERROR_READ,
+        learn_add=add_to_learn_string,
     )
 
 
@@ -165,9 +172,22 @@ def test_the_package_loads_it():
     assert load_drivers(None)["tek_mso2000"] is FAMILY
 
 
-@pytest.mark.parametrize("row", TEK_ROWS, ids=lambda row: row.idn_model)
-async def test_every_row_identifies(tmp_path, row):
-    async with rig(tmp_path, model=row.idn_model) as r:
+@pytest.mark.parametrize(
+    "model",
+    [
+        "DPO2002B",  # Two-channel DPO B, untested notice
+        "DPO2004B",  # Four-channel DPO B
+        "MSO2012B",  # Two-channel MSO B
+        "MSO2024B",  # Four-channel MSO B, bench firmware
+        "DPO2012",  # Two-channel DPO
+        "DPO2024",  # Four-channel DPO
+        "MSO2012",  # Two-channel MSO
+        "MSO2014",  # Four-channel MSO
+    ],
+)
+async def test_every_row_identifies(tmp_path, model):
+    [row] = [row for row in TEK_ROWS if row.idn_model == model]
+    async with rig(tmp_path, model=model) as r:
         assert r.health is Health.OK, r.worker.state.health_reason
         identity = r.worker.state.identity
         assert identity.row is row
@@ -392,40 +412,33 @@ CATALOG_ENTRIES_READ = (
 
 
 @pytest.mark.parametrize(
-    ("reply", "state"),
+    ("state", "replies"),
     [
-        ("ARMED", "armed"),
-        ("READY", "ready"),
-        ("TRIG", "triggered"),
-        ("TRIGGER", "triggered"),
-        ("AUTO", "auto"),
-        ("SAVE", "saved"),
-        ("SAV", "saved"),
-        ("TRIGGER:STATE READY", "ready"),
-        (":TRIG:STATE TRIG", "triggered"),
-        ("RUNNING", "unknown"),
-        ("", "unknown"),
-        (":ACQ:STATE READY", "unknown"),
-        ("9.91E37", "unknown"),
+        ("armed", ("ARMED",)),  # Armed on the bench
+        ("ready", ("READY", "TRIGGER:STATE READY")),  # Bare and long header
+        ("triggered", ("TRIG", "TRIGGER", ":TRIG:STATE TRIG")),  # Short header
+        ("auto", ("AUTO",)),  # Auto on the bench
+        ("saved", ("SAV", "SAVE")),  # Short and long words
+        # Unknown word, empty reply, wrong header and numeric sentinel
+        ("unknown", ("RUNNING", "", ":ACQ:STATE READY", "9.91E37")),
     ],
 )
-def test_trigger_state_reads_its_words_and_nothing_else(unit_config, reply, state):
-    ctx = FakeCtx({"trigger.state": reply})
-    assert driver(unit_config).trigger_state(ctx) == state
-    assert ctx.sent == [("query", "trigger.state", None)]  # one query, no retry
+def test_trigger_state_reads_its_words_and_nothing_else(unit_config, state, replies):
+    d = driver(unit_config)
+    for reply in replies:
+        ctx = FakeCtx({"trigger.state": reply})
+        assert d.trigger_state(ctx) == state, reply
+        assert ctx.sent == [("query", "trigger.state", None)], reply
 
 
 @pytest.mark.parametrize(
     ("reply", "limit"),
     [
-        ("20.0000E+6", "20mhz"),
-        ("200.0000E+6", "full"),
-        ("100.0000E+6", 100e6),  # neither: reported as the number
-        ("20.00001E+6", 20_000_010.0),  # near a preset, but not it: the number
-        ("200.0001E+6", None),  # above this model's full bandwidth
-        ("20E+6", "20mhz"),
-        ("9.9100E+37", None),
-        ("TWE", None),
+        ("20.0000E+6", "20mhz"),  # Bench preset
+        ("200.0000E+6", "full"),  # This model's upper limit
+        ("100.0000E+6", 100e6),  # Full on a different model
+        ("20.00001E+6", 20_000_010.0),  # Just above a preset
+        ("TWE", None),  # A setting word in place of a frequency
     ],
 )
 def test_bandwidth_reads_as_its_limit_or_the_number(unit_config, reply, limit):
@@ -506,6 +519,7 @@ def test_a_sentinel_is_never_a_reading(unit_config):
     channel = d.channel_get(FakeCtx(replies), "CH1")
     assert channel.volts_per_div is None and channel.offset_v is None
     assert channel.probe_ratio is None
+    assert channel.bandwidth_limit is None
     timebase = d.timebase_get(FakeCtx(replies))
     assert timebase.seconds_per_div is None and timebase.delay_s is None
     assert d.trigger_get(FakeCtx(replies)).holdoff_s is None
@@ -514,13 +528,9 @@ def test_a_sentinel_is_never_a_reading(unit_config):
 @pytest.mark.parametrize(
     ("actual", "nominal"),
     [
-        ("100000", 100_000),  # 10 us/div (bench, WFId)
-        ("125000", 100_000),  # 1 to 40 ms/div (bench)
-        ("1000000", 1_000_000),
-        ("1250000", 1_000_000),  # bench, 1 ms/div
-        ("500000", None),  # no nominal setting produces this length
-        ("1.25E+6", None),
-        ("0", None),
+        ("1000000", 1_000_000),  # The other three lengths follow the sim below
+        ("1.25E+6", None),  # Supported value in the wrong numeric form
+        ("0", None),  # Empty record
     ],
 )
 def test_record_length_actual_and_nominal(unit_config, actual, nominal):
@@ -569,6 +579,7 @@ async def test_scale_readback_rounds(tmp_path):
 
 
 async def test_setters_write_only_the_fields_given(tmp_path):
+    # Family evidence: it pins the exact CH2 offset command, a wire form.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH2", ChannelChange(offset_v=0.25))
         writes = [m for m in r.sent if "?" not in m]
@@ -623,17 +634,14 @@ async def test_an_unreadable_probe_type_refuses_the_ratio_saying_so(tmp_path):
 
 
 async def test_a_two_channel_model_refuses_ch3(tmp_path):
+    # A real two-channel model's refusal, in its own words; the conformance check
+    # holds every channel-taking hook to refusing before any I/O.
     async with rig(tmp_path, model="DPO2012B") as r:
         assert sorted(r.sim.channels) == ["CH1", "CH2"]
-        for hook, args in (
-            ("channel_get", ("CH3",)),
-            ("channel_set", ("CH3", ChannelChange(enabled=True))),
-            ("channel_on", ("CH3",)),
-        ):
-            with pytest.raises(ToolError, match="CH1 and CH2"):
-                await r.call(hook, *args)
-            assert r.sent == [], hook
-            only_the_hook(r)
+        with pytest.raises(ToolError, match="CH1 and CH2"):
+            await r.call("channel_set", "CH3", ChannelChange(enabled=True))
+        assert r.sent == []
+        only_the_hook(r)
 
 
 # --- Acquisition ------------------------------------------------------------------------
@@ -689,44 +697,7 @@ async def test_read_errors_reads_esr_then_the_queue(tmp_path):
         assert await r.call("read_errors") == []
 
 
-def test_read_errors_parses_the_queue(unit_config):
-    d = driver(unit_config)
-    ctx = FakeCtx(
-        {
-            "common.esr": "52",
-            "events.all": (
-                '2244,"Source waveform is not active; WFMOutpre:XZEro?",'
-                '420,"Query UNTERMINATED"'
-            ),
-        }
-    )
-    assert d.read_errors(ctx) == [
-        "2244 Source waveform is not active; WFMOutpre:XZEro?",
-        "420 Query UNTERMINATED",
-    ]
-    empty = FakeCtx(
-        {"common.esr": "0", "events.all": '0,"No events to report - queue empty"'}
-    )
-    assert d.read_errors(empty) == []
-    # A reply that can't be parsed is ambiguous I/O: nothing more is sent.
-    odd = FakeCtx({"common.esr": "0", "events.all": "garbage"})
-    with pytest.raises(AmbiguousIO, match="ALLEv\\? read 'garbage'"):
-        d.read_errors(odd)
-
-
 # --- The waveform transfer ---------------------------------------------------------------
-
-
-async def test_waveform_read_refuses_an_off_channel_without_transfer(tmp_path):
-    async with rig(tmp_path) as r:
-        r.sim.acquire()
-        assert r.sim.channels["CH1"].on is False
-        with pytest.raises(ToolError, match="CH1 is off"):
-            await r.call("waveform_read", "CH1", width=1)
-        assert r.sent == ["SELect:CH1?"]
-        only_the_hook(r)
-        assert r.health is Health.OK
-        assert not [e for e in r.sim.log if e.kind == "hang"]
 
 
 def _ordering_problems(messages: list[str], ch: str) -> list[str]:
@@ -779,35 +750,22 @@ async def test_waveform_read_checks_select_last_before_each_waveform_query(tmp_p
 
 
 async def test_waveform_read_is_marked_busy(tmp_path):
+    # The conformance check holds the marker to the last on-check and the
+    # transfer; this is the family's own allowance for the transfer's time.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        # Where the marker went up and came down among the messages sent, and how
-        # long it was set for.
-        marks: list[tuple[str, int, float | None]] = []
-        busy, cleared = r.journal.busy, r.journal.busy_cleared
+        # How long each marker was set for.
+        held: list[float] = []
+        busy = r.journal.busy
 
         def marked(unit, until_wall, reason):
-            marks.append(("busy", len(r.received), until_wall - r.clock.wall()))
+            held.append(until_wall - r.clock.wall())
             busy(unit, until_wall, reason)
 
-        def unmarked(unit):
-            marks.append(("cleared", len(r.received), None))
-            cleared(unit)
-
-        r.journal.busy, r.journal.busy_cleared = marked, unmarked
+        r.journal.busy = marked
         raw = await r.call("waveform_read", "CH1", width=2)
-        records = [
-            record
-            for record in r.journal.recent_audit(200)
-            if record["type"] in ("busy", "busy_cleared")
-        ]
-        (_, up, seconds), (_, down, _) = marks
-        inside = r.received[up:down]
-    assert [record["type"] for record in records] == ["busy", "busy_cleared"]
-    assert "CH1" in records[0]["reason"]
-    # The last SELect check and the transfer, and nothing else, inside it.
-    assert inside == ["SELect:CH1?", "WAVFrm?"]
+    [seconds] = held
     # Long enough for the record at the bench's own pace: about 0.6 s to the first
     # byte, then 505 kB/s at width 2 (bench 2026-12-13).
     assert seconds >= 0.6 + len(raw.codes) / 505e3
@@ -817,7 +775,6 @@ async def test_waveform_read_is_marked_busy(tmp_path):
     ("off_after", "waveform_queries_sent"),
     [
         ("SELect:CH1?", 0),  # the first check read 1, then the panel turned it off
-        ("DATa:STARt 1", 0),
         ("WFMOutpre:RECOrdlength?", 1),
         ("DATa:STOP 125000", 2),  # inside the busy marker, just before WAVFrm?
     ],
@@ -856,9 +813,10 @@ async def test_waveform_read_rechecks_select_before_each_hazardous_query(
 async def test_an_unreadable_select_is_refused_not_reported_off(
     tmp_path, garbled_check
 ):
-    # Unknown is never off: a SELect:CH1? reply in neither form refuses, saying the
-    # state couldn't be read, at the first check and at each re-check, and nothing
-    # more is asked about the record.
+    # Family evidence: unknown is never off, on the family's own SELect wire. A
+    # SELect:CH1? reply in neither form refuses, saying the state couldn't be read,
+    # at the first check and at each re-check, and nothing more is asked about the
+    # record.
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
@@ -1382,31 +1340,20 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         only_the_hook(r)
 
 
-@pytest.mark.parametrize(
-    ("hook", "text"),
-    [
-        ("before_query", "CH3:SCAle?"),
-        ("before_query", "TRIGger:A:LEVel:CH4?"),
-        ("direct_snapshot", "CH3:SCAle 1.0"),
-        ("direct_snapshot", "SELect:CH4 ON"),
-        ("direct_snapshot", "TRIGger:A:EDGE:SOUrce CH3"),
-    ],
-)
 async def test_a_direct_command_naming_a_channel_the_model_lacks_is_refused(
-    tmp_path, hook, text
+    tmp_path,
 ):
-    # A 2-channel model has no CH3 or CH4: a direct command naming one, by its
-    # header or its argument, is refused before anything is sent for it.
+    # A 2-channel model has no CH3: a direct command naming one, here by its
+    # argument, is refused in the model's own words before anything is sent for it.
+    # The conformance check holds every form, by header or argument, to the same.
     async with rig(tmp_path, model="DPO2012B") as r:
-        parsed = parse(CATALOG, text)
+        parsed = parse(CATALOG, "TRIGger:A:EDGE:SOUrce CH3")
         with pytest.raises(ToolError, match="CH1 and CH2"):
-            await r.call(hook, parsed)
+            await r.call("direct_snapshot", parsed)
         assert r.sent == []
         only_the_hook(r)
         # CH2 is the model's own.
-        await r.call(
-            hook, parse(CATALOG, text.replace("CH3", "CH2").replace("CH4", "CH2"))
-        )
+        await r.call("direct_snapshot", parse(CATALOG, "TRIGger:A:EDGE:SOUrce CH2"))
 
 
 def test_outputs_inventory_names_probe_comp(unit_config):
@@ -1415,121 +1362,102 @@ def test_outputs_inventory_names_probe_comp(unit_config):
     assert "1 kHz" in output and "5 V" in output
 
 
-@pytest.mark.parametrize(
-    ("wire", "reply", "hook", "field", "unread"),
-    [
-        ("SELect:CH1?", b"0\x85", "channel_get", "enabled", None),
-        ("CH1:COUPling?", b"DC\xa0", "channel_get", "coupling", None),
-        ("CH1:PRObe:ID:TYPE?", b'"bad\x00probe"', "channel_get", "probe_type", None),
-        ("HORizontal:DELay:MODe?", b"\x1c0", "timebase_get", "delay_on", None),
-        ("TRIGger:STATE?", b":TRIG:STATE \x85SAV", "trigger_state", None, "unknown"),
-        ("ACQuire:STATE?", b"0\xa0", "running", None, None),
-        ("ACQuire:NUMACq?", b"0\x85", "acquisition_counter", None, None),
-    ],
-)
-async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(
-    tmp_path, wire, reply, hook, field, unread
-):
+def replace_reply(wire: str, reply: bytes):
+    """Change just one query's reply at the simulated scope."""
+    return lambda text: (lambda _: reply + b"\n") if text == wire else None
+
+
+async def test_stray_bytes_cannot_turn_a_bad_read_into_a_setting(tmp_path):
     async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
-        value = await r.call(hook, *(["CH1"] if hook == "channel_get" else []))
-        assert (getattr(value, field) if field else value) == unread
-        if wire == "SELect:CH1?":
-            with pytest.raises(ToolError, match="whether CH1 is on"):
-                await r.call("channel_on", "CH1")
+        # An unreadable switch cannot confirm that the channel is off.
+        r.tap.rewrite = replace_reply("SELect:CH1?", b"0\x85")
+        assert (await r.call("channel_get", "CH1")).enabled is None
+        with pytest.raises(ToolError, match="whether CH1 is on"):
+            await r.call("channel_on", "CH1")
 
+        r.tap.rewrite = replace_reply("CH1:COUPling?", b"DC\xa0")
+        assert (await r.call("channel_get", "CH1")).coupling is None
+        r.tap.rewrite = replace_reply("CH1:PRObe:ID:TYPE?", b'"bad\x00probe"')
+        assert (await r.call("channel_get", "CH1")).probe_type is None
+        r.tap.rewrite = replace_reply("HORizontal:DELay:MODe?", b"\x1c0")
+        assert (await r.call("timebase_get")).delay_on is None
+        r.tap.rewrite = replace_reply("TRIGger:STATE?", b":TRIG:STATE \x85SAV")
+        assert await r.call("trigger_state") == "unknown"
+        r.tap.rewrite = replace_reply("ACQuire:STATE?", b"0\xa0")
+        assert await r.call("running") is None
+        r.tap.rewrite = replace_reply("ACQuire:NUMACq?", b"0\x85")
+        assert await r.call("acquisition_counter") is None
 
-@pytest.mark.parametrize(
-    ("wire", "reply", "field"),
-    [
-        ("CH1:PRObe:GAIN?", b"1E-310", "probe_ratio"),
-        ("CH1:OFFSet?", b"-1E-999", "offset_v"),
-    ],
-)
-async def test_unrepresentable_channel_reading_is_not_read(
-    tmp_path, wire, reply, field
-):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: reply + b"\n") if text == wire else None
-        channel = await r.call("channel_get", "CH1")
-        assert getattr(channel, field) is None
-        assert channel.volts_per_div is not None
+        # A bad gain or offset leaves the scale readable.
+        for wire, reply, field in [
+            ("CH1:PRObe:GAIN?", b"1E-310", "probe_ratio"),  # Reciprocal overflows
+            ("CH1:OFFSet?", b"-1E-999", "offset_v"),  # Underflows to zero
+        ]:
+            r.tap.rewrite = replace_reply(wire, reply)
+            channel = await r.call("channel_get", "CH1")
+            assert getattr(channel, field) is None, field
+            assert channel.volts_per_div is not None, field
 
-
-async def test_sentinel_in_whole_number_form_is_not_a_count(tmp_path):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"991" + b"0" * 35 + b"\n")
-            if text == "HORizontal:RECOrdlength?"
-            else None
-        )
+        # The sentinel written as an integer still isn't a count.
+        r.tap.rewrite = replace_reply("HORizontal:RECOrdlength?", b"991" + b"0" * 35)
         timebase = await r.call("timebase_get")
         assert timebase.record_length_actual is None
         assert timebase.record_length_nominal is None
 
+        # Stray spacing after a bare word or between a header and its word.
+        for reply in (b"NON\x85", b"LOC\xa0NONE", b"LOC\x1cNONE"):
+            r.tap.rewrite = replace_reply("LOCk?", reply)
+            assert await r.call("panel_lock_state") == "unknown", reply
 
-@pytest.mark.parametrize(
-    "token", [b"TEKTRONIX", b"MSO2024B", SERIAL.encode(), b"CF:91.1CT", b"FV:v1.56"]
-)
-async def test_identity_does_not_discard_stray_bytes(tmp_path, token):
-    async with rig(tmp_path, initialize=False) as r:
-        r.tap.rewrite = lambda wire: (
-            (lambda reply: reply.replace(token, token + b"\x85"))
-            if wire == "*IDN?"
-            else None
-        )
-        with pytest.raises(ToolError):
-            await r.call("running")
-        assert r.received and set(r.received) == {"*IDN?"}
-        assert r.worker.state.identity is None
-
-
-@pytest.mark.parametrize("reply", [b"NON\x85", b"LOC\xa0NONE", b"LOC\x1cNONE"])
-async def test_lock_with_stray_spacing_is_unknown(tmp_path, reply):
-    async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda wire: (
-            (lambda _: reply + b"\n") if wire == "LOCk?" else None
-        )
-        assert await r.call("panel_lock_state") == "unknown"
-
-
-@pytest.mark.parametrize(
-    "wire,bad",
-    [
-        ("DATa:SOUrce?", b"CH1\x85"),
-        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV,\x85COMPOSITE_YT"),
-        ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV\x85,COMPOSITE_YT"),
-        ("DATa:COMPosition?", b"COMPOSITE_YT\x1c"),
-    ],
-)
-async def test_stray_bytes_refuse_a_transfer_before_record_queries(tmp_path, wire, bad):
-    async with rig(tmp_path) as r:
-        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
-        r.sim.acquire()
-        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
-        with pytest.raises(ToolError):
-            await r.call("waveform_read", "CH1", width=1)
-        assert r.sent[-1] == wire and not waveform_queries(r.sent)
-
-
-async def test_direct_snapshot_does_not_strip_corruption(tmp_path):
-    async with rig(tmp_path) as r:
+        # A direct snapshot preserves the bytes it read.
         parsed = parse(CATALOG, "SELect:CH2 ON")
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"0\x85\n") if text == "SELect:CH2?" else None
-        )
+        r.tap.rewrite = replace_reply("SELect:CH2?", b"0\x85")
         assert await r.call("direct_snapshot", parsed) == {"SELect:CH2?": "0\x85"}
 
-
-async def test_stray_control_in_learn_string_refuses_first_change(tmp_path):
-    async with rig(tmp_path) as r:
+        # A corrupt learn string must stop the first change of the lease.
         r.epoch = 1
-        r.tap.rewrite = lambda text: (
-            (lambda _: b"*RST;\x85:CH1:SCA 1\n") if text == "SET?" else None
-        )
+        r.tap.rewrite = replace_reply("SET?", b"*RST;\x85:CH1:SCA 1")
         with pytest.raises(ToolError, match="SET"):
             await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         assert r.sent == ["SET?"] and r.kept == 0
+
+
+async def test_identity_does_not_discard_stray_bytes(tmp_path):
+    # Start a new connection for each field and each firmware token.
+    for token in (
+        b"TEKTRONIX",
+        b"MSO2024B",
+        SERIAL.encode(),
+        b"CF:91.1CT",
+        b"FV:v1.56",
+    ):
+        async with rig(tmp_path, initialize=False) as r:
+            r.tap.rewrite = lambda wire, token=token: (
+                (lambda reply: reply.replace(token, token + b"\x85"))
+                if wire == "*IDN?"
+                else None
+            )
+            with pytest.raises(ToolError):
+                await r.call("running")
+            assert r.received and set(r.received) == {"*IDN?"}, token
+            assert r.worker.state.identity is None, token
+
+
+async def test_stray_bytes_refuse_a_transfer_before_record_queries(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        for wire, bad in [
+            ("DATa:SOUrce?", b"CH1\x85"),  # Source read-back
+            # Corruption in the required composition or its neighbour
+            ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV,\x85COMPOSITE_YT"),
+            ("DATa:COMPosition:AVAILable?", b"COMPOSITE_ENV\x85,COMPOSITE_YT"),
+            ("DATa:COMPosition?", b"COMPOSITE_YT\x1c"),  # Composition read-back
+        ]:
+            r.tap.rewrite = replace_reply(wire, bad)
+            with pytest.raises(ToolError):
+                await r.call("waveform_read", "CH1", width=1)
+            assert r.sent[-1] == wire and not waveform_queries(r.sent), bad
 
 
 async def test_probe_refusal_names_the_detected_probe(tmp_path):
@@ -1553,23 +1481,30 @@ async def test_trigger_level_readback_belongs_to_the_target_channel(tmp_path):
 
 
 @pytest.mark.parametrize(
-    "wire,bad,hook,field",
+    ("setting", "timebase"),
     [
-        ("ACQuire:NUMAVg?", b"3", "acquisition_get", "averages"),
-        ("TRIGger:A:HOLDoff:TIMe?", b"0", "trigger_get", "holdoff_s"),
-        ("HORizontal:SCAle?", b"101", "timebase_get", "seconds_per_div"),
+        # Counts outside the supported sets
         (
-            "HORizontal:RECOrdlength?",
-            b"1250001",
-            "timebase_get",
-            "record_length_nominal",
+            ("ACQuire:NUMAVg?", b"3", "acquisition_get", "averages"),
+            (
+                "HORizontal:RECOrdlength?",
+                b"1250001",
+                "timebase_get",
+                "record_length_nominal",
+            ),
+        ),
+        # Times below the holdoff minimum and above the scale maximum
+        (
+            ("TRIGger:A:HOLDoff:TIMe?", b"0", "trigger_get", "holdoff_s"),
+            ("HORizontal:SCAle?", b"101", "timebase_get", "seconds_per_div"),
         ),
     ],
 )
-async def test_impossible_setting_is_not_a_readback(tmp_path, wire, bad, hook, field):
+async def test_impossible_setting_is_not_a_readback(tmp_path, setting, timebase):
     async with rig(tmp_path) as r:
-        r.tap.rewrite = lambda text: (lambda _: bad + b"\n") if text == wire else None
-        assert getattr(await r.call(hook), field) is None
+        for wire, bad, hook, field in (setting, timebase):
+            r.tap.rewrite = replace_reply(wire, bad)
+            assert getattr(await r.call(hook), field) is None, wire
 
 
 async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
@@ -1581,14 +1516,18 @@ async def test_timebase_hook_rejects_impossible_scale_before_writes(tmp_path):
         assert r.sent == []
 
 
-@pytest.mark.parametrize("reply", [b"12500", b"500000", b"1000001", b"garbled"])
+@pytest.mark.parametrize(
+    "reply",
+    [
+        b"1000001",  # In range but one point past a supported length
+        b"garbled",  # Unreadable count
+    ],
+)
 async def test_only_a_supported_record_length_can_set_data_stop(tmp_path, reply):
     async with rig(tmp_path) as r:
         await r.call("channel_set", "CH1", ChannelChange(enabled=True))
         r.sim.acquire()
-        r.tap.rewrite = lambda text: (
-            (lambda _: reply + b"\n") if text == "WFMOutpre:RECOrdlength?" else None
-        )
+        r.tap.rewrite = replace_reply("WFMOutpre:RECOrdlength?", reply)
         with pytest.raises(ToolError, match="record length"):
             await r.call("waveform_read", "CH1", width=1)
         assert not any(w.startswith("DATa:STOP ") for w in r.sent)

@@ -41,7 +41,7 @@ from scope_oracle import (
     ToolOutcome,
     WriteEvent,
 )
-from test_safety_property import SETTINGS, _call_as
+from test_safety_property import SETTINGS, _call_as, machine_settings
 
 from beamfind.app import App
 from beamfind.config import load_bench
@@ -784,9 +784,9 @@ class ScopeWithHangs(ScopeBench):
 
 
 TestScopeNoTrouble = ScopeNoTrouble.TestCase
-TestScopeNoTrouble.settings = SETTINGS
+TestScopeNoTrouble.settings = machine_settings(SETTINGS)
 TestScopeWithHangs = ScopeWithHangs.TestCase
-TestScopeWithHangs.settings = SETTINGS
+TestScopeWithHangs.settings = machine_settings(SETTINGS)
 
 
 @contextmanager

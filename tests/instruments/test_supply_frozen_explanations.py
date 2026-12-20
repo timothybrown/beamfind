@@ -15,7 +15,12 @@ from tests.instruments.test_supply_limits_raise import optional_before_off, rais
 from tests.test_server import connected, running, settle, text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
-bench, layout, session = lowers.bench, lowers.layout, lowers.session
+bench, session = lowers.bench, lowers.session
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 def kept(lines):
@@ -89,6 +94,7 @@ async def test_frozen_lower_still_waits_at_reconnect(
         (2, False, True, ["5 V"]),
     ],
 )
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_frozen_raise_keeps_the_connect_bound(
     bench, layout, monkeypatch, refused, cap, active, waits, target
 ):
@@ -131,6 +137,7 @@ async def test_frozen_drop_only_explains_a_requested_cap(bench, monkeypatch, ref
         assert (LIVE in lines) == refused, lines
 
 
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_frozen_connect_equality_ends_the_raise_step(bench, layout, monkeypatch):
     async with bench(audit=True, volts=3) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 2, True)

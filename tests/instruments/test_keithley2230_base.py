@@ -3005,9 +3005,16 @@ pair_targets = pytest.mark.parametrize(
 )
 
 
-@layouts
-@pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
-@pair_targets
+# Once per layout, each with a mode and a named target: the cross-product of
+# both is test_named_paired_stop_uses_the_master's.
+@pytest.mark.parametrize(
+    "layout, mode, targets",
+    [
+        (k2230.LAYOUT_2230, "SERIES", ["CH1", "CH2"]),
+        (k2230.LAYOUT_2220, "PARALLEL", ["CH2"]),
+    ],
+    ids=["2230-SERIES-both", "2220-PARALLEL-CH2"],
+)
 async def test_named_stop_preserves_paired_mode(
     make_rig, unit_config, layout, mode, targets
 ):

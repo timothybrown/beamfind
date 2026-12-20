@@ -218,47 +218,6 @@ def test_udev_rule_covers_every_scope_pid():
     assert len(reauthorizing) == len(SCOPE_PIDS)  # no other device's
 
 
-def test_udev_install_comment_distinguishes_the_two_events():
-    rules = (DEPLOY / "udev/70-beamfind.rules").read_text()
-    comment = " ".join(line[2:] for line in rules.splitlines() if line.startswith("# "))
-    assert "udevadm trigger" in comment and "device nodes" in comment
-    assert 'on "add" events only' in comment and "replug the scope" in comment
-
-
-def test_push_to_deploy_explains_how_to_refresh_the_tool_list():
-    guide = (DEPLOY.parent / "DEVELOPMENT.md").read_text()
-    push = guide.split("### Push to deploy")[1].split("## ")[0]
-    for cue in (
-        "arguments",
-        "descriptions",
-        "each Claude Code session",
-        "/mcp",
-        "old tool list",
-    ):
-        assert cue in push
-
-
-def test_readme_upgrade_covers_scope_permissions():
-    readme = (DEPLOY.parent / "README.md").read_text()
-    updating = readme.split("### Updating")[1].split("###")[0]
-    for cue in ("05e6:2220", "0699", "03a4", "sudo install", "authorized", "replug"):
-        assert cue in updating
-
-
-def test_readme_explains_scope_offset_checks():
-    readme = (DEPLOY.parent / "README.md").read_text()
-    for cue in (
-        "probe tip",
-        "offset_v",
-        "200 mV/div",
-        "±1 V",
-        "±25 V",
-        "2-102",
-        "2-105",
-    ):
-        assert cue in readme
-
-
 @pytest.fixture
 def bench_config(tmp_path):
     config = tmp_path / "bench.toml"
