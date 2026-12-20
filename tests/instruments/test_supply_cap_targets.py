@@ -302,6 +302,7 @@ async def test_frozen_raise_names_the_renamed_limit(bench, session, monkeypatch)
     [
         ("equal", 1, 1),  # Panel cap matches the low limit.
         ("equal", 4.1256, 4.125),  # Panel cap matches the rounded limit.
+        ("equal", 5.5, 5.5),  # Panel cap matches the highest limit.
         ("tighter", 3, 3),  # Keep the 0.5 V cap under a whole-volt limit.
         ("tighter", 3.6, 3.6),  # Keep the 0.5 V cap under a fractional limit.
         ("write", 3, 3),  # Install the exact limit.
