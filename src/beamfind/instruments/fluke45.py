@@ -865,7 +865,10 @@ class Fluke45Family(MeterDriver):
     def status_details(
         self, ctx: SequenceContext
     ) -> tuple[MeterConfiguration, int | None, str | None]:
-        state = self._observed(ctx, self.remembered)
+        # What this call read, unknowns and all: the remembered configuration
+        # keeps a field's last known value, which status mustn't show as known.
+        read = self._last_read if self._read_in is ctx else None
+        state = self._observed(ctx, read or self.remembered)
         self._finish_read(ctx)
         if self._power_on_pending:
             # The comparison belongs to the old identity.
