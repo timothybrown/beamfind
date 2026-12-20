@@ -488,7 +488,8 @@ class Fluke45Family(MeterDriver):
         """The connect sequence, after the opening Ctrl-C and ``*IDN?``: what was
         remembered is forgotten unless the meter is recorded held in remote (the
         worker's identity check has matched the same serial, so a panel change
-        while the link was down is still a takeover); ``*ESR?``
+        while the link was down is still a takeover), and the wire mode as last
+        sent is forgotten on every connection (it can't be read back); ``*ESR?``
         read and cleared (bit 7 here means a power-up before this connection, so
         the meter is identified once more, a meter held in remote before this
         call counts it as a takeover, and an approved call is refused); the stream
@@ -496,6 +497,7 @@ class Fluke45Family(MeterDriver):
         remote, so the panel is free and its remote state known."""
         if ctx.unit.remote != "held":
             self.forget()
+        self.wire_mode_as_sent = None
         self._read_in = None
         self._stream_stopped = False
         self._setup_due = True

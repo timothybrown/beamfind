@@ -1072,6 +1072,23 @@ async def test_a_reconnect_while_held_keeps_the_baseline(tmp_path):
         assert rig.worker.takeovers() == 1
 
 
+async def test_a_reconnect_while_held_forgets_the_wire_mode_as_sent(tmp_path):
+    # The baseline is kept across a held reconnect, but the wire mode as last sent
+    # is unknown after any reconnect: the panel may have changed it meanwhile.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.configure(function="OHMS", wires=4)
+        assert rig.driver.wire_mode_as_sent == 4
+        rig.sim.gone = True
+        with pytest.raises(Exception):  # noqa: B017 - it went away
+            await rig.query("FUNC1?")
+        assert rig.health is Health.ABSENT
+        rig.sim.gone = False
+        status = await rig.status()
+        assert status.wire_mode_as_sent is None
+        assert status.configuration.primary.function == "OHMS"
+
+
 async def test_a_direct_trg_never_takes_remote(tmp_path):
     # *TRG changes no setting: in trigger type 2, local, it goes with no REMS or
     # LOCS around it, and no read-back of the comparison after it.
