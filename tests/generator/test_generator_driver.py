@@ -31,7 +31,7 @@ class ExampleFamily(GeneratorDriver):
     setting_order = setting_matches = _no_io
     panel_locked = release_panel = power_on = _no_io
     enter_write = leave_write = external_inputs = _no_io
-    send_on = send_off = output_entry = output_state = _no_io
+    send_on = send_off = output_entry = output_state = cannot_clear = _no_io
 
     def fixed_outputs(self):
         return {}

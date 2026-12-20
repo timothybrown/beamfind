@@ -7,6 +7,7 @@ channel, a High Z load and an initially off output.
 """
 
 import asyncio
+import errno
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -580,6 +581,8 @@ async def a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel
         await r.tool("output_off")
     notes = getattr(refused.value, "__notes__", [])
     assert "bench_safe" in str(refused.value) + "".join(notes)
+    # The notice stands, but this caller may not have seen it.
+    assert stop in str(refused.value) + "".join(notes)
 
     # Once the link clears, bench_safe reads it off and the notice goes.
     r.adapter.unjam_link(r)
@@ -681,6 +684,24 @@ async def a_write_not_checked_after_leaves_the_output_unknown(r):
     assert _live(r) == "unknown"
 
 
+def _shown(error):
+    return " ".join(
+        [
+            str(error),
+            getattr(error, "next_step", None) or "",
+            *getattr(error, "__notes__", ()),
+        ]
+    )
+
+
+async def a_mixed_list_keeps_its_unknown_names_when_the_stop_fails(r):
+    await r.tool("status")
+    r.lose_next(r.adapter.output)
+    with pytest.raises(AmbiguousIO) as failure:
+        await r.tool("output_off", channels=[r.channel, "CH9"])
+    assert "CH9" in _shown(failure.value)
+
+
 async def a_reading_from_a_connection_dropped_in_recovery_isnt_kept(r):
     # The identity check's reply is lost; recovery reads the output off,
     # then the worker closes the connection, since it was never identified.
@@ -722,6 +743,30 @@ async def a_configure_whose_link_is_lost_at_the_end_reports_no_off(r):
     assert r.worker.state.health is Health.QUARANTINED
     assert _live(r) == "unknown"
     assert result is None or result.after.output == "unknown"
+
+
+async def a_stop_that_meets_an_os_error_still_names_bench_safe(r):
+    await r.tool("status")
+    r.adapter.turn_on(r.sim)
+    original = SimKernelPort.set_timeout
+    failed = []
+
+    def fail_once(port, ms):
+        if not failed:
+            failed.append(ms)
+            raise OSError(errno.EIO, "SET_TIMEOUT")
+        return original(port, ms)
+
+    SimKernelPort.set_timeout = fail_once
+    try:
+        with pytest.raises(Exception) as failure:
+            await r.tool("output_off")
+    finally:
+        SimKernelPort.set_timeout = original
+    assert failed
+    # The server shows only errors it knows; never a bare OSError.
+    assert isinstance(failure.value, (ToolError, TransportError, UnitUnavailable))
+    assert "bench_safe" in _shown(failure.value)
 
 
 async def a_link_lost_after_the_stop_reads_off_leaves_it_unknown(r):
@@ -769,9 +814,11 @@ CHECKS = {
         a_refused_identity_leaves_the_outputs_unknown,
         a_write_not_checked_after_leaves_the_output_unknown,
         a_link_lost_after_the_stop_reads_off_leaves_it_unknown,
+        a_mixed_list_keeps_its_unknown_names_when_the_stop_fails,
         a_reading_from_a_connection_dropped_in_recovery_isnt_kept,
         a_confirmed_identity_keeps_the_output_readings,
         a_configure_whose_link_is_lost_at_the_end_reports_no_off,
+        a_stop_that_meets_an_os_error_still_names_bench_safe,
     )
 }
 

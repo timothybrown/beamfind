@@ -51,7 +51,7 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError
-from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
+from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import Health, Priority, SequenceContext, UnitState
 
 # What a turn-off that didn't read off says (the 2230's wording).
@@ -65,17 +65,6 @@ def _listed(names: Iterable[str]) -> str:
     if len(names) < 2:
         return "".join(names)
     return f"{', '.join(names[:-1])} and {names[-1]}"
-
-
-def _link_failed(error: BaseException | None) -> bool:
-    """Whether a transport fault lies behind ``error``."""
-    seen: set[int] = set()
-    while error is not None and id(error) not in seen:
-        if isinstance(error, TransportError):
-            return True
-        seen.add(id(error))
-        error = error.__cause__ or error.__context__
-    return False
 
 
 def _described(error: BaseException) -> str:
@@ -916,20 +905,56 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 allow_unhealthy=route == "safe",
             )
         except Exception as error:
-            # Every failed stop names what still works. The worker adds the
-            # fallback on most routes, but not on every refusal. A link
-            # that failed may not be cleared: then the panel is the way.
-            stop = self.panel_stop()
-            shown = [
-                str(error),
-                getattr(error, "next_step", None) or "",
-                *getattr(error, "__notes__", ()),
-            ]
-            if not any("bench_safe" in text for text in shown):
-                error.add_note(STILL_OFF)
-            if _link_failed(error) and not any(stop in text for text in shown):
-                error.add_note(f"If {unit}'s output may be on: {stop}")
-            raise
+            raised = self._failed_stop(call, error, lacking)
+            if raised is error:
+                raise
+            raise raised from error
+
+    def _failed_stop(
+        self, call: CallContext, error: Exception, lacking: list[str]
+    ) -> Exception:
+        """What a failed output_off raises: every failed stop names bench_safe,
+        which still works, and the panel too while the link can't be cleared.
+        A bare OSError becomes a ToolError, which the server shows."""
+        unit = self.unit.name
+        stop = self.panel_stop()
+        raised: Exception = error
+        if isinstance(error, OSError):
+            raised = ToolError(
+                f"{unit}'s link failed during the turn-off: {_described(error)}",
+                unit=unit,
+            )
+        for name in lacking:
+            raised.add_note(
+                f"{name} isn't a channel of {unit}, which has only"
+                f" {_listed(self.unit.limits)}"
+            )
+        shown = [
+            str(raised),
+            getattr(raised, "next_step", None) or "",
+            *getattr(raised, "__notes__", ()),
+        ]
+        # The worker adds the fallback on most routes, but not on every refusal.
+        if not any("bench_safe" in text for text in shown):
+            raised.add_note(STILL_OFF)
+        standing = self._panel_notice(self.unit.limits)
+        uncleared = self._cannot_clear(error) or standing in (
+            call.app.workers[unit].state.notices
+        )
+        if uncleared and not any(stop in text for text in shown):
+            raised.add_note(f"If {unit}'s output may be on: {stop}")
+        return raised
+
+    def _cannot_clear(self, error: BaseException | None) -> bool:
+        """Whether the family says a fault behind ``error`` left the link
+        uncleared."""
+        seen: set[int] = set()
+        while error is not None and id(error) not in seen:
+            if self.cannot_clear(error):
+                return True
+            seen.add(id(error))
+            error = error.__cause__ or error.__context__
+        return False
 
     @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)
     async def trigger(self, call: CallContext, args: ToolInput) -> ToolResult:
