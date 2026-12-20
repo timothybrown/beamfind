@@ -320,7 +320,12 @@ async def test_the_deadline_counts_time_asleep(tmp_path, monkeypatch):
     # A book given no clock uses the same one.
     assert TimerBook("afg", SERIAL, ["CH1"], tmp_path, wall=wall).clock() == 5600.0
     monkeypatch.delattr(time, "CLOCK_BOOTTIME")
-    assert suspend_counting_clock() is time.monotonic
+    with pytest.raises(RuntimeError, match="CLOCK_BOOTTIME"):
+        suspend_counting_clock()
+    with pytest.raises(RuntimeError, match="CLOCK_BOOTTIME"):
+        TimerBook("afg", SERIAL, ["CH1"], tmp_path, wall=wall)
+    fake = FakeClock()
+    assert make_book(tmp_path, fake).clock == fake.monotonic
 
 
 async def test_a_stale_operation_never_turns_off_a_newer_turn_on(tmp_path):

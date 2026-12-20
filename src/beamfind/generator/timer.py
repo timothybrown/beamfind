@@ -50,9 +50,9 @@ journal that can't be read gives every channel a standing notice naming the
 unit's output-off tool.
 
 **Time.** Deadlines are on a clock that counts time asleep
-(``suspend_counting_clock``: ``CLOCK_BOOTTIME`` where the system has it, the one
-fake clock in tests); the intent records the deadline's wall time, from which a
-restart puts it back on that clock. The wall clock's jumps aren't checked for.
+(``CLOCK_BOOTTIME`` or the injected fake clock in tests).
+The intent records the deadline's wall time. A restart uses it to restore
+the deadline on that clock. The wall clock's jumps aren't checked for.
 
 **Locks.** One in-memory lock, held briefly, never across I/O or the disk.
 
@@ -114,11 +114,13 @@ Result = Literal["stale", "off", "on", "unknown", "failed"]
 
 
 def suspend_counting_clock() -> Callable[[], float]:
-    """A clock that counts time asleep: ``CLOCK_BOOTTIME`` where the system has
-    it, else ``time.monotonic``."""
+    """The Linux clock that counts time spent in suspend."""
     boottime = getattr(time, "CLOCK_BOOTTIME", None)
     if boottime is None:
-        return time.monotonic
+        raise RuntimeError(
+            "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
+            " for arming grants and generator timers."
+        )
 
     def clock() -> float:
         return time.clock_gettime(boottime)

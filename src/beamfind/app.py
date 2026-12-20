@@ -442,9 +442,13 @@ class App:
     # Starting and stopping
 
     async def start(self) -> None:
-        """See the module docstring. Raises RuntimeError if called twice."""
+        """Refuse a second start or a service clock that cannot count suspend."""
         if self._started:
             raise RuntimeError("the App has already started")
+        # Require the sleep clock for the whole service, even on a bench
+        # without a generator. Offline configuration checks need no clock.
+        if self.boot is None:
+            self.boot = suspend_counting_clock()
         self._started = True
         await anyio.to_thread.run_sync(self._open_state)
         self.workers = {

@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
@@ -836,6 +837,26 @@ def test_a_socket_in_use_fails_start_up(tmp_path, capsys, short_socket_path):
         assert not (tmp_path / "state").exists()
     finally:
         other.close()
+
+
+async def test_startup_requires_boottime_even_without_a_generator(
+    tmp_path, short_socket_path, monkeypatch, caplog, clock
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    state = tmp_path / "without-clock"
+    app = App(srv.example(state), simulate=True)
+    async with serving(app, short_socket_path) as served:
+        pass
+    assert served.code == daemon.EXIT_START
+    assert "CLOCK_BOOTTIME" in caplog.text and "suspend" in caplog.text
+    assert not app.workers and not state.exists()
+
+    # The injected test clock still works on hosts without CLOCK_BOOTTIME.
+    fake = file_app(tmp_path, clock)
+    async with serving(fake, short_socket_path) as simulated:
+        await settle(fake)
+        assert fake.boot == clock.monotonic
+    assert simulated.code == daemon.EXIT_OK
 
 
 async def test_a_state_folder_it_cant_use_fails_start_up(
