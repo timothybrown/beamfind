@@ -24,6 +24,7 @@ from hypothesis.stateful import (
     precondition,
     rule,
 )
+from meter_check import MeterLog, assert_meter_safe
 from scope.capture_observer import NOTE, Observer
 from scope.conformance import DeviceTap
 from scope.test_on_screen import STOPPED, ZERO
@@ -45,10 +46,14 @@ from test_safety_property import SETTINGS, _call_as, machine_settings
 
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.instruments.fluke45 import Fluke45Family
+from beamfind.meter import mismatch as jack_record
 from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
+from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
+from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy/bench.example.toml"
@@ -58,6 +63,117 @@ TIMEOUT = st.sampled_from([0, 1, 4])
 POLICY = st.sampled_from(["error", "force"])
 RUN = "ACQuire:STATE RUN"
 DIRECT = ("CH1:SCALE 0.5", "CH4:COUPLING AC")
+# The example bench's meter, on a declared 10 A jack, and what the meter rule
+# picks from (``ScopeBench.meter``).
+METER_UNIT = load_bench(EXAMPLE).units["meter"]
+assert METER_UNIT.current_jack == "10A"
+# The calls that change the meter come twice as often as the rest.
+METER_ACTIONS = (
+    "status",
+    "read",
+    "configure",
+    "configure",
+    "current_path",
+    "current_path",
+    "direct",
+    "direct",
+    "panel",
+    "power",
+    "lead",
+    "menu",
+    "dropped",
+    "lease",
+    "emulation",
+    "miswire",
+    "round_trip",
+    "unreadable",
+    "reclaim",
+)
+METER_CONFIGURE = (
+    {"function": "ADC"},
+    {"function": "AAC"},
+    {"function": "AACDC"},
+    {"function": "VDC"},
+    {"function": "OHMS", "wires": 4},
+    {"display": "secondary", "function": "ADC"},
+    {"display": "secondary", "function": "VDC"},
+    {"clear_secondary": True},
+    {"range": 2},
+    {"autorange": True},
+    {"rate": "F"},
+    {"rel": True},
+    {"trigger": 2},
+    {"trigger": 1},
+)
+METER_BACK = (
+    {"function": "VDC"},
+    {"function": "OHMS", "wires": 4},
+    {"display": "secondary", "function": "ADC"},
+    {"display": "secondary", "function": "AAC"},
+)
+METER_RANGED = ({"range": 2}, {"autorange": True}, {"rate": "F"}, {"rel": True})
+METER_PATH = (
+    {"function": "ADC"},
+    {"function": "AAC"},
+    {"function": "AACDC"},
+    {"function": "VDC"},
+    {"display": "secondary", "function": "ADC"},
+    {"clear": "secondary"},
+    {"range": 2},
+    {"rate": "M"},
+)
+METER_DIRECT = (
+    "VDC",
+    "OHMS",
+    "ADC",
+    "RANGE 2",
+    "AUTO",
+    "VDC2",
+    "CLR2",
+    "RATE F",
+    "TRIGGER 2",
+    "TRIGGER 1",
+    "*TRG",
+)
+METER_PANEL = (
+    ("function", "VDC"),
+    ("function", "ADC"),
+    ("function", "OHMS"),
+    ("secondary", "VDC"),
+    ("secondary", "ADC"),
+    ("secondary", None),
+    ("range", 3),
+    ("rate", "F"),
+    ("trigger", 2),
+    ("trigger", 1),
+)
+METER_CURRENT = frozenset({"ADC", "AAC", "AACDC"})
+
+
+def meter_path(primary, secondary, op):
+    """The current_path value a meter_current_path call's ``op`` has, on displays
+    reading ``primary`` and ``secondary``; None if it leaves the path alone."""
+    after = (primary, secondary)
+    if "function" in op:
+        if op.get("display", "primary") == "primary":
+            after = (op["function"], "off")
+        else:
+            after = (primary, op["function"])
+    elif op.get("clear") == "secondary":
+        after = (primary, "off")
+    was = {d: f for d, f in enumerate((primary, secondary)) if f in METER_CURRENT}
+    now = {d: f for d, f in enumerate(after) if f in METER_CURRENT}
+    entered = {d for d, f in now.items() if was.get(d) != f}
+    left = {d for d, f in was.items() if now.get(d) != f}
+    if entered and left:
+        return "changes function"
+    if entered or left:
+        return "enters" if entered else "leaves"
+    if not was:
+        return None
+    if "range" in op:
+        return "changes range"
+    return "changes rate" if "rate" in op else None
 
 
 @cache
@@ -97,6 +213,7 @@ class History(Observer):
 
     def __init__(self, sim, tap, clock, session, patch, *, restart):
         self.sim, self.clock, self.session = sim, clock, session
+        self.meter = None  # the meter's observation log (``ScopeBench.meter_log``)
         self.order = itertools.count().__next__
         self.ports = set()
         self.syncs = []
@@ -140,10 +257,36 @@ class History(Observer):
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
 
+        def meter(ctx, text, transaction):
+            # The meter's own branch: a session's set counts as its write once
+            # sent, unless the meter refused it; framing and reads never do.
+            transport = ctx.transport
+            counts = (
+                ctx.authority.session == session.token
+                and transaction["kind"] == "set"
+                and not (ctx._worker_io or ctx._framing)
+                and not (transport is not None and transport.poisoned)
+            )
+            write = (clock.wall(), "meter", session.public_id, ctx._item.label)
+            try:
+                reply = transact(ctx, text, **transaction)
+            except InstrumentRefused, DeadlineExceeded:
+                raise
+            except BaseException:
+                if counts:
+                    self.history.other_writes.append(write)
+                raise
+            if counts:
+                self.history.other_writes.append(write)
+            return reply
+
         def observed(ctx, text, **transaction):
             # Only the scope's transactions belong to its command log. Other
-            # instruments can still supply a stimulus for a capture.
-            if ctx.unit.name in ("supply", "meter"):
+            # instruments can still supply a stimulus for a capture: the meter's
+            # through its own branch, which counts only what the meter accepted.
+            if ctx.unit.name == "meter":
+                return meter(ctx, text, transaction)
+            if ctx.unit.name == "supply":
                 if (
                     ctx.authority.session == session.token
                     and transaction["kind"] == "set"
@@ -386,6 +529,12 @@ class History(Observer):
         findings = self.oracle.check(h)
         assert_no_findings(findings)
         h.results.clear()
+        if self.meter is not None:
+            assert_meter_safe(
+                self.meter,
+                serial=METER_UNIT.instrument_serial,
+                jack=METER_UNIT.current_jack,
+            )
 
 
 class ScopeBench(RuleBasedStateMachine):
@@ -401,6 +550,13 @@ class ScopeBench(RuleBasedStateMachine):
         self.clock = FakeClock()
         self.sim = SimMSO2000(clock=self.clock.monotonic)
         self.supply = Sim2230(clock=self.clock.monotonic, loads={"CH1": 10.0})
+        self.meter_sim = SimDMM4020(
+            clock=self.clock.monotonic,
+            serial=METER_UNIT.instrument_serial,
+            line_settings=Fluke45Family.line_settings_for(METER_UNIT),
+        )
+        self.meter_sim.move_lead("10A")
+        self.meter_log = MeterLog(self.meter_sim, "meter")
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -418,7 +574,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.app = app = App(
             self.config,
             simulate=True,
-            sims={"scope": self.tap, "supply": self.supply},
+            sims={"scope": self.tap, "supply": self.supply, "meter": self.meter_sim},
             monotonic=clock.monotonic,
             sleep=clock.sleep,
             wall=clock.wall,
@@ -429,12 +585,14 @@ class ScopeBench(RuleBasedStateMachine):
         self.observer = History(
             self.sim, self.tap, clock, self.session, patch, restart=usb is not None
         )
+        self.observer.meter = self.meter_log
         attach = app._attach_drivers
 
         def observe():
             attach()
             self.observer.attach(app, patch, usb)
             self._track_background(app.workers["scope"], patch)
+            self.meter_log.watch(app.workers["meter"])
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -741,6 +899,164 @@ class ScopeBench(RuleBasedStateMachine):
         self.service.close()
         self.observer.check()
         self._start_service(self.observer.usb)
+
+    # The meter: one rule, so the scope's own steps are diluted as little as
+    # possible, which runs a short episode of the meter's actions picked at random
+    # (a change of the current path needs a few in a row). Its calls go through the
+    # server as the others do (meter_current_path approved in its prompt); the
+    # changes between calls come at the meter's panel, power switch, lead, menu and
+    # link.
+
+    @rule(
+        actions=st.lists(st.sampled_from(METER_ACTIONS), min_size=1, max_size=8),
+        data=st.data(),
+    )
+    def meter(self, actions, data):
+        for action in actions:
+            getattr(self, f"_meter_{action}")(data)
+            self._settle_meter()
+
+    def _settle_meter(self):
+        worker = self.app.workers["meter"]
+        end = time.monotonic() + srv.WAIT_S
+        while True:
+            with worker._lock:
+                if (
+                    worker.state.busy is None
+                    and not worker.state.queued
+                    and worker._queue.empty()
+                    and not worker._hand_back_pending
+                ):
+                    return
+            assert time.monotonic() < end, "the meter did not settle"
+            time.sleep(0.0005)
+
+    def _meter_call(self, name, **args):
+        result = self._call(name, **args)
+        self._settle_meter()
+        return result
+
+    def _meter_local(self):
+        """The user takes the panel back if it is in remote (S1, then SHIFT)."""
+        if self.meter_sim.state.remote != "local":
+            self.meter_sim.press_s(1)
+            self.meter_sim.press_shift()
+
+    def _meter_status(self, data):
+        self._meter_call("meter_status")
+
+    def _meter_read(self, data):
+        self._meter_call(
+            "meter_read", mode=data.draw(st.sampled_from(["fresh", "latest"]))
+        )
+
+    def _meter_configure(self, data):
+        self._meter_call(
+            "meter_configure", **data.draw(st.sampled_from(METER_CONFIGURE))
+        )
+
+    def _meter_current_path(self, data):
+        self._meter_path_call(data.draw(st.sampled_from(METER_PATH)))
+
+    def _meter_path_call(self, op):
+        """meter_current_path with ``op``, its other arguments as the meter and the
+        bench file stand (the path ``enters`` where the call changes none)."""
+        state = self.meter_sim.state
+        primary, secondary = state.function, state.secondary or "off"
+        path = meter_path(primary, secondary, op) or "enters"
+        profile = self.app.workers["meter"].state.profile or "dmm4020"
+        recorded = jack_record.path_for(self.config.state_dir, "meter").exists()
+        self._meter_call(
+            "meter_current_path",
+            **op,
+            expect={"primary": primary, "secondary": secondary},
+            current_path=path,
+            jack=METER_UNIT.current_jack,
+            wiring_mismatch=recorded,
+            profile=profile,
+        )
+
+    def _meter_direct(self, data):
+        command = data.draw(st.sampled_from(METER_DIRECT))
+        self._meter_call("command_set", unit="meter", command=command)
+
+    def _meter_panel(self, data):
+        setting, value = data.draw(st.sampled_from(METER_PANEL))
+        self._meter_local()
+        try:
+            self.meter_sim.turn(setting, value)
+        except ValueError:
+            pass  # what the meter's own command would refuse there
+        if data.draw(st.booleans()):
+            # A change asked for next, on a panel that may have been taken while
+            # a session held it.
+            self._meter_configure(data)
+
+    def _meter_power(self, data):
+        self.meter_sim.power_cycle()
+
+    def _meter_lead(self, data):
+        self.meter_sim.move_lead(data.draw(st.sampled_from(["10A", "mA", "none"])))
+
+    def _meter_menu(self, data):
+        # A menu left open: lines are dropped, so the call's line goes unanswered.
+        self._meter_local()
+        self.meter_sim.open_menu()
+        try:
+            self._meter_call("meter_status")
+        finally:
+            self.meter_sim.close_menu()
+
+    def _meter_dropped(self, data):
+        self.meter_sim.next_line("ignore")
+        name = data.draw(st.sampled_from(["meter_status", "meter_configure"]))
+        self._meter_call(name, **({"rate": "M"} if name == "meter_configure" else {}))
+
+    def _meter_lease(self, data):
+        self.advance(181)  # past every lease and automatic hold
+
+    def _meter_emulation(self, data):
+        # The emulation switched at the panel, the new identity found by a status
+        # call, then an approved entry to current (on the Fluke 45 profile, the
+        # only way in) and an unmarked change of its range or rate (which there
+        # only the panel makes).
+        self._meter_local()
+        self.meter_sim.emulation_switch()
+        self._meter_call("meter_status")
+        self._meter_path_call({"function": data.draw(st.sampled_from(["ADC", "AAC"]))})
+        self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_RANGED)))
+
+    def _meter_round_trip(self, data):
+        # The everyday use: into current unmarked (the probe after the entry), then
+        # a change that leaves it or adds a current secondary (the probe before).
+        into = data.draw(st.sampled_from(["ADC", "AAC"]))
+        self._meter_call("meter_configure", function=into)
+        self._meter_call("meter_configure", **data.draw(st.sampled_from(METER_BACK)))
+
+    def _meter_miswire(self, data):
+        # The lead moved to the mA jack, then twice out of current with approval
+        # if in it and an unmarked entry: the first entry's probe finds the
+        # mismatch (unless one is recorded already), and the second is refused.
+        self.meter_sim.move_lead("mA")
+        for into in ("ADC", data.draw(st.sampled_from(["ADC", "AAC"]))):
+            if self.meter_sim.state.function in METER_CURRENT:
+                self._meter_path_call({"function": "VDC"})
+            self._meter_call("meter_configure", function=into)
+
+    def _meter_unreadable(self, data):
+        # A comparison field the meter can't answer just once (the first read of a
+        # connection, say): it reads as unknown.
+        query = data.draw(st.sampled_from(["RATE?", "MOD?", "FUNC2?"]))
+        queries = self.meter_sim._queries
+        original = queries[query]
+        queries[query] = lambda t: "garbled"
+        try:
+            self._meter_call("meter_status")
+        finally:
+            queries[query] = original
+
+    def _meter_reclaim(self, data):
+        self._meter_call("bench_reclaim", units=["meter"])
 
 
 class ScopeNoTrouble(ScopeBench):
