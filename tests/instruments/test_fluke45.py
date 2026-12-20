@@ -1075,3 +1075,18 @@ async def test_a_direct_trg_never_takes_remote(tmp_path):
         await rig.set("RATE M")
         lines = rig.since(count)
         assert lines.index("REMS") < lines.index("RATE M") < lines.index("LOCS")
+
+
+async def test_a_recovery_stops_the_stream_again(tmp_path):
+    # After a lost prompt and a recovery that answered, the next sequence sends
+    # PRINT 0 again before anything else: the stream may have been turned on at
+    # the panel meanwhile.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        PANEL.drop_line(rig.sim)
+        with pytest.raises(AmbiguousIO):
+            await rig.query("FUNC1?")
+        assert rig.health is Health.OK
+        count = len(rig.lines)
+        await rig.query("FUNC1?")
+        assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"], rig.since(count)
+        assert stream_line((await rig.query("VAL?")).reply)

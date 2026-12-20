@@ -130,7 +130,9 @@ RATES = frozenset({"S", "M", "F"})
 # The queries whose replies read like a streamed reading (``stream_line``).
 READING_QUERIES = frozenset({"VAL?", "VAL{n}?", "MEAS?", "MEAS{n}?", "RELSET?"})
 TRIGGER_WIRE = "*TRG"
-LISTEN_S = 1.0  # a stream at the slowest rate (2.5 a second) shows within this
+# A stream printing every reading (PRINT 1) at the slowest rate, 2.5 a second,
+# shows within this; one printing less often, or waiting for triggers, may not.
+LISTEN_S = 1.0
 STREAM_STEPS = (
     "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
     " in its own mode), then try again"
@@ -812,8 +814,9 @@ class Fluke45Family(MeterDriver):
         """The one recovery attempt after ambiguous I/O: Ctrl-C, then ``*IDN?``,
         through the worker's identity check. The command that met it is never sent
         again. Either way, while a session held the meter in remote before this
-        call, it counts as a takeover. Both answered: OK, and the result says the
-        panel may be in a menu. Anything else raises DeviceGone, naming the panel menu, the
+        call, it counts as a takeover. Both answered: OK, the result says the
+        panel may be in a menu, and the next sequence stops the stream again.
+        Anything else raises DeviceGone, naming the panel menu, the
         power switch and the RS-232 settings: the meter is then absent, and the
         next call opens it again. It raises nothing else and never quarantines or
         wedges the meter, which bench_safe never visits and which mustn't block
@@ -848,6 +851,13 @@ class Fluke45Family(MeterDriver):
             f" sent again; Ctrl-C and *IDN? then answered: {MENU_STEPS}"
         )
         self._held_line_dropped(ctx)
+        # The panel may have turned the stream on meanwhile: stop it again first.
+        transport = ctx.transport
+        restart = getattr(transport, "start_stream_filter", None)
+        if callable(restart):
+            restart()
+        self._stream_stopped = False
+        self._setup_due = True
         return Health.OK
 
     def _held_line_dropped(self, ctx: SequenceContext) -> None:
