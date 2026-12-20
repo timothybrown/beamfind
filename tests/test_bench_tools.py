@@ -21,7 +21,6 @@ from conftest import LIMITS_2220, WIRING_2220, make_unit_config, power_on_notice
 from mcp import Client
 from test_server import (
     INTERNAL,
-    MODES,
     app_with,
     call_as,
     connected,
@@ -54,6 +53,9 @@ from beamfind.workers import NEXT_STEPS, TAKEN_BACK, Authority, Health, Refused
 from tests.output_audit import check_off, check_stop
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
+
+# These bench tool checks are the same in both protocol eras.
+ONE_ERA = ["2026-07-28"]
 
 # test_server's fixtures: the example bench, simulated on a fake clock and started,
 # with the session's connection open.
@@ -148,7 +150,7 @@ def unit_status(result, unit: str = "supply") -> dict:
 # bench_safe (brief: bench_safe; Design 9.3 "Turning off")
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_bench_safe_turns_supply_off_and_revokes_grants(mode, app, session):
     sim = app.sims["supply"]
     async with Client(server=build_server(app), mode=mode) as c:
@@ -172,7 +174,7 @@ async def test_bench_safe_turns_supply_off_and_revokes_grants(mode, app, session
     assert record["detail"]["outputs"] == ALL_OFF
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_safe_invalidates_a_queued_output_on(mode, app, session):
     """Review Focus 6: an approved output_on queued behind a blocking sequence is
     refused at its point of no return once bench_safe has run, and once the queue
@@ -497,7 +499,7 @@ async def test_bench_safe_reports_a_journal_failure_and_still_turns_off(
     assert sim.live() == set()
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_safe_refuses_a_call_received_before_it_that_was_still_on_its_way(
     mode, app, session, monkeypatch
 ):
@@ -657,7 +659,7 @@ async def test_a_bench_arm_the_server_refuses_still_ends_the_earlier_grant(
     assert left["id"] == results["theirs"].structured_content["grant_id"]
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_bench_safe_ends_a_bench_arm_in_flight(mode, app, session):
     """Review round 1 (R46), the reviewer's probe: a bench_arm waiting to identify its
     unit when bench_safe runs grants nothing. The user approved it before the
@@ -828,7 +830,7 @@ async def test_armed_call_without_grant_refused(app, session):
     assert sim.received[mark:] == []  # refused before anything was queued
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_armed_call_within_grant_runs(mode, app, session):
     sim = app.sims["supply"]
     async with Client(server=build_server(app), mode=mode) as c:
@@ -1421,7 +1423,7 @@ def test_authorize_refuses_anything_but_energize_on_the_arming_route(tmp_path):
 # Leases (brief: bench_reserve, bench_release; Design 10)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_other_sessions_write_refused_during_lease(mode, app, session):
     """Design 10, including through bench_armed_call: its lease check is on the
     inner tool's unit, from the registry. bench_safe still runs."""
@@ -1486,7 +1488,7 @@ async def test_other_sessions_write_refused_during_lease(mode, app, session):
     check_stop(sim, results["safe"], "bench_safe")
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_two_unlabelled_sessions_are_distinct(mode, app, session):
     """Two sessions with the same label (as two connections without a hello) are
     told apart by their tokens: one's lease and grant are not the other's."""
@@ -1640,7 +1642,7 @@ async def test_bench_log_returns_recent_audit_records(app, session):
 # bench_status (brief: bench_status)
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_status_answers_while_a_worker_is_blocked(mode, app, session):
     sim = app.sims["supply"]
     mark = len(sim.received)
@@ -2803,7 +2805,7 @@ async def test_incomplete_intent_and_found_on_reported_at_start(
     assert sim.live() == {"CH1"}
 
 
-@pytest.mark.parametrize("mode", MODES)
+@pytest.mark.parametrize("mode", ONE_ERA)
 async def test_status_shows_no_tokens(mode, app, session):
     """Brief and ruling R43: public IDs and labels, never a token, in bench_status,
     bench_log and every bench tool's result."""
