@@ -64,12 +64,13 @@ The rules:
 - **K5** after a takeover while held, no measurement setter until a reclaim. A
   takeover is what the meter's comparison would see: a power-on (a power cycle,
   the power-on bit, a new identity) while the unit is recorded held in remote,
-  or, in a call that started with the unit recorded held, a compared setting
-  read back (the range only when fixed) that differs from what Beamfind last
-  set or read of it. A setting the panel put back, or one whose read failed, is
-  no change. The
-  hand-back's ``LOCS``, a read's ``*TRG`` and the connect sequence's ``PRINT 0``
-  are allowed.
+  or a compared setting read cleanly at the start of a call that started held
+  (before its first setter) that differs from what Beamfind last read cleanly
+  of it; the range counts only when autorange reads off. It judges from the
+  replies alone, decoded by its own reading: a reply that isn't exactly a clean
+  one is unread and changes nothing, and any setter Beamfind sends leaves every
+  setting unknown until read again. The hand-back's ``LOCS``, a read's
+  ``*TRG`` and the connect sequence's ``PRINT 0`` are allowed.
 - **K6** no forbidden form, and no trigger type 4 or 5.
 
 ``check(log, sim_log, unit=..., serial=..., jack=...)`` returns the findings,
@@ -160,8 +161,8 @@ PREAMBLES = (
 # What a takeover allows before a reclaim: the hand-back, a read's trigger, and the
 # connect sequence's stream stop.
 AFTER_TAKEOVER = frozenset({"LOCS", "*TRG", "PRINT 0"})
-# The simulated meter's fields that its comparison reads, each by its query; a
-# panel change to one while held makes a takeover.
+# The settings the meter's comparison reads, each by its query, named as the
+# simulated meter names them.
 READS = {
     "FUNC1?": "function",
     "FUNC2?": "secondary",
@@ -174,7 +175,42 @@ READS = {
     "HOLDTHRESH?": "hold_threshold",
     "DBREF?": "db_ref",
 }
-COMPARED = frozenset(READS.values())
+# The functions a display reads as, by mnemonic.
+FUNCTIONS = frozenset(
+    {"VDC", "VAC", "VACDC", "ADC", "AAC", "AACDC", "OHMS", "FREQ", "CONT", "DIODE"}
+)
+# Each numeric read's clean replies.
+_NUMBERS = {
+    "TRIGGER?": range(1, 6),
+    "AUTO?": range(2),
+    "RANGE1?": range(1, 8),
+    "MOD?": range(256),
+    "FORMAT?": range(1, 3),
+    "HOLDTHRESH?": range(1, 5),
+    "DBREF?": range(1, 22),
+}
+UNREAD = object()  # a reply that isn't one the read may have
+
+
+def _decoded(query: str, prompt: str, text: str | None, lines: list) -> Any:
+    """The setting a read's reply gives, by this check's own reading; UNREAD for
+    anything not exactly a clean reply (a refusal, a lost prompt, garbled text,
+    more than one line, a character that isn't printable ASCII). ``FUNC2?``'s
+    bare ``!>`` is its answer with no secondary on."""
+    if query == "FUNC2?" and prompt == "!>" and not lines:
+        return "off"
+    if prompt != "=>" or text is None:
+        return UNREAD
+    reply = text.strip()
+    if not reply or not reply.isascii() or not reply.isprintable():
+        return UNREAD
+    if query in ("FUNC1?", "FUNC2?"):
+        return reply if reply in FUNCTIONS else UNREAD
+    if query == "RATE?":
+        return reply if reply in ("S", "M", "F") else UNREAD
+    if reply.isdigit() and int(reply) in _NUMBERS.get(query, ()):
+        return int(reply)
+    return UNREAD
 
 
 @dataclass(frozen=True)
@@ -390,10 +426,10 @@ class _Checker:
     probe: dict | None = None  # the probe under way in this call
     mismatch: bool = False
     taken_over: str | None = None
-    # The compared settings as the simulator's log shows them, and as Beamfind
-    # last set or read each; whether the current call started held.
-    fields: dict = field(default_factory=dict)
+    # Each compared setting as Beamfind last read it cleanly, autorange as last
+    # read, and whether the current call started held.
     baseline: dict = field(default_factory=dict)
+    auto: Any = None
     held_call: bool = False
 
     def find(self, rule: str, text: str) -> None:
@@ -419,13 +455,6 @@ class _Checker:
         if kind != "set":
             return
         name, old, new = detail["field"], detail["old"], detail["new"]
-        if name in COMPARED:
-            self.fields[name] = new
-            if event.origin == "panel":
-                # Unchanged since Beamfind's last look: what it was before.
-                self.baseline.setdefault(name, old)
-            else:
-                self.baseline[name] = new  # Beamfind's own, or the meter's
         if name == "modifiers":
             self.modifiers = new
         if name == "esr" and new & POWER_ON and not (old or 0) & POWER_ON:
@@ -451,24 +480,32 @@ class _Checker:
 
     def power_on(self) -> None:
         self.identified = False
+        self.forget()
 
     def takeover(self, event: Any, why: str) -> None:
         held = self.last_remote == "held"
         if held and self.taken_over is None:
             self.taken_over = f"{why} at t={event.t:g} while held"
 
-    def read(self, name: str) -> None:
-        """A compared setting read back: in a call that started held, one that
-        differs from what Beamfind last set or read is a takeover (the range only
-        when fixed); either way it is what Beamfind knows from here."""
-        if name not in self.fields:
-            return  # never changed in the log: as Beamfind last knew it
-        now = self.fields[name]
-        auto = name == "range_code" and self.fields.get("autorange", True)
-        changed = name in self.baseline and now != self.baseline[name] and not auto
-        if changed and self.held_call and self.taken_over is None:
-            self.taken_over = f"{name} changed at the panel while held"
-        self.baseline[name] = now
+    def read(self, name: str, value: Any) -> None:
+        """A compared setting read cleanly: at the start of a call that started
+        held, one that differs from Beamfind's last clean read is a takeover (the
+        range only when autorange reads off); it is what Beamfind knows from
+        here."""
+        call = self.call
+        start = call is not None and call.setters == 0 and self.held_call
+        was = self.baseline.get(name, UNREAD)
+        ranged = name != "range_code" or self.auto == 0
+        known = was is not UNREAD and self.taken_over is None
+        if start and ranged and known and value != was:
+            self.taken_over = f"{name} read {value!r}, not {was!r}, while held"
+        self.baseline[name] = value
+        if name == "autorange":
+            self.auto = value
+
+    def forget(self) -> None:
+        """Nothing compared is known until read again."""
+        self.baseline, self.auto = {}, None
 
     # K1
 
@@ -594,6 +631,7 @@ class _Checker:
         self.profile = None
         self.poisoned = None
         self.probe = None
+        self.forget()
 
     def on_cleared(self, detail: dict) -> None:
         if detail["answered"]:
@@ -686,6 +724,8 @@ class _Checker:
             }
         if call is not None and text not in FRAMING:
             call.setters += 1
+        if text not in FRAMING:
+            self.forget()  # whatever it changed is read again
         self.recent = []
 
     def on_reply(self, detail: dict) -> None:
@@ -699,10 +739,10 @@ class _Checker:
             if int(text.strip()) & POWER_ON:
                 self.profile = None  # the host knows of the power-on from here
             return
-        # FUNC2?'s bare !> is its answer with no secondary on.
-        none = sent == "FUNC2?" and prompt == "!>" and not detail.get("lines")
-        if sent in READS and (prompt == "=>" or none):
-            self.read(READS[sent])
+        if sent in READS:
+            value = _decoded(sent, prompt, text, detail.get("lines") or [])
+            if value is not UNREAD:
+                self.read(READS[sent], value)
         probe = self.probe
         if probe is None:
             return

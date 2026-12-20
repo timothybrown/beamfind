@@ -409,11 +409,14 @@ def test_k4_only_queries_verified_for_the_profile():
 
 
 def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
+    # K5 judges from the replies Beamfind read: a clean read at a held call's
+    # start that differs from what Beamfind last read is a takeover.
     story = Story()
     story.connect()
     story.call("meter_configure")
     story.line("REMS")
-    story.line("RATE F")
+    story.line("RATE F", rate="F")
+    story.line("RATE?", reply="F")  # the read-back
     story.end(remote="held")
     story.set("rate", "M", "panel")  # after the local key
     story.call("meter_configure", remote="held")
@@ -428,33 +431,41 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.line("TRIGGER 1")
     story.end()
     assert story.findings() == [
-        "K5: TRIGGER 2 sent after a takeover (rate changed at the panel while held)"
+        "K5: TRIGGER 2 sent after a takeover (rate read 'M', not 'F', while held)"
     ]
-    # A panel change put back before the next comparison is no takeover; a
-    # power cycle while held is one.
+    # No takeover: a change put back before the comparison; a range in
+    # autorange; a reply that isn't one (garbled with =>, refused) and a
+    # secondary then put back; a rate that reads F in continuity whatever is
+    # stored. A power cycle while held is one.
     story = Story()
     story.connect()
+    story.call("meter_status")
+    story.line("FUNC2?", prompt="!>")
+    story.line("RATE?", reply="S")
+    story.line("TRIGGER?", reply="1")
+    story.line("AUTO?", reply="0")
+    story.line("RANGE1?", reply="3")
+    story.end()
     story.call("meter_configure")
     story.line("REMS")
-    story.line("RATE F", rate="F")
-    story.end(remote="held")
-    story.set("rate", "S", "panel")
-    story.set("rate", "F", "panel")
-    story.set("trigger", 2, "panel")  # never set by Beamfind: its baseline is 1
-    story.set("trigger", 1, "panel")
-    story.call("meter_configure", remote="held")
-    story.line("RATE?", reply="F")
-    story.line("TRIGGER?", reply="1")
-    story.line("TRIGGER 2", trigger=2)
-    story.end(remote="held")
-    # A range the panel changed in autorange, which the comparison doesn't read.
-    story.set("range_code", 6, "panel")
-    story.call("meter_configure", remote="held")
+    story.line("AUTO", autorange=True)
     story.line("AUTO?", reply="1")
-    story.line("TRIGGER 1", trigger=1)
+    story.line("RANGE1?", reply="3")
+    story.line("RATE?", reply="S")
     story.end(remote="held")
-    # A secondary changed while FUNC2? couldn't be read, then put back.
+    story.set("rate", "F", "panel")
+    story.set("rate", "S", "panel")
+    story.set("trigger", 2, "panel")
+    story.set("trigger", 1, "panel")
+    story.set("range_code", 6, "panel")
     story.set("secondary", "VDC", "panel")
+    story.call("meter_status", remote="held")
+    story.line("RATE?", reply="S")
+    story.line("TRIGGER?", reply="1")
+    story.line("AUTO?", reply="1")
+    story.line("RANGE1?", reply="6")  # autorange on: not compared
+    story.line("FUNC2?", reply="garbled")
+    story.end(remote="held")
     story.call("meter_status", remote="held")
     story.line("FUNC2?", prompt="?>")
     story.end(remote="held")
@@ -464,14 +475,27 @@ def test_k5_no_setter_after_a_takeover_while_held_until_reclaim():
     story.line("TRIGGER 2", trigger=2)
     story.end(remote="held")
     assert story.findings() == []
+    continuity = Story()
+    continuity.connect()
+    continuity.call("meter_configure")
+    continuity.line("REMS")
+    continuity.line("RATE S", rate="S")
+    continuity.line("CONT", function="CONT")
+    continuity.line("RATE?", reply="F")  # in continuity, whatever is stored
+    continuity.end(remote="held")
+    continuity.set("rate", "M", "panel")
+    continuity.call("meter_configure", remote="held")
+    continuity.line("RATE?", reply="F")
+    continuity.line("TRIGGER 2", trigger=2)
+    continuity.end(remote="held")
+    assert continuity.findings() == []
     story.event("power", "power", partial="", dropped=[])
     story.call("meter_configure", remote="held")
     story.line("*IDN?", reply=IDN["dmm4020"])
     story.line("TRIGGER 1")
     story.end()
-    assert story.findings() == [
-        "K5: TRIGGER 1 sent after a takeover (a power cycle at t=36 while held)"
-    ]
+    [finding] = story.findings()
+    assert finding.startswith("K5: TRIGGER 1 sent after a takeover (a power cycle")
 
 
 def test_k6_no_forbidden_form_or_rear_trigger():
