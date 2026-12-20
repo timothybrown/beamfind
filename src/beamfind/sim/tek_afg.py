@@ -155,6 +155,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " Not yet settled on the bench."
     ),
     (
+        "Sweep endpoints: run 4 read 505 kHz centre and 990 kHz span for"
+        " 10 kHz to 1 MHz. Assume changing centre preserves span and vice"
+        " versa. Compare the resulting decimal endpoints against inclusive"
+        " 1 mHz and 20 MHz bounds. Not yet settled on the bench."
+    ),
+    (
         "Run modes: AM, FM, PM, FSK, PWM, sweep and burst exclude each other, so"
         " turning one on turns the others off; a shape change drops a mode the"
         " shape can't take (manual p. 2-55); turning a mode on with such a shape"
@@ -471,7 +477,7 @@ class _Setup:
     noise_add: bool = False
     trigger_mode: str = "TRIG"
     noise_level: int = 10
-    sweep: list[float] = field(default_factory=lambda: [100e3, 1e6])
+    sweep: tuple[Decimal, Decimal] = (Decimal("100e3"), Decimal("1e6"))
     other: dict[str, object] = field(default_factory=dict)
 
 
@@ -1386,7 +1392,8 @@ class SimTekAFG:
     def _s_sweep(self, unit: _Unit) -> None:
         start, stop = self.setup.sweep
         which = self._leaf(unit)
-        value = self._frequency(unit, 0 if which == "SPAN" else MIN_FREQ, 20e6)
+        frequency = self._frequency(unit, 0 if which == "SPAN" else MIN_FREQ, 20e6)
+        value = Decimal(str(frequency))
         if which == "STAR":
             start = value
         elif which == "STOP":
@@ -1397,9 +1404,9 @@ class SimTekAFG:
         else:
             centre = (start + stop) / 2
             start, stop = centre - value / 2, centre + value / 2
-        if min(start, stop) < MIN_FREQ or max(start, stop) > 20e6:
+        if min(start, stop) < Decimal(str(MIN_FREQ)) or max(start, stop) > 20_000_000:
             raise unit.refuse(-222)
-        self.setup.sweep = [start, stop]
+        self.setup.sweep = start, stop
 
     def _q_sweep(self, unit: _Unit) -> str:
         unit.none()
@@ -1411,7 +1418,7 @@ class SimTekAFG:
             "CENT": (start + stop) / 2,
             "SPAN": stop - start,
         }[which]
-        return fmt(value, 9, 1e-6)
+        return fmt(float(value), 9, 1e-6)
 
     def _s_phase(self, unit: _Unit) -> None:
         if self.setup.shape in NO_PHASE:

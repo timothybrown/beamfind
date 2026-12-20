@@ -408,6 +408,25 @@ def test_frequency_uses_the_readback_resolution(afg):
 
 
 @pytest.mark.parametrize(
+    "stop,at_limit,beyond",
+    [
+        ("3", "FREQ:CENT 1.001", "FREQ:CENT 1.000999"),
+        ("1.002", "FREQ:SPAN 2", "FREQ:SPAN 2.000001"),
+    ],
+)
+def test_sweep_accepts_an_exact_millihertz_endpoint(afg, stop, at_limit, beyond):
+    # Run 4 read back centre and span. The lower boundary is assumed.
+    afg.send("FREQ:STAR 1", f"FREQ:STOP {stop}", at_limit)
+    assert afg.errors() == ["0"]
+    assert float(afg.ask("FREQ:STAR?")) == 0.001
+    assert float(afg.ask("FREQ:STOP?")) == 2.001
+    afg.send(beyond)
+    assert afg.errors() == ["16", refused(-222, beyond)]
+    assert float(afg.ask("FREQ:STAR?")) == 0.001
+    assert float(afg.ask("FREQ:STOP?")) == 2.001
+
+
+@pytest.mark.parametrize(
     "write",
     [
         "PULS:WIDT 2US",
