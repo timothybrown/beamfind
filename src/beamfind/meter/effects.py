@@ -2,11 +2,11 @@
 current input is wired into, by profile, in the state read in the same sequence.
 
 A meter has no output, but its current input is in series with whatever the
-current lead is wired to: entering current measurement completes that circuit
-through the meter, and leaving it can open it. Only those changes ask the user
-(``meter_current_path``, marked); every other setting is ordinary
-(``meter_configure`` and the catalog's direct sets, unmarked). This one table
-decides for all three: ``meter_configure`` judges each of its steps with
+current lead is wired to. Entering current measurement can complete that circuit
+through the meter and leaving it can open it. The table decides when these
+changes or a range or rate change need approval (``meter_current_path``, marked)
+and when an ordinary setting is allowed (``meter_configure`` and the catalog's
+direct sets, unmarked). It serves all three routes: ``meter_configure`` judges each of its steps with
 ``judge``, ``meter_current_path`` reckons the whole call's ``current_path`` with
 ``reckon_path``, and the catalog's live predicates ask ``judge`` for the form
 about to be sent.

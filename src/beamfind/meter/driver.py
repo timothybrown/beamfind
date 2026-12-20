@@ -10,9 +10,10 @@ The tools, each declared once here with its effect, which never changes:
 - ``status`` (PASSIVE): read the meter's settings and its last reading;
 - ``read`` (PASSIVE): take a reading;
 - ``configure`` (CONFIGURE): change the measurement settings; it changes the
-  current path only in the owner's ordinary cases (entering or leaving DC or AC
-  current with the 10 A jack declared, no mismatch recorded and the jack probed),
-  and refuses every other change to it;
+  current path under the DMM4020 profile's 10 A exceptions. DC or AC entry
+  requires a declaration with no recorded mismatch. The jack probe follows
+  primary entry but must confirm 10 A before secondary entry or a leave.
+  A leave alone needs no declaration.
 - ``current_path`` (ENERGIZE, never armable): switch into or out of current
   measurement, which can open or close the circuit the meter is wired into, so the
   user approves each call in Claude Code's prompt.
@@ -443,7 +444,7 @@ class MeterDriver(Driver):
             )
             self.wire_mode_as_sent = None
         elif remote == "unknown":
-            reason = "The meter cannot report whether the panel is still locked."
+            reason = "The meter cannot report whether it is still in remote."
         return MeterStatus(
             model=identity.row.idn_model if identity else None,
             firmware=identity.firmware if identity else None,
@@ -487,17 +488,18 @@ class MeterDriver(Driver):
     ) -> ConfigureResult:
         """Change the meter's measurement settings.
         Check the wiring first. Resistance, continuity and diode tests pass
-        current through the circuit. Choose one function on one display or
+        current through the circuit. Choose at most one function on one display or
         clear_secondary. Other settings follow in order, starting with wires
         for resistance, then range or autorange, rate, modifiers and trigger
         (type 1, 2 or 3). A primary function change can clear the secondary.
         On the DMM4020 profile, DC or AC current entry needs a declared 10 A
-        jack and no recorded mismatch to use this tool. The primary changes
+        jack and no recorded or unreadable mismatch. The primary changes
         before the probe, so a wrong declaration can switch the mA path.
         Secondary entry and leaving DC or AC current need a successful 10 A
         probe in this call while the primary measures DC or AC current.
-        Other current path changes need approval. On the Fluke 45 profile
-        this includes range and rate changes with current on either display.
+        Other current path changes need approval. With current on either
+        display on the Fluke 45 profile, range and rate changes need approval.
+        Some settings need the panel or leaving current first.
         Check sent, stopped and the settings read back before continuing."""
         return await self._submit(
             call, "configure", lambda ctx: self.configure_in(ctx, args)
@@ -514,6 +516,7 @@ class MeterDriver(Driver):
     ) -> CurrentPathResult:
         """Switch the meter into or out of current measurement, which can open or close the circuit it is wired into.
         Check the wiring and both displays first. Each call needs approval.
+        Never recall a setup at the panel during a call, even in remote.
         Choose a function, a clear (secondary, rel, minmax or db), a primary
         range or autorange, or a rate. A function can include a rate, and a
         primary function can also include a range or autorange.

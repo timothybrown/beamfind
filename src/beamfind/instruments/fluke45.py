@@ -9,12 +9,13 @@ Each model speaks one of two profiles, which its row names:
 - ``fluke45``: the Fluke 45's, from its manual's chapter 5. Anything that answers
   ``FLUKE, 45`` is taken as one: a real Fluke 45, or a DMM4020 or 8808A in its
   panel's Fluke 45 mode. Range names on this profile come from the Fluke 45's
-  table, and an emulating meter may number its ranges its own way, so its notice
-  says so.
+  table (p. 5-25), and the notice warns that an emulator may number its ranges
+  differently. See p. C-3 for an identity example.
 
 The link: every line setting comes from the bench file (the bench's meter runs at
 9600 8N1); a line ends in CR LF, holds at most 50 bytes and gets a prompt (``=>``
-done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C requests a new prompt (F45 p. 5-20).
+done, ``?>`` not understood, ``!>`` understood but not done). Ctrl-C requests a new
+prompt (F45 p. 5-20).
 ``PRINT`` makes a DMM4020 send readings unasked, and they mix into replies, so
 ``stream_line`` tells them apart and the transport sets them aside;
 ``check_identity`` does too, and drops the echo of ``*IDN?`` a meter with echo on
@@ -273,7 +274,7 @@ class Fluke45Family(MeterDriver):
     instructions_paragraph = (
         "Meter: bench_safe skips the meter. It has no output-off tool. Check the"
         " leads with the user. Never wire both current jacks or recall a setup during"
-        " a call. Resistance, continuity and diode tests pass current without a"
+        " a call. Resistance, continuity and diode tests pass current without requiring a"
         " prompt. Use _status before _configure. Entering or leaving current can"
         " close or open the circuit. Use _current_path when required, never an"
         " arming grant. On the DMM4020 profile a declared 10 A jack can allow entry"

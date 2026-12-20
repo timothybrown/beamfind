@@ -216,11 +216,14 @@ class MeterStatus(MeterResult):
         secondary = "off" if config.secondary.on is False else config.secondary.function
         message = (
             f"Meter {self.model or 'model unknown'} ({self.health.value}, {self.remote})."
+            f" Profile: {self.profile or 'unknown'}."
             f" Primary: {config.primary.function or 'unknown'}."
             f" Secondary: {secondary or 'unknown'}."
             f" Declared jack: {self.jack.declared or 'unknown'}."
             f" Wiring mismatch: {self.jack.mismatch.state}."
         )
+        if self.remote_reason:
+            message += f" {self.remote_reason}"
         if self.last_reading is None:
             message += " No reading saved."
         else:
@@ -267,7 +270,8 @@ class ReadResult(MeterResult):
     readings: list[Reading]
 
     def summary(self) -> str:
-        message = f"Meter {self.mode} read returned {self.samples} sample{'s' if self.samples != 1 else ''}."
+        noun = "sample" if self.samples == 1 else "samples"
+        message = f"Meter {self.mode} read returned {self.samples} {noun}."
         if self.reason:
             message += f" {self.reason}"
         for r in self.readings[-2:]:

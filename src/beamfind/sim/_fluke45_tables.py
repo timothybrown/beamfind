@@ -262,7 +262,8 @@ PRINT_RATES = frozenset(  # p. 4-5
 HOLD_THRESHOLDS = range(1, 5)  # p. 4-19
 FLUKE45_HOLD_THRESHOLDS = range(1, 4)  # F45 p. 5-23
 DB_REFS = range(1, 22)  # p. 4-19
-AUDIO_DB_REFS = range(1, 5)  # 2, 4, 8 and 16 ohms: dB power needs one (p. 4-19, F45 p. 5-23)
+# dB power needs 2, 4, 8 or 16 ohms (p. 4-19, F45 p. 5-23).
+AUDIO_DB_REFS = range(1, 5)
 REGISTER = range(256)  # *ESE and *SRE (pp. 4-16, 4-17)
 SLOTS = range(1, 7)  # SAVE and CALL (p. 4-26)
 # The commands a Fluke 45 doesn't have: 2-wire ohms only, print-only mode set at the
