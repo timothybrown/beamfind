@@ -1462,17 +1462,18 @@ async def test_a_fresh_reading_in_trigger_4_or_5_is_refused_naming_latest(
 
 
 @asynccontextmanager
-async def meter_app(tmp_path: Path, **unit):
-    """The App with one simulated DMM4020 on a fake clock, started, a session's
-    connection open: tools go through the server as Claude Code calls them (a
-    marked tool's call approved in its prompt). Yields the App, its meter and a
-    function that calls a tool, returning (failed, text)."""
+async def meter_app(tmp_path: Path, *, model: str | None = None, **unit):
+    """The App with one simulated DMM4020 (or ``model``) on a fake clock, started, a
+    session's connection open: tools go through the server as Claude Code calls
+    them (a marked tool's call approved in its prompt). Yields the App, its meter
+    and a function that calls a tool, returning (failed, text)."""
     clock = FakeClock()
     meter_config = meter_unit(FAMILY, **unit)
     sim = make_sim(
         clock=clock.monotonic,
         serial=meter_config.instrument_serial,
         line_settings=FAMILY.line_settings_for(meter_config),
+        **({} if model is None else {"model": model}),
     )
     app = App(
         BenchConfig(units={"meter": meter_config}, state_dir=tmp_path / "app-state"),
@@ -1781,6 +1782,20 @@ async def test_a_direct_leave_with_no_current_primary_is_refused_end_to_end(tmp_
         assert failed and "meter_current_path, which asks the user" in said, said
         sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
         assert "OHMS" not in sent and sim.state.secondary == "ADC", sent
+
+
+async def test_a_fluke45_range_change_in_current_is_refused_end_to_end(tmp_path):
+    # On the Fluke 45 profile a range change in a current function goes only at
+    # the panel: command_set refuses it and sends nothing of it.
+    async with meter_app(tmp_path, model="45", current_jack="10A") as (_, sim, call):
+        sim.move_lead("10A")
+        sim.turn("function", "ADC")
+        start = len(sim.log)
+        failed, said = await call(
+            "command_set", {"unit": "meter", "command": "RANGE 2"}
+        )
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert failed and "RANGE 2" not in sent, (said, sent)
 
 
 async def test_ordinary_direct_sets_pass(tmp_path):
