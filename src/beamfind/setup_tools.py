@@ -207,7 +207,7 @@ class ScannedSerialPort:
     pid: str
     usb_serial: str | None  # None when the cable reports none
     group: str | None  # the node's group; None if the node can't be read
-    can_open: bool  # whether the service's user may read and write the node
+    can_open: bool | None  # read and write access, unknown if stat failed
     unit: str | None  # the bench file's unit with this cable, if any
     notes: list[str]
 
@@ -267,7 +267,7 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
 # Where the serial nodes the scan names are, beside /sys.
 DEV_ROOT = Path("/dev")
 SERIAL_PORT_NOTE = (
-    "A serial port: Beamfind can't tell what's behind it and sends it nothing. Ask"
+    "Beamfind can't tell what's behind it. bench_scan sends it nothing. Ask"
     " the owner which instrument the cable goes to. Its vid, pid and usb_serial are"
     " the cable's, for usb_vid, usb_pid and usb_serial."
 )
@@ -313,7 +313,7 @@ def _scanned_serial_ports(
         notes = [SERIAL_PORT_NOTE]
         if not serial:
             notes.append(NO_CABLE_SERIAL)
-        if not can_open:
+        if can_open is not True:
             notes.append(_no_access(node, group))
         ports.append(
             ScannedSerialPort(
@@ -338,7 +338,7 @@ def _sysfs_text(path: Path) -> str | None:
         return None
 
 
-def _node_access(node: Path) -> tuple[str | None, bool]:
+def _node_access(node: Path) -> tuple[str | None, bool | None]:
     """The node's group (its name, or its number if it has none) and whether this
     process's user may read and write it, which ``os.access`` checks against the
     user's groups, so the uucp of Arch and the dialout of Debian, Ubuntu and Fedora
@@ -346,7 +346,7 @@ def _node_access(node: Path) -> tuple[str | None, bool]:
     try:
         gid = os.stat(node).st_gid
     except OSError:
-        return None, False
+        return None, None
     try:
         group = grp.getgrgid(gid).gr_name
     except KeyError:
@@ -1154,8 +1154,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " test and measurement standard (USBTMC) appear. The models"
                 " listed are possibilities. Use the USB serial number for setup."
                 " Don't assume it matches the instrument's own serial number."
-                " USB-serial cables are listed apart, as serial ports: Beamfind"
-                " can't tell what's behind one and never opens it."
+                " bench_scan lists USB-serial cables separately without opening"
+                " their ports. It can't identify the instrument at the other end."
             ),
             input_model=NoArgs,
             output_model=ScanResult,

@@ -1169,6 +1169,7 @@ async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
         "notes": cable["notes"],
     }
     assert cable["notes"][0] == setup_tools.SERIAL_PORT_NOTE
+    assert "bench_scan sends it nothing" in cable["notes"][0]
     assert "can't tell what's behind it" in cable["notes"][0]
     assert len(cable["notes"]) == (1 if cable["can_open"] else 2)
     assert (no_serial["node"], no_serial["usb_serial"]) == (
@@ -1177,9 +1178,10 @@ async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
     )
     assert (no_serial["group"], no_serial["can_open"], no_serial["unit"]) == (
         None,
-        False,
+        None,
         None,
     )
+    assert not any("can't open" in note for note in no_serial["notes"])
     assert setup_tools.NO_CABLE_SERIAL in no_serial["notes"]
     assert any("couldn't read" in note for note in no_serial["notes"])
     assert result["notes"] == []
