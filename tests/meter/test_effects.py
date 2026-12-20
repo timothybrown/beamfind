@@ -28,8 +28,10 @@ from beamfind.meter.effects import (
     Rate,
     Trigger,
     Wires,
+    after,
     judge,
     judge_steps,
+    reckon_path,
 )
 
 pytestmark = pytest.mark.anyio
@@ -266,3 +268,33 @@ async def test_the_current_path_tool_is_marked_and_never_armable(tmp_path):
     for name in ("meter_status", "meter_read", "meter_configure"):
         assert not specs[name].marked, name
         assert not _armable(app, specs[name]), name
+
+
+@pytest.mark.parametrize(
+    ("primary", "secondary", "op", "expected"),
+    [
+        # A current function entered with none left: an entry, even beside another.
+        ("VDC", OFF, Function("primary", "ADC"), "enters"),
+        ("ADC", OFF, Function("secondary", "AAC"), "enters"),
+        ("ADC", "VDC", Function("secondary", "AAC"), "enters"),
+        # One left with none entered: a leave, even with another still on.
+        ("ADC", OFF, Function("primary", "VDC"), "leaves"),
+        ("ADC", "AAC", Function("secondary", OFF), "leaves"),
+        ("ADC", "AAC", Function("secondary", "VDC"), "leaves"),
+        ("VDC", "ADC", Function("primary", "OHMS"), "leaves"),
+        # One left for another: a change of function.
+        ("ADC", OFF, Function("primary", "AAC"), "changes function"),
+        ("VDC", "ADC", Function("primary", "AAC"), "changes function"),
+        ("ADC", "AAC", Function("secondary", "ADC"), "changes function"),
+        # Neither: the range or rate in current, or untouched.
+        ("ADC", OFF, RangeOp("RANGE"), "changes range"),
+        ("VDC", "AAC", Rate("F"), "changes rate"),
+        ("ADC", OFF, Function("secondary", "VDC"), None),
+        ("VDC", OFF, Function("primary", "OHMS"), None),
+    ],
+)
+def test_the_current_path_is_reckoned_from_what_is_entered_and_left(
+    primary, secondary, op, expected
+):
+    before = Displays(primary, secondary)
+    assert reckon_path(before, after(op, before), [op]) == expected

@@ -445,19 +445,22 @@ def reckon_path(
     before: Displays, after_all: Displays, ops: Iterable[Operation]
 ) -> CurrentPath | None:
     """What a whole call does to the current path, from the displays before it and
-    after its last step: ``enters`` (no current function before, one after),
-    ``leaves`` (the reverse), ``changes function`` (current functions before and
-    after, but not the same ones on the same displays); else, with a current
+    after its last step, by the current functions it enters and leaves (a display
+    whose current function changes leaves one and enters another): ``enters``
+    (one entered, none left, even beside another that stays), ``leaves`` (the
+    reverse), ``changes function`` (one left for another); else, with a current
     function on either display throughout, ``changes range`` for a range-affecting
     operation and ``changes rate`` for a rate change; otherwise None, untouched.
     Displays must be known (``Displays.known``)."""
     was, now = before.current, after_all.current
-    if not was and now:
-        return "enters"
-    if was and not now:
-        return "leaves"
-    if was != now:
+    entered = {(d, f) for d, f in now.items() if was.get(d) != f}
+    left = {(d, f) for d, f in was.items() if now.get(d) != f}
+    if entered and left:
         return "changes function"
+    if entered:
+        return "enters"
+    if left:
+        return "leaves"
     if not was:
         return None
     ops = list(ops)

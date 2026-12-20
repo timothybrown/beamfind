@@ -1903,3 +1903,24 @@ async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_p
             assert "RANGE 5" in rig.lines and "RATE F" not in rig.lines, tool
             assert (await rig.jack()).mismatch.state == "recorded", tool
 
+
+async def test_a_current_secondary_beside_current_is_an_entry_then_a_leave(tmp_path):
+    async with ten_amp_rig(tmp_path) as rig:
+        rig.sim.move_lead("10A")
+        rig.sim.turn("function", "ADC")
+        common = {"jack": "10A", "wiring_mismatch": False, "profile": "dmm4020"}
+        result = await rig.current_path(
+            expect={"primary": "ADC", "secondary": "off"},
+            display="secondary",
+            function="AAC",
+            current_path="enters",
+            **common,
+        )
+        assert result.sent == ["AAC2"], result.sent
+        result = await rig.current_path(
+            expect={"primary": "ADC", "secondary": "AAC"},
+            clear="secondary",
+            current_path="leaves",
+            **common,
+        )
+        assert result.sent == ["CLR2"], result.sent
