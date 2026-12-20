@@ -89,4 +89,9 @@ class MeterConfiguration(_Record):
     trigger: int | None = None
     modifiers: int | None = None  # the meter's MOD? sum
     format: int | None = None
+    # The modifiers' configured values that read back (not their readings): the
+    # Touch Hold threshold, the dB reference and the REL base.
+    hold_threshold: int | None = None
+    db_ref: int | None = None
+    rel_base: float | None = Field(default=None, allow_inf_nan=False)
     read_at: float | None = None  # wall time of the read it comes from

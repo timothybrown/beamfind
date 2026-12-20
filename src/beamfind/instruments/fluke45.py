@@ -23,27 +23,44 @@ sends first.
 Until the server can judge the current path, the catalog's state-dependent forms
 refuse whenever a current function is on either display, or the displays can't be
 read (``live_predicates``).
+
+The session: the connect sequence (``on_connect``: ``*ESR?``, ``PRINT 0``, LOCS),
+the start of every sequence (``_start``: ``*ESR?``'s power-on bit, read in one
+place, then the comparison with what Beamfind last set or read, and REMS for a
+change), and the hand-back's LOCS.
 """
 
+import math
 import re
 import time
 from collections.abc import Callable
+from typing import Literal
 
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import (
     IDENTITY_NEXT_STEP,
+    IDN_ENTRY,
     Identity,
     ToolError,
     untested_notice,
 )
 from beamfind.meter.driver import MeterDriver, MeterModelRow
+from beamfind.meter.types import DisplayState, MeterConfiguration
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
-from beamfind.transports.base import InstrumentRefused, Transport, TransportError
+from beamfind.transports.base import (
+    InstrumentRefused,
+    Transport,
+    TransportError,
+)
 from beamfind.transports.serial import LineFraming, SerialTransport, open_serial_port
-from beamfind.workers import SequenceContext
+from beamfind.workers import (
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
+    SequenceContext,
+)
 
 DMM4020_PROFILE = "dmm4020"
 FLUKE45_PROFILE = "fluke45"
@@ -77,6 +94,43 @@ FUNCTIONS = frozenset(
     {"VDC", "VAC", "VACDC", "ADC", "AAC", "AACDC", "OHMS", "FREQ", "CONT", "DIODE"}
 )
 CURRENT_FUNCTIONS = frozenset({"ADC", "AAC", "AACDC"})
+
+# *ESR? bits (p. 4-14): power-on, and the errors the meter reports.
+POWER_ON = 0x80
+EXECUTION_ERROR = 0x10
+ERROR_BITS = (
+    (0x20, "a command error (bit 5: a line it didn't understand)"),
+    (
+        EXECUTION_ERROR,
+        "an execution error (bit 4: a command it understood but didn't carry out)",
+    ),
+    (0x08, "a device-dependent error (bit 3)"),
+    (
+        0x04,
+        (
+            "a query error (bit 2; the meter also sets it when a reading query"
+            " waits for a fresh reading, with a good reading)"
+        ),
+    ),
+)
+POWERED_ON = (
+    "reported power-on (*ESR? bit 7): it was switched off and on, or between its"
+    " own commands and its Fluke 45 mode"
+)
+# The trigger types in which REMS may be sent: in 4 and 5 the panel's way out of
+# remote is choosing type 2 or 3, not its usual keys (p. 4-10).
+TRIGGER_TYPES = frozenset({1, 2, 3})
+RATES = frozenset({"S", "M", "F"})
+# The queries whose replies read like a streamed reading (``stream_line``).
+READING_QUERIES = frozenset({"VAL?", "VAL{n}?", "MEAS?", "MEAS{n}?", "RELSET?"})
+LISTEN_S = 1.0  # a stream at the slowest rate (2.5 a second) shows within this
+STREAM_STEPS = (
+    "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
+    " in its own mode), then try again"
+)
+
+# What a sequence is, for its start (``Fluke45Family._start``).
+type SequenceKind = Literal["read", "setting", "approved", "hand_back"]
 
 RANGE_TABLE_SENTENCE = (
     "Range names come from the Fluke 45 manual's table, and a meter emulating a"
@@ -143,6 +197,18 @@ class Fluke45Family(MeterDriver):
     wiring_keys = frozenset({"volts", "current", "connector"})
     current_jacks = frozenset({"10A", "mA", "none"})
     simulator = _simulator
+
+    def __init__(self, unit: UnitConfig, **options) -> None:
+        super().__init__(unit, **options)
+        # The session's state, on the worker's thread (see ``_start``).
+        self._frame: tuple[SequenceContext, SequenceKind] | None = None
+        self._entered: SequenceContext | None = None  # sent REMS in this framing
+        self._read_in: SequenceContext | None = None  # read ``remembered`` in it
+        self._stream_stopped = False  # PRINT 0 answered: readings can be told apart
+        self._setup_due = True  # the stream is still to be stopped on this link
+        self._power_on_pending = False  # bit 7 seen, its meaning still to come
+        self._expected_bits = 0  # *ESR? bits expected refusals set since the read
+        self._pending_notes: list[str] = []  # for the next sequence's result
 
     @classmethod
     def open_transport(cls, unit: UnitConfig) -> Transport:
@@ -211,6 +277,7 @@ class Fluke45Family(MeterDriver):
 
     def check_wire(self, form: Form, args) -> None:
         self._check_wires(form, args)
+        self._check_reading(form)
 
     def _check_wires(self, form: Form, args) -> None:
         """WIRE2 and WIRE4 share an entry; there is no WIRE3."""
@@ -254,29 +321,468 @@ class Fluke45Family(MeterDriver):
     def _function(self, ctx: SequenceContext, display: int) -> str | None:
         """A display's function as read now: its mnemonic, ``"off"`` for a
         secondary the meter refuses to name with a bare ``!>`` (the bench's answer
-        with none on), or None when unknown. A ``!>`` after any line but an echo of
-        the query or a streamed reading isn't that answer, so it is unknown."""
+        with none on), or None when unknown. A ``!>`` after any line at all isn't
+        that answer, so it is unknown."""
         try:
             reply = ctx.query("function.query", {"n": display})
         except InstrumentRefused as refused:
-            if display != 2 or refused.prompt != "!>":
-                return None
-            echo = f"FUNC{display}?"
-            data = [
-                line
-                for line in (line.strip() for line in refused.lines)
-                if line and line != echo and not stream_line(line)
-            ]
-            return None if data else "off"
+            # Only a bare !> means no secondary (the bench); it sets *ESR? bit 4,
+            # which the error read then doesn't report.
+            if display == 2 and refused.prompt == "!>" and not refused.lines:
+                self._expected_bits |= EXECUTION_ERROR
+                return "off"
+            return None
         text = reply.strip()
         return text if text in FUNCTIONS else None
 
-    # Remote
+    # The start of every sequence: the power-on bit, then the comparison
+
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """The connect sequence, after the opening Ctrl-C and ``*IDN?``: ``*ESR?``
+        read and cleared (bit 7 here means a power-up before this connection, so
+        the meter is identified once more, a meter held in remote before this
+        call counts it as a takeover, and an approved call is refused); the stream stopped (``_set_up_link``); then
+        LOCS, unless the meter is recorded held in remote, so the panel is free and
+        its remote state known."""
+        self.forget()
+        self._stream_stopped = False
+        self._setup_due = True
+        self._expected_bits = 0
+        self._read_events(ctx)
+        # A power-up before this connection is no new connection for a call that
+        # isn't approved: it starts here. An approved call (route prompt or
+        # arming) is refused all the same, as the power switch may be how the
+        # user stopped it, and its own on_connect may run on a connection it
+        # didn't open (the re-check after bench_reclaim).
+        if ctx.authority.route not in ("prompt", "arming"):
+            self._power_on_pending = False
+        if not ctx.unit.identity:
+            self._reidentify(ctx)
+        self._set_up_link(ctx)
+        if ctx.unit.remote != "held":
+            self._to_local(ctx)
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """The start of a sequence (``_start``). ``turning_off`` frames one that
+        only reads (a direct query, ``reading``): it never takes remote. Any other
+        is a change: refused with nothing sent once the user has taken the panel
+        back, and an approved call (route prompt or arming) is refused after a
+        power cycle. Returns the error bits found from before this call."""
+        if turning_off:
+            kind: SequenceKind = "read"
+        elif ctx.authority.route in ("prompt", "arming"):
+            kind = "approved"
+        else:
+            kind = "setting"
+        self._frame = (ctx, kind)
+        self._entered = None
+        if kind != "read" and ctx.remote_hold() == "taken_back":
+            raise self._taken_back(ctx)
+        found = self._start(ctx, kind)
+        assert found is not None  # only a hand-back stops early
+        return found
+
+    def end_write(self, ctx: SequenceContext) -> None:
+        """A change's framing ends: in remote under a session's hold, the meter
+        stays there (recorded held); otherwise LOCS, recorded unknown before and
+        local after. A read, a framing that never took remote on a meter not
+        held, and one whose meter the user took back send nothing (the worker's
+        hand-back gives the panel back then)."""
+        frame, self._frame = self._frame, None
+        entered, self._entered = self._entered, None
+        if frame is None or frame[0] is not ctx or frame[1] == "read":
+            return
+        if entered is not ctx and ctx.unit.remote != "held":
+            return
+        hold = ctx.remote_hold()
+        if hold == "taken_back":
+            return
+        if hold == "held":
+            ctx.record_remote("held")
+            return
+        self._to_local(ctx)
 
     def hand_back(self, ctx: SequenceContext) -> None:
-        """Give the panel back with LOCS, recorded "unknown" before and "local"
-        after, so a failure in between leaves the hand-back to finish it."""
+        """Give the panel back: the start every sequence has (after a power cycle
+        it sends nothing more, as the meter powers up local), then LOCS, recorded
+        "unknown" before and "local" after, so a failure in between leaves the
+        hand-back to finish it."""
+        if self._start(ctx, "hand_back") is None:
+            return
+        self._to_local(ctx)
+
+    def _start(self, ctx: SequenceContext, kind: SequenceKind) -> list[str] | None:
+        """The power-on bit (``_read_events``, the one place ``*ESR?`` is read),
+        and what a power cycle means for this sequence (``_after_power_on``); the
+        stream stopped if a power cycle left that to do; the connection's pending
+        notes; then the comparison, with REMS between the trigger type and the
+        rest for a change (``_compare``). Returns the error bits found from before
+        this call, or None for a hand-back that stops at a power cycle."""
+        found = self._error_lines(self._read_events(ctx))
+        if self._power_on_pending:
+            self._power_on_pending = False
+            if not self._after_power_on(ctx, kind):
+                return None
+        if self._setup_due and kind != "hand_back":
+            self._set_up_link(ctx)
+        notes, self._pending_notes = self._pending_notes, []
+        for note in notes:
+            ctx.note(note)
+        self._compare(ctx, kind)
+        return found
+
+    def _read_events(self, ctx: SequenceContext) -> int:
+        """Read ``*ESR?``, which clears it: the one place it is read, so nothing
+        else can swallow bit 7 (power-on). Bit 7 voids the identity at once
+        (``_power_on``). Returns the bits, less those an expected refusal since
+        the last read accounts for. A reply that isn't a number 0 to 255 leaves
+        the link out of step: ambiguous I/O."""
+        reply = ctx.query("common.esr").strip()
+        if not reply.isdigit() or int(reply) > 255:
+            ctx.poison(f"*ESR? read {reply!r}, not a number from 0 to 255")
+        expected, self._expected_bits = self._expected_bits, 0
+        bits = int(reply)
+        if bits & POWER_ON:
+            self._power_on(ctx)
+        return bits & ~expected
+
+    def _power_on(self, ctx: SequenceContext) -> None:
+        """Bit 7: the meter was switched off and on, or between its own commands
+        and its Fluke 45 mode. With no I/O: the identity goes stale (nothing more
+        is written until ``*IDN?`` matches again), the remembered settings go, the
+        stream filter comes back on (a stream may have restarted), the remote
+        state is local (the meter powers up local), and a meter held in remote
+        before this sequence was taken back (``remote="local"``), as the 2230's
+        power switch is. What it means for the sequence comes next
+        (``_after_power_on``)."""
+        unit = self.unit.name
+        held = ctx.remote_at_start == "held"
+        ctx.identity_stale(f"{unit} {POWERED_ON}")
+        self.forget()
+        self._stream_stopped = False
+        self._setup_due = True
+        self._power_on_pending = True
+        transport = ctx.transport
+        start = getattr(transport, "start_stream_filter", None)
+        if callable(start):
+            start()
+        ctx.record_remote("local")
+        if held and ctx.remote_hold() != "taken_back":
+            ctx.report_takeover(
+                f"{unit} {POWERED_ON} while a session held it in remote",
+                remote="local",
+            )
+
+    def _after_power_on(self, ctx: SequenceContext, kind: SequenceKind) -> bool:
+        """After bit 7: a hand-back sends nothing more; otherwise ``*IDN?`` must
+        match again, through the worker's identity check, before anything is
+        written (if it doesn't, the call is refused with nothing written). Then an
+        approved call is refused (it is never carried across what is in effect a
+        new connection), and a change on a meter taken back is refused. A read, or
+        a change on a meter nobody held, goes on. Returns whether it goes on."""
+        if kind == "hand_back":
+            ctx.skip_error_collection()
+            return False
+        if not ctx.unit.identity:
+            self._reidentify(ctx)
+        if kind == "approved":
+            raise ToolError(
+                f"{self.unit.name} {POWERED_ON} after this call was approved, so"
+                " nothing it asked for was sent: an approved call never goes on"
+                " across a power cycle",
+                unit=self.unit.name,
+                next_step=(
+                    f"read {self.unit.name}'s settings again, then ask again if the"
+                    " change is still wanted"
+                ),
+            )
+        if kind == "setting" and ctx.remote_hold() == "taken_back":
+            self._set_up_link(ctx)  # allowed while taken back: it's the link's
+            raise self._taken_back(ctx)
+        return True
+
+    def _reidentify(self, ctx: SequenceContext) -> None:
+        """``*IDN?`` through the worker's own identity check: a reply it refuses
+        raises, leaving the meter unidentified, and its error queue then isn't
+        read."""
+        try:
+            ctx.query(IDN_ENTRY)
+        except BaseException:
+            ctx.skip_error_collection()
+            raise
+
+    def _set_up_link(self, ctx: SequenceContext) -> None:
+        """Stop the stream: on the DMM4020 profile PRINT 0 always (it survives a
+        power cycle), and the transport's stream filter goes off once it has its
+        prompt; on the Fluke 45 profile (which has no PRINT command) the link is
+        listened to, and stopped only if no reading arrives. Stream lines seen
+        are said once, in the next result. If the stream can't be stopped,
+        readings stay refused, saying how to stop it, and it is tried again at
+        the next sequence."""
+        transport = ctx.transport
+        unit = self.unit.name
+        streamed = self._streamed(transport)
+        if ctx.unit.profile == DMM4020_PROFILE:
+            try:
+                with ctx.framing():
+                    ctx.send("print", {"rate": 0})
+            except InstrumentRefused as refused:
+                self._stream_note(
+                    f"{unit} refused PRINT 0 ({refused.prompt}), so its readings"
+                    f" are refused: {STREAM_STEPS}"
+                )
+                return
+            streamed += self._streamed(transport)
+        else:
+            listen = getattr(transport, "listen", None)
+            heard = listen(LISTEN_S) if callable(listen) else []
+            streamed += sum(1 for line in heard if stream_line(line))
+            if streamed:
+                self._stream_note(
+                    f"{unit} is sending readings unasked ({streamed} seen), which"
+                    " the Fluke 45's commands can't stop, so its readings are"
+                    f" refused: {STREAM_STEPS}"
+                )
+                return
+        stop = getattr(transport, "stop_stream_filter", None)
+        if callable(stop):
+            stop()
+        self._stream_stopped = True
+        self._setup_due = False
+        if streamed:
+            self._pending_notes.append(
+                f"{unit} was sending readings unasked (PRINT; {streamed} seen), which"
+                " mix into replies, so Beamfind turned that off with PRINT 0"
+            )
+
+    def _stream_note(self, text: str) -> None:
+        self._stream_stopped = False
+        if text not in self._pending_notes:
+            self._pending_notes.append(text)
+
+    @staticmethod
+    def _streamed(transport: object) -> int:
+        """How many stream lines the transport set aside since it was last asked."""
+        take = getattr(transport, "take_unsolicited", None)
+        if not callable(take):
+            return 0
+        return sum(1 for kind, _ in take() if kind == "stream")
+
+    def _to_local(self, ctx: SequenceContext) -> None:
+        """LOCS, recorded unknown before and local after."""
         ctx.record_remote("unknown")
         with ctx.framing():
             ctx.send("local")
         ctx.record_remote("local")
+
+    def _compare(self, ctx: SequenceContext, kind: SequenceKind) -> None:
+        """Read the comparison set (Design 8) and compare it with what Beamfind
+        last set or read. The trigger type first: for a change, REMS goes next,
+        before the rest is read, unless the meter is held in remote already (it
+        is never sent again then) or the trigger type is 4, 5 or unknown (the
+        panel's way out of remote in types 4 and 5 isn't its usual keys, and
+        setters work in local). A difference while a session held the meter in
+        remote before this sequence is a takeover (``remote="unknown"``: the
+        local key leaves no trace), and a change is then refused; otherwise it
+        is reported and remembered."""
+        trigger = self._number(ctx, "trigger")
+        if (
+            kind in ("setting", "approved")
+            and ctx.unit.remote != "held"
+            and trigger in TRIGGER_TYPES
+        ):
+            self._entered = ctx
+            ctx.record_remote("unknown")
+            with ctx.framing():
+                ctx.send("remote")
+        fresh = self._configuration(ctx, trigger)
+        changed = _differences(self.remembered, fresh)
+        self.remembered = fresh
+        self._read_in = ctx
+        if not changed:
+            return
+        unit = self.unit.name
+        detail = (
+            f"{unit}'s settings changed at its panel since Beamfind last read them:"
+            f" {'; '.join(changed)}"
+        )
+        if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
+            ctx.report_takeover(detail, remote="unknown")
+            if kind in ("setting", "approved"):
+                raise self._taken_back(ctx)
+            ctx.note(
+                f"{detail}, while a session held it in remote: {TAKEN_BACK}, and"
+                " writes wait for bench_reclaim; readings still work"
+            )
+            return
+        ctx.note(detail)
+
+    def _configuration(
+        self, ctx: SequenceContext, trigger: int | None
+    ) -> MeterConfiguration:
+        """The comparison set as read now; what can't be read is unknown. The REL
+        base reads like a reading, so it is read only once the stream is stopped,
+        and only on the DMM4020 profile, where the bench verified it."""
+        primary = self._function(ctx, 1)
+        secondary = self._function(ctx, 2)
+        auto = self._number(ctx, "range.auto")
+        rel_base = None
+        if self._stream_stopped and ctx.unit.profile == DMM4020_PROFILE:
+            rel_base = _real(self._reply(ctx, "modifier.relset"))
+        rate = self._reply(ctx, "rate")
+        return MeterConfiguration(
+            primary=DisplayState(
+                on=True,
+                function=primary,
+                range_code=self._number(ctx, "range.query", {"n": 1}),
+                autorange=None if auto not in (0, 1) else auto == 1,
+            ),
+            secondary=(
+                DisplayState(on=False)
+                if secondary == "off"
+                else DisplayState(
+                    on=None if secondary is None else True, function=secondary
+                )
+            ),
+            rate=rate if rate in RATES else None,
+            trigger=trigger,
+            modifiers=self._number(ctx, "modifier.query"),
+            format=self._number(ctx, "format"),
+            hold_threshold=self._number(ctx, "modifier.holdthresh"),
+            db_ref=self._number(ctx, "modifier.dbref"),
+            rel_base=rel_base,
+            read_at=time.time(),
+        )
+
+    def _reply(
+        self, ctx: SequenceContext, entry: str, args: dict | None = None
+    ) -> str | None:
+        """A query's reply, stripped; None if the meter refused it."""
+        try:
+            return ctx.query(entry, args).strip()
+        except InstrumentRefused:
+            return None
+
+    def _number(
+        self, ctx: SequenceContext, entry: str, args: dict | None = None
+    ) -> int | None:
+        reply = self._reply(ctx, entry, args)
+        return int(reply) if reply is not None and reply.isdigit() else None
+
+    def _taken_back(self, ctx: SequenceContext) -> ToolError:
+        """A change's refusal on a meter the user took back: nothing more is sent
+        for it, and the error queue is left unread."""
+        ctx.skip_error_collection()
+        unit = self.unit.name
+        why = ctx.takeover_why
+        if why is None:
+            what = (
+                f"{TAKEN_BACK}: {unit} is the user's at its panel (its local key, a"
+                " panel change or its power switch), so nothing was written"
+            )
+        else:
+            what = f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was written"
+        return ToolError(
+            what,
+            unit=unit,
+            next_step=(
+                "changes are refused until the user approves bench_reclaim; readings"
+                f" still work ({unit}_status, {unit}_read)"
+            ),
+        )
+
+    # Writes and errors
+
+    def before_write(self, ctx: SequenceContext, form: Form) -> None:
+        """A write of the caller's may change what the comparison reads: forget it,
+        so the sequence's own read-back (or the next sequence's read) sets it, and
+        Beamfind's change is never taken for the panel's."""
+        self.forget()
+        self._read_in = None
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        """The comparison set as read now (once per sequence, unless written since),
+        which becomes the remembered configuration."""
+        if self._read_in is not ctx:
+            self.remembered = self._configuration(ctx, self._number(ctx, "trigger"))
+            self._read_in = ctx
+        return self.remembered.model_dump(mode="json")
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        """A reading query isn't sent until the stream is stopped (``check_wire``)."""
+        self._check_reading(parsed.form)
+
+    def _check_reading(self, form: Form) -> None:
+        """Until the meter's stream is stopped, a query whose reply reads like a
+        streamed reading (a reading, or the REL base) is refused, with nothing
+        sent: the transport would set its reply aside as a stream line, and the
+        query would seem to answer nothing."""
+        if form.wire in READING_QUERIES and not self._stream_stopped:
+            raise ToolError(
+                f"{form.wire} wasn't sent: {self.unit.name}'s readings can't be told"
+                " from a stream of readings it may send unasked until that is"
+                " stopped",
+                unit=self.unit.name,
+                next_step=STREAM_STEPS,
+            )
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        """The error bits in ``*ESR?`` (the one place it is read, so bit 7 here
+        still voids the identity): each bit set but those an expected refusal in
+        this sequence accounts for (``FUNC2?`` with no secondary sets bit 4)."""
+        return self._error_lines(self._read_events(ctx))
+
+    def _error_lines(self, bits: int) -> list[str]:
+        unit = self.unit.name
+        return [
+            f"{unit}'s *ESR? showed {what}" for bit, what in ERROR_BITS if bits & bit
+        ]
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        """An ``*IDN?`` reply that begins with the command itself shows the meter
+        echoes each line: the transport then drops the echo from every reply."""
+        if entry_id == IDN_ENTRY and reply.split("\n", 1)[0].strip() == _ECHO:
+            transport = ctx.transport
+            if transport is not None and hasattr(transport, "echo"):
+                transport.echo = True
+
+
+def _real(text: str | None) -> float | None:
+    try:
+        value = float(text) if text is not None else None
+    except ValueError:
+        return None
+    return value if value is not None and math.isfinite(value) else None
+
+
+def _differences(old: MeterConfiguration, new: MeterConfiguration) -> list[str]:
+    """What differs between two readings of the comparison set, where both are
+    known: the functions, the autorange flag, the range only when fixed (an
+    autoranging range moves with the signal), and the rest of the set."""
+    found = []
+
+    def differ(name: str, before: object, after: object) -> None:
+        if before is not None and after is not None and before != after:
+            found.append(f"{name} {before} -> {after}")
+
+    differ("function", old.primary.function, new.primary.function)
+    if old.secondary.on is not None and new.secondary.on is not None:
+        before = old.secondary.function if old.secondary.on else "off"
+        after = new.secondary.function if new.secondary.on else "off"
+        differ("secondary", before, after)
+    differ("autorange", old.primary.autorange, new.primary.autorange)
+    if old.primary.autorange is False and new.primary.autorange is False:
+        differ("range", old.primary.range_code, new.primary.range_code)
+    for name in (
+        "rate",
+        "trigger",
+        "modifiers",
+        "format",
+        "hold_threshold",
+        "db_ref",
+        "rel_base",
+    ):
+        differ(name.replace("_", " "), getattr(old, name), getattr(new, name))
+    return found

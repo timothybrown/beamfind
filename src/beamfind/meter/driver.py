@@ -16,9 +16,20 @@ The tools, each declared once here with its effect, which never changes:
   user approves each call in Claude Code's prompt.
 
 Their bodies are still to come: until then each refuses with nothing sent.
+
+Every sequence on a meter starts the same way, which the family's framing does:
+``reading(ctx)`` for one that only reads (as a direct query is framed), and
+``write_sequence(ctx)`` for one that changes a setting. Each reads the meter's
+power-on bit first (re-identifying the meter after a power cycle), then compares
+the settings with ``remembered``, the configuration Beamfind last set or read:
+while a session held the meter in remote before the sequence, a difference
+Beamfind didn't make is a takeover, and a write is refused.
 """
 
 import inspect
+import time
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import ClassVar, Literal
 
@@ -36,6 +47,7 @@ from beamfind.instruments.base import (
     tool,
 )
 from beamfind.meter.types import MeterConfiguration, Reading
+from beamfind.workers import SequenceContext
 
 # What every tool says until its body is built.
 NOT_BUILT = "isn't built yet, so nothing was sent to the meter"
@@ -107,6 +119,30 @@ class MeterDriver(Driver):
     models: ClassVar[tuple[MeterModelRow, ...]]
     current_jacks: ClassVar[frozenset[str]]
     output_bearing = False
+
+    def __init__(
+        self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
+    ) -> None:
+        super().__init__(unit, sleep=sleep)
+        # The stable configuration Beamfind last set or read, which the start of
+        # every sequence compares with a fresh read; every field unknown (None)
+        # after a reconnect, a power cycle, a recovery or a write of the caller's,
+        # until read again. The worker's thread alone changes it.
+        self.remembered = MeterConfiguration()
+
+    def forget(self) -> None:
+        """Make every remembered setting unknown, until the next read."""
+        self.remembered = MeterConfiguration()
+
+    @contextmanager
+    def reading(self, ctx: SequenceContext) -> Iterator[list[str]]:
+        """Frame a sequence that only reads: the start every sequence has (the
+        power-on bit, then the comparison), and never remote, so the panel stays
+        the user's. ``write_sequence(ctx, turning_off=True)``, which is how a
+        direct query is framed. Yields what the start found from before the
+        call, such as error bits."""
+        with self.write_sequence(ctx, turning_off=True) as found:
+            yield found
 
     @classmethod
     def check_class(cls) -> None:

@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-from meter.conformance import CHECKS, meter_rig, meter_unit, run_conformance
+from meter.conformance import CHECKS, Panel, meter_rig, meter_unit, run_conformance
 
 from beamfind.catalog.index import load_index
 from beamfind.catalog.index import search as search_index
@@ -37,7 +37,7 @@ from beamfind.instruments.loader import load_drivers
 from beamfind.sim import fluke45 as sim_module
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import discovery
-from beamfind.transports.base import InstrumentRefused, TransportError
+from beamfind.transports.base import AmbiguousIO, InstrumentRefused, TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.workers import Health
 
@@ -67,12 +67,35 @@ def driver(**overrides) -> Fluke45Family:
     return FAMILY(meter_unit(FAMILY, **overrides))
 
 
+def _line(sim, text: str) -> None:
+    sim.receive_bytes(text.encode("ascii") + b"\r\n", sim._clock())
+
+
+# The DMM4020's panel and power, as the bench showed them: in remote only S1 then
+# SHIFT gives the panel back; a menu drops lines; the link cut is a meter off.
+PANEL = Panel(
+    enter_remote=lambda sim: _line(sim, "REMS"),
+    in_remote=lambda sim: sim.state.remote != "local",
+    take_back=lambda sim: (sim.press_s(1), sim.press_shift()),
+    change=lambda sim: sim.turn("rate", "F"),
+    power_cycle=lambda sim: sim.power_cycle(),
+    open_menu=lambda sim: sim.open_menu(),
+    close_menu=lambda sim: sim.close_menu(),
+    drop_line=lambda sim: sim.next_line("ignore"),
+    switch_off=lambda sim: sim.mute(True),
+    switch_on=lambda sim: sim.mute(False),
+    setting="TRIGGER 1",
+    other_setting="TRIGGER 2",
+    query="FUNC1?",
+)
+
+
 # --- The class's conformance suite ----------------------------------------------------
 
 
 @pytest.mark.parametrize("check", list(CHECKS))
 async def test_conformance(check, tmp_path):
-    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, only=check)
+    await run_conformance(FAMILY, make_sim, tmp_path=tmp_path, panel=PANEL, only=check)
 
 
 # --- The model table, identity and notices ---------------------------------------------
@@ -166,8 +189,10 @@ async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
     for reply in (f"{IDN['DMM4020']}\n{IDN['8808A']}", "*IDN?\n+1E+0"):
         with pytest.raises(ToolError, match="not one line naming maker"):
             meter.check_identity(reply)
-    # Through the worker: echo on and readings streaming at rate M, as PRINT 1
-    # leaves them. The transport sets the readings aside and the family the echo.
+    # Through the worker: echo on (a Fluke 45's factory setting) and readings
+    # streaming at rate M, as PRINT 1 leaves them. The transport sets the readings
+    # aside and the family the echo; once identity shows the echo, the transport
+    # drops it from every reply, so later replies are plain.
     async with meter_rig(
         FAMILY,
         lambda **o: make_sim(echo=True, **o),
@@ -179,14 +204,9 @@ async def test_identity_sets_aside_stream_and_echo_lines(tmp_path):
         rig.clock.sleep(10.0)  # readings have begun
         await rig.initialize()
         assert rig.health is Health.OK, rig.worker.state.health_reason
-
-        def read_on(ctx):
-            rig.clock.sleep(1.0)  # twenty readings at rate M
-            ctx.query("common.stb")
-            return ctx.transport.take_unsolicited()
-
-        aside = await rig.run(read_on)
-        assert aside and {kind for kind, _ in aside} == {"stream"}, aside
+        assert (await rig.query("FUNC1?")).reply == "VDC"
+        await rig.set("OHMS")  # no current function on: an ordinary setting
+        assert rig.sim.state.function == "OHMS"
 
 
 # --- The catalog ---------------------------------------------------------------------
@@ -398,10 +418,13 @@ async def test_state_dependent_forms_refuse_on_current_or_unknown(tmp_path):
         return lambda ctx: rig.driver.live_predicates(ctx, parse(CATALOG, text))
 
     async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        count = len(rig.lines)
         assert await rig.run(live("TRIGGER 1")) == {ON_FLUKE45: False, ON_DMM4020: True}
-        assert set(rig.lines) == {"*IDN?"}  # nothing read for it
+        # Nothing read for it (the worker's error read after the call aside).
+        assert [line for line in rig.since(count) if line != "*ESR?"] == []
         assert (await rig.run(live("VDC")))[CURRENT] is False
-        assert rig.lines[-2:] == ["FUNC1?", "FUNC2?"]  # no secondary: refused, !>
+        # No secondary: refused, !>; then the worker's error read.
+        assert rig.lines[-3:] == ["FUNC1?", "FUNC2?", "*ESR?"]
     # A current function on either display, or a display not read, refuses.
     for setup in (
         lambda sim: sim.turn("function", "ADC"),
@@ -578,18 +601,25 @@ def fake_ctx(profile: str, replies: dict[str, object]):
 def test_a_refused_secondary_with_data_lines_is_unknown():
     meter = driver()
     clr2 = parse(CATALOG, "CLR2")
-    # A bare !> (once an echo and streamed readings are set aside) is the bench's
-    # answer with no secondary on: nothing current, so CLR2 goes.
-    for lines in ((), ("FUNC2?",), ("+1.0E+0 VDC", "FUNC2?")):
+    # A bare !> is the bench's answer with no secondary on: nothing current, so
+    # CLR2 goes.
+    for lines in ((),):
         ctx = fake_ctx(
             "dmm4020",
             {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
         )
         live = meter.live_predicates(ctx, clr2)
         assert live[CURRENT] is False and refusal(clr2, live) is None, lines
-    # Any data line before the !> isn't that answer: the secondary is unknown, so
-    # the interim guard refuses.
-    for lines in (("ADC",), ("FUNC2?", "ADC"), ("VDC",)):
+    # Any line before the !> isn't that answer (with echo on, the transport has
+    # already dropped the one echo): the secondary is unknown, so the interim
+    # guard refuses.
+    for lines in (
+        ("ADC",),
+        ("FUNC2?", "ADC"),
+        ("VDC",),
+        ("FUNC2?",),
+        ("+1.0E+0 VDC", "FUNC2?"),
+    ):
         ctx = fake_ctx(
             "dmm4020",
             {"FUNC1?": "VDC", "FUNC2?": InstrumentRefused("FUNC2?", "!>", lines)},
@@ -613,7 +643,8 @@ async def test_a_trigger_waits_out_the_slowest_first_reading(tmp_path):
 
             await rig.run(triggered, writes=True)
             assert rig.health is Health.OK, rig.worker.state.health_reason
-            assert rig.lines[-1] == "*TRG"
+            # Then the worker's error read.
+            assert rig.lines[-2:] == ["*TRG", "*ESR?"]
 
 
 @pytest.mark.parametrize("model, profile", [("DMM4020", "dmm4020"), ("45", "fluke45")])
@@ -719,3 +750,187 @@ def test_open_transport_finds_the_cable_and_passes_the_stream_test(monkeypatch):
     monkeypatch.setattr(discovery, "find_serial", lambda *a, **k: None)
     with pytest.raises(TransportError, match="0403:6001 with serial 'A1B2C3D4'"):
         FAMILY.open_transport(unit)
+
+
+# --- The session: the stream, remote, the hand-back and FUNC2? --------------------------
+
+
+def _setters(lines: list[str]) -> list[str]:
+    return [line for line in lines if not line.endswith("?")]
+
+
+def _answer(rig, text: str) -> str:
+    """Send ``text`` straight to the simulated meter, past the worker (idle), and
+    return its prompt."""
+    _line(rig.sim, text)
+    rig.clock.sleep(0.5)
+    return rig.sim.output(rig.clock.monotonic(), rig.settings).decode().split()[-1]
+
+
+async def test_print_is_turned_off_at_connect_and_after_bit_7(tmp_path):
+    # Streaming at connect: PRINT 0 after *ESR? and before LOCS, the first result
+    # says so, and readings are plain replies from then on.
+    async with meter_rig(FAMILY, make_sim, tmp_path, initialize=False) as rig:
+        rig.sim.turn("rate", "M")
+        rig.sim.turn("print_rate", 1)
+        rig.clock.sleep(10.0)
+        identity = rig.sim._identity
+
+        def slow_identity():  # readings stream while *IDN? is answered
+            rig.clock.sleep(1.0)
+            return identity()
+
+        rig.sim._identity = slow_identity
+        await rig.initialize()
+        rig.sim._identity = identity
+        lines = rig.lines
+        assert lines.index("*ESR?") < lines.index("PRINT 0") < lines.index("LOCS")
+        assert rig.sim.state.print_rate == 0
+        first = await rig.query("FUNC1?")
+        assert any("sending readings unasked" in n for n in first.notes), first.notes
+        assert stream_line((await rig.query("VAL?")).reply)
+        assert (await rig.query("RELSET?")).reply == "+0.E+0"
+        # Bit 7: the panel turned PRINT on, then the power switch.
+        rig.sim.turn("print_rate", 1)
+        rig.sim.power_cycle()
+        count = len(rig.lines)
+        await rig.query("FUNC1?")
+        assert rig.since(count)[:3] == ["*ESR?", "*IDN?", "PRINT 0"]
+        assert rig.sim.state.print_rate == 0
+        assert stream_line((await rig.query("VAL?")).reply)
+    # In any trigger type: with type 5 set at the panel, PRINT 0 still goes and is
+    # taken, and the meter keeps PRINT's and FORMAT's limits there.
+    async with meter_rig(FAMILY, make_sim, tmp_path, initialize=False) as rig:
+        rig.sim.turn("trigger", 5)
+        rig.sim.turn("print_rate", 2)
+        await rig.initialize()
+        assert "PRINT 0" in rig.lines and rig.sim.state.print_rate == 0
+        assert [_answer(rig, t) for t in ("PRINT 3", "FORMAT 3", "FORMAT 0")] == [
+            "!>"
+        ] * 3
+        assert [_answer(rig, t) for t in ("FORMAT 1", "FORMAT 2", "PRINT 0")] == [
+            "=>"
+        ] * 3
+    # A stream that can't be stopped: readings are refused, with how to stop it,
+    # and never sent; everything else still reads.
+    async with meter_rig(FAMILY, make_sim, tmp_path, initialize=False) as rig:
+
+        def refuse(args, t):
+            raise sim_module._execution_error()
+
+        rig.sim._settings["PRINT"] = refuse
+        await rig.initialize()
+        assert rig.health is Health.OK
+        for text in ("VAL?", "RELSET?"):
+            with pytest.raises(ToolError, match="print-only mode off"):
+                await rig.query(text)
+            assert text not in rig.lines
+        result = await rig.query("FUNC1?")
+        assert any("refused PRINT 0" in n for n in result.notes), result.notes
+    # The Fluke 45 profile has no PRINT: nothing streams, so readings go.
+    async with meter_rig(
+        FAMILY, lambda **o: make_sim(model="45", **o), tmp_path
+    ) as rig:
+        assert "PRINT 0" not in rig.lines
+        assert stream_line((await rig.query("VAL?")).reply)
+
+
+async def test_trigger_4_or_5_sends_no_rems(tmp_path):
+    for trigger in (4, 5):
+        async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+            rig.sim.turn("trigger", trigger)
+            count = len(rig.lines)
+            await rig.set("RATE M")
+            lines = rig.since(count)
+            assert "RATE M" in lines, lines
+            assert "REMS" not in lines and "LOCS" not in lines, lines
+            assert rig.sim.state.rate == "M" and rig.sim.state.remote == "local"
+    # Trigger type 1, for contrast: remote for the change, then local again.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        count = len(rig.lines)
+        await rig.set("RATE M")
+        lines = rig.since(count)
+        assert lines.index("REMS") < lines.index("RATE M") < lines.index("LOCS")
+
+
+async def test_the_hand_back_sends_locs(tmp_path):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        assert rig.worker.state.remote == "held" and rig.sim.state.remote == "remote"
+        count = len(rig.lines)
+        rig.hold = "free"
+        assert rig.worker.request_hand_back()
+        await rig.settle()
+        lines = rig.since(count)
+        assert lines[0] == "*ESR?" and "LOCS" in lines, lines
+        assert _setters(lines) == ["LOCS"], lines
+        assert rig.worker.state.remote == "local" and rig.sim.state.remote == "local"
+        assert rig.worker.takeovers() == 0
+    # After a power cycle the meter is local already: nothing more after *ESR?.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        rig.sim.power_cycle()
+        count = len(rig.lines)
+        rig.hold = "free"
+        assert rig.worker.request_hand_back()
+        await rig.settle()
+        # The hand-back read *ESR? alone; the settling call then identified the
+        # meter again before anything else (and read its errors).
+        assert rig.since(count) == ["*ESR?", "*IDN?", "*ESR?"]
+        assert rig.worker.state.remote == "local"
+        assert rig.worker.takeovers() == 1  # it was held: the power switch
+        # The next sequence stops the stream before anything else.
+        count = len(rig.lines)
+        await rig.query("FUNC1?")
+        assert rig.since(count)[:2] == ["*ESR?", "PRINT 0"]
+
+
+async def test_only_the_bench_refusal_of_func2_means_no_secondary(tmp_path):
+    meter = driver()
+
+    def answering(outcome):
+        def query(entry, args=None, **_):
+            if isinstance(outcome, BaseException):
+                raise outcome
+            return outcome
+
+        return SimpleNamespace(query=query)
+
+    # A bare !> is the bench's answer with no secondary; !> with a line before
+    # it, ?>, a lost prompt and a name the family doesn't know are unknown.
+    assert meter._function(answering(InstrumentRefused("FUNC2?", "!>")), 2) == "off"
+    for outcome in (
+        InstrumentRefused("FUNC2?", "!>", ("VAC",)),
+        InstrumentRefused("FUNC2?", "?>"),
+        "PERIOD",
+    ):
+        assert meter._function(answering(outcome), 2) is None, outcome
+    with pytest.raises(AmbiguousIO):
+        meter._function(answering(AmbiguousIO("read", "FUNC2?", "no prompt")), 2)
+    # Through the worker, on the comparison's route: no secondary is "off", and
+    # its !> isn't reported as an execution error; ?> leaves it unknown.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        result = await rig.query("FUNC1?")
+        assert rig.driver.remembered.secondary.on is False
+        assert not any("bit 4" in n for n in result.errors + result.notes), result
+
+        def not_understood():
+            raise sim_module._command_error()
+
+        rig.sim._secondary = not_understood
+        result = await rig.query("FUNC1?")
+        assert rig.driver.remembered.secondary.on is None
+        assert any("bit 5" in n for n in result.errors), result.errors
+    # An execution error with no expected refusal before it is reported.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("secondary", "VAC")
+
+        def refused_wire(ctx):
+            with rig.driver.reading(ctx), pytest.raises(InstrumentRefused):
+                ctx.send("function.wires", {"n": 4})  # not in DC volts
+            return SimpleNamespace(notes=[])
+
+        result = await rig.run(refused_wire)
+        assert any("bit 4" in n for n in result.notes), result.notes

@@ -1649,11 +1649,22 @@ async def test_app_simulates_a_serial_unit(tmp_path, session, driver):
             deadline_s=30,
         )
         assert 0 <= int(reply) <= 255
-        assert aside and {kind for kind, _ in aside} == {"stream"}, aside
+        if driver == "fluke45":
+            # The shipped family's connect sequence stops the stream (PRINT 0)
+            # before anything reads, so nothing streams to be set aside.
+            assert aside == [] and meter.state.print_rate == 0, aside
+        else:
+            assert aside and {kind for kind, _ in aside} == {"stream"}, aside
     # The open's Ctrl-C came first, then the identity query, then the queries.
     lines = [
         event.detail.get("text") if event.kind == "line" else event.kind
         for event in meter.log
         if event.kind in ("clear", "line")
     ]
-    assert lines == ["clear", "*IDN?", "*ESR?", "*ESR?"]
+    if driver == "fluke45":
+        # (A meter just powered up reports bit 7, so it is identified again.)
+        assert lines[:3] == ["clear", "*IDN?", "*ESR?"], lines
+        assert lines.index("PRINT 0") < lines.index("LOCS") < len(lines) - 2, lines
+        assert lines[-2:] == ["*ESR?", "*ESR?"], lines
+    else:
+        assert lines == ["clear", "*IDN?", "*ESR?", "*ESR?"]

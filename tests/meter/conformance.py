@@ -28,9 +28,34 @@ What it checks:
   table, its identity is refused, and nothing but the opening clear and ``*IDN?``
   ever reaches it.
 
+The session (``panel``, the family's ``Panel``: its simulated meter's panel and
+power, and the texts of an ordinary direct setting and query):
+
+- ``connect_clears_then_identifies_then_frees_the_panel``: on a meter left in
+  remote, the connection's first byte is the clear, then ``*IDN?``, then
+  ``*ESR?``; it ends with the local command, and the meter is local.
+- ``a_takeover_while_held_sends_no_setter``: a session's change holds the meter in
+  remote; once the user takes the panel back and changes a setting, the next
+  change is a takeover, refused with no setter sent (the hand-back's local command
+  aside); readings still work; changes are refused before any I/O until
+  bench_reclaim, then work.
+- ``a_panel_change_while_not_held_is_reported_not_a_takeover``: with nobody
+  holding the meter, a panel change is reported in the next result and
+  remembered, no takeover, and changes go on.
+- ``a_power_cycle_reidentifies_before_any_write``: after a power cycle the next
+  sequence reads ``*ESR?``, then ``*IDN?`` before any setter, then goes on (not
+  held), or is a takeover with the meter local and the change refused (held), or,
+  for an approved call (route prompt), is refused with nothing it asked for sent.
+  A meter that answers as another after a power cycle gets nothing written.
+- ``reads_never_lock_the_panel``: direct queries, even while a session holds the
+  meter and across a power cycle, never send the remote command, and the panel
+  stays usable.
+
 What it assumes, each the family's to meet or the suite's to widen when a family
 can't: the family is serial, its framing ends each line with a prompt, and
-``*IDN?``'s reply names the maker and model a row lists.
+``*IDN?``'s reply names the maker and model a row lists; its catalog names the
+event status query ``common.esr`` and the remote and local commands ``remote`` and
+``local``.
 """
 
 import asyncio
@@ -38,6 +63,7 @@ import contextlib
 import itertools
 from collections.abc import Awaitable, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -47,18 +73,50 @@ from conftest import FakeClock, make_unit_config
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse
+from beamfind.command_tools import _query_sequence, _set_sequence
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
+from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.meter.driver import MeterDriver
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.serial import SerialTransport
-from beamfind.workers import Authority, Health, InstrumentWorker, Priority
+from beamfind.workers import (
+    TAKEN_BACK,
+    Authority,
+    Health,
+    InstrumentWorker,
+    Priority,
+)
 
 SERIAL = "1234567"  # a meter's placeholder serial (CLAUDE.md)
 READER = Authority("token-a", "session A", "none")
+APPROVED = Authority("token-a", "session A", "prompt")
 WAIT_S = 5.0  # real seconds to wait for the worker's thread at teardown
 
 type MakeSim = Callable[..., Any]
+type SimHook = Callable[[Any], object]
+
+
+@dataclass(frozen=True)
+class Panel:
+    """A family's simulated meter, as the session checks drive it: its panel and
+    power, and two ordinary direct commands, a setting that changes nothing the
+    panel change touches (``setting``, ``other_setting``) and a query."""
+
+    enter_remote: SimHook  # left in remote over the link, as a crashed run leaves it
+    in_remote: Callable[[Any], bool]
+    take_back: SimHook  # the local key, in remote
+    change: SimHook  # a setting changed at the panel, in local
+    power_cycle: SimHook
+    open_menu: SimHook
+    close_menu: SimHook
+    drop_line: SimHook  # the next line is dropped, unanswered
+    switch_off: SimHook
+    switch_on: SimHook
+    setting: str
+    other_setting: str
+    query: str
 
 
 def meter_unit(family: type[MeterDriver], **overrides: Any) -> UnitConfig:
@@ -107,6 +165,9 @@ class MeterRig:
         )
         self.driver = family(self.unit, sleep=self.clock.sleep)
         self.catalog = load_catalog(family.catalog_path())
+        # What the leases say about the meter; a takeover the worker records makes
+        # it "taken_back", as the App's leases do until bench_reclaim.
+        self.hold = "free"
         self.worker = InstrumentWorker(
             self.unit,
             self.driver,
@@ -121,7 +182,13 @@ class MeterRig:
             sleep=self.clock.sleep,
             kernel_log=lambda usb_path, since: [],  # never the real journalctl
             wall=self.clock.wall,
+            hold=lambda unit: self.hold,
+            on_taken_back=self._taken_back,
         )
+
+    def _taken_back(self, unit: str, detail: str) -> list[dict]:
+        self.hold = "taken_back"
+        return []
 
     def open_transport(self) -> SerialTransport:
         """As the family's own ``open_transport`` builds it: at the unit's line
@@ -172,6 +239,36 @@ class MeterRig:
             deadline_s=deadline_s,
             priority=priority,
         )
+
+    def wire(self, entry: str) -> str:
+        """The wire text of the catalog entry's set form, or else its query."""
+        found = self.catalog.entry(entry)
+        return (found.set or found.query).wire
+
+    async def query(self, text: str, *, authority: Authority = READER):
+        """A direct query, framed as command_query frames it."""
+        parsed = parse(self.catalog, text)
+        return await self.worker.submit(
+            _query_sequence(self.driver, self.unit.name, parsed, text),
+            label="command_query",
+            authority=authority,
+            writes=False,
+            deadline_s=60.0,
+        )
+
+    async def set(self, text: str, *, authority: Authority = READER):
+        """A direct set, framed as command_set frames it."""
+        parsed = parse(self.catalog, text)
+        return await self.worker.submit(
+            _set_sequence(self.driver, self.unit.name, parsed, text, live=False),
+            label="command_set",
+            authority=authority,
+            writes=True,
+            deadline_s=60.0,
+        )
+
+    def since(self, count: int) -> list[str]:
+        return self.lines[count:]
 
     async def stop(self) -> None:
         await self.worker.stop(drain_s=WAIT_S)
@@ -272,10 +369,184 @@ async def check_model_outside_table_refused(family, make_sim, tmp_path, **_) -> 
         assert rig.lines and set(rig.lines) == {"*IDN?"}, rig.lines
 
 
+# --- The session ----------------------------------------------------------------------
+
+
+def _setters(rig: MeterRig, lines: list[str]) -> list[str]:
+    """The lines that aren't queries, nor the local command (which only gives the
+    panel back)."""
+    local = rig.wire("local")
+    return [line for line in lines if not line.endswith("?") and line != local]
+
+
+async def check_connect_clears_then_identifies_then_frees_the_panel(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path, initialize=False) as rig:
+        panel.enter_remote(rig.sim)
+        assert panel.in_remote(rig.sim)
+        start = len(rig.sim.log)
+        await rig.initialize()
+        assert rig.health is Health.OK, rig.worker.state.health_reason
+        traffic = [e for e in rig.sim.log[start:] if e.kind in ("clear", "line")]
+        lines = [e.detail["text"] for e in traffic if e.kind == "line"]
+        assert traffic[0].kind == "clear", traffic[:3]  # Ctrl-C before anything
+        assert lines[:2] == [rig.wire("common.idn"), rig.wire("common.esr")], lines
+        # The connect sequence ends with the local command; start-up then reads.
+        local = lines.index(rig.wire("local"))
+        assert all(line.endswith("?") for line in lines[local + 1 :]), lines
+        assert rig.wire("remote") not in lines
+        assert not panel.in_remote(rig.sim)
+        assert rig.worker.state.remote == "local"
+
+
+async def check_a_takeover_while_held_sends_no_setter(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        assert rig.worker.state.remote == "held" and panel.in_remote(rig.sim)
+        panel.take_back(rig.sim)
+        panel.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set(panel.other_setting)
+        await rig.settle()
+        assert _setters(rig, rig.since(count)) == [], rig.since(count)
+        assert rig.worker.takeovers() == 1
+        assert any(n.startswith(TAKEN_BACK) for n in rig.worker.state.notices)
+        assert rig.worker.state.remote in ("unknown", "local")
+        # Readings still work; changes are refused with nothing sent.
+        result = await rig.query(panel.query)
+        assert result.reply.strip()
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set(panel.other_setting)
+        assert rig.since(count) == []
+        # bench_reclaim, approved: changes work again.
+        assert rig.worker.reclaimed(rig.worker.takeovers())
+        rig.hold = "held"
+        await rig.set(panel.other_setting)
+        assert panel.other_setting in rig.lines[count:]
+
+
+async def check_a_panel_change_while_not_held_is_reported_not_a_takeover(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        await rig.query(panel.query)
+        panel.change(rig.sim)
+        result = await rig.query(panel.query)
+        assert any("changed at its panel" in note for note in result.notes), (
+            result.notes
+        )
+        # Remembered: the next read reports nothing more.
+        again = await rig.query(panel.query)
+        assert not any("changed at its panel" in n for n in again.notes)
+        assert rig.worker.takeovers() == 0
+        assert rig.worker.state.remote == "local"
+        count = len(rig.lines)
+        await rig.set(panel.setting)
+        assert panel.setting in rig.since(count)
+
+
+async def check_a_power_cycle_reidentifies_before_any_write(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    idn, esr = "", ""
+
+    def before_any_setter(rig: MeterRig, lines: list[str]) -> None:
+        assert lines[:2] == [esr, idn], lines
+        first = min(
+            (i for i, line in enumerate(lines) if not line.endswith("?")),
+            default=len(lines),
+        )
+        assert idn in lines[:first], lines
+
+    # Not held: re-identified, then the change goes on.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        idn, esr = rig.wire("common.idn"), rig.wire("common.esr")
+        await rig.query(panel.query)
+        panel.power_cycle(rig.sim)
+        count = len(rig.lines)
+        result = await rig.set(panel.setting)
+        before_any_setter(rig, rig.since(count))
+        assert panel.setting in rig.since(count)
+        assert any("power-on" in note for note in result.notes), result.notes
+        assert rig.worker.takeovers() == 0 and rig.health is Health.OK
+    # Held: a takeover, the meter local, and the change refused.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set(panel.setting)
+        assert rig.worker.state.remote == "held"
+        panel.power_cycle(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set(panel.other_setting)
+        lines = rig.since(count)
+        before_any_setter(rig, lines)
+        assert panel.other_setting not in lines
+        assert rig.worker.takeovers() == 1
+        assert rig.worker.state.remote == "local"
+        assert (await rig.query(panel.query)).reply.strip()  # reads go on
+    # An approved call (route prompt, a direct set's sequence) meeting the power
+    # cycle: refused, with nothing it asked for sent.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        await rig.query(panel.query)
+        panel.power_cycle(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match="approved call never goes on"):
+            await rig.set(panel.setting, authority=APPROVED)
+        lines = rig.since(count)
+        before_any_setter(rig, lines)
+        assert panel.setting not in lines and rig.wire("remote") not in lines
+        assert rig.worker.state.identity is not None  # re-identified all the same
+        # The next call, not approved, goes on.
+        await rig.set(panel.setting)
+        assert panel.setting in rig.since(count)
+    # Another meter answering after the power-up: nothing written.
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.sim.serial = "7654321"
+        count = len(rig.lines)
+        with pytest.raises(ToolError):
+            await rig.set(panel.setting)
+        assert rig.since(count) == [esr, idn], rig.since(count)
+        assert rig.worker.state.identity is None
+
+
+async def check_reads_never_lock_the_panel(
+    family, make_sim, tmp_path, *, panel: Panel, **_
+) -> None:
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        rig.hold = "held"  # a session holds it: its reads still don't lock it
+        count = len(rig.lines)
+        await rig.query(panel.query)
+        panel.power_cycle(rig.sim)
+        await rig.query(panel.query)
+        await rig.query(panel.query)
+        lines = rig.since(count)
+        assert rig.wire("remote") not in lines, lines
+        assert not panel.in_remote(rig.sim)
+        assert rig.worker.state.remote == "local"
+        panel.change(rig.sim)  # the panel answers its keys
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_and_unknown_jacks": check_refuses_limits_and_unknown_jacks,
     "model_outside_table_refused": check_model_outside_table_refused,
+    "connect_clears_then_identifies_then_frees_the_panel": (
+        check_connect_clears_then_identifies_then_frees_the_panel
+    ),
+    "a_takeover_while_held_sends_no_setter": check_a_takeover_while_held_sends_no_setter,
+    "a_panel_change_while_not_held_is_reported_not_a_takeover": (
+        check_a_panel_change_while_not_held_is_reported_not_a_takeover
+    ),
+    "a_power_cycle_reidentifies_before_any_write": (
+        check_a_power_cycle_reidentifies_before_any_write
+    ),
+    "reads_never_lock_the_panel": check_reads_never_lock_the_panel,
 }
 
 
@@ -284,13 +555,12 @@ async def run_conformance(
     make_sim: MakeSim,
     *,
     tmp_path: Path,
+    panel: Panel,
     only: str | None = None,
 ) -> None:
     """Run the class's checks (``CHECKS``), or only the one named, against
-    ``family`` on the meters ``make_sim`` builds. Each check's state stays under
-    ``tmp_path``."""
-    if only is not None:
-        await CHECKS[only](family, make_sim, tmp_path)
-        return
-    for name in list(CHECKS):
-        await CHECKS[name](family, make_sim, tmp_path)
+    ``family`` on the meters ``make_sim`` builds, whose panel ``panel`` drives.
+    Each check's state stays under ``tmp_path``."""
+    names = [only] if only is not None else list(CHECKS)
+    for name in names:
+        await CHECKS[name](family, make_sim, tmp_path, panel=panel)
