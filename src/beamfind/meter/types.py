@@ -13,6 +13,7 @@ from typing import Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from beamfind.instruments.base import ModelRow, ToolInput, ToolResult
+from beamfind.workers import Health
 
 # One of a meter's displays. A family with channels later adds its own names.
 Display = Literal["primary", "secondary"]
@@ -121,11 +122,23 @@ class StatusArgs(ToolInput):
 
 
 class MeterStatus(ToolResult):
-    model: str | None = None
-    firmware: str | None = None
-    profile: str | None = None
-    configuration: MeterConfiguration = MeterConfiguration()
-    last_reading: Reading | None = None
+    model: str | None
+    firmware: str | None
+    serial: str | None
+    profile: str | None
+    row: MeterModelRow | None
+    notice: str | None
+    health: Health
+    health_reason: str | None
+    remote: Literal["local", "held", "taken_back", "unknown"]
+    remote_reason: str | None
+    configuration: MeterConfiguration
+    wire_mode_as_sent: WireMode | None
+    jack: dict
+    esr: int | None
+    local_key: str | None
+    last_reading: Reading | None
+    last_secondary: Reading | None
 
 
 class ReadArgs(ToolInput):

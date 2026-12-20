@@ -94,7 +94,11 @@ class MeterDriver(Driver):
     current_jacks: ClassVar[frozenset[str]]
     output_bearing = False
 
+    # A family supplies a sample (both displays in one transaction) and the
+    # status details its protocol can read. Until then those tools stay closed.
     read_sample = None
+    status_details = None
+    jack_status = None
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
@@ -248,8 +252,46 @@ class MeterDriver(Driver):
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
         """Read the meter's settings and its last reading.
-        Not built yet: every call is refused, with nothing sent to the meter."""
-        raise self._not_built("status")
+        The last sample is from the last read call on this connection. Its time
+        is when Beamfind read it. The wire mode is only what Beamfind last sent.
+        Null means unknown or unavailable. This leaves the panel alone."""
+        if self.status_details is None or self.jack_status is None:
+            raise self._not_built("status")
+        return await self._passive(call, "status", self._status)
+
+    def _status(self, ctx: SequenceContext) -> MeterStatus:
+        configuration, esr, local_key = self.status_details(ctx)
+        identity = ctx.unit.identity
+        remote = ctx.unit.remote
+        reason = None
+        if ctx.remote_hold() == "taken_back":
+            remote = "taken_back"
+            reason = (
+                ctx.takeover_why
+                or "Panel control was taken back. Writes wait for bench_reclaim."
+            )
+            self.wire_mode_as_sent = None
+        elif remote == "unknown":
+            reason = "The meter cannot report whether the panel is still locked."
+        return MeterStatus(
+            model=identity.row.idn_model if identity else None,
+            firmware=identity.firmware if identity else None,
+            serial=identity.serial if identity else None,
+            profile=ctx.unit.profile,
+            row=identity.row if identity else None,
+            notice=self.untested(identity) if identity else None,
+            health=ctx.unit.health,
+            health_reason=ctx.unit.health_reason,
+            remote=remote,
+            remote_reason=reason,
+            configuration=configuration,
+            wire_mode_as_sent=self.wire_mode_as_sent,
+            jack=self.jack_status(ctx),
+            esr=esr,
+            local_key=local_key,
+            last_reading=self.last_sample[0] if self.last_sample else None,
+            last_secondary=self.last_sample[1] if len(self.last_sample) == 2 else None,
+        )
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:

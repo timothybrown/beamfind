@@ -246,6 +246,7 @@ class Fluke45Family(MeterDriver):
         self._setup_due = True  # the stream is still to be stopped on this link
         self._power_on_pending = False  # bit 7 seen, its meaning still to come
         self._expected_bits = 0  # *ESR? bits expected refusals set since the read
+        self._last_esr: int | None = None
         self._pending_notes: list[str] = []  # for the next sequence's result
 
     @classmethod
@@ -520,6 +521,7 @@ class Fluke45Family(MeterDriver):
             ctx.poison(f"*ESR? read {reply!r}, not a number from 0 to 255")
         expected, self._expected_bits = self._expected_bits, 0
         bits = int(reply)
+        self._last_esr = bits
         if bits & POWER_ON:
             self._power_on(ctx)
         return bits & ~expected
@@ -805,6 +807,14 @@ class Fluke45Family(MeterDriver):
 
     # Status and readings
 
+    def jack_status(self, ctx: SequenceContext) -> dict:
+        """Only the declaration is available until the probe record is loaded."""
+        return {
+            "declared": self.unit.current_jack,
+            "last_probe": "no probe yet",
+            "mismatch": "not loaded",
+        }
+
     def _observed(
         self, ctx: SequenceContext, state: MeterConfiguration
     ) -> MeterConfiguration:
@@ -846,6 +856,24 @@ class Fluke45Family(MeterDriver):
         for line in self.collect_errors(ctx):
             ctx.note(line)
         ctx.skip_error_collection()
+
+    def status_details(
+        self, ctx: SequenceContext
+    ) -> tuple[MeterConfiguration, int | None, str | None]:
+        state = self._observed(ctx, self.remembered)
+        self._finish_read(ctx)
+        if self._power_on_pending:
+            # The comparison belongs to the old identity.
+            return self.remembered, self._last_esr, None
+        if state.trigger in (4, 5):
+            key = "Choose trigger type 2 or 3 at the panel (DMM4020 p. 4-10)."
+        elif state.trigger not in TRIGGER_TYPES:
+            key = None
+        elif ctx.unit.profile == FLUKE45_PROFILE:
+            key = "SHIFT (on a meter emulating a Fluke 45, S1 then SHIFT)"
+        else:
+            key = "S1, then SHIFT"
+        return state, self._last_esr, key
 
     def _changed_during_read(self, ctx: SequenceContext, changed: list[str]) -> None:
         if not changed:

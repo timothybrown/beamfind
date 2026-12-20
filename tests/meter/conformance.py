@@ -93,7 +93,7 @@ from beamfind.command_tools import _query_sequence, _set_sequence
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
-from beamfind.meter.driver import MeterDriver, ReadArgs
+from beamfind.meter.driver import MeterDriver, ReadArgs, StatusArgs
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import AmbiguousIO
 from beamfind.transports.serial import SerialTransport
@@ -298,6 +298,9 @@ class MeterRig:
 
     async def read(self, **args):
         return await self.driver.read(self.call, ReadArgs(**args))
+
+    async def status(self):
+        return await self.driver.status(self.call, StatusArgs())
 
     def after_reply(self, entry: str, action: Callable[[int], None]) -> None:
         """Arrange a change on the worker's clock, between prompt transactions."""
@@ -543,6 +546,7 @@ async def check_a_power_cycle_reidentifies_before_any_write(
         assert result.partial and "power-on" in result.reason and result.samples == 1
         assert rig.worker.takeovers() == 1
         assert rig.lines[-1] == esr and rig.worker.state.identity is None
+        assert (await rig.status()).last_reading is None
     # An approved call (route prompt, a direct set's sequence) meeting the power
     # cycle: refused, with nothing it asked for sent.
     async with meter_rig(family, make_sim, tmp_path) as rig:
@@ -823,6 +827,7 @@ async def check_burst_reports_statistics_and_ends_only_on_a_configuration_change
         assert stats.mean == pytest.approx(0.55) and result.samples_per_s > 0
         assert rig.worker.takeovers() == 1
         assert not _setters(rig, rig.since(start))
+        assert (await rig.status()).remote == "taken_back"
         with pytest.raises(ToolError, match=TAKEN_BACK):
             await rig.set(panel.other_setting)
     # The opening comparison can find the takeover before the first sample.
@@ -857,6 +862,50 @@ async def check_burst_reports_statistics_and_ends_only_on_a_configuration_change
         assert rig.lines.count("MEAS1?") == 1
 
 
+async def check_status_shows_unknown_for_what_it_could_not_read(
+    family, make_sim, tmp_path, *, panel
+):
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        start = len(rig.lines)
+        empty = await rig.status()
+        assert empty.last_reading is None and empty.wire_mode_as_sent is None
+        assert empty.configuration.secondary.on is False
+        assert empty.esr == 16  # the expected refusal, as read
+        [last] = (await rig.read()).readings
+        rig.sim._queries["FUNC2?"] = lambda t: "?"
+        rig.sim._queries["RATE?"] = lambda t: "?"
+        rig.sim._queries["TRIGGER?"] = lambda t: "0"
+        rig.sim._queries["RANGE1?"] = lambda t: "0"
+        rig.sim._queries["FORMAT?"] = lambda t: "99"
+        result = await rig.status()
+        state = result.configuration
+        assert state.rate is None and state.secondary.on is None
+        assert state.secondary.function is None and state.secondary.range_code is None
+        assert state.primary.autorange and state.primary.function == "VDC"
+        assert state.primary.range_code is state.format is state.trigger is None
+        assert result.local_key is None
+        assert result.health == "ok" and result.remote == "local"
+        assert result.profile == rig.worker.state.profile
+        assert result.jack["declared"] == rig.unit.current_jack
+        assert result.last_reading == last
+        assert all(line.endswith("?") for line in rig.since(start))
+        assert rig.since(start).count("MEAS1?") == 1 and "VAL?" not in rig.since(start)
+        assert not panel.in_remote(rig.sim)
+        with pytest.raises(ToolError, match="unknown trigger"):
+            await rig.read()
+        assert rig.since(start).count("MEAS1?") == 1
+    async with meter_rig(family, make_sim, tmp_path) as rig:
+        # The typed wire selection records its last successful send. A
+        # direct command invalidates that information even if it was a rate.
+        rig.driver.wire_mode_as_sent = 4
+        assert (await rig.status()).wire_mode_as_sent == 4
+        await rig.set(panel.setting)
+        assert (await rig.status()).wire_mode_as_sent is None
+        rig.driver.wire_mode_as_sent = 2
+        panel.power_cycle(rig.sim)
+        assert (await rig.status()).wire_mode_as_sent is None
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_and_unknown_jacks": check_refuses_limits_and_unknown_jacks,
@@ -889,6 +938,9 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "settled_ends_when_steady_or_at_its_limit": check_settled_ends_when_steady_or_at_its_limit,
     "burst_reports_statistics_and_ends_only_on_a_configuration_change": (
         check_burst_reports_statistics_and_ends_only_on_a_configuration_change
+    ),
+    "status_shows_unknown_for_what_it_could_not_read": (
+        check_status_shows_unknown_for_what_it_could_not_read
     ),
 }
 

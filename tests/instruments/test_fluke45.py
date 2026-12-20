@@ -1361,6 +1361,9 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         ] * 2
         assert result.statistics["primary"].mean == 0.97
         assert result.statistics["secondary"].mean == 0.005
+        status = await rig.status()
+        assert status.last_secondary == result.readings[-1]
+        assert status.configuration.secondary.range_code == 1
         start = rig.clock.monotonic()
         result = await rig.read(mode="burst", count=100)
         assert 55 <= rig.clock.monotonic() - start <= 60
@@ -1396,6 +1399,9 @@ async def test_the_fluke45_underload_spelling(tmp_path):
         rig.sim.turn("secondary", "OHMS")
         result = await rig.read()
         assert result.readings[1].range_code is None
+        status = await rig.status()
+        assert status.notice and "Fluke 45" in status.notice
+        assert status.configuration.secondary.range_code is None
         assert "RANGE2?" not in rig.lines
 
 
@@ -1410,6 +1416,8 @@ async def test_a_fresh_reading_in_trigger_4_or_5_is_refused_naming_latest(
             await rig.read()
         for word in ("latest", "meter_configure", "1", "2", "3", "panel"):
             assert word in str(caught.value)
+        status = await rig.status()
+        assert status.configuration.trigger == trigger and "2 or 3" in status.local_key
         [latest] = (await rig.read(mode="latest")).readings
         assert latest.may_be_arbitrarily_old
         lines = rig.since(start)
