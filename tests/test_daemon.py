@@ -317,6 +317,7 @@ def bench_app(tmp_path, clock) -> App:
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
 
@@ -341,6 +342,7 @@ def file_app(tmp_path: Path, clock) -> App:
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
@@ -845,6 +847,8 @@ async def test_startup_requires_boottime_even_without_a_generator(
     monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
     state = tmp_path / "without-clock"
     app = App(srv.example(state), simulate=True)
+    assert set(app.drivers) == {"supply"}
+    assert app.monotonic is time.monotonic and app.boot is None
     async with serving(app, short_socket_path) as served:
         pass
     assert served.code == daemon.EXIT_START
@@ -857,6 +861,22 @@ async def test_startup_requires_boottime_even_without_a_generator(
         await settle(fake)
         assert fake.boot == clock.monotonic
     assert simulated.code == daemon.EXIT_OK
+
+
+async def test_a_custom_clock_can_start_without_boot_or_a_generator(
+    tmp_path, clock, monkeypatch
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        monotonic=clock.monotonic,
+        boot=None,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    async with srv.running(app):
+        assert app.boot is None and not app.arming.counts_sleep
 
 
 async def test_a_state_folder_it_cant_use_fails_start_up(
@@ -1184,6 +1204,7 @@ async def test_an_output_left_on_is_busy(tmp_path, clock, short_socket_path):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with serving(app, short_socket_path):
@@ -1455,6 +1476,7 @@ async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         hand_back_poll_s=None,
     )

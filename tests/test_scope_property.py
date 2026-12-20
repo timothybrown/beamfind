@@ -577,6 +577,7 @@ class ScopeBench(RuleBasedStateMachine):
             simulate=True,
             sims={"scope": self.tap, "supply": self.supply, "meter": self.meter_sim},
             monotonic=clock.monotonic,
+            boot=clock.monotonic,
             sleep=clock.sleep,
             wall=clock.wall,
             hand_back_poll_s=None,

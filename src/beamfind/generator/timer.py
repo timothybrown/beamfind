@@ -108,6 +108,10 @@ NOTICE_PREFIX = "Service timer:"
 # its ends.
 END_RECORD = "timer-ended-{unit}.json"
 END_RECORDS = "timer-ended-*.json"
+BOOTTIME_REQUIRED = (
+    "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
+    " for arming grants and generator timers."
+)
 
 Reading = Literal["off", "on", "unknown"]
 Result = Literal["stale", "off", "on", "unknown", "failed"]
@@ -117,10 +121,7 @@ def suspend_counting_clock() -> Callable[[], float]:
     """The Linux clock that counts time spent in suspend."""
     boottime = getattr(time, "CLOCK_BOOTTIME", None)
     if boottime is None:
-        raise RuntimeError(
-            "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
-            " for arming grants and generator timers."
-        )
+        raise RuntimeError(BOOTTIME_REQUIRED)
 
     def clock() -> float:
         return time.clock_gettime(boottime)

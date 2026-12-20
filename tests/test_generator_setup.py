@@ -28,6 +28,7 @@ async def test_bench_file_edit_adds_a_generator_with_its_first_limits(tmp_path):
         simulate=True,
         drivers_dir=path.parent / "drivers",
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
     )
@@ -58,6 +59,7 @@ async def test_bench_file_edit_adds_a_generator_with_its_first_limits(tmp_path):
         sims={"afg": SimTekAFG(clock=clock.monotonic)},
         drivers_dir=path.parent / "drivers",
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
     )

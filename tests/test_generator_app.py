@@ -15,8 +15,8 @@ from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
 from beamfind.transports.base import DeviceGone
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Authority, Health, Priority
-from tests.conftest import FakeClock
 from tests.generator.test_timer import journal_op, turn_on
+from tests.test_generator_grants import SleepingClock
 from tests.test_server import connected, new_session, running, settle, text, wait_for
 
 pytestmark = pytest.mark.anyio
@@ -24,7 +24,7 @@ pytestmark = pytest.mark.anyio
 
 @pytest.fixture
 def clock():
-    return FakeClock()
+    return SleepingClock()
 
 
 @pytest.fixture
@@ -36,7 +36,7 @@ def bench(tmp_path, unit_config, clock):
         wiring={"CH1": "scope CH1", "TRIGGER_OUT": "scope CH3"},
     )
 
-    def make(*, sims=None, **options):
+    def make(*, sims=None, boot=clock.boot):
         units = {"afg": afg}
         if sims and "scope" in sims:
             units["scope"] = unit_config(
@@ -47,10 +47,10 @@ def bench(tmp_path, unit_config, clock):
             simulate=True,
             sims=sims,
             monotonic=clock.monotonic,
+            boot=boot,
             sleep=clock.sleep,
             wall=clock.wall,
             hand_back_poll_s=None,
-            **options,
         )
 
     return make
@@ -263,6 +263,15 @@ def due(app, clock):
     return book
 
 
+async def test_a_generator_timer_needs_a_boot_clock_with_custom_monotonic(bench):
+    app = bench(boot=None)
+    with pytest.raises(RuntimeError, match="generator timer.*boot"):
+        async with running(app):
+            pass
+    assert app.boot is None and app.drivers["afg"].timer is None
+    assert app.journal is None and not app.workers
+
+
 async def test_the_timer_sends_off_promptly_after_resume(bench, clock, monkeypatch):
     app = bench()
     sim = app.sims["afg"]
@@ -281,8 +290,8 @@ async def test_the_timer_sends_off_promptly_after_resume(bench, clock, monkeypat
         turn_on(book, "start", 10)
         await wait_for(waiting.is_set)
         assert sim.output_on
-        # Suspend advances the deadline clock without waking the event loop.
-        clock.sleep(10)
+        # Only the boot clock advances during suspend.
+        clock.suspend(10)
         await wait_for(lambda: not sim.output_on, timeout=2)
         await settle(app)
         assert book.pending_op("CH1") is None
@@ -450,11 +459,11 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
         "stopped unexpectedly" in n for n in first.workers["afg"].state.notices
     )
     clock.sleep(10)
-    app = bench(sims={"afg": sim}, boot=clock.monotonic)
+    app = bench(sims={"afg": sim})
     session = new_session()
     async with running(app, session), connected(app, "legacy", session) as client:
         driver, state = app.drivers["afg"], app.workers["afg"].state
-        assert driver.timer.clock == app.boot == clock.monotonic
+        assert driver.timer.clock == app.boot == clock.boot
         await settle(app)
         assert sim.output_on and state.turned_on_by == {"CH1": "start"}
         assert state.snapshot["channels"]["CH1"]["timer_on"] is True
@@ -490,19 +499,19 @@ async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         book = due(app, clock)
-        await wait_for(lambda: book.next_wake() == clock.monotonic() + 10)
+        await wait_for(lambda: book.next_wake() == clock.boot() + 10)
         state = app.workers["afg"].state
         assert book.pending_op("CH1") == "start"
         assert any("was due" in n for n in state.notices)
         assert any(app.drivers["afg"].panel_stop() in n for n in state.notices)
         assert app.stimulus_snapshot(session.token, "scope", 0) == ([], None)
         sim.gone = False
-        before = clock.monotonic()
+        before = clock.boot()
         status = await client.call_tool("afg_status")
         assert not status.is_error, text(status)
         await wait_for(lambda: book.pending_op("CH1") is None)
         await settle(app)
-        assert clock.monotonic() - before < 10
+        assert clock.boot() - before < 10
         assert not sim.output_on and not book.notices()
 
 
@@ -539,7 +548,7 @@ async def test_a_timer_stamps_only_a_possible_write(
             monkeypatch.setattr(port, "set_timeout", fail_timeout)
         book = due(app, clock)
         sent = clock.wall()
-        await wait_for(lambda: book.next_wake() == clock.monotonic() + 10)
+        await wait_for(lambda: book.next_wake() == clock.boot() + 10)
         await settle(app)
         assert book.pending_op("CH1") == "start" and not worker.state.off_verified
         assert port.writes.count(off) == int(during_write)

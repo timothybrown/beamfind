@@ -342,6 +342,7 @@ async def fake_app(tmp_path, monkeypatch, session):
         simulate=True,
         sims={"fake": ScriptedDevice(SCRIPT, clock=clock.monotonic)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):

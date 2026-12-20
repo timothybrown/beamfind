@@ -85,7 +85,8 @@ App is built once, before the first is accepted (Design 5.1).
   stimulus stamps below: one wall clock for them and for whatever is compared with
   them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
   well as on ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit
-  ``boot`` for range grants. A test can pass its one fake clock for both.
+  ``boot`` for range grants and generator timers. A test can pass its one fake
+  clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a
@@ -159,6 +160,7 @@ from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.timer import (
+    BOOTTIME_REQUIRED,
     TimerBook,
     Wakeup,
     run_timer,
@@ -441,13 +443,19 @@ class App:
     # Starting and stopping
 
     async def start(self) -> None:
-        """Refuse a second start or a service clock that cannot count suspend."""
+        """Refuse a second start and check the clocks before opening state."""
         if self._started:
             raise RuntimeError("the App has already started")
-        # Require the sleep clock for the whole service, even on a bench
-        # without a generator. Offline configuration checks need no clock.
+        # Check the clock chosen for arming. With the system clock even a
+        # bench without a generator needs CLOCK_BOOTTIME at start-up.
         if self.boot is None:
-            self.boot = suspend_counting_clock()
+            if self.monotonic is time.monotonic:
+                raise RuntimeError(BOOTTIME_REQUIRED)
+            if any(isinstance(d, GeneratorDriver) for d in self.drivers.values()):
+                raise RuntimeError(
+                    "A generator timer needs an explicit boot clock with a custom"
+                    " monotonic clock."
+                )
         self._started = True
         await anyio.to_thread.run_sync(self._open_state)
         self.workers = {
@@ -1604,13 +1612,14 @@ def _sleep_clock() -> Callable[[], float] | None:
     has), or None where it has none: never ``time.monotonic`` in its place, which
     stops while the computer sleeps, so a grant with a range is refused there
     (``arming.NO_SLEEP_CLOCK``)."""
-    if getattr(time, "CLOCK_BOOTTIME", None) is None:
+    try:
+        return suspend_counting_clock()
+    except RuntimeError:
         log.warning(
             "this system has no clock that counts time asleep, so no generator can"
             " be armed"
         )
         return None
-    return suspend_counting_clock()
 
 
 def _shown_as(

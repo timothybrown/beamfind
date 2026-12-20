@@ -63,6 +63,7 @@ async def test_an_unreached_generator_still_lists_its_fixed_outputs(tmp_path):
         sims={"afg": sim},
         drivers_dir=path.parent / "drivers",
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
     )

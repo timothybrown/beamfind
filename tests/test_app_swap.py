@@ -54,6 +54,7 @@ def from_file(path, *, second_serial=None, **options):
         simulate=True,
         sims=sims,
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
