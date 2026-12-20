@@ -22,8 +22,19 @@ class GeneratorHooks(ABC):
         """Preflight the command and return the normalized value that will be sent."""
 
     @abstractmethod
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        """Order the requested settings for the family's coupled controls while off."""
+
+    @abstractmethod
     def write_setting(
-        self, ctx: SequenceContext, channel: str, name: str, value: Setting
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
     ) -> set[str]:
         """Write once and name the other settings this write may move."""
 

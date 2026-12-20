@@ -359,7 +359,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         swing, move the center first while the amplitude is still small.
         """
         row = self._configured_row(self.unit)
-        order = list(changes)
+        order = self.setting_order(changes, current.settings)
         for first, second in (("high", "low"), ("amplitude", "offset")):
             if first not in changes or second not in changes:
                 continue
@@ -386,7 +386,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 current = self.prepare_off(ctx, channel, before, changes)
             else:
                 current = self.display_basis(ctx, channel, before)
-            side_effects, unexpected = set(), set()
+            # A display repair can change how levels read. Report unrelated
+            # changes too, even when the caller requested no signal writes.
+            moved = moved_settings(row, before.settings, current.settings) - {
+                "load",
+                "unit",
+            }
+            side_effects = moved & {"amplitude", "offset", "high", "low"}
+            unexpected = moved - side_effects
             for name in self._off_order(changes, current):
                 value = changes[name]
                 self.require_off(channel, current.output)
@@ -394,9 +401,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 if value is True:
                     self.require_internal(current, name)
                 ctx.check_cancelled()
-                expected = self.write_setting(ctx, channel, name, value)
-                self._check_errors(ctx)
                 previous = current.settings
+                expected = self.write_setting(ctx, channel, name, value, previous)
+                self._check_errors(ctx)
                 current = self._channel(ctx, channel)
                 moved = moved_settings(row, previous, current.settings) - {name}
                 side_effects.update(moved & expected)

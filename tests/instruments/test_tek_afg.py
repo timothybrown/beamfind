@@ -181,6 +181,63 @@ async def test_configure_infinite_and_finite_triggered_bursts(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_narrow_sweep_before_moving_center_and_widen_afterwards(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        narrow = await r.tool("configure", sweep_center=100000, sweep_span=100000)
+        assert narrow.after.settings["sweep_start"] == 50000
+        assert narrow.after.settings["sweep_stop"] == 150000
+        wide = await r.tool("configure", sweep_center=550000, sweep_span=900000)
+        assert wide.after.settings["sweep_start"] == 100000
+        assert wide.after.settings["sweep_stop"] == 1000000
+
+
+@pytest.mark.anyio
+async def test_set_pulse_hold_and_shorten_width_before_a_faster_cycle(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("configure", shape="pulse", pulse_hold="width")
+        fast = await r.tool("configure", frequency=10e6, pulse_hold="duty")
+        assert fast.after.settings["pulse_width"] == 50e-9
+        await r.tool("configure", frequency=1e6)
+        held = await r.tool(
+            "configure", frequency=10e6, pulse_hold="width", pulse_width=40e-9
+        )
+        assert held.after.settings["pulse_width"] == 40e-9
+        assert held.after.settings["pulse_duty"] == 40
+
+
+@pytest.mark.anyio
+async def test_pulse_timing_changes_are_expected(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        pulse = await r.tool("configure", shape="pulse", frequency=10000)
+        assert {"pulse_period", "pulse_width"} <= set(pulse.side_effects)
+        assert not pulse.unexpected
+        width = await r.tool("configure", pulse_width=25e-6)
+        assert width.side_effects == ["pulse_duty"] and not width.unexpected
+        duty = await r.tool("configure", pulse_duty=50)
+        assert duty.side_effects == ["pulse_width"] and not duty.unexpected
+        period = await r.tool("configure", pulse_hold="width", pulse_period=200e-6)
+        assert period.side_effects == ["frequency", "pulse_duty"]
+        assert not period.unexpected
+
+
+@pytest.mark.anyio
+async def test_configure_reports_unwritten_changes_even_during_display_repair(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        # Runs 2 and 2b saw these changes without isolating their cause.
+        replies = {
+            "SOURce1:FM:DEViation?": b"1.00000E3\n",
+            "SOURce1:PWM:DEViation:DCYCle?": b"0.0\n",
+        }
+        r.tap.rewrite = lambda m: (
+            (lambda _: replies[m]) if r.writes and m in replies else None
+        )
+        result = await r.tool("configure", frequency=1000)
+        assert result.unexpected == ["fm_deviation", "pwm_deviation"]
+        assert result.after.settings["fm_deviation"] == 1000
+        assert result.after.settings["pwm_deviation"] == 0
+
+
+@pytest.mark.anyio
 async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
     async with generator_rig(ADAPTER, tmp_path, limit=5) as r:
         result = await r.tool("configure", amplitude=10.004)

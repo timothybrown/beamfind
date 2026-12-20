@@ -153,7 +153,7 @@ def contains(row: GeneratorModelRow, outer: Levels, inner: Levels | None) -> boo
 def moved_settings(
     row: GeneratorModelRow, before: Settings, after: Settings
 ) -> set[str]:
-    """Compare known readbacks on the same display basis after a signal change."""
+    """Compare known displayed settings before and after a write."""
     moved = set()
     for name, new in after.items():
         old = before.get(name)

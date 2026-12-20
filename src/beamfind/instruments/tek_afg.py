@@ -244,6 +244,8 @@ _MOVES = {
     "low": {"amplitude", "offset"},
     "amplitude": {"high", "low"},
     "offset": {"high", "low"},
+    "pulse_width": {"pulse_duty"},
+    "pulse_duty": {"pulse_width"},
     **{
         f"sweep_{name}": {
             f"sweep_{other}"
@@ -439,12 +441,69 @@ class TekAFGFamily(GeneratorDriver):
         # the renderer sends, including its choice of decimal precision.
         return float(text.split()[-1]) if type(value) is float else value
 
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        # A narrower span fits at the old centre. Move the centre first
+        # when widening, so neither intermediate endpoint crosses a limit.
+        def shrinking(key: str) -> bool:
+            return (
+                key in changes
+                and current[key] is not None
+                and changes[key] < current[key]
+            )
+
+        first = []
+        if "sweep_center" in changes and shrinking("sweep_span"):
+            first.append("sweep_span")
+        # Programmer pp. 2-61 to 2-65. Entering pulse or changing frequency
+        # can shorten the period. Free up room and select what to hold first.
+        for edge in ("pulse_leading", "pulse_trailing"):
+            if shrinking(edge):
+                first.append(edge)
+        if "pulse_hold" in changes:
+            first.append("pulse_hold")
+        held = changes.get("pulse_hold", current["pulse_hold"])
+        if held == "width" and shrinking("pulse_width"):
+            first.append("pulse_width")
+        if (
+            held == "duty"
+            and "pulse_duty" in changes
+            and (
+                shrinking("pulse_period")
+                or (
+                    "frequency" in changes
+                    and current["frequency"] is not None
+                    and changes["frequency"] > current["frequency"]
+                )
+            )
+        ):
+            first.append("pulse_duty")
+        if changes.get("shape") == "pulse" and shrinking("frequency"):
+            first.append("frequency")
+        return first + [name for name in changes if name not in first]
+
     def write_setting(
-        self, ctx: SequenceContext, channel: str, name: str, value: Setting
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
     ) -> set[str]:
         self._check_channel(channel)
         ctx.send(*self._setting_command(name, value))
-        return _MOVES.get(name, set())
+        expected = set(_MOVES.get(name, ()))
+        if name == "frequency" or (name == "shape" and value == "pulse"):
+            expected.add("pulse_period")
+        if name == "pulse_period" and current["shape"] == "pulse":
+            expected.add("frequency")
+        if "pulse_period" in expected or name == "pulse_period":
+            if current["pulse_hold"] == "width":
+                expected.add("pulse_duty")
+            elif current["pulse_hold"] == "duty":
+                expected.add("pulse_width")
+        return expected
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
         # Check at the common send point too, including abbreviated enum values.
