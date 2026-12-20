@@ -989,7 +989,8 @@ class Fluke45Family(MeterDriver):
                 else "S1 then SHIFT"
             )
             key = (
-                f"Use bench_release. After the call, press {keys} for local control."
+                "Use bench_release to hand back the panel. For manual control"
+                f" after a call, press {keys}."
                 " S1 may recall setup 1. Keep current measurement out of slot 1."
             )
         return state, self._last_esr, key
@@ -1432,7 +1433,7 @@ class Fluke45Family(MeterDriver):
         jack or with no lead), in that function, with nothing else on that could
         refuse it; on a declared 10 A jack it is recorded. Anything else is
         inconclusive, saying what blocked it, and records nothing: an S key
-        recalls a setup even in remote, so a function that changed during the
+        may recall a setup even in remote, so a function that changed during the
         probe makes its answer no proof.
 
         A probe that raises is kept as inconclusive first, so no earlier proof
@@ -1572,7 +1573,7 @@ class Fluke45Family(MeterDriver):
             return None
         return (
             f"the primary display changed from {function} to {again or 'unknown'}"
-            " during the probe (an S key recalls a setup even in remote)"
+            " during the probe (an S key may recall a setup even in remote)"
         )
 
     def _probe_done(
@@ -1663,13 +1664,13 @@ class Fluke45Family(MeterDriver):
                         probes.append(probe)
                         if probe.outcome != "10A":
                             raise ToolError(
-                                f"{step.text} wasn't sent: it rests on the 10 A jack, and"
-                                f" the probe didn't confirm it ({probe.outcome}:"
-                                f" {probe.detail})",
+                                "Beamfind couldn't confirm the 10 A jack, so it"
+                                f" didn't send {step.text} ({probe.outcome}:"
+                                f" {probe.detail}).",
                                 unit=unit,
                                 next_step=(
-                                    f"use {unit}_current_path, which asks the user, to"
-                                    " make the change anyway"
+                                    "Check the wiring before approving the change"
+                                    f" with {unit}_current_path."
                                 ),
                             )
                     count = len(sent)
@@ -1682,10 +1683,8 @@ class Fluke45Family(MeterDriver):
                         if probe.outcome != "10A":
                             stopped = _joined(
                                 stopped,
-                                f"the probe after {step.text} didn't confirm the 10 A"
-                                f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                                f" more was sent: {unit}_current_path, which asks the"
-                                " user, makes any further current change",
+                                _entry_warning(unit, step, probe)
+                                + f" Use {unit}_current_path if approval is needed.",
                             )
                     if stopped is not None:
                         break
@@ -1724,15 +1723,15 @@ class Fluke45Family(MeterDriver):
             )
         if judged.unread:
             raise ToolError(
-                f"{step.text} wasn't judged: a display's function couldn't be read"
-                f" just now (primary {state.primary or 'unknown'}, secondary"
-                f" {state.secondary or 'unknown'}), so whether it changes the"
-                " current path can't be told; no requested setting was sent"
-                + (f". {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""),
+                "No requested settings were sent. Beamfind couldn't check how"
+                f" {step.text} would affect the current path because a display"
+                f" function couldn't be read (primary {state.primary or 'unknown'},"
+                f" secondary {state.secondary or 'unknown'})."
+                + (f" {RANGE_TABLE_SENTENCE}" if profile == FLUKE45_PROFILE else ""),
                 unit=unit,
                 next_step=(
-                    f"try again; {unit}_status shows the displays, and"
-                    f" {unit}_current_path asks the user"
+                    f"Check {unit}_status and retry once both functions are known."
+                    f" Use {unit}_current_path for changes that need approval."
                 ),
             )
         why = "; ".join(judged.rows) or "no ordinary case covers it"
@@ -1752,9 +1751,9 @@ class Fluke45Family(MeterDriver):
             # meter_current_path can't send it either: only the panel, or
             # leaving current first, does it.
             next_step = (
-                f"no tool here sends {step.text.split()[0]} with a current"
-                f" function on: use {unit}'s panel, or leave current first"
-                f" ({unit}_current_path) and set it then"
+                f"On the Fluke 45 profile, Beamfind can't send {step.text.split()[0]}"
+                " while either display measures current. Use the meter's panel or"
+                f" leave current measurement with {unit}_current_path first."
             )
         if profile == FLUKE45_PROFILE:
             what += f". {RANGE_TABLE_SENTENCE}"
@@ -2227,9 +2226,7 @@ class Fluke45Family(MeterDriver):
                             elif probe.outcome != "10A":
                                 stopped = _joined(
                                     stopped,
-                                    f"the probe after {step.text} didn't confirm the 10 A"
-                                    f" jack ({probe.outcome}: {probe.detail}), so nothing"
-                                    " more was sent",
+                                    _entry_warning(unit, step, probe),
                                 )
                         if stopped is not None:
                             break
@@ -2637,8 +2634,17 @@ def _add_range_table(error: ToolError) -> None:
         error.args = (error.what,)
 
 
+def _entry_warning(unit: str, step: _Step, probe: ProbeRecord) -> str:
+    return (
+        f"The meter accepted {step.text} before the jack check failed."
+        " The circuit may already be closed. No further settings were sent."
+        f" Check the wiring and {unit}_status. The probe couldn't confirm"
+        f" the 10 A jack ({probe.outcome}: {probe.detail})."
+    )
+
+
 def _joined(first: str | None, then: str) -> str:
-    return then if first is None else f"{first}; {then}"
+    return then if first is None else f"{first}. {then}"
 
 
 def _found_notes(unit: str, found: list[str]) -> list[str]:

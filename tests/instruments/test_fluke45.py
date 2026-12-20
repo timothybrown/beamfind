@@ -1381,6 +1381,9 @@ async def test_dual_display_keeps_each_reading_with_its_function(tmp_path):
         assert result.statistics["secondary"].mean == 0.005
         status = await rig.status()
         assert status.last_secondary == result.readings[-1]
+        assert "bench_release" in status.local_key
+        assert "S1 may recall setup 1" in status.local_key
+        assert "slot 1" in status.local_key
         assert status.configuration.secondary.range_code == 1
         start = rig.clock.monotonic()
         result = await rig.read(mode="burst", count=100)
@@ -1424,6 +1427,8 @@ async def test_the_fluke45_underload_spelling(tmp_path):
         assert result.readings[1].range_code is None
         status = await rig.status()
         assert status.notice and "Fluke 45" in status.notice
+        assert "SHIFT on a physical Fluke 45" in status.local_key
+        assert "S1 may recall setup 1" in status.local_key
         assert status.configuration.secondary.range_code is None
         assert "RANGE2?" not in rig.lines
 
@@ -1685,6 +1690,10 @@ async def test_an_unreadable_record_refuses_only_the_unmarked_entry(tmp_path):
         status = await rig.jack()
         assert status.mismatch.state == "unreadable", status
         assert "copied aside" in (status.mismatch.note or "")
+        assert "treating it as a mismatch" in status.mismatch.note
+        assert "bench_file_edit" in status.mismatch.note
+        assert "current_jack or wiring_date" in status.mismatch.note
+        assert "bench_restart" in status.mismatch.note
         assert [p.name for p in state.iterdir() if "unreadable" in p.name]
         assert json.loads(record.read_text())["current_jack"] == "10A"
         # Through the prompt, saying a mismatch is recorded: the entry goes.
@@ -1882,6 +1891,8 @@ async def test_a_recall_during_the_probe_proves_nothing(tmp_path):
         with pytest.raises(ToolError, match="meter_current_path") as caught:
             await rig.configure(display="secondary", function="AAC")
         assert "changed" in str(caught.value), caught.value
+        assert "didn't send AAC2" in str(caught.value)
+        assert "Check the wiring" in str(caught.value)
         assert "AAC2" not in rig.lines
         assert rig.driver.last_probe.outcome == "inconclusive"
         assert (await rig.jack()).mismatch.state == "none"
@@ -1929,6 +1940,13 @@ async def test_an_accepted_entry_is_probed_even_when_its_read_back_differs(tmp_p
                 )
                 probe = result.probe
             assert result.stopped, tool
+            assert "The meter accepted ADC" in result.stopped
+            assert "The circuit may already be closed" in result.stopped
+            assert "No further settings were sent" in result.stopped
+            assert "meter_status" in result.stopped
+            assert result.summary().startswith(
+                "Beamfind stopped changing the meter. Settings already sent: ADC."
+            )
             assert probe is not None and probe.outcome == "mismatch", (tool, probe)
             assert "RANGE 5" in rig.lines and "RATE F" not in rig.lines, tool
             assert (await rig.jack()).mismatch.state == "recorded", tool
@@ -2102,6 +2120,8 @@ def test_an_unreadable_record_stays_in_place_when_its_replacement_fails(
     monkeypatch.setattr(jack_record, "write_json_atomic", full)
     found = jack_record.load(tmp_path, ten_amp, lambda: 2.0)
     assert found.recorded(ten_amp) and found.saved is False
+    assert "left in place" in found.notes[0]
+    assert "bench_restart" not in found.notes[0]
     assert path.read_text() == "{not json"  # still there for the next load
     assert [p for p in tmp_path.iterdir() if "unreadable" in p.name]
 
@@ -2272,6 +2292,8 @@ async def test_fluke45_refusals_with_no_tool_route_point_to_the_panel(tmp_path):
                 await rig.set(text)
             said = str(caught.value)
             assert "panel" in said, (text, said)
+            assert "while either display measures current" in said
+            assert "meter_current_path" in said
             assert "meter_current_path, which asks" not in said, (text, said)
         with pytest.raises(ToolError, match="meter_current_path, which asks"):
             await rig.set("RANGE 2")
@@ -2282,6 +2304,9 @@ async def test_fluke45_refusals_with_no_tool_route_point_to_the_panel(tmp_path):
         with pytest.raises(ToolError) as caught:
             await rig.configure(function="OHMS")
         assert RANGE_TABLE in str(caught.value), caught.value
+        assert "No requested settings were sent" in str(caught.value)
+        assert "primary VDC, secondary unknown" in str(caught.value)
+        assert "meter_status" in str(caught.value)
         rig.sim._secondary = secondary
         rig.sim.power_cycle()
         with pytest.raises(ToolError, match="approved call never goes on") as caught:

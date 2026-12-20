@@ -632,7 +632,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -667,7 +667,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -782,7 +782,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -807,7 +807,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -825,7 +825,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -850,7 +850,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -869,7 +869,7 @@
           "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "The Fluke 45 profile lacks this command even after you leave current measurement. Use the meter's panel, or leave current measurement with <unit>_current_path and use the supported MIN and MAX commands.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -900,7 +900,7 @@
           "on_fluke45_profile": "the meter speaks the Fluke 45's commands, which don't include it",
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "The Fluke 45 profile lacks this command even after you leave current measurement. Use the meter's panel, or leave current measurement with <unit>_current_path and use the supported MIN and MAX commands.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -958,7 +958,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }
@@ -1000,7 +1000,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       },
@@ -1062,7 +1062,7 @@
         "refuse_when": {
           "displays_unread": "a display's function couldn't be read just now, so whether this changes the meter's current path can't be told: <unit>_configure reads the displays first, or use <unit>_current_path",
           "needs_probe": "it would take the meter out of current measurement, which needs a probe confirming the 10 A jack first, and a direct command never probes: use <unit>_configure, which runs the probe, or <unit>_current_path",
-          "no_tool_route": "on the Fluke 45 profile, with a current function on, it would change the range in use, and no tool here sends it then (<unit>_current_path clears REL, MIN MAX and dB, and sets a range, autorange or rate, but not this): use <unit>'s panel, or leave current first and send it then",
+          "no_tool_route": "On the Fluke 45 profile, Beamfind can't make this change while either display measures current. Use the meter's panel or leave current measurement with <unit>_current_path first.",
           "changes_current_path": "it would change the meter's current path (into or out of current measurement, or, on the Fluke 45 profile, a range or rate change in it): use <unit>_current_path, which asks the user"
         }
       }

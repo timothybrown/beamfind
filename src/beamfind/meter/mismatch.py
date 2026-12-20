@@ -152,8 +152,8 @@ def load(
             unreadable="Beamfind has no state directory for it",
         )
         found.notes.append(
-            f"{unit.name}'s wiring-mismatch record couldn't be read (Beamfind has no"
-            " state directory for it), so a mismatch counts as recorded"
+            f"Beamfind couldn't read {unit.name}'s wiring record because it has no"
+            " state directory. Beamfind is treating it as a mismatch. Check the wiring."
         )
         return found
     path = path_for(state_dir, unit.name)
@@ -178,22 +178,24 @@ def _replace(
     found = Mismatch(Record.against(unit, when), unreadable=why)
     try:
         shutil.copyfile(path, aside)
-        moved = f"copied aside to {aside.name}"
+        moved = f"The file was copied aside to {aside.name}."
     except OSError as e:
-        moved = f"couldn't be copied aside ({e})"
+        moved = f"The file couldn't be copied aside ({e})."
     # Written over the original, atomically: a write that fails leaves the
     # unreadable file in place, so the next load still counts it as recorded.
     found.saved = _write(found.record, path, found.notes, unit.name)
     replaced = (
-        "and replaced by a record against the bench file's present current_jack"
-        " and wiring_date, which an approved bench file edit clears"
+        "Beamfind replaced it with a record for the jack and wiring date in the bench file."
+        " To clear the mismatch, approve a bench_file_edit that changes"
+        " current_jack or wiring_date, then run bench_restart."
         if found.saved
-        else "and left in place, since its replacement couldn't be written"
+        else "The unreadable file was left in place because its replacement"
+        " couldn't be written. Beamfind will treat it as a mismatch on restart."
     )
     found.notes.insert(
         0,
-        f"{unit.name}'s wiring-mismatch record couldn't be read ({why}), so a"
-        f" mismatch counts as recorded: the file was {moved}, {replaced}",
+        f"Beamfind couldn't read {unit.name}'s wiring record ({why}) and is"
+        f" treating it as a mismatch. Check the wiring. {moved} {replaced}",
     )
     return found
 

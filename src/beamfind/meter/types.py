@@ -183,8 +183,12 @@ class MeterResult(ToolResult):
     def settings_summary(
         self, sent: list[str], stopped: str | None, probes: list[ProbeRecord]
     ) -> str:
-        message = "Meter changes stopped." if stopped else "Meter settings checked."
-        message += " Requested settings sent: " + (", ".join(sent) or "none") + "."
+        message = (
+            "Beamfind stopped changing the meter. Settings already sent: "
+            if stopped
+            else "Meter settings checked. Requested settings sent: "
+        )
+        message += (", ".join(sent) or "none") + "."
         for probe in probes:
             message += f" Jack probe: {probe.outcome} ({probe.detail})."
         if stopped and not any(stopped in note for note in self.notes):
