@@ -6,6 +6,7 @@ simulated MSO2024B. ``identity``, ``arm_single_then_running_turns_false``,
 ``poll_hooks_send_one_query`` and ``outputs_inventory`` have no broken family
 here yet."""
 
+import contextlib
 import dataclasses
 
 import numpy as np
@@ -198,6 +199,46 @@ class ScalesBeforeTheProbeCheck(TekMSO2000Family):
         return super().channel_set(ctx, ch, change)
 
 
+class _Busy:
+    """A hook's context with its busy marker replaced by ``busy``."""
+
+    def __init__(self, ctx, busy):
+        self._ctx = ctx
+        self.busy = busy
+
+    def __getattr__(self, name):
+        return getattr(self._ctx, name)
+
+
+class TransfersUnmarked(TekMSO2000Family):
+    """Never marks the unit busy."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        unmarked = _Busy(ctx, lambda seconds, reason: contextlib.nullcontext())
+        return super().waveform_read(unmarked, ch, width=width)
+
+
+class ClearsBeforeTheTransfer(TekMSO2000Family):
+    """Marks the unit busy and clears the marker at once, before the transfer."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        @contextlib.contextmanager
+        def busy(seconds, reason):
+            with ctx.busy(seconds, reason):
+                pass
+            yield
+
+        return super().waveform_read(_Busy(ctx, busy), ch, width=width)
+
+
+class MarksTooBriefly(TekMSO2000Family):
+    """Marks the unit busy for a millisecond, whatever the transfer needs."""
+
+    def waveform_read(self, ctx, ch, *, width):
+        brief = _Busy(ctx, lambda seconds, reason: ctx.busy(0.001, reason))
+        return super().waveform_read(brief, ch, width=width)
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
@@ -215,6 +256,21 @@ class ScalesBeforeTheProbeCheck(TekMSO2000Family):
             ScalesBeforeTheProbeCheck,
             "probe_ratio_refused_when_not_settable",
             "channel_set wrote ['CH1:SCAle 1.000000E+00'] before refusing",
+        ),
+        (
+            TransfersUnmarked,
+            "waveform_read_is_marked_busy",
+            "width 1: the read set and cleared the busy marker as [], not once",
+        ),
+        (
+            ClearsBeforeTheTransfer,
+            "waveform_read_is_marked_busy",
+            "width 1: the transfer 'WAVFrm?' wasn't inside the busy marker",
+        ),
+        (
+            MarksTooBriefly,
+            "waveform_read_is_marked_busy",
+            "width 1: the busy marker ran out",
         ),
         (
             WritesBeforeSaving,

@@ -80,6 +80,12 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   ``width`` bytes, a positive step, finite volts, and the same volts at either width to within one 1-byte
   level; and a known block, whose codes a wrong byte order or sign would change,
   decodes exactly at either width, whatever the record held.
+- ``waveform_read_is_marked_busy``: at either width, the read sets the unit's busy
+  marker once, naming the channel, and clears it; inside it are the last
+  on-check and the transfer (the one message whose reply carries the record) and
+  nothing else, and it still stands, on the fake clock, when the transfer has
+  ended at the simulator's pace. How long a family's marker must last on the
+  bench is the family's, pinned in its own tests.
 - ``to_waveform_marks_rails_and_sentinels_invalid``: in Sample and in Average, at
   either width, a code at the rails the family states for the record
   (``provenance["rails"]``, or the signed type's own where it states none) or at
@@ -106,6 +112,7 @@ to widen when a family can't:
 - The read's on-checks are the very messages ``channel_on`` sends: the SELECT
   sweep knows them by their text.
 - The probe type is read by the very messages ``probe_ratio_settable`` sends.
+- A record comes in one reply, the only one of a read as long as its codes.
 - A record is had by ``channel_set(enabled=True)``, then ``arm_single``, forced
   once ``trigger_state`` reads ``ready``, ending within 30 s of the fake clock.
 - The setters: a channel takes 0.1234 V/div to within 2 % and coupling ``ac``; the
@@ -205,6 +212,7 @@ class DeviceTap:
     through, and lets a test see and change the traffic at the device:
 
     - ``received``: each message the port delivered, as text without its LF;
+    - ``replied``: beside it, how many bytes of reply to each were served;
     - ``drop(text)``: True drops the message before the device sees it (a write the
       scope never took);
     - ``before(text)``: runs as the message arrives, before the device handles it,
@@ -223,6 +231,7 @@ class DeviceTap:
     def __init__(self, device: SimDevice) -> None:
         self.device = device
         self.received: list[str] = []
+        self.replied: list[int] = []
         self.drop: Callable[[str], bool] | None = None
         self.before: Callable[[str], None] | None = None
         self.after: Callable[[str], None] | None = None
@@ -262,6 +271,7 @@ class DeviceTap:
     def handle(self, message: bytes) -> None:
         text = message.decode("latin-1").removesuffix("\n")
         self.received.append(text)
+        self.replied.append(0)
         if self.before is not None:
             self.before(text)
         self._transform = None if self.rewrite is None else self.rewrite(text)
@@ -281,6 +291,12 @@ class DeviceTap:
             requested(size)
 
     def next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
+        chunk = self._next_transfer(max_len)
+        if chunk is not None and self.replied:
+            self.replied[-1] += len(chunk[0])
+        return chunk
+
+    def _next_transfer(self, max_len: int) -> tuple[bytes, bool] | None:
         if self._transform is None:
             return self.device.next_transfer(max_len)
         if self._out is None and not self._collect():
@@ -1133,6 +1149,88 @@ async def check_waveform_read_and_to_waveform(family, make_sim, tmp_path, **_) -
         )
 
 
+async def check_waveform_read_is_marked_busy(family, make_sim, tmp_path, **_) -> None:
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        ch = channels(rig)[0]
+        _, on_check = await rig.counted("channel_on", ch)
+        await _a_record(rig, ch)
+        for width in (1, 2):
+            await _check_the_transfer_is_marked(rig, ch, width, on_check)
+        assert rig.health is Health.OK
+
+
+async def _check_the_transfer_is_marked(
+    rig: ScopeRig, ch: str, width: int, on_check: list[str]
+) -> None:
+    """One read of ``ch`` at ``width`` marks the unit busy once, naming ``ch``,
+    around its last on-check and the transfer and nothing else, for at least as
+    long as the transfer took on the fake clock, and clears the marker."""
+    where = f"width {width}"
+    journal = rig.journal
+    # Each marker set or cleared: what, where among the messages, its end on the
+    # wall clock (set) or the wall clock's time (cleared), and its reason.
+    marks: list[tuple[str, int, float, str | None]] = []
+    busy, cleared = journal.busy, journal.busy_cleared
+
+    def marked(unit: str, until_wall: float, reason: str) -> None:
+        marks.append(("busy", len(rig.received), until_wall, reason))
+        busy(unit, until_wall, reason)
+
+    def unmarked(unit: str) -> None:
+        marks.append(("cleared", len(rig.received), rig.clock.wall(), None))
+        cleared(unit)
+
+    recorded = len(_busy_records(journal))
+    start = len(rig.received)
+    journal.busy, journal.busy_cleared = marked, unmarked
+    try:
+        raw = await rig.call("waveform_read", ch, width=width)
+    finally:
+        journal.busy, journal.busy_cleared = busy, cleared
+    assert [mark[0] for mark in marks] == ["busy", "cleared"], (
+        f"{where}: the read set and cleared the busy marker as {marks}, not once"
+        " around the transfer"
+    )
+    assert _busy_records(journal)[recorded:] == ["busy", "busy_cleared"]
+    (_, up, until, reason), (_, down, ended, _) = marks
+    assert reason is not None and ch in reason, (
+        f"{where}: the busy marker's reason {reason!r} doesn't name {ch}"
+    )
+    # The transfer: the one message whose reply carried the record.
+    transfers = [
+        i
+        for i in range(start, len(rig.received))
+        if rig.tap.replied[i] >= len(raw.codes)
+    ]
+    assert len(transfers) == 1, (
+        f"{where}: the record of {len(raw.codes)} bytes came in reply to"
+        f" {[rig.received[i] for i in transfers]}, not one message"
+    )
+    [at] = transfers
+    transfer = rig.received[at]
+    assert up <= at < down, (
+        f"{where}: the transfer {transfer!r} wasn't inside the busy marker, which"
+        f" held {rig.received[up:down]}"
+    )
+    assert rig.received[up:down] == [*on_check, transfer], (
+        f"{where}: the busy marker held {rig.received[up:down]}, not only the last"
+        f" on-check {on_check} and the transfer {transfer!r}"
+    )
+    assert ended <= until, (
+        f"{where}: the busy marker ran out {ended - until:.3f} s before the transfer"
+        " ended"
+    )
+
+
+def _busy_records(journal: Journal) -> list[str]:
+    """The journal's busy markers, set and cleared, oldest first."""
+    return [
+        record["type"]
+        for record in journal.recent_audit(10_000)
+        if record["type"] in ("busy", "busy_cleared")
+    ]
+
+
 async def check_to_waveform_marks_rails_and_sentinels_invalid(
     family, make_sim, tmp_path, **_
 ) -> None:
@@ -1315,6 +1413,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     ),
     "waveform_read_preconditions": check_waveform_read_preconditions,
     "waveform_read_and_to_waveform": check_waveform_read_and_to_waveform,
+    "waveform_read_is_marked_busy": check_waveform_read_is_marked_busy,
     "to_waveform_marks_rails_and_sentinels_invalid": (
         check_to_waveform_marks_rails_and_sentinels_invalid
     ),
