@@ -224,7 +224,7 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     assert book.busy_reasons() == book.notices() == []
     assert book.next_wake() is None
     record = json.loads((tmp_path / "timer-ended-afg.json").read_text())
-    assert record["channels"] == {"CH1": {"serial": SERIAL, "op_id": "op-1"}}
+    assert record["ended"] == [{"serial": SERIAL, "channel": "CH1", "op_id": "op-1"}]
 
 
 async def test_success_replaces_and_uncertainty_keeps_the_earliest(tmp_path):
@@ -498,11 +498,26 @@ CASES = {
 }
 
 
-@pytest.mark.parametrize("case", [*CASES, "unreadable"])
+@pytest.mark.parametrize("case", [*CASES, "unreadable", "swapped back"])
 async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
     clock = FakeClock()
     before = make_book(tmp_path, clock)
     journal = Journal(tmp_path)
+    if case == "swapped back":
+        # One unit, CH1: instrument A's timer ended by a verified off, then
+        # instrument B's, then A is back. A's end must still stand.
+        for serial, op_id in ((SERIAL, "A"), (OTHER_SERIAL, "B")):
+            book = make_book(tmp_path, clock, serial=serial)
+            book.restore(journal.operations())
+            journal_op(journal, book, op_id, 60, "done", serial=serial)
+            turn_on(book, op_id, 60)
+            assert book.verified_off("CH1", book.before_off("CH1")) is True
+            assert book.write_end_record() is None
+        for serial in (SERIAL, OTHER_SERIAL):
+            book = make_book(tmp_path, clock, serial=serial)
+            assert book.restore(journal.operations()) == []
+            assert standing(book) == []
+        return
     if case == "unreadable":
         book = make_book(tmp_path, clock, channels=("CH1", "CH2"))
         book.restore(None, why="intents.jsonl: can't read it")
@@ -584,7 +599,10 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
         serial, op_id = ended
         (tmp_path / "timer-ended-afg.json").write_text(
             json.dumps(
-                {"unit": "afg", "channels": {"CH1": {"serial": serial, "op_id": op_id}}}
+                {
+                    "unit": "afg",
+                    "ended": [{"serial": serial, "channel": "CH1", "op_id": op_id}],
+                }
             )
         )
 

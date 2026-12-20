@@ -30,8 +30,9 @@ channel reads off it is tried again every ``RETRY_S`` and at each new connection
 (``on_connection``), and a standing notice names the channel and the deadline.
 
 **The end record** (``END_RECORD``), one small JSON file per generator unit in the
-state directory, holds per channel the instrument serial and the newest
-operation a verified Beamfind off ended. It is written after the verified read,
+state directory, holds for each instrument serial and channel the newest
+operation a verified Beamfind off ended, so an instrument swapped out and back
+keeps its own. It is written after the verified read,
 never before the OFF, with no lock held that a turn-off needs. A write that fails
 leaves the timer ended in memory; a restart then re-arms it, and sends one extra
 OFF, the safe way.
@@ -196,13 +197,9 @@ class TimerPlan:
         }
 
 
-@dataclass(frozen=True)
-class EndEntry:
-    """A channel's line in the end record: the newest operation whose obligation a
-    verified Beamfind off ended, on the instrument with ``serial``."""
-
-    serial: str
-    op_id: str
+# The end record in memory: for each instrument serial and channel, the newest
+# operation whose obligation a verified Beamfind off ended.
+type Ended = dict[tuple[str, str], str]
 
 
 @dataclass(frozen=True)
@@ -294,7 +291,7 @@ def _plan_from_detail(found: object) -> TimerPlan:
 
 def replay(
     operations: Sequence[Mapping[str, Any]],
-    ended: Mapping[str, EndEntry],
+    ended: Mapping[tuple[str, str], str],
     *,
     clock_now: float,
     wall_now: float,
@@ -302,8 +299,8 @@ def replay(
     """The obligations standing after ``operations`` (``Journal.operations()``,
     oldest first), keyed by instrument serial and channel, and a line for each
     timer detail that couldn't be read. Each operation's ``seq`` is its place in
-    ``operations``. ``ended`` is the end record: for each channel, every
-    obligation of its serial at or before the operation it names ends. Deadlines
+    ``operations``. ``ended`` is the end record: for each serial and channel,
+    every obligation at or before the operation it names ends. Deadlines
     are put back on the clock from their wall times, as of ``clock_now`` and
     ``wall_now``."""
     standing: dict[tuple[str, str], list[Obligation]] = {}
@@ -340,10 +337,10 @@ def replay(
             key = (plan.serial, channel)
             standing[key] = _apply(standing.get(key, []), own, seq, status)
     for (serial, channel), obligations in standing.items():
-        entry = ended.get(channel)
-        if entry is None or entry.serial != serial or entry.op_id not in places:
+        op_id = ended.get((serial, channel))
+        if op_id is None or op_id not in places:
             continue
-        through = places[entry.op_id]
+        through = places[op_id]
         standing[serial, channel] = [o for o in obligations if o.seq > through]
     return standing, problems
 
@@ -421,7 +418,7 @@ class TimerBook:
         self._seq = 0
         # Committed and not yet settled: op ID -> (plan, seq).
         self._commits: dict[str, tuple[TimerPlan, int]] = {}
-        self._ended: dict[str, EndEntry] = {}
+        self._ended: Ended = {}
         self._dirty = False  # the end record in memory hasn't been written yet
         self._version = 0
 
@@ -611,7 +608,7 @@ class TimerBook:
             if not ended:
                 return False
             newest = max(ended, key=lambda o: o.seq)
-            self._ended[channel] = EndEntry(newest.serial, newest.op_id)
+            self._ended[newest.serial, channel] = newest.op_id
             self._dirty = True
             self._version += 1
             return True
@@ -626,10 +623,10 @@ class TimerBook:
             version = self._version
             record = {
                 "unit": self.unit,
-                "channels": {
-                    name: {"serial": entry.serial, "op_id": entry.op_id}
-                    for name, entry in sorted(self._ended.items())
-                },
+                "ended": [
+                    {"serial": serial, "channel": name, "op_id": op_id}
+                    for (serial, name), op_id in sorted(self._ended.items())
+                ],
             }
         try:
             self._write(self.path, record)
@@ -747,7 +744,7 @@ class TimerBook:
                     channel.unreadable = reason
         return problems
 
-    def _read_end_record(self) -> tuple[dict[str, EndEntry], str | None]:
+    def _read_end_record(self) -> tuple[Ended, str | None]:
         """The end record's entries; a missing file has none, and one that can't be
         read is taken as empty, which errs toward one extra OFF."""
         try:
@@ -756,17 +753,15 @@ class TimerBook:
             return {}, None
         except (OSError, ValueError) as e:
             return {}, f"{self.path.name} couldn't be read ({_describe(e)})"
-        channels = data.get("channels") if isinstance(data, dict) else None
-        if not isinstance(channels, dict):
+        found = data.get("ended") if isinstance(data, dict) else None
+        if not isinstance(found, list):
             return {}, f"{self.path.name} isn't an end record"
-        entries = {}
-        for name, entry in channels.items():
-            if (
-                isinstance(entry, dict)
-                and isinstance(entry.get("serial"), str)
-                and isinstance(entry.get("op_id"), str)
+        entries: Ended = {}
+        for entry in found:
+            if isinstance(entry, dict) and all(
+                isinstance(entry.get(k), str) for k in ("serial", "channel", "op_id")
             ):
-                entries[name] = EndEntry(entry["serial"], entry["op_id"])
+                entries[entry["serial"], entry["channel"]] = entry["op_id"]
         return entries, None
 
     @staticmethod
