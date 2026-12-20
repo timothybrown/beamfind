@@ -179,8 +179,9 @@ def test_the_signed_resolver_gives_the_window_and_the_limits(unit_config):
         'wave CH1 −9.523 V to +0.12345 V at 1000 Ω ("none" uses the rated window for low)'
         ' → −10 V to +10 V at High Z ("none" uses the rated window for low and high)'
     )
-    with pytest.raises(NotImplementedError, match="signed"):
-        driver.resolve("CH1", driver.policy("CH1"))
+    assert driver.resolve("CH1", driver.policy("CH1")) == LevelRange(
+        high=0.12345, low=-9.523
+    )
 
 
 def test_a_lower_that_loosens_or_changes_the_load_is_refused_naming_the_raise(

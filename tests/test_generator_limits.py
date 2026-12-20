@@ -88,6 +88,6 @@ async def test_a_generator_raise_is_never_armable(tmp_path, unit_config):
                 "label": "test",
             },
         )
-        assert arm.is_error and "resolves no limits" in text(arm)
+        assert arm.is_error and "armed with a signed range" in text(arm)
         assert app.arming.active(session.token) is None
         assert not app.journal.operations() and not app.limits_revision["afg"]
