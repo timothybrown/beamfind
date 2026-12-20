@@ -1,0 +1,69 @@
+"""The normalized operations a family supplies to the generator sequences."""
+
+from abc import ABC, abstractmethod
+
+from beamfind.generator.levels import Load, Setting, Settings
+from beamfind.generator.types import InstrumentError
+from beamfind.instruments.base import OutputState
+from beamfind.workers import SequenceContext
+
+
+class GeneratorHooks(ABC):
+    @abstractmethod
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState: ...
+
+    @abstractmethod
+    def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
+        """Include the display basis and a null for each unread setting."""
+
+    @abstractmethod
+    def check_setting(self, name: str, value: Setting) -> None:
+        """Reject unsupported values before changing anything."""
+
+    @abstractmethod
+    def write_setting(
+        self, ctx: SequenceContext, channel: str, name: str, value: Setting
+    ) -> set[str]:
+        """Write once and name the other settings this write may move."""
+
+    @abstractmethod
+    def set_load(self, ctx: SequenceContext, channel: str, load: Load) -> None: ...
+
+    @abstractmethod
+    def set_vpp(self, ctx: SequenceContext, channel: str) -> None: ...
+
+    @abstractmethod
+    def panel_locked(self, ctx: SequenceContext) -> bool | None: ...
+
+    @abstractmethod
+    def release_panel(self, ctx: SequenceContext) -> None: ...
+
+    @abstractmethod
+    def power_on(self, ctx: SequenceContext) -> str | None: ...
+
+    @abstractmethod
+    def enter_write(self, ctx: SequenceContext, turning_off: bool) -> None: ...
+
+    @abstractmethod
+    def leave_write(self, ctx: SequenceContext) -> None: ...
+
+    @abstractmethod
+    def read_limits(
+        self, ctx: SequenceContext, channel: str
+    ) -> dict[str, float | None]: ...
+
+    @abstractmethod
+    def read_errors(
+        self, ctx: SequenceContext, connecting: bool
+    ) -> list[InstrumentError]:
+        """Drain the queue, omitting ordinary startup events."""
+
+    @abstractmethod
+    def external_inputs(self, settings: Settings) -> dict[str, bool | None]: ...
+
+    @abstractmethod
+    def fixed_outputs(self) -> dict[str, str]:
+        """Each fixed output's wiring key and description, including its wiring."""
+
+    @abstractmethod
+    def panel_stop(self) -> str: ...

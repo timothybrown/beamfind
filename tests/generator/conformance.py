@@ -1,0 +1,268 @@
+"""Run a generator family's contract through its tools and a real worker.
+
+The adapter supplies the simulator, panel operations, wire probes and a pair
+of settings that exercise a documented side effect. The fixture uses the
+first channel, a High Z load and an initially off output.
+"""
+
+import asyncio
+from collections.abc import Callable
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+
+from beamfind.catalog.model import load_catalog
+from beamfind.command_tools import CommandArgs, _command_query, _command_set
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.instruments.base import ToolError
+from beamfind.journal import Journal
+from beamfind.sim.kernel import SimKernelPort
+from beamfind.transports.usbtmc import UsbtmcTransport
+from beamfind.workers import Authority, InstrumentWorker
+from tests.conftest import FakeClock, make_unit_config
+from tests.scope.conformance import DeviceTap
+
+
+@dataclass(frozen=True)
+class Adapter:
+    family: type[GeneratorDriver]
+    make_sim: Callable
+    lock: Callable
+    turn_on: Callable
+    identify: str
+    output: str
+    amplitude: str
+    unlock: str
+    panel_load: float
+    displayed_vpp: float
+    change: dict
+    frequency_after: float
+    external: dict
+    wiring: dict
+
+
+class Rig:
+    def __init__(self, adapter, tmp_path, **options):
+        self.adapter = adapter
+        family = adapter.family
+        self.channel = family.models[0].channels[0]
+        unit = make_unit_config(
+            name="wave",
+            driver=family.model,
+            wiring=adapter.wiring,
+            limits={
+                ch: {"high": 0.25, "low": -0.25, "load": "high_z"}
+                for ch in family.models[0].channels
+            },
+        )
+        self.clock = clock = FakeClock()
+        self.sim = adapter.make_sim(
+            clock=clock.monotonic, serial=unit.instrument_serial, **options
+        )
+        self.tap = DeviceTap(self.sim)
+        self.driver = family(unit, sleep=clock.sleep)
+        self.catalog = load_catalog(family.catalog_path())
+        self.worker = InstrumentWorker(
+            unit,
+            self.driver,
+            self.open_transport,
+            self.catalog,
+            Journal(tmp_path),
+            admit=lambda *a, **kw: None,
+            authorize=lambda *a, **kw: pytest.fail("unexpected approval"),
+            finished=lambda *a, **kw: None,
+            on_generation=lambda *a: None,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+            wall=clock.wall,
+            kernel_log=lambda *a: [],
+        )
+        self.call = SimpleNamespace(
+            authority=Authority("session", "test", "none"),
+            app=SimpleNamespace(
+                config=SimpleNamespace(units={unit.name: unit}),
+                workers={unit.name: self.worker},
+                drivers={unit.name: self.driver},
+                catalogs={unit.name: self.catalog},
+            ),
+        )
+        self.tools = {spec.name: spec for spec in self.driver.tool_specs(unit.name)}
+
+    def open_transport(self):
+        return UsbtmcTransport(
+            lambda: SimKernelPort(
+                self.tap, self.clock.monotonic, sleep=self.clock.sleep
+            ),
+            self.adapter.family.stb_mode,
+            clock=self.clock.monotonic,
+            sleep=self.clock.sleep,
+        )
+
+    @property
+    def writes(self):
+        return [m for m in self.tap.received if "?" not in m]
+
+    def garble(self, *queries):
+        self.tap.rewrite = lambda m: (
+            (lambda _: b"unreadable\n") if m in queries else None
+        )
+
+    async def tool(self, name, **args):
+        spec = self.tools[f"wave_{name}"]
+        return await spec.handler(self.call, spec.input_model.model_validate(args))
+
+    async def direct(self, command):
+        fn = _command_query if "?" in command else _command_set
+        return await fn(self.call, CommandArgs(unit="wave", command=command))
+
+    async def run(self, fn):
+        return await self.worker.submit(
+            fn, label="test", authority=self.call.authority, writes=True, deadline_s=30
+        )
+
+
+@asynccontextmanager
+async def generator_rig(adapter, tmp_path, **options):
+    rig = Rig(adapter, tmp_path, **options)
+    rig.worker.start()
+    try:
+        yield rig
+    finally:
+        await rig.worker.stop(drain_s=5)
+        await asyncio.to_thread(rig.worker._thread.join, 5)
+        assert not rig.worker._thread.is_alive()
+
+
+async def connect_identifies_before_any_write(r):
+    await r.tool("configure", frequency=1000)
+    assert r.tap.received[0] == r.adapter.identify
+    assert r.writes
+    assert r.worker.state.identity.row in r.driver.models
+
+
+async def a_model_or_serial_mismatch_writes_nothing(r):
+    r.adapter.lock(r.sim)
+
+    def mismatch(message):
+        if message == r.adapter.identify:
+            return lambda data: data.replace(b"1234567", b"mismatch")
+
+    r.tap.rewrite = mismatch
+    with pytest.raises(ToolError, match="serial"):
+        await r.tool("configure", frequency=1000)
+    assert r.tap.received == [r.adapter.identify]
+    assert r.worker.state.identity is None
+
+
+async def a_panel_lock_found_on_is_released_and_reported(r):
+    r.adapter.lock(r.sim)
+    status = await r.tool("status")
+    assert r.writes == [r.adapter.unlock]
+    assert r.tap.received.index(r.adapter.identify) < r.tap.received.index(
+        r.adapter.unlock
+    )
+    assert status.panel_locked is False
+    assert any("released" in n for n in status.notices + status.notes)
+
+
+async def status_reports_unknown_for_what_it_could_not_read(r):
+    await r.tool("status")
+    r.garble(r.adapter.output, r.adapter.amplitude)
+    current = (await r.tool("status")).channels[r.channel]
+    assert current.output == "unknown" and current.output_reason
+    assert current.settings["amplitude"] is None
+    assert current.peaks is None and current.peaks_reason
+    assert not r.worker.state.off_verified
+    r.garble(r.adapter.amplitude)
+    with pytest.raises(ToolError, match="peaks"):
+        await r.tool("configure", frequency=1234)
+    assert not r.writes
+
+    # Losing a reading does not establish that the setting changed.
+    r.tap.rewrite = None
+    await r.tool("configure")
+    r.tap.after = lambda message: (
+        r.garble(r.adapter.amplitude) if "?" not in message else None
+    )
+    result = await r.tool("configure", frequency=1234)
+    assert result.after.peaks is None
+    assert "amplitude" not in result.side_effects + result.unexpected
+
+
+async def status_peaks_follow_the_declared_load_not_the_panel_setting(r):
+    status = await r.tool("status")
+    ch = status.channels[r.channel]
+    assert ch.output == "off"
+    assert ch.settings["load"] == r.adapter.panel_load
+    assert ch.settings["amplitude"] == r.adapter.displayed_vpp
+    peak = (
+        r.adapter.displayed_vpp
+        * (1 + status.row.source_ohms / r.adapter.panel_load)
+        / 2
+    )
+    assert (ch.peaks.low, ch.peaks.high) == pytest.approx((-peak, peak))
+    assert ch.limits == f"{r.channel} −0.25 V to +0.25 V at High Z"
+    assert "not managed by Beamfind" in ch.instrument_limits["notice"]
+    assert not r.writes
+
+
+async def configure_while_off_reads_back_and_reports_side_effects(r):
+    # A dropped display change must be caught before the first signal write.
+    r.tap.drop = lambda m: "?" not in m
+    with pytest.raises(ToolError, match="did not read back"):
+        await r.tool("configure", **r.adapter.change)
+    assert len(r.writes) == 1
+    r.tap.drop = None
+    result = await r.tool("configure", **r.adapter.change)
+    assert result.before.settings["load"] == r.adapter.panel_load
+    assert result.after.settings["load"] == "high_z"
+    assert result.after.settings["unit"] == "Vpp"
+    assert result.after.settings["frequency"] == r.adapter.frequency_after
+    assert result.after.settings["shape"] == r.adapter.change["shape"]
+    assert "frequency" in result.side_effects
+    assert any("wave_output_on" in n for n in result.notes)
+    assert '"side_effects"' in result.summary()
+    assert result.after.limits in result.summary()
+    assert result.after == (await r.tool("status")).channels[r.channel]
+
+
+async def configure_refuses_an_external_input(r):
+    with pytest.raises(ToolError, match="external"):
+        await r.tool("configure", frequency=1000, **r.adapter.external)
+    assert not r.writes
+
+
+async def a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way(r):
+    r.adapter.turn_on(r.sim)
+    with pytest.raises(ToolError, match="wave_set_live"):
+        await r.tool("configure", frequency=1000)
+    r.garble(r.adapter.output)
+    with pytest.raises(ToolError, match="wave_status"):
+        await r.tool("configure", frequency=1000)
+    assert not r.writes
+    restored = await r.tool("configure")
+    assert restored.after.output == "unknown"
+    assert restored.after.settings["load"] == "high_z"
+    assert restored.after.settings["frequency"] == restored.before.settings["frequency"]
+
+
+CHECKS = {
+    fn.__name__: fn
+    for fn in (
+        connect_identifies_before_any_write,
+        a_model_or_serial_mismatch_writes_nothing,
+        a_panel_lock_found_on_is_released_and_reported,
+        status_reports_unknown_for_what_it_could_not_read,
+        status_peaks_follow_the_declared_load_not_the_panel_setting,
+        configure_while_off_reads_back_and_reports_side_effects,
+        configure_refuses_an_external_input,
+        a_write_to_an_on_or_unknown_channel_is_refused_naming_the_way,
+    )
+}
+
+
+async def run_conformance(adapter, *, tmp_path, only):
+    async with generator_rig(adapter, tmp_path) as rig:
+        await CHECKS[only](rig)
