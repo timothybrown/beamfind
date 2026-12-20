@@ -807,15 +807,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         *,
         emergency: bool,
         sending: Callable[[], AbstractContextManager] = nullcontext,
-    ) -> SafeReport:
+    ) -> OutputState:
         """The service timer's turn-off of its own channel (its ChannelTurnOff),
         with ``emergency=ctx.identity_delegated``. ``sending`` wraps the OFF
         alone. It only sends and reads: the timer's item takes the marks, ends
         the obligations and writes the end record itself. Every output read
-        off sets ``off_verified``, as bench_safe's turn-off does."""
-        return self._turn_off(
+        off sets ``off_verified``, as bench_safe's turn-off does. Returns the
+        channel's reading after the OFF."""
+        report = self._turn_off(
             ctx, [channel], emergency=emergency, sending=sending, timer_item=True
         )
+        return report.outputs.get(channel, "unknown")
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
         return self._turn_off(ctx, list(self.unit.limits), emergency=False)

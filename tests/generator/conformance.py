@@ -442,6 +442,14 @@ async def output_off_sends_off_then_verifies(r):
     assert r.sent(mark) == [] and r.adapter.is_on(r.sim)
 
 
+async def the_timer_turn_off_gives_the_channels_reading(r):
+    r.adapter.turn_on(r.sim)
+    reading = await r.run(
+        lambda ctx: r.driver.turn_off_channel(ctx, r.channel, emergency=False)
+    )
+    assert reading == "off" and not r.adapter.is_on(r.sim)
+
+
 async def off_is_only_a_read_of_off(r):
     r.adapter.turn_on(r.sim)
     r.garble(r.adapter.output)
@@ -710,6 +718,7 @@ CHECKS = {
         a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
         busy_reasons_name_on_and_unknown_outputs,
         outputs_not_off_reads_afresh,
+        the_timer_turn_off_gives_the_channels_reading,
         a_bare_channel_name_still_turns_off,
         a_stop_on_first_contact_with_a_jammed_link_names_the_panel_way,
         a_direct_reading_of_on_is_the_latest_reading,
