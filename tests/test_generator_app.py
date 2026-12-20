@@ -86,6 +86,30 @@ async def test_the_simulated_generator_uses_its_family_transport(
         assert port.clear_calls == port.stb_calls == 0
 
 
+@pytest.mark.parametrize("failed", [False, True])
+async def test_the_generator_opening_resync_is_audited(bench, monkeypatch, failed):
+    app = bench()
+    if failed:
+
+        def jam(size):
+            raise OSError("opening read failed")
+
+        monkeypatch.setattr(app.sims["afg"], "raw_transfer", jam)
+    async with running(app):
+        await settle(app)
+        audit = [r for r in app.journal.recent_audit(100) if r["type"] == "command"]
+        clear = TekAFGTransport.clear_text
+        assert [i for i, r in enumerate(audit) if r["command"] == clear] == [0]
+        assert audit[0]["session_id"] is None and audit[0]["reply"] is None
+        if failed:
+            assert len(audit) == 1
+            [error] = audit[0]["errors"]
+            assert "opening read failed" in error
+        else:
+            assert not audit[0]["errors"]
+            assert audit[1]["command"] == "*IDN?"
+
+
 async def test_recover_and_emergency_off_use_the_audited_clear(
     bench, clock, monkeypatch
 ):
@@ -126,9 +150,10 @@ async def test_recover_and_emergency_off_use_the_audited_clear(
         assert not safe.is_error, text(safe)
         report = safe.structured_content["units"]["afg"]
         audit = [r for r in app.journal.recent_audit(100) if r["type"] == "command"]
-        clears = [
+        opening, *clears = [
             i for i, r in enumerate(audit) if r["command"] == transport.clear_text
         ]
+        assert opening == 0 and not audit[opening]["errors"]
         assert len(clears) == 2
         for i in clears:
             assert audit[i - 1]["errors"] and not audit[i]["errors"]

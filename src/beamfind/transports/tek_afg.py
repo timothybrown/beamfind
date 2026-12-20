@@ -19,6 +19,7 @@ from typing import Literal
 
 from beamfind.transports.base import (
     AmbiguousIO,
+    ClearAttempt,
     DeadlineExceeded,
     DeviceGone,
     TransportError,
@@ -111,6 +112,7 @@ class TekAFGTransport(UsbtmcTransport):
     """Clear by resyncing. The worker still checks identity after open."""
 
     clear_text = f"AFG resync ({_IDN} with raw bulk-IN)"
+    opening_clear: ClearAttempt | None = None
     # A quick look for a queued transfer (0.1 s), a slow request (1 s), the
     # largest reply at the slowest rate (5.74 s) and the probes (0.7 s) make
     # 7.54 s. The rest is slack for the time each step itself takes.
@@ -126,6 +128,7 @@ class TekAFGTransport(UsbtmcTransport):
     _block_cut = False
 
     def open(self) -> None:
+        self.opening_clear = None
         self._attach_port()
         # A previous descriptor may have consumed the header. Even a valid
         # block prefix can just be the next few bytes of waveform samples.
@@ -134,9 +137,11 @@ class TekAFGTransport(UsbtmcTransport):
         self._last_was_probe = True
         try:
             self.clear(float("inf"))
-        except BaseException:
+        except BaseException as error:
+            self.opening_clear = ClearAttempt(self.clear_text, error)
             self.close()
             raise
+        self.opening_clear = ClearAttempt(self.clear_text)
 
     def _write(
         self, port: KernelPort, message: bytes, command: str, deadline: float
