@@ -2222,6 +2222,15 @@ async def test_the_db_switch_is_refused_unsent_when_mod_is_unreadable(tmp_path):
         assert rig.requested(rig.since(count)) == [], rig.since(count)
 
 
+async def test_the_final_read_back_compares_every_setting_asked_for(tmp_path):
+    # REL fixes the range, so autorange asked for in the same call isn't what the
+    # meter ends with: the call says so.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        result = await rig.configure(autorange=True, rel=True)
+        assert result.sent == ["AUTO", "REL"], result.sent
+        assert result.stopped is not None and "autorange" in result.stopped
+
+
 async def test_a_lost_read_back_still_says_what_was_sent(tmp_path):
     for tool in ("configure", "current_path"):
         async with ten_amp_rig(tmp_path) as rig:

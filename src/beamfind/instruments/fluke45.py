@@ -1673,7 +1673,7 @@ class Fluke45Family(MeterDriver):
                 # The read-back too: a failure in it still says what was sent.
                 after_read = self._read_back(ctx)
             if stopped is None and sent:
-                stopped = _modifiers_as_asked(args, after_read)
+                stopped = _settings_as_asked(args, after_read)
         notes = _found_notes(unit, found)
         if stopped is not None:
             notes.append(f"{unit}_configure stopped: {stopped}; sent: {sent or 'none'}")
@@ -2540,9 +2540,51 @@ def jack_condition(condition: str) -> str:
     return CONDITIONS.get(condition, condition)
 
 
+def _settings_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | None:
+    """None if the settings read back after a configure call are every one it
+    asked for that reads back, else what differs: a later step can undo an
+    earlier one. The wire mode, the compare limits and the REL base aren't
+    compared (the first can't be read back, the others have no read-back of
+    their own here)."""
+    found: list[str] = []
+    if args.function is not None:
+        display = getattr(read, args.display)
+        if display.function != args.function:
+            found.append(
+                f"the {args.display} display read {display.function or 'unknown'},"
+                f" not {args.function}"
+            )
+    elif args.clear_secondary and read.secondary.on is not False:
+        found.append("the secondary display didn't read off")
+    primary = read.primary
+    if args.range is not None and (
+        primary.autorange is not False or primary.range_code != args.range
+    ):
+        found.append(
+            f"the range read {primary.range_code} with autorange"
+            f" {primary.autorange}, not range {args.range} fixed"
+        )
+    if args.autorange is not None and primary.autorange != args.autorange:
+        found.append(f"autorange read {primary.autorange}, not {args.autorange}")
+    for name, value in (
+        ("rate", args.rate),
+        ("hold_threshold", args.hold_threshold),
+        ("db_ref", args.db_ref),
+        ("trigger", args.trigger),
+    ):
+        if value is not None and getattr(read, name) != value:
+            found.append(f"{name} read {getattr(read, name)}, not {value}")
+    modifiers = _modifiers_as_asked(args, read)
+    if modifiers is not None:
+        found.append(modifiers)
+    if not found:
+        return None
+    return f"after the last step, {'; '.join(found)}"
+
+
 def _modifiers_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | None:
     """None if the modifiers read back after a configure call are the ones it
-    asked for, else what differs (a later step can undo an earlier one)."""
+    asked for, else what differs."""
     mask = bits = 0
 
     def want(field_mask: int, field_bits: int) -> None:
@@ -2565,10 +2607,7 @@ def _modifiers_as_asked(args: ConfigureArgs, read: MeterConfiguration) -> str | 
     found = read.modifiers
     if found is not None and found & mask == bits:
         return None
-    return (
-        f"after the last step, MOD? read {found}, not the modifiers asked for"
-        f" ({bits} in the bits {mask})"
-    )
+    return f"MOD? read {found}, not the modifiers asked for ({bits} in the bits {mask})"
 
 
 def _add_range_table(error: ToolError) -> None:
