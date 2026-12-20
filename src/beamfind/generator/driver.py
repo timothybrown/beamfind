@@ -1310,6 +1310,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_load_change(ctx)
             return None
 
+        cleared = tuple(app.hand_raised.get(unit, ()))
         yield_to_turn_off(ctx)
         op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
         outcome = {"file": "unchanged"}
@@ -1328,6 +1329,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
             return FailedRaise(e)
         ctx.set_outcome("done", outcome)
+        for line in cleared:
+            ctx.note(
+                f"This raise cleared the notice '{line}'. "
+                "Beamfind recorded the new limits as its own."
+            )
         return result
 
     @tool(

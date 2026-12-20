@@ -968,6 +968,13 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     assert not r.app.journal.operations() and not r.app.limits_revision["wave"]
 
     # A known failure after commit still needs a failed journal outcome.
+    notices = [
+        f"{ch} high raised by hand: 1.0 → 2.0",
+        f"{ch} low raised by hand: -1.0 → -2.0",
+    ]
+    r.app.hand_raised["wave"] = notices.copy()
+    r.app.workers["wave"]._edit_notices(lambda standing: [*standing, *notices])
+
     def changed(*args, **kwargs):
         raise BenchFileChanged("changed while writing")
 
@@ -975,6 +982,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
         patch.setattr(r.app.bench_file, "commit", changed)
         refused = await r.client.call_tool("wave_limits_raise", args)
     assert refused.is_error and "changed while writing" in text(refused)
+    assert r.app.hand_raised["wave"] == notices and "cleared" not in text(refused)
     [failure] = r.app.journal.operations()
     assert (
         failure["status"] == "failed"
@@ -989,6 +997,14 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     result = await r.client.call_tool("wave_limits_raise", args | {"change": copied})
     assert not result.is_error, text(result)
     assert result.structured_content["change"] == change
+    assert "wave" not in r.app.hand_raised
+    status = await r.client.call_tool("wave_status")
+    for line in notices:
+        assert line not in status.structured_content["notices"]
+        assert any(
+            "cleared" in note and line in note
+            for note in result.structured_content["notes"]
+        )
     [_, op] = r.app.journal.operations()
     assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
     assert op["detail"]["change"] == change
