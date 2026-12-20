@@ -33,6 +33,7 @@ from test_server import (
 )
 
 import beamfind.app as app_module
+from beamfind import daemon
 from beamfind.app import App
 from beamfind.arming import EXPIRED, NO_SLEEP_CLOCK, NO_TIMER, Arming, LevelRange
 from beamfind.cli import render_status
@@ -45,6 +46,8 @@ from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import SimTekAFG
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import AFTER_INTENT, GRANT_RANGE, Authority, Refused
+from tests.test_app_swap import write_bench
+from tests.test_setup_tools import bench_edits, table
 
 pytestmark = pytest.mark.anyio
 
@@ -466,7 +469,9 @@ async def test_bench_arm_needs_the_generator_notes_and_names_them(bench):
     assert not granted.is_error, text(granted)
 
 
-async def test_generator_limits_and_grants_are_shown_as_a_signed_range(bench):
+async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
+    bench, tmp_path, clock
+):
     app, session = bench
     granted = await call(
         app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
@@ -508,6 +513,63 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(bench):
     app._compare_limits({"afg": stale}, {"afg": AFG_LIMITS})
     notice = app.hand_raised["afg"][-1]
     assert notice == f"CH1 high raised by hand: 0.5 → 1.0 (now {LIMITS_LINE})"
+
+    # Adding a generator shows its first limits in the prompt and the result.
+    path = write_bench(tmp_path, "[units]\n")
+    proposed = {"driver": "tek_afg", "limits": candidate}
+    after = {
+        **proposed,
+        "usb_serial": "1234567",
+        "instrument_serial": "1234567",
+        "wiring_date": "2026-12-20",
+        "wiring": AFG_WIRING,
+    }
+    args = {"unit": "afg", "after": after, "reason": "add a generator"}
+    setup = daemon.build_app(
+        path,
+        drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
+        simulate=True,
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        boot=clock.boot,
+    )
+    owner = new_session()
+    async with running(setup, owner), connected(setup, "legacy", owner) as client:
+        original = path.read_bytes()
+        refused = await client.call_tool("bench_file_edit", args)
+        assert refused.is_error and line in text(refused)
+        invalid = {"CH1": {**candidate["CH1"], "low": -6}}
+        refused = await client.call_tool(
+            "bench_file_read", {"proposed": {**proposed, "limits": invalid}}
+        )
+        assert refused.is_error and "rated window" in text(refused)
+        preview = await client.call_tool("bench_file_read", {"proposed": proposed})
+        assert not preview.is_error, text(preview)
+        assert preview.structured_content["shown"] == [line]
+        wrong_load = line.replace("50 Ω", "High Z")
+        for wrong in ([], [wrong_load], [line.replace("−", "+")], [line, line]):
+            refused = await client.call_tool(
+                "bench_file_edit", {**args, "shown": wrong}
+            )
+            assert refused.is_error and line in text(refused)
+        assert path.read_bytes() == original
+        assert not bench_edits(setup)
+        args["shown"] = [line.replace("−", "-").replace("+", "＋")]
+        added = await client.call_tool("bench_file_edit", args)
+        assert not added.is_error, text(added)
+        changes = added.structured_content["changes"]
+        assert [s for s in changes if s.startswith("limits")] == [
+            f"limits: (absent) → {line}"
+        ]
+        before = await table(client, "afg")
+        assert before["limits"] == candidate
+        remove = {"unit": "afg", "before": before, "reason": "remove the generator"}
+        refused = await client.call_tool("bench_file_edit", {**remove, "shown": [line]})
+        assert refused.is_error and "shown" in text(refused)
+        removed = await client.call_tool("bench_file_edit", remove)
+        assert not removed.is_error, text(removed)
+        assert f"limits: {line} → (absent)" in removed.structured_content["changes"]
 
 
 async def test_a_range_grant_round_trips_through_result_status_cli_and_an_armed_call(

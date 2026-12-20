@@ -83,6 +83,7 @@ from beamfind.config import (
     UsbId,
 )
 from beamfind.effects import Effect
+from beamfind.generator.levels import normalize_checked_text
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -94,6 +95,7 @@ from beamfind.instruments.base import (
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import taken_back_cause
+from beamfind.limits import LimitsError
 from beamfind.transports.discovery import (
     ScannedNode,
     _usb_device_above,
@@ -396,14 +398,71 @@ async def _bench_scan(call: CallContext, args: NoArgs) -> ScanResult:
 # bench_file_read
 
 
+class ProposedLimits(ToolInput):
+    driver: str
+    limits: dict[str, dict[str, LimitValue]]
+
+
+class ReadArgs(ToolInput):
+    proposed: ProposedLimits | None = Field(
+        None, description="The driver and first limits for an instrument to add"
+    )
+
+
 class BenchFileView(ToolResult):
     path: str
     changed_on_disk: bool
     waiting_for_restart: list[str]
     units: dict[str, dict]
+    shown: list[str] = Field(
+        default_factory=list,
+        exclude_if=lambda lines: not lines,
+        description="Copy these lines into shown when adding the instrument.",
+    )
 
 
-def _read_file(app: App) -> BenchFileView:
+def _driver_class(app: App, model: str) -> type[Driver]:
+    try:
+        classes = load_drivers(app.drivers_dir)
+    except ConfigError as e:
+        raise ToolError(f"the drivers couldn't be loaded: {e}") from e
+    if model not in classes:
+        raise ToolError(
+            f"there is no driver {model!r}; the drivers are {', '.join(sorted(classes))}"
+        )
+    return classes[model]
+
+
+def _limit_lines(driver: Driver) -> list[str]:
+    """Use the candidate's channel layout and policies, without opening a device."""
+    if driver.limits_model is None:
+        return []
+    policies = {channel: driver.policy(channel) for channel in driver.unit.limits}
+    return driver.limit_lines(policies=policies)
+
+
+def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
+    cls = _driver_class(app, proposed.driver)
+    if cls.limits_model is None:
+        raise ToolError(f"The {proposed.driver} driver takes no limits.")
+    # Only the driver and limits determine the lines. The rest of the table
+    # exists just to construct the driver and never reaches the bench file.
+    config = UnitConfig(
+        name="proposed",
+        driver=proposed.driver,
+        limits=proposed.limits,
+        usb_serial="1234567",
+        instrument_serial="1234567",
+        wiring_date=date.min,
+        wiring={key: "" for key in cls.wiring_keys or ()},
+    )
+    try:
+        return _limit_lines(cls(config, sleep=app.sleep))
+    except (ConfigError, LimitsError) as e:
+        raise ToolError(f"Couldn't show the proposed limits. {e}") from e
+
+
+def _read_file(app: App, proposed: ProposedLimits | None) -> BenchFileView:
     file = app.bench_file
     if file is None:
         raise ToolError(NO_BENCH_FILE)
@@ -413,12 +472,13 @@ def _read_file(app: App) -> BenchFileView:
         changed_on_disk=changed,
         waiting_for_restart=list(app.waiting_for_restart),
         units=unit_tables(config),
+        shown=_proposed_lines(app, proposed) if proposed is not None else [],
     )
 
 
-async def _bench_file_read(call: CallContext, args: NoArgs) -> BenchFileView:
+async def _bench_file_read(call: CallContext, args: ReadArgs) -> BenchFileView:
     return await anyio.to_thread.run_sync(
-        _read_file, call.app, limiter=call.app.setup_limiter
+        _read_file, call.app, args.proposed, limiter=call.app.setup_limiter
     )
 
 
@@ -529,6 +589,13 @@ class EditArgs(ToolInput):
             " fields named in before."
         ),
     )
+    shown: list[str] | None = Field(
+        None,
+        description=(
+            "When adding a generator, copy shown from bench_file_read with the"
+            " proposed driver and limits. Omit it for changes and removals."
+        ),
+    )
     reason: Annotated[
         str,
         Field(min_length=1, max_length=200, description="Why, in one line"),
@@ -580,6 +647,7 @@ class _Plan:
     shown_after: dict[str, Any] | None
     # An addition's driver, from the drivers the check loads.
     driver: type[Driver] | None = None
+    shown: list[str] | None = None
 
 
 def _named(fields: UnitFields | None) -> dict[str, Any]:
@@ -615,20 +683,9 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     """Step 3, the checks of the fields each action names. Reads no bench file."""
     unit = args.unit
     before, after = _named(args.before), _named(args.after)
-    shown = _as_json(args.before), _as_json(args.after)
+    tables = _as_json(args.before), _as_json(args.after)
     if action == "add":
-        driver = None
-        if "driver" in after:
-            try:
-                classes = load_drivers(app.drivers_dir)
-            except ConfigError as e:
-                raise ToolError(f"the drivers couldn't be loaded: {e}") from e
-            driver = classes.get(after["driver"])
-            if driver is None:
-                raise ToolError(
-                    f"there is no driver {after['driver']!r}; the drivers are"
-                    f" {', '.join(sorted(classes))}"
-                )
+        driver = _driver_class(app, after["driver"]) if "driver" in after else None
         missing = [name for name in _TO_ADD if name not in after]
         needs_limits = driver is not None and driver.limits_model is not None
         if needs_limits and "limits" not in after:
@@ -645,10 +702,12 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
                     f" after can't give {', '.join(extra)}"
                 )
         _no_absent(after, "after")
-        return _Plan("add", unit, {}, after, *shown, driver)
+        return _Plan("add", unit, {}, after, *tables, driver, args.shown)
+    if args.shown is not None:
+        raise ToolError("Give shown only when adding an instrument.")
     if action == "remove":
         _no_absent(before, "before")
-        return _Plan("remove", unit, before, {}, *shown)
+        return _Plan("remove", unit, before, {}, *tables)
     named = before.keys() | after.keys()
     if "limits" in named:
         raise ToolError(
@@ -668,7 +727,7 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     _no_absent(after, "after")
     if all(_same(before[name], after[name]) for name in before):
         raise ToolError("before and after are the same. There is nothing to change")
-    return _Plan("change", unit, before, after, *shown)
+    return _Plan("change", unit, before, after, *tables)
 
 
 def _no_absent(fields: dict[str, Any], what: str) -> None:
@@ -737,6 +796,20 @@ def _check_holder(app: App, unit: str, authority: Authority) -> None:
         )
 
 
+def _check_shown(shown: list[str] | None, expected: list[str]) -> None:
+    """Check an addition against the file as prepared, before journaling it."""
+    if [normalize_checked_text(line) for line in shown or []] == [
+        normalize_checked_text(line) for line in expected
+    ]:
+        return
+    if not expected:
+        raise ToolError("This instrument needs no shown lines. Omit shown.")
+    raise ToolError(
+        "Copy these lines from bench_file_read into shown in this order.\n"
+        + "\n".join(expected)
+    )
+
+
 def _write(
     app: App,
     authority: Authority,
@@ -777,8 +850,18 @@ def _write(
     if check_cancelled is not None:
         candidate = replace(candidate, check_cancelled=check_cancelled)
     new = candidate.config.units.get(unit)
-    allow_rules = _allow_rules(app, plan, new) if plan.action == "add" else []
-    changes = _change_lines(seen.get("old"), new)
+    old = seen.get("old")
+    limits, allow_rules = [], []
+    if plan.action == "add":
+        limits, allow_rules = _addition(app, plan, new)
+        _check_shown(plan.shown, limits)
+    elif plan.action == "remove" and old is not None and old.limits:
+        # An earlier edit may have added or replaced this instrument since startup.
+        driver = app.drivers.get(unit)
+        if driver is None or driver.unit != old:
+            driver = _driver_class(app, old.driver)(old, sleep=app.sleep)
+        limits = _limit_lines(driver)
+    changes = _change_lines(old, new, limits)
     detail = {
         "kind": "bench_edit",
         "action": plan.action,
@@ -989,12 +1072,19 @@ def _shown(value: object) -> str:
     return json.dumps(value, ensure_ascii=False, default=str)
 
 
-def _change_lines(old: UnitConfig | None, new: UnitConfig | None) -> list[str]:
+def _change_lines(
+    old: UnitConfig | None, new: UnitConfig | None, limits: list[str]
+) -> list[str]:
     """One line for each value the edit changed, a table's by its key."""
     was = {} if old is None else old.model_dump(exclude={"name"})
     now = {} if new is None else new.model_dump(exclude={"name"})
     lines = []
     for name in _FIELDS:
+        if name == "limits" and limits:
+            for line in limits:
+                a, b = ("(absent)", line) if old is None else (line, "(absent)")
+                lines.append(f"limits: {a} → {b}")
+            continue
         if name in _TABLES:
             before, after = was.get(name, {}), now.get(name, {})
             keys = [*before, *(key for key in after if key not in before)]
@@ -1019,21 +1109,23 @@ def _given(fields: dict[str, Any], name: str) -> object:
     return _ABSENT if value is None else value
 
 
-def _allow_rules(app: App, plan: _Plan, unit: UnitConfig | None) -> list[str]:
-    """The added unit's unmarked tools, as Claude Code's permission rules name
-    them. Refused, before anything is journaled, if its driver can't give them."""
+def _addition(
+    app: App, plan: _Plan, unit: UnitConfig | None
+) -> tuple[list[str], list[str]]:
+    """The added instrument's limit lines and Claude Code allow rules."""
     from beamfind.server import SERVER_NAME
 
     assert plan.driver is not None and unit is not None
     try:
-        specs = plan.driver(unit, sleep=app.sleep).tool_specs(unit.name)
+        driver = plan.driver(unit, sleep=app.sleep)
+        specs = driver.tool_specs(unit.name)
     except Exception as e:
         raise ToolError(
             f"Beamfind couldn't list the tools for {unit.name} using the"
             f" {plan.driver.model} driver. The bench file is unchanged."
             f" {describe_error(e)}"
         ) from e
-    return sorted(
+    return _limit_lines(driver), sorted(
         f"mcp__{SERVER_NAME}__{spec.name}" for spec in specs if not spec.marked
     )
 
@@ -1173,9 +1265,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Show the instruments and settings in the bench file. This shows what"
                 " Beamfind last loaded or wrote, the file path and whether the file"
                 " changed on disk. Hand edits appear only after a restart. This sends"
-                " nothing to any instrument."
+                " nothing to any instrument. To preview a generator's limits at its"
+                " load, give its driver and limits in proposed."
             ),
-            input_model=NoArgs,
+            input_model=ReadArgs,
             output_model=BenchFileView,
             effect=Effect.PASSIVE,
             read_only=True,
@@ -1190,7 +1283,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             description=(
                 "Add, change or remove an instrument in the bench file for the next"
                 " restart. The user approves each edit in Claude Code. To add an"
-                " instrument, put all its settings in after and omit before. To remove"
+                " instrument, put all its settings in after and omit before. Copy any"
+                " shown lines from bench_file_read for the proposed limits. To remove"
                 " it, confirm every output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
