@@ -19,11 +19,15 @@ from tests.test_server import text, wait_for
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
-layout = lowers.layout
 session = lowers.session
 VOLTS = {"CH1": {"volts": 3}}
 AMPS = {"CH1": {"amps": 0.5}}
 OFF = "supply_output_off"
+
+
+@pytest.fixture(params=["2230"])
+def layout(request):
+    return request.param
 
 
 @pytest.mark.parametrize("first", ["deferred", "status"])
@@ -413,6 +417,7 @@ async def test_only_uncertainty_can_recover_the_same_install(bench, session, rea
 @pytest.mark.parametrize("command", ["VOLTAGE:LIMIT?", "VOLTAGE:LIMIT:STATE?"])
 @pytest.mark.parametrize("fault", ["gone", "overlong", "malformed", "lost", "unsent"])
 @pytest.mark.parametrize("stopped", [True, False])
+@pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_failed_direct_cap_read(
     bench, session, monkeypatch, command, fault, stopped
 ):
