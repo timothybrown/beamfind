@@ -852,8 +852,8 @@ class SequenceContext:
         """Send the transport's own clear (such as a serial meter's Ctrl-C), audited
         under the name it gives (``clear_text``), the attempt and its result, a
         failed or unanswered one included. The clear is bounded by the transport's
-        ``clear_budget_s`` within the sequence's deadline. An escalation with less
-        time left gets that budget for its emergency clear. It's the one thing that
+        ``clear_budget_s`` within the sequence's deadline. A recovery or turn-off
+        on a poisoned link gets the full clear budget. It's the one thing that
         may go out before identity is checked, and in recovery; clean-up never
         sends it. A transport that doesn't describe its clear is refused, with
         nothing sent. A clear that fails raises, and an ambiguous one leaves the
@@ -879,10 +879,13 @@ class SequenceContext:
                 " nothing was sent"
             )
         end = self._worker._clock() + budget
-        if self._escalated and not self._recovering and self.deadline < end:
-            # A late ambiguous write can leave less time than the clear needs
-            # to establish that the link is usable. Give the emergency clear
-            # its full budget and keep the time left for the stop itself.
+        if (
+            self.deadline < end
+            and transport.poisoned
+            and (self._recovering or self._item.priority is Priority.SAFE)
+        ):
+            # The link may already be poisoned, or a late write may have
+            # just failed. Keep the time left for the stop itself.
             self.deadline = max(end, self.deadline + budget)
         deadline = min(self.deadline, end)
         self._sent = True

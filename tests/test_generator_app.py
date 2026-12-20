@@ -12,7 +12,7 @@ from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
 from beamfind.transports.tek_afg import TekAFGTransport
-from beamfind.workers import Health
+from beamfind.workers import Authority, Health, Priority
 from tests.conftest import FakeClock
 from tests.generator.test_timer import journal_op, turn_on
 from tests.test_server import connected, new_session, running, settle, text, wait_for
@@ -138,6 +138,23 @@ async def test_recover_and_emergency_off_use_the_audited_clear(
         note = next(n for n in report["notes"] if "escalated" in n)
         assert transport.clear_text in note
         assert "USBTMC clear" not in note and "master" not in note
+
+        # An emergency stop can also start on an already poisoned link,
+        # without escalating from a first attempt.
+        app.sims["afg"].panel_channel_on_off()
+        transport.poison("lost reply")
+        worker._set_health(Health.QUARANTINED, "lost reply")
+        emergency = await worker.submit(
+            app.drivers["afg"].emergency_off,
+            label="bench_safe",
+            authority=Authority(session.token, session.label, "safe"),
+            writes=True,
+            deadline_s=2,
+            priority=Priority.SAFE,
+            allow_unhealthy=True,
+        )
+        assert emergency.outputs == {"CH1": "off"}
+        assert budgets[-1] == pytest.approx(transport.clear_budget_s)
 
 
 @pytest.mark.parametrize("first_contact", [True, False])
