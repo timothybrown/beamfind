@@ -10,7 +10,7 @@ from conftest import FakeClock
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.sim.tek_afg import SimTekAFG
+from beamfind.sim.tek_afg import BENCH_RATE, SimTekAFG
 from beamfind.transports.base import (
     AmbiguousIO,
     DeviceGone,
@@ -25,6 +25,8 @@ IDN = b"TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
 PROBE = b"*IDN?\n"
 LINE = ReplyContract(ReplyKind.LINE, max_bytes=256)
 WAVEFORM = "TRACe:DATA? EMEMory"
+# Identity, OFF and its verifying read, after the resync's own budget.
+TURN_OFF_S = 0.5
 
 
 @pytest.fixture(autouse=True)
@@ -439,14 +441,15 @@ def test_clear_reserves_time_for_status_before_requesting_a_continuation():
     t.send(WAVEFORM, link.deadline)
     assert link.port.read(64).startswith(b"#42000")
     t.poison("stopped between transfers")
-    reads = link.port.stb_calls
+    link.device.panel_channel_on_off()
+    # Too short to show that nothing is coming, but long enough to request
+    # the rest of the reply and drain it, with no status byte read.
+    deadline = link.clock.now + 2
     first = link.port.write_calls
-    with pytest.raises(TransportError, match="budget"):
-        t.clear(link.clock.now + 2)
-    assert t.poisoned and link.port.stb_calls == reads
-    assert link.port.write_calls == first
-    t.clear(link.deadline)
-    assert link.ask("*IDN?") == IDN
+    t.clear(deadline)
+    assert link.port.write_calls == first + 1
+    assert not link.device.reply_open and not link.device.requests_behind
+    link.stop_and_verify(deadline)
 
 
 def test_clear_drains_an_open_long_reply(monkeypatch):
@@ -584,20 +587,31 @@ def test_clear_drains_a_reply_past_its_contract_cap(query):
     link.stop_and_verify(deadline)
 
 
-def test_a_retry_waits_for_the_rest_of_a_waveform_past_its_cap():
+@pytest.mark.parametrize(
+    "points,rate,cap,first",
+    [
+        (131072, BENCH_RATE, 4096, 1),
+        # A 4096-byte tail at 16 kB/s: 250 ms, more than the first clear has.
+        (4096, 16384, 4102, 0.7),
+    ],
+)
+def test_a_retry_waits_for_the_rest_of_a_waveform_past_its_cap(
+    points, rate, cap, first
+):
     link = Link()
     t = link.transport
     t.open()
     assert link.ask("*IDN?") == IDN
-    link.device.edit = (9000,) * 131072
+    link.device.edit = (9000,) * points
+    link.device.rate = rate
     link.device.panel_channel_on_off()
     t.send(WAVEFORM, link.deadline)
     with pytest.raises(AmbiguousIO, match="no end of message"):
-        t.receive(ReplyContract(ReplyKind.BLOCK, 4096), link.deadline)
-    # The continuation's request asks for the rest of the block, which
-    # takes about 0.8 s. A short clear can't wait for all of it.
+        t.receive(ReplyContract(ReplyKind.BLOCK, cap), link.deadline)
+    # The continuation's request asks for the rest of the block. A short
+    # clear can't wait for all of it.
     with pytest.raises(ResyncFailed):
-        t.clear(link.clock.now + 1)
+        t.clear(link.clock.now + first)
     assert t.poisoned and link.device.reply_open
     # Its retry waits on that request, whatever the contract's cap was.
     deadline = link.clock.now + 2
@@ -660,7 +674,7 @@ def test_a_clear_that_never_reads_empty_stays_poisoned_within_its_budget(monkeyp
         assert port.read_calls == 0
 
 
-@pytest.mark.parametrize("rate", [131072, 65536, 50000])
+@pytest.mark.parametrize("rate", [131072, 65536, 50000, 48000])
 @pytest.mark.parametrize("pending", [262153, 262144, 65536, None])
 def test_open_collects_a_slow_transfer_requested_before_reopening(rate, pending):
     link = Link()
@@ -823,10 +837,49 @@ def test_each_fresh_transport_resyncs_whatever_the_status_byte_does(
         assert link.port.writes == [PROBE] * (probes if attempt == 0 else 2)
         assert not link.device.requests_behind and not link.device.reply_open
         assert link.ask("*IDN?") == IDN
-        if attempt:
-            link.stop_and_verify(start + t.clear_budget_s)
-        else:
-            assert link.clock.now - start <= t.clear_budget_s
+        if not link.device.output_on:
+            link.device.panel_channel_on_off()
+        link.stop_and_verify(start + t.clear_budget_s + TURN_OFF_S)
+        t.close()
+
+
+def test_clear_collects_a_queued_reply_before_waiting_on_a_request():
+    link = Link()
+    t = link.transport
+    t.open()
+    assert link.ask("*IDN?") == IDN
+    link.device.panel_channel_on_off()
+    t.send("OUTPut1?", link.deadline)
+    # A request outside the transport brings the reply to the endpoint.
+    link.port.request_read(256)
+    link.clock.sleep(0.02)
+    t.poison("lost the reply")
+    deadline = link.clock.now + 2
+    t.clear(deadline)
+    assert not link.device.requests_behind and not link.device.reply_open
+    link.stop_and_verify(deadline)
+
+
+def test_a_slow_read_request_leaves_the_whole_wait(monkeypatch):
+    # The wait for a lost reply runs from when the request was accepted.
+    link = Link()
+    link.device.panel_channel_on_off()
+    request = SimKernelPort.request_read
+
+    def slow(port, size):
+        link.clock.sleep(1)
+        request(port, size)
+
+    monkeypatch.setattr(SimKernelPort, "request_read", slow)
+    for _ in range(2):
+        link.transport = t = link.new_transport()
+        start = link.clock.now
+        t.open()
+        assert not link.device.requests_behind
+        assert link.ask("*IDN?") == IDN
+        if not link.device.output_on:
+            link.device.panel_channel_on_off()
+        link.stop_and_verify(start + t.clear_budget_s + TURN_OFF_S)
         t.close()
 
 
@@ -884,7 +937,8 @@ def test_the_resync_query_is_the_catalogs_verified_idn_and_is_declared():
     link = Link()
     t = link.transport
     assert "resync" in t.clear_text.lower() and wire in t.clear_text
-    assert 0 < t.clear_budget_s < 10
+    # The largest reply at the slowest rate, a slow request and the probes.
+    assert 7 < t.clear_budget_s <= 7.6
     t.open()
     t.clear(link.deadline)
     # Open's own request is left held, so its first probe spends it.
