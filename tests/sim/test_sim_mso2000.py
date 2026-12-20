@@ -2362,8 +2362,15 @@ def test_gain_and_scale_keep_input_settings_within_limits(scope):
     assert (ch.scale, ch.offset) == (2, -10)
 
 
-@pytest.mark.parametrize("scale,limit", [(0.2, 1), (0.202, 25)])
-@pytest.mark.parametrize("sign", [-1, 1])
+@pytest.mark.parametrize(
+    "scale,limit,sign",
+    [
+        (0.2, 1, -1),  # Accept -1 V and refuse -1.00001 V.
+        (0.202, 25, -1),  # Accept -25 V and refuse -25.00001 V.
+        (0.2, 1, 1),  # Accept +1 V and refuse +1.00001 V.
+        (0.202, 25, 1),  # Accept +25 V and refuse +25.00001 V.
+    ],
+)
 def test_sim_refuses_the_first_offset_outside_the_band(scope, scale, limit, sign):
     scope.events()
     scope.send(f"CH1:SCA {scale}")
