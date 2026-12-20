@@ -7,7 +7,7 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
-from beamfind.generator.timer import TIMER_LABEL, TimerBook, Wakeup
+from beamfind.generator.timer import TIMER_LABEL, TimerBook, Wakeup, run_due
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
@@ -432,6 +432,38 @@ async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
         await settle(app)
         assert clock.monotonic() - before < 10
         assert not sim.output_on and not book.notices()
+
+
+async def test_a_late_open_failure_does_not_delay_the_reconnected_timer(bench, clock):
+    app = bench()
+    sim = app.sims["afg"]
+    sim.panel_channel_on_off()
+    sim.gone = True
+    async with running(app):
+        await settle(app)
+        worker = app.workers["afg"]
+
+        async def reconnect_before_delivery(item, **options):
+            try:
+                return await worker.submit(item, **options)
+            except Exception:
+                sim.gone = False
+                await worker.ensure_identified()
+                raise
+
+        book = due(app, clock)
+        [attempt] = await run_due(
+            book,
+            submit=reconnect_before_delivery,
+            stamps=app,
+            turn_off=app.drivers["afg"].turn_off_channel,
+        )
+        assert attempt.result == "failed"
+        assert worker.state.connected and sim.output_on
+        assert book.wait_s() == 0
+        await wait_for(lambda: not sim.output_on)
+        await settle(app)
+        assert book.pending_op("CH1") is None
 
 
 async def test_a_queued_timer_stop_survives_the_end_of_the_drain(

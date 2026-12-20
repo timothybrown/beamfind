@@ -1199,14 +1199,10 @@ async def run_due(
         log.warning("%s: the service timer's turn-off failed: %s", book.unit, why)
         reached = {a.channel for a in item.attempts}
         if not any(a.result == "failed" for a in item.attempts):
-            # The item never ran, or stopped other than in a turn-off (which
-            # records its own failure, and leaves the channels it didn't reach
-            # first in the next item, at once). Recorded against the newest
-            # connection: the worker may have opened one for this item that then
-            # failed to identify, and that must not make the retry immediate,
-            # again and again. A reconnect by another route in the meantime
-            # waits RETRY_S at most.
-            connection = book.connections
+            # The worker may have opened a connection for this item that
+            # failed to identify. Delay that generation's retry, even if it
+            # opened after submission. A later reconnect must still act now.
+            connection = getattr(e, "preparation_generation", book.connections)
             for claim in item.claims:
                 if claim.channel not in reached:
                     book.attempt_failed(claim.channel, claim.op_id, connection)

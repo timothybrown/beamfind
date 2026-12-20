@@ -3475,6 +3475,7 @@ class InstrumentWorker:
         # The connection that met the fault, for its report: a quarantine
         # incident's probe may open another before the report is made.
         where = (self._node, self._usb_path, self._last_good_wall)
+        generation = self.state.generation
         gone = ctx._gone or _find(error, DeviceGone) or _find(collected, DeviceGone)
         transport = self._transport
         tried: str | None = None
@@ -3553,6 +3554,13 @@ class InstrumentWorker:
             if fault is not None:
                 _attach(unavailable, fault)
             error = unavailable
+        if error is not None and stage in ("open", "identify"):
+            # A caller deciding when to retry may already have heard of a
+            # newer connection by the time it receives this error.
+            try:
+                error.preparation_generation = generation  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
         return error
 
     def _lost(self, item: _Item, error: DeviceGone) -> str:
