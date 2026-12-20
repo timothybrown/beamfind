@@ -503,6 +503,9 @@ _FLUKE45 = "src/beamfind/instruments/fluke45.py"
 _FLUKE45_TESTS = "tests/instruments/test_fluke45.py"
 _DIRECT_LEAVE = "test_a_direct_leave_with_no_current_primary_is_refused_end_to_end"
 _FLUKE45_RANGE = "test_a_fluke45_range_change_in_current_is_refused_end_to_end"
+_MISMATCH_ENTRY = (
+    "test_an_unmarked_entry_with_a_mismatch_recorded_is_refused_end_to_end"
+)
 _METER_EFFECTS = "src/beamfind/meter/effects.py"
 _NEVER = "                    if False:\n"
 _RANGE_IN_CURRENT = (
@@ -2531,7 +2534,7 @@ MUTANTS = (
     Mutant(
         "METER_ENTRY_MISMATCH",
         "an unmarked entry to current goes on with a wiring mismatch recorded",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _METER_EFFECTS,
@@ -2539,6 +2542,8 @@ MUTANTS = (
                 "        return True\n",
             ),
         ),
+        (f"{_FLUKE45_TESTS}::{_MISMATCH_ENTRY}",),
+        'assert failed and "ADC" not in sent, (said, sent)',
     ),
     Mutant(
         "METER_FLUKE45_RANGE",

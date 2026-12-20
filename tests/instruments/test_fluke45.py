@@ -1732,6 +1732,22 @@ async def test_an_unreadable_record_refuses_only_the_unmarked_entry(tmp_path):
         assert result.sent == ["ADC"] and result.probe.outcome == "10A"
 
 
+async def test_an_unmarked_entry_with_a_mismatch_recorded_is_refused_end_to_end(
+    tmp_path,
+):
+    # A mismatch on record (here an unreadable record, which counts as one):
+    # meter_configure refuses the entry to DC current, and ADC is never sent.
+    state = tmp_path / "app-state"
+    state.mkdir()
+    (state / "meter.jack-mismatch.json").write_text("{not json")
+    async with meter_app(tmp_path, current_jack="10A") as (_, sim, call):
+        sim.move_lead("10A")
+        start = len(sim.log)
+        failed, said = await call("meter_configure", {"function": "ADC"})
+        sent = [e.detail["text"] for e in sim.log[start:] if e.kind == "line"]
+        assert failed and "ADC" not in sent, (said, sent)
+
+
 async def test_a_direct_set_that_changes_the_current_path_is_refused_naming_the_tool(
     tmp_path,
 ):
