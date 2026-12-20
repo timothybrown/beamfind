@@ -1138,3 +1138,43 @@ async def test_an_unreadable_field_keeps_its_last_known_value(tmp_path):
             await rig.set("TRIGGER 2")
         assert "TRIGGER 2" not in rig.since(count), rig.since(count)
         assert rig.worker.takeovers() == 1
+
+
+async def test_a_change_locks_the_panel_before_it_reads(tmp_path):
+    # Local; a direct OHMS passes its function checks with volts on. Just after
+    # the last read those checks use, the user tries to select DC current at the
+    # panel: the panel is already locked, so OHMS never meets a current function.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        tried = []
+        function = rig.driver._function
+        calls = []
+
+        def then_panel(ctx, display):
+            found = function(ctx, display)
+            calls.append(display)
+            if display == 2 and calls.count(2) == 2:  # live_predicates' FUNC2?
+                try:
+                    rig.sim.turn("function", "ADC")
+                    tried.append("turned")
+                except sim_module.PanelLocked:
+                    tried.append("locked")
+            return found
+
+        rig.driver._function = then_panel
+        count = len(rig.lines)
+        await rig.set("OHMS")
+        lines = rig.since(count)
+        assert tried == ["locked"], (tried, lines)
+        assert rig.sim.state.function == "OHMS"
+        # And REMS came before every read of the change but the start's *ESR?.
+        rems = lines.index("REMS")
+        assert [line for line in lines[:rems] if line.endswith("?")] == [
+            "*ESR?",
+            "TRIGGER?",
+        ], lines
+    # A direct *TRG still takes no remote (trigger type 2).
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.sim.turn("trigger", 2)
+        count = len(rig.lines)
+        await rig.set("*TRG")
+        assert "REMS" not in rig.since(count), rig.since(count)

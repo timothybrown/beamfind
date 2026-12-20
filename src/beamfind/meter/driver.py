@@ -146,6 +146,22 @@ class MeterDriver(Driver):
         with self.write_sequence(ctx, turning_off=True) as found:
             yield found
 
+    @contextmanager
+    def changing(self, ctx: SequenceContext) -> Iterator[list[str]]:
+        """Frame a sequence that changes the meter: ``write_sequence(ctx)``, then
+        at once the change's comparison and its remote (``settle``), so the panel
+        is locked before the body reads anything it judges the change by. A typed
+        tool that writes starts here. Yields what the start found from before the
+        call."""
+        with self.write_sequence(ctx) as found:
+            self.settle(ctx)
+            yield found
+
+    def settle(self, ctx: SequenceContext, *, remote: bool = True) -> None:
+        """Run a change's comparison now, taking remote first (``remote``), if it
+        is still due in this sequence. The class's default does nothing; a family
+        that defers its comparison to a change's first hook runs it here."""
+
     @classmethod
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): no outputs and

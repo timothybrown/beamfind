@@ -220,6 +220,8 @@ class Fluke45Family(MeterDriver):
         # The session's state, on the worker's thread (see ``_start``).
         self._frame: tuple[SequenceContext, SequenceKind] | None = None
         self._entered: SequenceContext | None = None  # sent REMS in this framing
+        # A change's comparison, due at its first hook (``settle``).
+        self._due: tuple[SequenceContext, SequenceKind] | None = None
         # The trigger type the comparison read, in that sequence.
         self._trigger: tuple[SequenceContext, int | None] | None = None
         self._read_in: SequenceContext | None = None  # read ``remembered`` in it
@@ -318,6 +320,7 @@ class Fluke45Family(MeterDriver):
         it, whether a Touch Hold threshold is beyond the profile's, and whether a
         current function is on either display, read now with FUNC1? and FUNC2? (a
         display whose function can't be read counts as current)."""
+        self.settle(ctx)
         found: dict[str, bool] = {}
         profile = ctx.unit.profile
         if profile in PROFILES:
@@ -431,6 +434,8 @@ class Fluke45Family(MeterDriver):
         nothing."""
         frame, self._frame = self._frame, None
         entered, self._entered = self._entered, None
+        if self._due is not None and self._due[0] is ctx:
+            self._due = None  # the body reached no hook: nothing judged, or sent
         if not ctx.unit.identity:
             # The body's error read found bit 7: the meter powered up local, and
             # nothing goes before *IDN? again (the next sequence reads it all).
@@ -462,9 +467,12 @@ class Fluke45Family(MeterDriver):
         """The power-on bit (``_read_events``, the one place ``*ESR?`` is read),
         and what a power cycle means for this sequence (``_after_power_on``); the
         stream stopped if a power cycle left that to do; the connection's pending
-        notes; then the comparison, with REMS between the trigger type and the
-        rest for a change (``_compare``). Returns the error bits found from before
-        this call, or None for a hand-back that stops at a power cycle."""
+        notes; then the comparison (``_compare``): at once for a read or a
+        hand-back; for a change, at its first hook (``settle``), which takes
+        remote between the trigger type and the rest, so the panel is locked
+        before anything the change is judged by is read (only a direct ``*TRG``,
+        which changes nothing, takes none). Returns the error bits found from
+        before this call, or None for a hand-back that stops at a power cycle."""
         found = self._error_lines(self._read_events(ctx))
         if self._power_on_pending:
             self._power_on_pending = False
@@ -475,7 +483,10 @@ class Fluke45Family(MeterDriver):
         notes, self._pending_notes = self._pending_notes, []
         for note in notes:
             ctx.note(note)
-        self._compare(ctx, kind)
+        if kind in ("setting", "approved"):
+            self._due = (ctx, kind)  # at the change's first hook (``settle``)
+        else:
+            self._compare(ctx, kind, remote=False)
         return found
 
     def _read_events(self, ctx: SequenceContext) -> int:
@@ -622,15 +633,32 @@ class Fluke45Family(MeterDriver):
             ctx.send("local")
         ctx.record_remote("local")
 
-    def _compare(self, ctx: SequenceContext, kind: SequenceKind) -> None:
+    def settle(self, ctx: SequenceContext, *, remote: bool = True) -> None:
+        """Run a change's comparison, due since its start, if it hasn't run in this
+        sequence: REMS after the trigger type (``remote``, unless the meter is
+        held already or the trigger type is 4, 5 or unknown), then the rest. Every
+        hook a change's body reaches first calls it (``direct_snapshot``,
+        ``snapshot``, ``live_predicates``, ``before_write``); a typed tool's body
+        starts with it (``MeterDriver.changing``), before anything it reads."""
+        due = self._due
+        if due is None or due[0] is not ctx:
+            return
+        self._due = None
+        self._compare(ctx, due[1], remote=remote)
+
+    def _compare(
+        self, ctx: SequenceContext, kind: SequenceKind, *, remote: bool
+    ) -> None:
         """Read the comparison set (Design 8) and compare it with what Beamfind
-        last set or read, the trigger type first (``before_write`` takes remote
-        by it). A difference while a session held the meter in
+        last set or read, the trigger type first, then REMS for a change
+        (``remote``: ``_take_remote``), then the rest. A difference while a session held the meter in
         remote before this sequence is a takeover (``remote="unknown"``: the
         local key leaves no trace), and a change is then refused; otherwise it
         is reported and remembered."""
         trigger = self._number(ctx, "trigger")
         self._trigger = (ctx, trigger)
+        if remote:
+            self._take_remote(ctx)
         fresh = self._configuration(ctx, trigger)
         changed = _differences(self.remembered, fresh)
         unread = self._unread
@@ -749,18 +777,19 @@ class Fluke45Family(MeterDriver):
         makes the next comparison fail closed. ``*TRG`` changes no setting: it
         takes no remote and costs no read-back."""
         if form.wire == TRIGGER_WIRE:
-            return  # it changes no setting: no remote, and nothing to read back
+            # It changes no setting: no remote, and nothing to read back.
+            self.settle(ctx, remote=False)
+            return
+        self.settle(ctx)
         self._take_remote(ctx)
         self._read_in = None
         self._unread = ctx
 
     def _take_remote(self, ctx: SequenceContext) -> None:
-        """REMS before a change's first write of the caller's, unless the meter is
-        held in remote already (it is never sent again then), the sequence only
-        reads, or the trigger type is 4, 5 or unknown (the panel's way out of
-        remote in types 4 and 5 isn't its usual keys, and setters work in local).
-        Not before the comparison: on a meter nobody holds, a panel change is
-        reported, never refused, so the panel isn't locked for the reads."""
+        """REMS for a change, unless the meter is held in remote already (it is
+        never sent again then), the sequence only reads, or the trigger type is 4,
+        5 or unknown (the panel's way out of remote in types 4 and 5 isn't its
+        usual keys, and setters work in local)."""
         frame, seen = self._frame, self._trigger
         if (
             self._entered is ctx
@@ -778,10 +807,17 @@ class Fluke45Family(MeterDriver):
         with ctx.framing():
             ctx.send("remote")
 
+    def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
+        """The direct set's first hook: its comparison, with REMS unless it is
+        ``*TRG``; then ``snapshot``."""
+        self.settle(ctx, remote=parsed.form.wire != TRIGGER_WIRE)
+        return self.snapshot(ctx)
+
     def snapshot(self, ctx: SequenceContext) -> dict:
         """The comparison set as read now (once per sequence, unless written since),
         what couldn't be read unknown; it becomes the remembered configuration
         (``_remember``)."""
+        self.settle(ctx)
         if self._read_in is not ctx or self._last_read is None:
             fresh = self._configuration(ctx, self._number(ctx, "trigger"))
             self._remember(ctx, fresh)
@@ -842,6 +878,7 @@ class Fluke45Family(MeterDriver):
         unit = self.unit.name
         self.forget()
         self._read_in = None
+        self._due = None
         step = "Ctrl-C"
         try:
             ctx.clear()
