@@ -31,6 +31,7 @@ change), the hand-back's LOCS, and the one recovery attempt (``recover``: Ctrl-C
 then ``*IDN?``; otherwise the meter is absent, never quarantined).
 """
 
+import contextlib
 import math
 import re
 import time
@@ -364,13 +365,18 @@ class Fluke45Family(MeterDriver):
     # The start of every sequence: the power-on bit, then the comparison
 
     def on_connect(self, ctx: SequenceContext) -> None:
-        """The connect sequence, after the opening Ctrl-C and ``*IDN?``: ``*ESR?``
+        """The connect sequence, after the opening Ctrl-C and ``*IDN?``: what was
+        remembered is forgotten unless the meter is recorded held in remote (the
+        worker's identity check has matched the same serial, so a panel change
+        while the link was down is still a takeover); ``*ESR?``
         read and cleared (bit 7 here means a power-up before this connection, so
         the meter is identified once more, a meter held in remote before this
         call counts it as a takeover, and an approved call is refused); the stream
         stopped (``_set_up_link``); then LOCS, unless the meter is recorded held in
         remote, so the panel is free and its remote state known."""
-        self.forget()
+        if ctx.unit.remote != "held":
+            self.forget()
+        self._read_in = None
         self._stream_stopped = False
         self._setup_due = True
         self._expected_bits = 0
@@ -785,9 +791,9 @@ class Fluke45Family(MeterDriver):
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """The one recovery attempt after ambiguous I/O: Ctrl-C, then ``*IDN?``,
         through the worker's identity check. The command that met it is never sent
-        again. Both answered: OK, and the result says the panel may be in a menu;
-        while a session held the meter in remote before this call, that counts as
-        a takeover. Anything else raises DeviceGone, naming the panel menu, the
+        again. Either way, while a session held the meter in remote before this
+        call, it counts as a takeover. Both answered: OK, and the result says the
+        panel may be in a menu. Anything else raises DeviceGone, naming the panel menu, the
         power switch and the RS-232 settings: the meter is then absent, and the
         next call opens it again. It raises nothing else and never quarantines or
         wedges the meter, which bench_safe never visits and which mustn't block
@@ -812,18 +818,27 @@ class Fluke45Family(MeterDriver):
                 f"{what} after {error.command or 'a command'} lost its answer"
                 f" ({type(e).__name__}: {e}): {GONE_STEPS}"
             )
+            # A meter held in remote that drops lines (a menu the user opened
+            # after taking the panel back) counts as a takeover here too.
+            with contextlib.suppress(Exception):
+                self._held_line_dropped(ctx)
             raise gone from e
         ctx.note(
             f"{unit} lost the answer to {error.command or 'a command'}, which wasn't"
             f" sent again; Ctrl-C and *IDN? then answered: {MENU_STEPS}"
         )
+        self._held_line_dropped(ctx)
+        return Health.OK
+
+    def _held_line_dropped(self, ctx: SequenceContext) -> None:
+        """A takeover (remote unknown) when a session held the meter in remote
+        before this call and it isn't taken back already."""
         if ctx.remote_at_start == "held" and ctx.remote_hold() != "taken_back":
             ctx.report_takeover(
-                f"{unit} dropped a line while a session held it in remote, as an"
-                " open panel menu does",
+                f"{self.unit.name} dropped a line while a session held it in"
+                " remote, as an open panel menu does",
                 remote="unknown",
             )
-        return Health.OK
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         """An ``*IDN?`` reply that begins with the command itself shows the meter

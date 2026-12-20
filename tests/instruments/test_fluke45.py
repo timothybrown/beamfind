@@ -1011,3 +1011,48 @@ async def test_a_change_never_read_back_never_hides_a_takeover(tmp_path):
             await rig.set("RATE M")
         await rig.set("TRIGGER 2")
         assert rig.worker.takeovers() == 0
+
+
+async def test_a_failed_recovery_while_held_is_a_takeover(tmp_path):
+    # Held; the user takes the panel back and opens a menu; a read loses its
+    # prompt, and recovery's *IDN? is dropped too (the menu still open). The menu
+    # closed and a setting changed at the panel, the next change is refused as
+    # taken back, with no setter sent.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        PANEL.take_back(rig.sim)
+        rig.sim.open_menu()
+        with pytest.raises(AmbiguousIO):
+            await rig.query("FUNC1?")
+        assert rig.health is Health.ABSENT
+        assert rig.worker.takeovers() == 1
+        rig.sim.close_menu()
+        PANEL.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        lines = rig.since(count)
+        assert set(_setters(lines)) <= {"LOCS"}, lines
+
+
+async def test_a_reconnect_while_held_keeps_the_baseline(tmp_path):
+    # Held; the cable unplugged (no recovery: the device went away), a setting
+    # changed at the panel meanwhile: the link opened again compares with what
+    # Beamfind last read, so the change is a takeover and no setter goes.
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        rig.hold = "held"
+        await rig.set("TRIGGER 1")
+        rig.sim.gone = True
+        with pytest.raises(Exception):  # noqa: B017 - it went away
+            await rig.query("FUNC1?")
+        assert rig.health is Health.ABSENT
+        assert rig.worker.takeovers() == 0
+        rig.sim.gone = False
+        PANEL.take_back(rig.sim)
+        PANEL.change(rig.sim)
+        count = len(rig.lines)
+        with pytest.raises(ToolError, match=TAKEN_BACK):
+            await rig.set("TRIGGER 2")
+        assert "TRIGGER 2" not in rig.since(count), rig.since(count)
+        assert rig.worker.takeovers() == 1
