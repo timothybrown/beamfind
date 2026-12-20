@@ -1205,6 +1205,25 @@ async def test_a_recovery_stops_the_stream_again(tmp_path):
         assert stream_line((await rig.query("VAL?")).reply)
 
 
+@pytest.mark.parametrize("during_read", [False, True])
+async def test_health_reason_after_power_on(tmp_path, during_read):
+    async with meter_rig(FAMILY, make_sim, tmp_path) as rig:
+        assert (await rig.status()).health_reason == "identified at start-up"
+        generation = rig.worker.state.generation
+        if during_read:
+            rig.after_reply(
+                "measure.display", lambda n: rig.sim.power_cycle() if n == 1 else None
+            )
+            assert (await rig.read()).partial
+            assert rig.worker.state.identity is None
+        else:
+            rig.sim.power_cycle()
+        status = await rig.status()
+        assert rig.worker.state.generation == generation and status.health is Health.OK
+        assert "identified again" in status.health_reason
+        assert "power-on" in status.health_reason
+
+
 async def test_a_power_cycle_inside_a_change_ends_it_quietly(tmp_path):
     # The change went out; the meter was then switched off and on, and the
     # sequence's own error read found bit 7. The meter powers up local, so the
