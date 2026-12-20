@@ -22,7 +22,7 @@ from beamfind.generator.driver import GeneratorDriver
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
-from beamfind.transports.base import AmbiguousIO
+from beamfind.transports.base import AmbiguousIO, TransportError
 from beamfind.workers import (
     Authority,
     Health,
@@ -607,6 +607,47 @@ async def outputs_not_off_reads_afresh(r):
     assert r.worker.state.snapshot["channels"][r.channel]["live"] == "off"
 
 
+def _live(r):
+    return r.worker.state.snapshot["channels"][r.channel]["live"]
+
+
+async def a_direct_reading_of_on_is_the_latest_reading(r):
+    await r.tool("status")
+    assert _live(r) == "off"
+    r.adapter.turn_on(r.sim)
+    await r.direct(r.adapter.output)
+    assert _live(r) == "on" and r.driver.busy_reasons(r.worker.state)
+
+
+async def a_failed_output_read_leaves_it_unknown(r):
+    await r.tool("status")
+    r.tap.rewrite = lambda m: (
+        (lambda _: b"x" * 256 + b"\n") if m == r.adapter.output else None
+    )
+    with pytest.raises(TransportError):
+        await r.tool("status")
+    assert _live(r) == "unknown"
+    r.tap.rewrite = None
+    await r.tool("status")
+    assert _live(r) == "off"
+
+
+async def a_refused_identity_leaves_the_outputs_unknown(r):
+    await r.tool("status")
+    r.garble(r.adapter.identify)
+    with pytest.raises(ToolError):
+        await r.direct(r.adapter.identify)
+    assert r.worker.state.identity is None and _live(r) == "unknown"
+
+
+async def a_write_not_checked_after_leaves_the_output_unknown(r):
+    await r.tool("status")
+    r.tap.after = lambda m: r.garble(r.adapter.errors) if "?" not in m else None
+    with pytest.raises(ToolError):
+        await r.tool("configure", frequency=2000)
+    assert _live(r) == "unknown"
+
+
 CHECKS = {
     fn.__name__: fn
     for fn in (
@@ -629,6 +670,10 @@ CHECKS = {
         a_link_that_cannot_be_cleared_leaves_the_output_unknown_with_the_panel_way,
         busy_reasons_name_on_and_unknown_outputs,
         outputs_not_off_reads_afresh,
+        a_direct_reading_of_on_is_the_latest_reading,
+        a_failed_output_read_leaves_it_unknown,
+        a_refused_identity_leaves_the_outputs_unknown,
+        a_write_not_checked_after_leaves_the_output_unknown,
     )
 }
 

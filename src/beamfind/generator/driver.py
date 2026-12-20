@@ -37,8 +37,10 @@ from beamfind.generator.types import (
     OutputOffArgs,
 )
 from beamfind.instruments.base import (
+    IDN_ENTRY,
     CallContext,
     Driver,
+    Identity,
     OutputState,
     SafeReport,
     ToolError,
@@ -212,8 +214,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         bounds = self.signed_limits(channel)
         settings = self.read_settings(ctx, channel)
         limits = self.read_limits(ctx, channel)
-        output = self.read_output(ctx, channel)
-        self._record(ctx, {channel: output})
+        output = self.output_now(ctx, channel)
         signal = peaks(row, settings, bounds.load, instrument_limits=limits)
         return ChannelStatus(
             output=output,
@@ -356,10 +357,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         change_unit = current.settings["unit"] != "Vpp"
         if change_load:
             ctx.check_cancelled()
+            self._forget(ctx, channel)
             self.set_load(ctx, channel, load)
             self._check_errors(ctx)
         if change_unit:
             ctx.check_cancelled()
+            self._forget(ctx, channel)
             self.set_vpp(ctx, channel)
             self._check_errors(ctx)
         if change_load or change_unit:
@@ -445,6 +448,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     self.require_internal(current, name)
                 ctx.check_cancelled()
                 previous = current.settings
+                self._forget(ctx, channel)
                 expected = self.write_setting(ctx, channel, name, value, previous)
                 self._check_errors(ctx)
                 current = self._channel(ctx, channel)
@@ -556,10 +560,45 @@ class GeneratorDriver(GeneratorHooks, Driver):
         readings: dict[str, OutputState] = {}
         try:
             for ch in self.unit.limits:
-                readings[ch] = self.read_output(ctx, ch)
+                readings[ch] = self.output_now(ctx, ch)
         finally:
             self._record(ctx, readings, whole=True)
         return readings
+
+    def output_now(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """Read the channel's output. ``observe_reply`` stores the reading; a
+        read that fails leaves the output unknown."""
+        try:
+            return self.read_output(ctx, channel)
+        except BaseException:
+            self._forget(ctx, channel)
+            raise
+
+    def _forget(self, ctx: SequenceContext, channel: str) -> None:
+        """Before a write to the channel: unknown until read again."""
+        self._record(ctx, {channel: "unknown"})
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        # Every output reading, the class's own and direct ones, is the latest.
+        channel = self.output_entry(entry_id)
+        if channel in self.unit.limits:
+            self._record(ctx, {channel: self.output_state(reply)})
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        # A direct reading replaces the output's, even if it fails; an identity
+        # check that fails leaves the connection unidentified.
+        if parsed.entry.id == IDN_ENTRY:
+            self._record(ctx, {}, whole=True)
+        elif (channel := self.output_entry(parsed.entry.id)) in self.unit.limits:
+            self._forget(ctx, channel)
+
+    def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        self._record(ctx, {}, whole=True)
+
+    def identify(self, ctx: SequenceContext) -> Identity:
+        # Until this identity is accepted, nothing read before it stands.
+        self._record(ctx, {}, whole=True)
+        return super().identify(ctx)
 
     def snapshot(self, ctx: SequenceContext) -> dict:
         self._read_outputs(ctx)
@@ -703,7 +742,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     with sending():
                         self.send_off(ctx, ch)
                 for ch in self.unit.limits:
-                    readings[ch] = self.read_output(ctx, ch)
+                    readings[ch] = self.output_now(ctx, ch)
                     # Timer point, not on ``timer_item``: for a channel in
                     # ``channels`` read off, book.verified_off(ch, mark[ch]).
         finally:

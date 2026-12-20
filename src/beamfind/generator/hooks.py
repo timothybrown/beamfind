@@ -15,6 +15,14 @@ class GeneratorHooks(ABC):
         """On or off as read, else unknown. Never infer it from other state."""
 
     @abstractmethod
+    def output_entry(self, entry_id: str) -> str | None:
+        """The channel whose output a query of this catalog entry reads, if any."""
+
+    @abstractmethod
+    def output_state(self, reply: str) -> OutputState:
+        """An output query's reply as on or off, else unknown."""
+
+    @abstractmethod
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         """Send the channel's turn-off, and nothing else."""
 

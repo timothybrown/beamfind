@@ -477,11 +477,15 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             raise ToolError(f"{self.unit.name} has no channel {channel}.")
 
     def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
-        # Programmer p. 2-34. On the bench 0 meant off, also in DC.
         self._check_channel(channel)
-        return {"0": "off", "1": "on"}.get(
-            ctx.query("output.state", {"x": 1}).strip(_SPACE), "unknown"
-        )
+        return self.output_state(ctx.query("output.state", {"x": 1}))
+
+    def output_entry(self, entry_id: str) -> str | None:
+        return "CH1" if entry_id == "output.state" else None
+
+    def output_state(self, reply: str) -> OutputState:
+        # Programmer p. 2-34. On the bench 0 meant off, also in DC.
+        return {"0": "off", "1": "on"}.get(reply.strip(_SPACE), "unknown")
 
     def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
         self._check_channel(channel)
@@ -839,7 +843,7 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         self, ctx: SequenceContext, parsed: ParsedCommand
     ) -> dict[str, bool]:
         for channel in self.unit.limits:
-            self.require_off(channel, self.read_output(ctx, channel))
+            self.require_off(channel, self.output_now(ctx, channel))
         return {"output_live": False}
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
