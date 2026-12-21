@@ -186,6 +186,7 @@ TABLE = [
     _c("TRIGger:A:EDGE:SLOpe", "_set_slope", "_slope"),
     _c("TRIGger:A:EDGE:SOUrce", "_set_trigger_source", "_trigger_source"),
     _c("TRIGger:A:HOLDoff:TIMe", "_set_holdoff", "_holdoff"),
+    _c("TRIGger:A:LEVel", None, "_source_level"),
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
     _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
     _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),

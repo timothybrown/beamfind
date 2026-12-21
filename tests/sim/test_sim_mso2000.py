@@ -2239,6 +2239,9 @@ SETTLED_BY = {
     "Digital settings:": "2026-12-21",
     "Digital defaults:": None,
     "Digital timebase:": None,
+    "Digital transfer:": "2026-12-21",
+    "Digital safety:": None,
+    "Digital samples:": None,
     "Messages:": None,
     "Events:": "2026-12-13 12:52Z, 13:06Z, 13:10Z and 13:13Z",
     "Event details:": None,
@@ -2648,3 +2651,149 @@ def test_digital_thresholds_share_a_pod_and_round_to_twenty_mv(scope):
         target.send(header + "?")
         assert target.idle()
         assert target.events() == ("32", f'113,"Undefined header; {header}"')
+
+
+def test_digital_collection_sends_all_sixteen_bits_from_the_record(scope):
+    sim = scope.sim
+    scope.send("HORizontal:SCAle 200e-6;:SELect:D8 ON;:DATa:WIDth 2")
+    scope.send("DATa:SOUrce DIGital")
+    assert scope.ask("DATa:SOUrce?") == "DIG"
+    assert scope.ask("DATa:WIDth?") == "4"
+    scope.send("DATa:ENCdg RPBinary")
+    assert scope.ask("DATa:ENCdg?") == "RPB"
+    record = sim.acquire()
+    fields, data = fetch(scope, "DIG")
+    assert ";".join(fields) == (
+        '4;32;BIN;RP;MSB;"Digital, unknown coupling, 200.0us/div, 125000 points,'
+        ' Digital mode";125000;Y;"s";16.0000E-9;-1.0000E-3;0;"State";1.0000;'
+        "0.0E+0;0.0E+0;SINGULAR_YT;125000;0"
+    )
+    assert len(data) == 4 * 125000
+    words = struct.unpack_from(">512I", data)
+    assert max(words) < 65536
+    traces = [bytes((word >> i) & 1 for word in words) for i in range(16)]
+    assert len(set(traces)) == 16 and all(set(t) == {0, 1} for t in traces)
+    assert data == sim._record_codes(record, "DIG")
+    [event] = kinds(sim, "waveform")
+    assert event.detail["source"] == "DIG"
+    assert event.detail["acquisition"] == record.id and event.detail["current"]
+
+    # One pulse per bit at its own sample. Only D8 is on.
+    for i in range(16):
+        sim.set_digital_signal(f"D{i}", ((i, 3.3), (i + 1, 0)))
+    scope.send('D0:LABel "DAV"')
+    record = sim.acquire()
+    sim.set_digital_signal("D0", ())
+    scope.send('D0:LABel "";:D0:THREshold 4;:HORizontal:SCAle 1e-6')
+    assert record.digital.lines["D0"].label == "DAV"
+    assert not record.digital.lines["D0"].on
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "125000"
+    assert fetch(scope, "DIG") == (
+        fields,
+        struct.pack(">16I", *(1 << i for i in range(16))) + bytes(4 * (125000 - 16)),
+    )
+    sim.acquire()
+    assert struct.unpack_from(">16I", fetch(scope, "DIG")[1]) == (0,) * 8 + tuple(
+        1 << i for i in range(8, 16)
+    )
+    scope.send("DATa:SOUrce CH1")
+    assert scope.ask("DATa:WIDth?") == "2"
+
+
+def test_digital_width_refusals_and_off_source_hangs(scope):
+    scope.events()
+    with pytest.raises(SimNotModelled, match="D8"):
+        scope.send("DATa:SOUrce D8")
+    scope.send("SELect:D0 ON;:DATa:SOUrce DIGital")
+    for width in (1, 2):
+        scope.send(f"DATa:WIDth {width}")
+        assert scope.events() == (
+            "16",
+            f'528,"Parameter out of range; DATa:WIDth {width}"',
+        )
+        assert scope.ask("DATa:WIDth?") == "4"
+    scope.sim.acquire()
+    scope.send("SELect:D0 OFF")
+    # No line on was never tried. Assume the off-channel hang even with a record.
+    for query in (
+        "DATa:COMPosition:AVAILable?",
+        "WFMOutpre:RECOrdlength?",
+        "WFMOutpre?",
+        "WAVFrm?",
+    ):
+        scope.send(query)
+        assert scope.sim.stalled and scope.idle()
+        scope.sim.reauthorize(USB)
+        scope.reopen()
+        assert scope.events() == (
+            "20",
+            f'2244,"Source waveform is not active; {query}",420,"Query UNTERMINATED"',
+        )
+
+
+def test_digital_sample_offers_only_singular_and_triggers_on_the_lines_edges(scope):
+    setup(scope, source="D8", tdiv="200e-6")
+    scope.send("SELect:D8 ON;:DATa:SOUrce DIGital")
+    assert scope.ask("ACQuire:MODe?") == "SAM"
+    assert scope.ask("DATa:COMPosition:AVAILable?") == "SINGULAR_YT"
+    scope.send("DATa:COMPosition SINGULAR_YT")
+    assert scope.ask("DATa:COMPosition?") == "SINGULAR_YT"
+    assert scope.ask("TRIGger:A:EDGE:SOUrce?") == "D8"
+    assert scope.ask("TRIGger:A:LEVel?") == "1.4000"
+    sim = scope.sim
+    sim.set_digital_signal("D8", ((5, 1), (19, 3), (29, 0)))
+    for slope, sample, pair in (("RISe", 19, (0, 256)), ("FALL", 29, (256, 0))):
+        scope.send(f"TRIGger:A:EDGE:SLOpe {slope}")
+        start = run(scope)
+        scope.clock.sleep(3)
+        assert sim.record.trigger_t == pytest.approx(
+            start + 1.501 + sample * 16e-9, abs=1e-10
+        )
+        data = fetch(scope, "DIG")[1]
+        assert (
+            tuple(w & 256 for w in struct.unpack_from(">2I", data, 4 * 62499)) == pair
+        )
+    scope.send("D15:THREshold 4")
+    assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
+
+
+def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):
+    # The bench read the settings at each combination. Fetching a half record
+    # and enabling just one line per pod are inferences.
+    for nominal in (100000, 1000000):
+        scope.send(f"HORizontal:RECOrdlength {nominal}")
+        for scale in (1e-8, 1e-6, 1e-4, 1e-3, 0.04):
+            scope.send(f"HORizontal:SCAle {scale}")
+            fast = scale <= nominal / 1e10
+            length = nominal if fast else nominal * 5 // 4
+            for count in (8, 16):
+                for i in range(16):
+                    scope.send(f"SELect:D{i} {int(i < count)}")
+                factor = 2 if fast and count == 16 else 1
+                rate = 1e9 if fast else length / (10 * scale)
+                assert scope.ask("HORizontal:RECOrdlength?") == str(length)
+                assert (
+                    float(scope.ask("HORizontal:DIGital:RECOrdlength:MAIN?"))
+                    == length / factor
+                )
+                assert float(
+                    scope.ask("HORizontal:DIGital:SAMPLERate:MAIN?")
+                ) == pytest.approx(rate / factor)
+    for i in range(16):
+        scope.send(f"SELect:D{i} {int(i in (0, 8))}")
+    scope.send("HOR:SCA 1e-6;RECO 100000;:DAT:SOU DIG;ENC RPB")
+    assert scope.ask("HOR:DIG:RECO:MAIN?") == "50.0000E+3"
+    assert scope.ask("HOR:DIG:SAMPLER:MAIN?") == "500.0000E+6"
+    scope.sim.acquire()
+    scope.send("SEL:D8 OFF")
+    assert scope.ask("HOR:DIG:RECO:MAIN?") == "100.0000E+3"
+    assert scope.ask("HOR:DIG:SAMPLER:MAIN?") == "1.0000E+9"
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "50000"
+    fields, data = fetch(scope, "DIG")
+    assert fields[6] == fields[17] == "50000"
+    assert fields[9] == "2.0000E-9" and len(data) == 50000 * 4
+    scope.send("HOR:SCA 1e-3;RECO 1000000")
+    scope.sim.acquire()
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "1250000"
+    fields, data = fetch(scope, "DIG")
+    assert fields[9] == "8.0000E-9" and len(data) == 5000000

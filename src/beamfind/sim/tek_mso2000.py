@@ -53,6 +53,7 @@ on it; a hung device ignores it.
 """
 
 import errno
+import itertools
 import math
 import os
 import random
@@ -66,6 +67,8 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
+
+import numpy as np
 
 from beamfind.config import UnitConfig
 from beamfind.sim._tek_mso2000_wire import (
@@ -212,7 +215,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " switch; plain numbers. Errors: an unknown keyword 141 (the bench saw 141"
         " for a bus type on 2026-12-09), a non-number 104, a value outside the"
         " manual's set 222 (ACQuire:NUMAVg not a power of two from 2 to 512,"
-        " DATa:WIDth other than 1 or 2, a record length other than 100000, 125000,"
+        " analog DATa:WIDth other than 1 or 2, a record length other than 100000, 125000,"
         " 1000000 or 1250000), too many arguments 108 and none 109. The values"
         " modelled for analog include CH1 to CH4 (and LINE for the trigger),"
         " RIBinary, SAMple and AVErage. Not yet settled on the bench."
@@ -286,6 +289,37 @@ SIM_ASSUMPTIONS: list[str] = [
         " longer analog lengths. Both digital queries gave NR3. Infer the same"
         " halving whenever both pods have any line on at the 1 GS/s ceiling,"
         " otherwise keep the full length. No half record was fetched. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital transfer: DIGital reads DIG and selects width 4. Width 1 or 2"
+        " gives 528 and ESR 16. Sample and Average offer SINGULAR_YT. RPBinary"
+        " reads RPB. WAVFrm? gives 32-bit MSB-first words, State, multiplier 1,"
+        " zero offsets and filter, and an integer length (125000 or 1250000)."
+        " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
+        " enabled also worked. Edge Singles completed on D0 and D8. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Digital safety: with no line on, assume the off-channel hang and events"
+        " for AVAILable?, WFMOutpre queries and WAVFrm?. Untested with all lines off"
+        " on 2026-12-21. Assume analog width returns on leaving DIG, reset encoding"
+        " to RIB on analog selection and select SINGULAR_YT on entering DIG. Model"
+        " only RIB and RPB for DIG. Reject other widths with 528. Single-line"
+        " sources are deliberately outside the model and raise SimNotModelled. The"
+        " unqualified LEVel? is modelled only for digital edge sources. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital samples: infer Dn at bit n for every line, enabled or not"
+        " (Prog pp. 2-130 to 2-131, only D0 and D8 isolated on 2026-12-21)."
+        " Leave bits 16 to 31 zero, including the unmodelled analog logic bits."
+        " Use distinct 0 to 3.3 V square waves or scripted voltages. High means"
+        " strictly above threshold. Assume either edge triggers at its sample,"
+        " even if hidden, with no skew. Sample zero is READY for a script."
+        " Centre the digital span using its own interval and the same delay or"
+        " trigger position. Use the last displayed collection, also in Average,"
+        " zeros if absent or interrupted, and the usual slicing and byte pacing. "
         "Not yet settled on the bench."
     ),
     (
@@ -454,7 +488,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " event of its own. Settled on the bench (2026-12-13 13:13Z)."
     ),
     (
-        "Waveform replies: WAVFrm? answers the 19 preamble fields in the bench's"
+        "Waveform replies: analog WAVFrm? answers the 19 preamble fields in the bench's"
         " formats, the block and an LF; the WFMOutpre queries answer one field each,"
         " the record's for a channel in it. YOFf is the channel's position in"
         " digitizing levels, as the bench's CH3 and CH4 read (13:06Z), and"
@@ -494,7 +528,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " CH3 off, CH3 and CH4 at -2 and -0.06 divisions, 40 ms a division with a"
         " 100k record, an edge trigger on the line in Auto, rising, 20 ns holdoff,"
         " DATa:SOUrce CH4), the first channels of them for a smaller model; but"
-        " stopped with no record, nothing on any input but the line, headers on,"
+        " stopped with no record, quiet analog channels, live mains, headers on,"
         " the panel unlocked and 401 queued. Not yet settled on the bench."
     ),
     (
@@ -628,7 +662,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " through completion. Not yet settled on the bench."
     ),
     (
-        "Triggering: only an edge trigger fires, at each crossing of the source's"
+        "Triggering: analog edge triggers fire at each crossing of the source's"
         " level with the slope: a sine's (amplitude_v is its peak), never a steady"
         " or absent signal's, and the line's 60 Hz at its zero crossings, whatever"
         " the level; a channel coupled to GND never triggers; holdoff is ignored."
@@ -803,6 +837,55 @@ class ChannelState:
         self.offset = min(max(self.offset, -limit), limit)
 
 
+@dataclass(frozen=True)
+class DigitalSignal:
+    """A 0 to 3.3 V square wave, or voltage changes at named samples."""
+
+    half_period: int = 0
+    steps: tuple[tuple[int, float], ...] = ()
+
+    def edge(self, first: int, threshold: float, rising: bool) -> int | None:
+        """Index of the next matching transition, starting at sample first."""
+        if self.half_period:
+            if 0 <= threshold < 3.3:
+                period = 2 * self.half_period
+                phase = self.half_period if rising else 0
+                return first + (phase - first) % period
+            return None
+        previous = 0 > threshold
+        for index, volts in self.steps:
+            high = volts > threshold
+            if index >= first and high != previous and high == rising:
+                return index
+            previous = high
+        return None
+
+    def add_bit(
+        self, words: np.ndarray, first: int, threshold: float, bit: int
+    ) -> None:
+        """Set this line's bit over each high part of the record."""
+        if self.half_period:
+            if threshold < 0:
+                words |= bit
+            elif threshold < 3.3:
+                # Repeat one cycle, including its phase at the first sample.
+                period = 2 * self.half_period
+                cycle = np.arange(period) + first % period
+                high = cycle % period >= self.half_period
+                words |= np.tile(
+                    high.astype(np.uint32) * bit, words.size // period + 1
+                )[: words.size]
+            return
+        start, high = 0, 0 > threshold
+        for index, volts in self.steps:
+            stop = max(0, index - first)
+            if high:
+                words[start:stop] |= bit
+            start, high = stop, volts > threshold
+        if high:
+            words[start:] |= bit
+
+
 @dataclass
 class LineState:
     """One digital input. All eight lines of a pod share a threshold."""
@@ -810,6 +893,25 @@ class LineState:
     on: bool = False
     threshold: float = 1.4
     label: str = ""
+
+
+@dataclass
+class DigitalRecord:
+    """One collection, including the inputs that were off during acquisition."""
+
+    lines: dict[str, LineState]
+    signals: dict[str, DigitalSignal]
+    length: int
+    dt: float
+    xzero: float
+    first: int  # sample in the input scripts at the start of this record
+
+    def codes(self) -> bytes:
+        words = np.zeros(self.length, dtype=np.uint32)
+        for name, line in self.lines.items():
+            bit = 1 << int(name[1:])
+            self.signals[name].add_bit(words, self.first, line.threshold, bit)
+        return words.astype(">u4", copy=False).tobytes()
 
 
 @dataclass
@@ -821,7 +923,8 @@ class Acquisition:
     (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
     end (``complete``; one cut short by a stop holds only -128 codes); what started
     its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
-    the channels that were on.
+    the analog channels that were on. The optional digital collection holds
+    all sixteen inputs when any was enabled.
 
     The rest is what its preamble describes, as acquired: the mode, time/div, the
     actual record length, the delay, and each channel's settings and signal.
@@ -846,6 +949,7 @@ class Acquisition:
     signals: dict[str, Signal] = field(default_factory=dict)
     codes: dict[str, bytes] = field(default_factory=dict)
     displayed: bool = True  # an interrupted acquisition may never replace the trace
+    digital: DigitalRecord | None = None
 
 
 @dataclass
@@ -864,6 +968,7 @@ class _Acquiring:
     roll: bool
     single: bool  # a restore can overwrite STOPAfter before it sends STATE 0
     scan_from: float = -math.inf  # READY: triggers count from here
+    ready_t: float | None = None  # sample zero of the digital inputs
     trigger_t: float | None = None
     force_origin: str | None = None  # what forced the trigger under way
     force_at: float | None = None  # READY: when a force on its way triggers
@@ -935,7 +1040,7 @@ def _esr_bit(code: int) -> int:
         return PON
     if 100 <= code < 200:
         return CME
-    if 200 <= code < 300 or 2000 <= code < 3000:
+    if 200 <= code < 300 or 2000 <= code < 3000 or code == 528:
         return EXE
     if 300 <= code < 400:
         return DDE
@@ -1068,7 +1173,9 @@ class SimMSO2000(SimDevice):
     ``data_encoding``, ``data_width``, ``data_start``, ``data_stop``,
     ``image_format``, ``ink_saver``, ``channels`` (a ChannelState per name,
     ``probe_type`` included) and ``reply_delay_s``; and ``signals``, a Signal per
-    channel and for ``LINE``.
+    channel and for ``LINE``. On MSO models, ``lines`` holds D0 through D15.
+    Use ``set_digital_signal`` to supply voltage steps in place of a square wave
+    and ``_record_codes(record, "DIG")`` for the collection as big-endian words.
 
     The acquisition moves on with the clock, and these read it as of now:
     ``running``, ``numacq``, ``trigger_state``, ``record`` (the last record, or
@@ -1150,6 +1257,9 @@ class SimMSO2000(SimDevice):
         self.connection = 0
         quiet = {name: Signal() for name in self.channel_names}
         self.signals = _Signals(self, {**quiet, "LINE": LINE, **(signals or {})})
+        self.digital_signals = {
+            name: DigitalSignal(half_period=5 + i) for i, name in enumerate(self.lines)
+        }
 
         self._log_entries: list[SimEvent] = []
         self._acquiring: _Acquiring | None = None
@@ -1427,6 +1537,23 @@ class SimMSO2000(SimDevice):
 
     # --- Test controls -----------------------------------------------------------
 
+    def set_digital_signal(
+        self, name: str, steps: tuple[tuple[int, float], ...]
+    ) -> None:
+        """Replace a square wave with (sample, volts) changes, initially 0 V.
+
+        Sample zero is READY for each acquisition (negative indices give its
+        history), or the first point for acquire(). Each step lasts to the next.
+        """
+        with self._mutex:
+            self._advance()
+            if name not in self.lines:
+                raise ValueError(f"unknown digital line {name}")
+            changes = tuple((index, volts) for index, volts in steps)
+            if any(a[0] >= b[0] for a, b in itertools.pairwise(changes)):
+                raise ValueError("digital signal samples must increase")
+            self.digital_signals[name] = DigitalSignal(steps=changes)
+
     def acquire(self) -> Acquisition:
         """Test control: one acquisition completes now, of the channels that are on,
         as if triggered now, and the count reads 1 in Sample or the average count in
@@ -1532,7 +1659,7 @@ class SimMSO2000(SimDevice):
         due = (run.phase_end, "auto")  # READY: inf unless running in Auto
         if run.force_at is not None and run.force_at < due[0]:
             due = (run.force_at, "force")
-        trigger = self._next_trigger(run.scan_from)
+        trigger = self._next_trigger(run)
         if trigger is not None and trigger < due[0]:
             due = (trigger, "trigger")
         return due
@@ -1563,6 +1690,7 @@ class SimMSO2000(SimDevice):
             run.phase, run.scan_from, run.force_at = "READY", t, None
             if self._delayed_rearm(run):
                 run.scan_from += 0.09  # fit to the December 19 delayed Average
+            run.ready_t = run.scan_from
             auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
             run.phase_end = t + self.auto_wait_s if auto else math.inf
         elif what == "force":
@@ -1579,12 +1707,23 @@ class SimMSO2000(SimDevice):
         run.force_at = None
         run.phase_end = t + self._spans()[1]
 
-    def _next_trigger(self, after: float) -> float | None:
+    def _next_trigger(self, run: _Acquiring) -> float | None:
         """The trigger source's first crossing of its level with the slope after
         ``after``, or None if it never crosses (SIM_ASSUMPTIONS, Triggering)."""
+        after = run.scan_from
+        if self.trigger_type != "EDG":
+            return None
         source = self.trigger_source
+        if source in self.lines:
+            assert run.ready_t is not None
+            _, dt = self._digital_grid()
+            first = math.ceil((after - run.ready_t) / dt)
+            index = self.digital_signals[source].edge(
+                first, self.lines[source].threshold, self.slope == "RIS"
+            )
+            return None if index is None else run.ready_t + index * dt
         signal = self.signals.get(source, Signal())
-        if self.trigger_type != "EDG" or signal.kind != "sine":
+        if signal.kind != "sine":
             return None
         if signal.freq_hz <= 0 or signal.amplitude_v <= 0:
             return None
@@ -1616,6 +1755,7 @@ class SimMSO2000(SimDevice):
         run.between = "AUTO" if run.trigger_t is None else "TRIG"
         run.after_force = run.force_origin is not None
         run.acq_start, run.trigger_t, run.force_origin = t, None, None
+        run.ready_t = None
         run.force_at = run.latched = None
         if run.roll:
             run.phase, run.phase_end = "AUTO", t + ROLL_DIVS * self.time_scale
@@ -1759,6 +1899,7 @@ class SimMSO2000(SimDevice):
     ) -> Acquisition:
         return self._add_record(
             start_t=run.acq_start,
+            ready_t=run.ready_t,
             trigger_t=run.trigger_t,
             end_t=t,
             forced=run.force_origin is not None,
@@ -1769,7 +1910,7 @@ class SimMSO2000(SimDevice):
             origin=run.origin,
         )
 
-    def _add_record(self, **facts: Any) -> Acquisition:
+    def _add_record(self, *, ready_t: float | None = None, **facts: Any) -> Acquisition:
         """A new record of the channels on now, with the settings it was made
         with; it is the record from here on, and logged at its end."""
         record = Acquisition(
@@ -1783,6 +1924,20 @@ class SimMSO2000(SimDevice):
             signals=dict(self.signals),
             **facts,
         )
+        if any(line.on for line in self.lines.values()):
+            length, dt = self._digital_grid()
+            xzero = self._digital_zero(length, dt)
+            first = 0
+            if ready_t is not None and record.trigger_t is not None:
+                first = round((record.trigger_t - ready_t + xzero) / dt)
+            record.digital = DigitalRecord(
+                {n: replace(line) for n, line in self.lines.items()},
+                dict(self.digital_signals),
+                length,
+                dt,
+                xzero,
+                first,
+            )
         self._acquisitions.append(record)
         if record.displayed:
             self.record = record
@@ -1985,10 +2140,12 @@ class SimMSO2000(SimDevice):
 
     def _available(self, call: Call) -> str:
         call.none()
+        if self.data_source == "DIG":
+            self._off_source(call)
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
-        if self.acq_mode != "SAM":
+        if self.data_source == "DIG" or self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
         if self._stopped_ready or (
             self._record is not None and not self._record.complete
@@ -1996,11 +2153,51 @@ class SimMSO2000(SimDevice):
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
+    def _digital_preamble(self) -> dict[str, str]:
+        source = self._source_record("DIG")
+        if source is None:
+            length, dt = self._digital_grid()
+            tdiv, zero = self.time_scale, self._digital_zero(length, dt)
+        else:
+            record = source.digital
+            assert record is not None
+            length, dt = record.length, record.dt
+            tdiv, zero = source.time_scale, record.xzero
+        points = max(0, min(self.data_stop, length) - self.data_start + 1)
+        wfid = (
+            f'"Digital, unknown coupling, {si(tdiv, "s")}/div,'
+            f' {length} points, Digital mode"'
+        )
+        fields = (
+            "4",
+            "32",
+            "BIN",
+            self.data_encoding[:2],
+            "MSB",
+            wfid,
+            str(points),
+            "Y",
+            '"s"',
+            nr3(dt),
+            nr3(zero),
+            "0",
+            '"State"',
+            "1.0000",
+            "0.0E+0",
+            "0.0E+0",
+            "SINGULAR_YT",
+            str(length),
+            "0",
+        )
+        return dict(zip((name.upper() for name in PREAMBLE), fields, strict=True))
+
     def _preamble_fields(self, ch: str) -> dict[str, str]:
         """The preamble of ``ch``'s waveform, keyed by the WFMOutpre headers' long
         forms, in WAVFrm?'s order (bench 2026-12-13 12:55Z): the record as acquired
         if ``ch`` was in it, else ``ch``'s settings now (bench 13:29Z and 13:41Z).
         The transfer's own fields (width, points) are as set now."""
+        if ch == "DIG":
+            return self._digital_preamble()
         record = self._record
         if record is not None and ch in record.channels:
             state, tdiv, length = record.settings[ch], record.time_scale, record.length
@@ -2048,7 +2245,11 @@ class SimMSO2000(SimDevice):
 
     def _off_source(self, call: Call) -> None:
         """A waveform query on an off channel: no reply, and the scope hangs."""
-        if not self.channels[self.data_source].on:
+        if self.data_source == "DIG":
+            active = any(line.on for line in self.lines.values())
+        else:
+            active = self.channels[self.data_source].on
+        if not active:
             self._queue_event(
                 NOT_ACTIVE, f"Source waveform is not active; {call.header}"
             )
@@ -2058,18 +2259,27 @@ class SimMSO2000(SimDevice):
     def _source_record(self, ch: str) -> Acquisition | None:
         """The last record ``ch`` was in since the last power cycle: the one its
         data comes from (bench 13:41Z)."""
-        record = self._record
-        if record is not None and ch in record.channels:
-            return record
+
+        def includes(record: Acquisition) -> bool:
+            return record.digital is not None if ch == "DIG" else ch in record.channels
+
+        if self._record is not None and includes(self._record):
+            return self._record
         live = self._acquisitions[self._live_from :]
-        return next(
-            (r for r in reversed(live) if r.displayed and ch in r.channels), None
-        )
+        return next((r for r in reversed(live) if r.displayed and includes(r)), None)
 
     def _codes(self, ch: str) -> bytes:
         """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its
         preamble says, at the data width (16-bit codes carry the 8-bit sample in
         their high byte). Zeros where it was never in a record."""
+        if ch == "DIG":
+            source = self._source_record(ch)
+            codes = (
+                self._record_codes(source, ch)
+                if source
+                else bytes(4 * self._digital_grid()[0])
+            )
+            return codes[4 * (self.data_start - 1) : 4 * self.data_stop]
         record = self._record
         if record is not None and ch in record.channels:
             length = record.length
@@ -2091,6 +2301,8 @@ class SimMSO2000(SimDevice):
         if ch in record.codes:
             return record.codes[ch]
         if not record.complete:
+            if ch == "DIG" and record.digital is not None:
+                return bytes(record.digital.length * 4)
             return bytes((NO_DATA,)) * record.length
         key = (record.id, ch)
         if key not in self._codes_cache:
@@ -2100,6 +2312,9 @@ class SimMSO2000(SimDevice):
         return self._codes_cache[key]
 
     def _make_codes(self, record: Acquisition, ch: str) -> bytes:
+        if ch == "DIG":
+            assert record.digital is not None
+            return record.digital.codes()
         dt = 10 * record.time_scale / record.length
         first = record.delay - PRE_DIVS * record.time_scale  # point 0, from the trigger
         if record.trigger_t is not None:
@@ -2325,7 +2540,7 @@ class SimMSO2000(SimDevice):
         return self.trigger_mode
 
     def _set_trigger_source(self, call: Call) -> None:
-        self.trigger_source = call.keyword(*self.channel_names, "LINE")
+        self.trigger_source = call.keyword(*self.channel_names, "LINE", *self.lines)
 
     def _trigger_source(self, call: Call) -> str:
         call.none()
@@ -2346,6 +2561,12 @@ class SimMSO2000(SimDevice):
     def _holdoff(self, call: Call) -> str:
         call.none()
         return nr3(self.holdoff)
+
+    def _source_level(self, call: Call) -> str:
+        call.none()
+        if self.trigger_source not in self.lines:
+            raise Refused(113, f"Undefined header; {call.header.removesuffix('?')}")
+        return nr3(self.lines[self.trigger_source].threshold)
 
     def _set_level(self, call: Call) -> None:
         self.channels[call.channel].set_level(call.number())
@@ -2571,6 +2792,11 @@ class SimMSO2000(SimDevice):
             return length // 2, dt * 2
         return length, dt
 
+    def _digital_zero(self, length: int, dt: float) -> float:
+        if self.delay_mode:
+            return self.delay_time - length * dt / 2
+        return -length * dt * self.trigger_position / 100
+
     def _digital_length(self, call: Call) -> str:
         call.none()
         return nr3(self._digital_grid()[0])
@@ -2582,7 +2808,14 @@ class SimMSO2000(SimDevice):
     # --- Handlers: waveform transfer ---------------------------------------------
 
     def _set_source(self, call: Call) -> None:
-        self.data_source = call.keyword(*self.channel_names)
+        if call.one().upper() in self.lines:
+            raise self._not_modelled(f"DATa:SOUrce {call.one()}")
+        if self.lines and call.one().upper() in spellings("DIGital"):
+            self.data_source = "DIG"
+            self.data_composition = "SINGULAR_YT"
+        else:
+            self.data_source = call.keyword(*self.channel_names)
+            self.data_encoding = "RIB"
 
     def _source(self, call: Call) -> str:
         call.none()
@@ -2605,14 +2838,29 @@ class SimMSO2000(SimDevice):
         return self.data_resolution
 
     def _set_encoding(self, call: Call) -> None:
-        self.data_encoding = call.keyword("RIBinary")
+        if self.data_source == "DIG" or (self.lines and self._in_restore):
+            self.data_encoding = call.keyword("RIBinary", "RPBinary")
+        else:
+            self.data_encoding = call.keyword("RIBinary")
 
     def _encoding(self, call: Call) -> str:
         call.none()
         return self.data_encoding
 
+    @property
+    def data_width(self) -> int:
+        return 4 if self.data_source == "DIG" else self._analog_width
+
+    @data_width.setter
+    def data_width(self, width: int) -> None:
+        self._analog_width = width
+
     def _set_width(self, call: Call) -> None:
         width = call.integer()
+        if self.data_source == "DIG":
+            if width == 4:
+                return
+            raise Refused(528, f"Parameter out of range; {call.header} {call.one()}")
         if width not in (1, 2):
             raise call.refuse(222, "Data out of range")
         self.data_width = width
