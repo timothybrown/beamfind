@@ -558,13 +558,10 @@ _GEN_COVER = (
     "        bound = self._covered_bound(channel, cover, current)\n"
 )
 _GEN_EACH_STATE = (
-    "            if not all(state.within(row, bound) for state in states):\n"
-    "                break\n"
-    "        else:\n"
-    "            return order\n"
+    "            if not state.within(row, bound):\n                break\n"
 )
 _GEN_PREDICTED = (
-    "            if not predicted_within(row, current, {name: value}, bound, known):\n"
+    "            if not predict(row, current, {name: value}).within(row, bound):\n"
 )
 _GEN_READ_INSIDE = "            elif not current.within(row, bound):\n"
 _GEN_OFF_READ = (
@@ -2769,10 +2766,7 @@ MUTANTS = (
             (
                 _GEN_LIVE,
                 _GEN_EACH_STATE,
-                (
-                    "        if all(state.within(row, bound) for state in states):\n"
-                    "            return order\n"
-                ),
+                _GEN_EACH_STATE.replace("if not", "if name == order[-1] and not"),
             ),
             (
                 _GEN_DRIVER,
