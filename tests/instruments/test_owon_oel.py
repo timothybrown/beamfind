@@ -62,6 +62,11 @@ ADAPTER = Adapter(
 )
 
 
+def test_the_family_says_what_taking_control_does_to_its_panel():
+    said = OwonOELFamily.instructions_paragraph
+    assert "returns the panel to its home screen and cancels an edit" in said
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("check", CHECKS)
 async def test_conformance(check, tmp_path):

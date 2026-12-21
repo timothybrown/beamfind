@@ -1,7 +1,10 @@
 """The load class owns the tool surface, the limits and the sequences."""
 
+import pathlib
+
 import pytest
 
+import beamfind.load
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError, check_driver, tool_effects
@@ -163,9 +166,15 @@ def test_tools_and_effects_are_declared_once(load_unit):
         assert spec.marked == (effect is Effect.ENERGIZE), name
         assert spec.armable == armable, name
         assert spec.description.startswith(sentence + "\n"), name
-        # Taking remote disturbs whoever is at the panel, so each tool that does
-        # says so.
-        assert "home screen" in spec.description, name
+        # Taking control can interrupt whoever is at the panel, so each tool that
+        # does says so. What it does to a panel is for its family to say.
+        assert "interrupt someone at the panel" in " ".join(spec.description.split())
+
+    # The class's own files hold no family's commands, replies or panel.
+    for file in pathlib.Path(beamfind.load.__path__[0]).glob("*.py"):
+        text = file.read_text()
+        for fact in ("OWON", "OEL", "SYST:", "INP", "empty line", "home screen"):
+            assert fact not in text.replace("INPUT", ""), (file.name, fact)
 
 
 def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):

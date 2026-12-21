@@ -63,9 +63,9 @@ class LoadDriver(LoadHooks, Driver):
     """An electronic load with one input, ``INPUT``. While it is on, the load draws
     power from the source, whatever happens to Beamfind or the link.
 
-    A load answers in remote only, and remote locks its panel. So Beamfind keeps
-    remote only while a session holds the load, and hands the panel back after
-    everything else (``begin_write``)."""
+    Remote control takes the panel from whoever is at it. So Beamfind keeps remote
+    only while a session holds the load, and hands the panel back after everything
+    else (``begin_write``)."""
 
     models: ClassVar[tuple[LoadModelRow, ...]]
     instrument_label = "load"
@@ -378,21 +378,17 @@ class LoadDriver(LoadHooks, Driver):
         self.enter_remote(ctx)
 
     def _leave(self, ctx: SequenceContext) -> None:
-        # This also takes off a lock the user set at the panel, which is the same
-        # remote state and can't be told apart from Beamfind's.
         ctx.record_remote("unknown")
         self.leave_remote(ctx)
         ctx.record_remote("local")
 
     def _still_remote(self, ctx: SequenceContext) -> bool:
-        """The takeover check, by reading the input: a load answers that in remote
-        only. A load found in local was power-cycled or its panel was taken back,
-        and either way it is the user's until they approve bench_reclaim.
+        """The takeover check, by reading the input (``found_local``). A load found in
+        local was power-cycled or its panel was taken back, and either way it is the
+        user's until they approve bench_reclaim.
 
-        An answer doesn't prove that nobody touched the panel. Its own lock is the
-        same remote state, so a user who unlocks it, changes something and locks it
-        again goes unseen. That is why everything that energizes reads again what it
-        depends on."""
+        Any other answer doesn't prove that nobody touched the panel. That is why
+        everything that energizes reads again what it depends on."""
         self._checked, local = self._ask(ctx)
         if local:
             self._report_local(ctx)
@@ -597,8 +593,8 @@ class LoadDriver(LoadHooks, Driver):
     async def input_off(self, call: CallContext, args: InputOffArgs) -> SafeReport:
         """Turn the load's input off and check that it stopped drawing.
         This jumps the queue without asking. It works while the user has the panel,
-        then hands the panel back. That returns the panel to its home screen and
-        cancels an edit there. Check the reading for off, on or unknown."""
+        then hands the panel back. That can interrupt someone at the panel. Check the
+        reading for off, on or unknown."""
         unit = self.unit.name
         route = call.authority.route
 
@@ -664,15 +660,15 @@ class LoadDriver(LoadHooks, Driver):
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Read the load's input, mode, setpoint, readings, protection levels and timer.
-        Not available yet. Reading returns the panel to its home screen and cancels
-        an edit there."""
+        Not available yet. Reading takes remote control, which can interrupt someone
+        at the panel."""
         self._not_yet("status")
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Change the load's mode or setpoint.
-        Not available yet. It returns the panel to its home screen and cancels an
-        edit there."""
+        Not available yet. It takes remote control, which can interrupt someone at the
+        panel."""
         self._not_yet("configure")
 
     @tool(
@@ -682,15 +678,15 @@ class LoadDriver(LoadHooks, Driver):
     )
     async def preview_input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Prepare the exact arguments for turning the load's input on.
-        Not available yet. Reading returns the panel to its home screen and cancels
-        an edit there."""
+        Not available yet. Reading takes remote control, which can interrupt someone
+        at the panel."""
         self._not_yet("preview_input_on")
 
     @tool(name="input_on", title="Turn on the load's input", effect=Effect.ENERGIZE)
     async def input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Turn on the load's input so it draws power from the source, within limits you approve.
-        Not available yet. It returns the panel to its home screen and cancels an
-        edit there."""
+        Not available yet. It takes remote control, which can interrupt someone at the
+        panel."""
         # Nothing here turns the input on. The one method that will must check,
         # right before its send, that ctx.commit has run in the same sequence
         # (ctx.op_id is set): ctx.send doesn't refuse an energizing command that
@@ -700,8 +696,8 @@ class LoadDriver(LoadHooks, Driver):
     @tool(name="limits_lower", title="Lower the load's limits", effect=Effect.CONFIGURE)
     async def limits_lower(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Tighten the load's voltage, current and power limits.
-        Not available yet. It returns the panel to its home screen and cancels an
-        edit there."""
+        Not available yet. It takes remote control, which can interrupt someone at the
+        panel."""
         self._not_yet("limits_lower")
 
     @tool(
@@ -712,6 +708,6 @@ class LoadDriver(LoadHooks, Driver):
     )
     async def limits_raise(self, call: CallContext, args: NoArgs) -> ToolResult:
         """Loosen the load's voltage, current and power limits.
-        Not available yet. It returns the panel to its home screen and cancels an
-        edit there."""
+        Not available yet. It takes remote control, which can interrupt someone at the
+        panel."""
         self._not_yet("limits_raise")

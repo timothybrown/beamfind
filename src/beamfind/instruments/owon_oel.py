@@ -121,6 +121,11 @@ class OwonOELFamily(LoadDriver):
         "Know how to stop the load at its panel, and watch it the first time its input"
         " turns on."
     )
+    instructions_paragraph = (
+        "Electronic load: a call that takes remote control, a read included, returns"
+        " the panel to its home screen and cancels an edit there. If someone may be"
+        " working at the panel, ask first. A stop never waits for that."
+    )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
     transport_kind = "serial"
@@ -203,12 +208,16 @@ class OwonOELFamily(LoadDriver):
         return {"ON": "on", "OFF": "off"}.get(reply, "unknown")
 
     def found_local(self, reply: str) -> bool:
+        """Remote and the panel's own lock are one state, so a panel that was
+        unlocked, used and locked again between two reads goes unseen."""
         return reply == ""
 
     def enter_remote(self, ctx: SequenceContext) -> None:
         ctx.send("system.remote")
 
     def leave_remote(self, ctx: SequenceContext) -> None:
+        """This also takes off a lock that was set at the panel, which can't be told
+        apart from Beamfind's."""
         ctx.send("system.local")
 
     def send_off(self, ctx: SequenceContext) -> None:
