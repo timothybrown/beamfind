@@ -63,6 +63,14 @@ def test_identity_framing_and_reply_formats():
     assert other.exchange("*IDN?") == b"OWON,OEL8512B,1234567,FV:V9\n"
     other.send("SYST:REM")
     assert other.exchange("INP?") == b""
+    other.sim.set_source(5, 0.2)
+    other.sim.panel_set_level("VOLT", 4)
+    other.sim.panel_on_off()
+    other.sim.panel_shift_on_off()
+    assert other.read(2) == b""
+    assert not other.sim.remote and not other.sim.input_on
+    assert other.sim.trip is None
+    assert all(e.origin == "server" for e in other.sim.log)
 
 
 def test_local_answers_only_idn_and_ignores_sets():

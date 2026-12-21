@@ -172,7 +172,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "The simulator omits dynamic mode, test programs, remote sense on, setting"
         " short over serial, reverse voltage and over-temperature. OEL85 and unknown"
-        " models answer only *IDN?." + _OPEN
+        " models answer only *IDN? and have no panel, source or trips." + _OPEN
     ),
 ]
 
@@ -418,6 +418,8 @@ class SimOwonOEL:
         self.editing = None
 
     def _key(self, key: str, detail: str = "") -> float | None:
+        if self.model not in _RATINGS:
+            return None
         now = self.clock()
         self._advance(now)
         if now < self._ready_at or (self.remote and key != "shift_on_off"):
@@ -455,6 +457,8 @@ class SimOwonOEL:
 
     def panel_set_level(self, quantity: str, value: float) -> None:
         """Change a VOLT, CURR or POW protection level at the panel."""
+        if self.model not in _RATINGS:
+            return
         header = quantity + ":PROT"
         if quantity not in _CODES or not 0 <= value <= self._maximum[header]:
             raise ValueError("invalid protection level")
@@ -465,6 +469,8 @@ class SimOwonOEL:
         self, volts: float, current_limit: float, lead_ohms: float = 0.06
     ) -> None:
         """Change the source at the far end of the leads. Zero volts removes it."""
+        if self.model not in _RATINGS:
+            return
         if not all(
             math.isfinite(x) and x >= 0 for x in (volts, current_limit, lead_ohms)
         ):
