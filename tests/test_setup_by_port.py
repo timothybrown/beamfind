@@ -9,7 +9,12 @@ from beamfind.config import ChannelLimit, ConfigError, load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.transports.serial import LineFraming
 from beamfind.workers import Health
-from tests.instruments.test_base import LIMITS_MODEL, SERIAL_UNIT, SerialMeter
+from tests.instruments.test_base import (
+    LIMITS_MODEL,
+    SERIAL_UNIT,
+    SERIAL_UNIT_TABLE,
+    SerialMeter,
+)
 from tests.test_app_swap import from_file, write_bench
 from tests.test_server import running, settle, text
 from tests.test_setup_tools import (
@@ -114,6 +119,24 @@ def test_both_keys_together_are_refused(unit_config):
         config = unit_config(**{**SERIAL_UNIT, "usb_serial": serial, "usb_port": PORT})
         with pytest.raises(ConfigError, match="usb_serial.*usb_port"):
             PortMeter(config)
+
+
+def test_a_driver_that_clears_on_open_cannot_opt_in_to_a_port(tmp_path):
+    entry = SERIAL_UNIT_TABLE.replace(
+        f'usb_serial = "{SERIAL_UNIT["usb_serial"]}"', f'usb_port = "{PORT}"'
+    )
+    path = write_bench(tmp_path, entry)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    # SerialMeter keeps the default Ctrl-C and fails if anything tries to open it.
+    (folder / "serialmeter.py").write_text(
+        "from tests.instruments.test_base import SerialMeter\n\n"
+        "class ClearingMeter(SerialMeter):\n"
+        '    model = "serialmeter"\n'
+        "    allow_usb_port = True\n"
+    )
+    with pytest.raises(ConfigError, match=r"ClearingMeter.*clear_byte=None.*\*IDN\?"):
+        daemon.check_bench(path, drivers_dir=folder)
 
 
 @pytest.fixture
