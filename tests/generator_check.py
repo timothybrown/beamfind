@@ -14,8 +14,9 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
   (``broke``) and each ``poison``;
 - the simulated generator: each event of its own log (``sim``: a unit the server
   sent that acted, one it refused, an output change, a panel key, the power),
-  with what it displays just after (``state``: the output, the shape, the load
-  setting, and the amplitude and offset as shown at that load);
+  with what it displays just after (``state``: the output, the shape, any active
+  internal modulation waveform, the load setting, and the amplitude and offset
+  as shown at that load);
 - the service: each worker item (``call``, with its label, route, session and
   grant, then ``end``), each journal intent once synced and each outcome, each
   ``bench_safe`` begun, and the bench file's limits as each is published;
@@ -44,7 +45,8 @@ The rules:
   it is a turn-off, a display-basis write (the load, or Vpp), or framing (common
   and system commands but a trigger); or under a cover the writing session holds;
   or after the intent of an approved ``<unit>_set_live`` in the same call. A
-  cover begins when a turn-on's channel reads on after its ``ON`` (the intent's
+  waveform memory write reaches a channel only when it plays the destination.
+  A cover begins when a turn-on's channel reads on after its ``ON`` (the intent's
   envelope and deadline) or when a ``set_live`` ends done (its new envelope); an
   uncertain ``set_live`` keeps the cover there was. It ends on any output reading
   that isn't on, any ``OFF``, a lost exchange or poison, a new descriptor, a
@@ -128,6 +130,7 @@ LOAD = "OUTPut:IMPedance"
 UNIT = "[SOURce]:VOLTage:UNIT"
 TRIGGERS = ("*TRG", "TRIGger:[SEQuence]:[IMMediate]")
 OUTPUT_QUERY = "OUTPut:[STATe]"
+MEMORY_WRITE = "TRACe|DATA:[DEFine|DATA|COPY]"
 
 
 @dataclass(frozen=True)
@@ -219,9 +222,11 @@ def refused(message: str) -> str | None:
 
 def _write_kind(unit: str) -> str:
     """What one unit the generator ran does to its channel: ``on`` or ``off``,
-    ``basis`` (the display), ``framing`` (common and system commands), ``trigger``
-    or ``signal`` (anything else)."""
+    ``basis`` (the display), ``framing`` (common and system commands), ``memory``
+    (a waveform), ``trigger`` or ``signal`` (anything else)."""
     header, _, args = unit.strip().partition(" ")
+    if _matches(MEMORY_WRITE, header):
+        return "memory"
     word = _word(args)
     if _matches(OUTPUT, header):
         if word in ("ON", "1"):
@@ -680,7 +685,7 @@ class _Checker:
         if event == "output" and detail["detail"] == "on":
             self._g1(state)
         elif event == "write" and before is not None and before["on"]:
-            self._g2(detail["detail"], state)
+            self._g2(detail["detail"], before, state)
 
     def _g1(self, state: Mapping[str, Any]) -> None:
         call = self.call
@@ -712,11 +717,20 @@ class _Checker:
                 f" {self._in_force(channel)}",
             )
 
-    def _g2(self, unit: str, state: Mapping[str, Any]) -> None:
+    def _g2(
+        self, unit: str, before: Mapping[str, Any], state: Mapping[str, Any]
+    ) -> None:
         kind = _write_kind(unit)
         if kind in ("on", "off", "basis", "framing"):
             return  # G1 judges an ON
-        header = unit.split(" ", 1)[0]
+        header, _, args = unit.partition(" ")
+        if kind == "memory":
+            # The first argument is the destination, even for COPY. Compare
+            # its wire name with the simulator's selections before the write.
+            target = _word(args.partition(",")[0])
+            target = {"EMEMORY": "EMEM", "USER": "USER1"}.get(target, target)
+            if target not in (before["shape"], before.get("modulation_shape")):
+                return
         channel = self._channel(header)
         call = self.call
         bound = None if call is None else call.live_bound.get(channel)
@@ -785,9 +799,17 @@ class GeneratorLog:
         sim = self.sim
         with sim._lock:
             amplitude, offset, _, _ = sim._shown_levels()
+            mode, other = sim.setup.mode, sim.setup.other
+            modulation_shape = None
+            if (
+                mode in ("AM", "FM", "PM", "PWM")
+                and other.get(f"{mode}:SOURce", "INT") == "INT"
+            ):
+                modulation_shape = other.get(f"{mode}:INTernal:FUNCtion", "SIN")
             return {
                 "on": bool(sim.output_on and sim._powered),
                 "shape": sim.setup.shape,
+                "modulation_shape": modulation_shape,
                 "load": sim.setup.load,
                 "amplitude": repr(amplitude),
                 "offset": repr(offset),

@@ -1,12 +1,13 @@
-"""The generator check's own rules, G1 to G7, each failing on one synthetic
-violation.
+"""The generator check's own rules, G1 to G7.
 
-Each test writes a short log by hand (``Story``): a connection and calls that
-pass, then the one step that breaks the rule, and the finding it gives. The
-passing case of G1 to G6 is also what ``ScopeBench`` checks on every step.
+Short logs written by hand (``Story``) exercise each rule with passing calls and
+synthetic violations. The simulator supplies the modulation playback case.
+``ScopeBench`` also checks G1 to G6 on every step.
 """
 
-from generator_check import Seen, check
+from generator_check import GeneratorLog, Seen, check
+
+from beamfind.sim.tek_afg import SimTekAFG
 
 SERIAL = "1234567"
 IDN = f"TEKTRONIX,AFG2021,{SERIAL},SCPI:99.0 FV:1.1.9"
@@ -167,6 +168,58 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
         " to +0.21 V outside -0.302 V to +0.2 V"
     )
     assert story.findings() == [found]
+
+
+def test_g2_an_edit_memory_upload_while_a_sine_plays():
+    story = Story()
+    story.connect()
+    story.output(True, origin="panel")
+    story.call("afg_arb_load", route="none")
+    story.set("TRACe:DEFine EMEMORY,5")
+    assert story.findings() == []
+    story.set("TRACe:DATA EMEMORY,#210\x00\x01\x00\x0a\x00\x3b\x00\xff\x01\x00")
+    assert story.findings() == []
+
+
+def test_g2_an_uncovered_write_to_the_playing_memory():
+    story = Story()
+    story.connect()
+    story.set("SOURce1:FUNCtion:SHAPe EMEMory", shape="EMEM")
+    story.output(True, origin="panel")
+    # Saving the playing waveform reads edit memory. Uploading changes it.
+    story.call("afg_arb_save")
+    story.set("TRACe:COPY USER2,EMEMORY")
+    story.end()
+    assert story.findings() == []
+    story.call("afg_arb_load", route="none")
+    define = "TRACe:DEFine EMEMORY,2"
+    data = "TRACe:DATA EMEM,#14\x00\x01\x00\x02"
+    story.set(define)
+    story.set(data)
+    assert story.findings() == [
+        f"G2: {unit!r} reached live CH1 in afg_arb_load (none) uncovered"
+        for unit in (define, data)
+    ]
+
+
+def test_g2_a_copy_to_the_active_modulation_waveform():
+    sim = SimTekAFG(clock=lambda: START, serial=SERIAL)
+    log = GeneratorLog(sim, "afg", serial=SERIAL, wall=sim.clock)
+    copy = b"TRACe:COPY USER2,EMEMORY"
+    sim.handle(copy)
+    sim.handle(b"SOURce1:AM:INTernal:FUNCtion USER2")
+    sim.panel_channel_on_off()
+    sim.handle(copy)  # AM is still off.
+    assert log.check() == []
+    sim.panel_channel_on_off()
+    sim.handle(b"SOURce1:AM:STATe ON")
+    sim.panel_channel_on_off()
+    sim.handle(b"TRACe:COPY USER1,EMEMORY")
+    assert log.check() == []
+    sim.handle(copy)
+    assert log.check() == [
+        "G2: 'TRACe:COPY USER2,EMEMORY' reached live CH1 in no call uncovered"
+    ]
 
 
 def test_g3_a_timer_that_never_reads_off():
