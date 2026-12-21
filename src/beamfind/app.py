@@ -1467,8 +1467,9 @@ class App:
             current = dict(driver.policy(channel))
             if policy != current:
                 raise Refused(
-                    f"{unit}{_shown_as(driver, channel, current)}. For {channel},"
-                    f" before isn't the limits in force. Read {unit}_status again"
+                    f"{unit} {channel}: before isn't the limits in force"
+                    f"{_shown_as(driver, channel, current, 'now ')}."
+                    f" Read {unit}_status again"
                     f" and refresh the proposed change. Current settings: {json.dumps(current)}"
                 )
         try:

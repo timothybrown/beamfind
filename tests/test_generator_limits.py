@@ -99,6 +99,46 @@ async def test_a_generator_raise_is_never_armable(tmp_path, unit_config):
 
 
 @pytest.mark.anyio
+async def test_a_stale_before_shows_the_signed_range_in_force(tmp_path):
+    limits = {"CH1": {"high": 1.0, "low": -1.0, "load": "high_z"}}
+    unit = make_unit_config(name="afg", driver="tek_afg", limits=limits, wiring={})
+    table = unit.model_dump(exclude={"name"}, exclude_none=True)
+    path = write_bench(tmp_path, tomlkit.dumps({"units": {"afg": table}}))
+    clock = FakeClock()
+    app = build_app(
+        path,
+        drivers_dir=tmp_path / "drivers",
+        simulate=True,
+        sims={"afg": SimTekAFG(clock=clock.monotonic, serial=unit.instrument_serial)},
+        monotonic=clock.monotonic,
+        boot=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+    )
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        after = {"CH1": limits["CH1"] | {"high": 2}}
+        status = await client.call_tool("afg_status", {"after": after})
+        assert not status.is_error, text(status)
+        refused = await client.call_tool(
+            "afg_limits_raise",
+            {
+                "before": {"CH1": limits["CH1"] | {"high": 0.8}},
+                "after": after,
+                "change": status.structured_content["change"],
+            },
+        )
+        assert refused.is_error
+        assert (
+            "afg CH1: before isn't the limits in force"
+            " (now CH1 −1 V to +1 V at High Z). Read afg_status again"
+        ) in text(refused), text(refused)
+        assert not app.journal.operations() and not app.limits_revision["afg"]
+
+
+@pytest.mark.anyio
 async def test_a_lower_never_loosens_by_the_generator_check(tmp_path):
     # The generator check's G7 on a writable bench file: a lower that tightens and
     # a raise through the prompt pass it, and a lower asked to loosen is refused.

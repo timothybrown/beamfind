@@ -638,7 +638,9 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
         app.authorize_limits(
             Authority(session.token, "l", "prompt"), "afg", 1, stale, AFG_LIMITS
         )
-    assert refused.value.reason.startswith(f"afg ({LIMITS_LINE})"), refused.value.reason
+    assert refused.value.reason.startswith(
+        f"afg CH1: before isn't the limits in force (now {LIMITS_LINE})."
+    ), refused.value.reason
     assert "afg_status" in refused.value.reason
     app._compare_limits({"afg": stale}, {"afg": AFG_LIMITS})
     notice = app.hand_raised["afg"][-1]
