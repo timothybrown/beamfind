@@ -293,8 +293,10 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Digital transfer: DIGital reads DIG and selects width 4. Width 1 or 2"
-        " gives 528 and ESR 16. Sample and Average offer SINGULAR_YT. RPBinary"
-        " reads RPB. WAVFrm? gives 32-bit MSB-first words, State, multiplier 1,"
+        " gives 528 and ESR 16. Selecting DIG left COMPOSITE_YT in place."
+        " Sample and Average offer SINGULAR_YT. RPBinary reads RPB. With"
+        " SINGULAR_YT and FULL, WAVFrm? gave 32-bit words (MSB first for"
+        " RIB and RPB, LSB first for SRI and SRP), State, multiplier 1,"
         " zero offsets and filter, and an integer length (125000 or 1250000)."
         " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
         " enabled also worked. Edge Singles completed on D0 and D8. "
@@ -304,10 +306,12 @@ SIM_ASSUMPTIONS: list[str] = [
         "Digital safety: with no line on, assume the off-channel hang and events"
         " for AVAILable?, WFMOutpre queries and WAVFrm?. Untested with all lines off"
         " on 2026-12-21. Assume analog width returns on leaving DIG, reset encoding"
-        " to RIB on analog selection and select SINGULAR_YT on entering DIG. Model"
-        " only RIB and RPB for DIG. Reject other widths with 528. Single-line"
-        " sources are deliberately outside the model and raise SimNotModelled. The"
-        " unqualified LEVel? is modelled only for digital edge sources. "
+        " to RIB on analog selection and keep composition across source changes."
+        " Model only RIB and RPB for DIG. For digital WAVFrm? require SINGULAR_YT"
+        " and FULL (Prog p. B-2). Raise SimNotModelled for any other combination"
+        " since the bench never fetched one. Reject widths other than 4 with 528."
+        " Single-line sources raise SimNotModelled. The unqualified LEVel?"
+        " is modelled only for digital edge sources. "
         "Not yet settled on the bench."
     ),
     (
@@ -504,7 +508,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " does it for every clear. Not yet settled on the bench."
     ),
     (
-        "An unavailable composition: WAVFrm? with a DATa:COMPosition that"
+        "An unavailable composition: analog WAVFrm? with a DATa:COMPosition that"
         " DATa:COMPosition:AVAILable? doesn't list replies, with no hang and no"
         " event of its own. Settled on the bench (2026-12-13 13:13Z)."
     ),
@@ -2998,7 +3002,6 @@ class SimMSO2000(SimDevice):
             raise self._not_modelled(f"DATa:SOUrce {call.one()}")
         if self.lines and call.one().upper() in spellings("DIGital"):
             self.data_source = "DIG"
-            self.data_composition = "SINGULAR_YT"
         else:
             self.data_source = call.keyword(*self.channel_names)
             self.data_encoding = "RIB"
@@ -3092,6 +3095,11 @@ class SimMSO2000(SimDevice):
         if self.header:
             raise self._not_modelled("WAVFrm? with headers on")
         ch = self.data_source
+        if ch == "DIG":
+            if self.data_composition != "SINGULAR_YT":
+                raise self._not_modelled(f"WAVFrm? on DIG with {self.data_composition}")
+            if self.data_resolution != "FULL":
+                raise self._not_modelled(f"WAVFrm? on DIG with {self.data_resolution}")
         data = self._codes(ch)
         size = str(len(data))
         source = self._source_record(ch)

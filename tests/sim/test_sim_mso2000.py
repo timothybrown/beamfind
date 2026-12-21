@@ -2663,6 +2663,12 @@ def test_digital_collection_sends_all_sixteen_bits_from_the_record(scope):
     scope.send("DATa:SOUrce DIGital")
     assert scope.ask("DATa:SOUrce?") == "DIG"
     assert scope.ask("DATa:WIDth?") == "4"
+    scope.send("DATa:COMPosition SINGULAR_YT")
+    scope.send("DATa:RESOlution REDUced")
+    assert scope.ask("DATa:RESOlution?") == "REDU"
+    with pytest.raises(SimNotModelled, match="REDU"):
+        scope.send("WAVFrm?")
+    scope.send("DATa:RESOlution FULL")
     scope.send("DATa:ENCdg RPBinary")
     assert scope.ask("DATa:ENCdg?") == "RPB"
     record = sim.acquire()
@@ -2709,6 +2715,9 @@ def test_digital_width_refusals_and_off_source_hangs(scope):
     with pytest.raises(SimNotModelled, match="D8"):
         scope.send("DATa:SOUrce D8")
     scope.send("SELect:D0 ON;:DATa:SOUrce DIGital")
+    scope.send("DATa:COMPosition COMPOSITE_ENV")
+    with pytest.raises(SimNotModelled, match="COMPOSITE_ENV"):
+        scope.send("WAVFrm?")
     for width in (1, 2):
         scope.send(f"DATa:WIDth {width}")
         assert scope.events() == (
@@ -2738,8 +2747,11 @@ def test_digital_width_refusals_and_off_source_hangs(scope):
 def test_digital_sample_offers_only_singular_and_triggers_on_the_lines_edges(scope):
     setup(scope, source="D8", tdiv="200e-6")
     scope.send("SELect:D8 ON;:DATa:SOUrce DIGital")
+    assert scope.ask("DATa:COMPosition?") == "COMPOSITE_YT"
     assert scope.ask("ACQuire:MODe?") == "SAM"
     assert scope.ask("DATa:COMPosition:AVAILable?") == "SINGULAR_YT"
+    with pytest.raises(SimNotModelled, match="COMPOSITE_YT"):
+        scope.send("WAVFrm?")
     scope.send("DATa:COMPosition SINGULAR_YT")
     assert scope.ask("DATa:COMPosition?") == "SINGULAR_YT"
     assert scope.ask("TRIGger:A:EDGE:SOUrce?") == "D8"
@@ -2797,6 +2809,7 @@ def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):
     for i in range(16):
         scope.send(f"SELect:D{i} {int(i in (0, 8))}")
     scope.send("HOR:SCA 1e-6;RECO 100000;:DAT:SOU DIG;ENC RPB")
+    scope.send("DAT:COMP SINGULAR_YT")
     assert scope.ask("HOR:DIG:RECO:MAIN?") == "50.0000E+3"
     assert scope.ask("HOR:DIG:SAMPLER:MAIN?") == "500.0000E+6"
     scope.sim.acquire()
@@ -2872,7 +2885,9 @@ def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_input
     assert scope.ask("SELect:CONTROl?") == "D0"
     assert row(scope) == ("0", "SAV", "0")
     record = scope.sim.acquire()
+    scope.send("DAT:COMP SINGULAR_YT")
     before = fetch(scope, "DIG")
+    assert before[0][3:5] == ["RI", "MSB"]
     scope.send("SELect:D0 OFF")
     assert scope.ask("SELect:CONTROl?") == "CH1"
     scope.send("SELect:D0 ON")
