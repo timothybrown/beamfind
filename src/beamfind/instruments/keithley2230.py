@@ -7236,21 +7236,26 @@ class Keithley2230(SupplyLimitsTools, Driver):
             update={"timer_s": cap, "notes": [*result.notes, note]}
         )
 
-    @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
+    @tool(
+        name="output_on",
+        title="Turn on all enabled supply outputs",
+        effect=Effect.ENERGIZE,
+    )
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Turn on the supply's master switch, which turns on every enabled channel.
-        In series or parallel mode, CH1 means both CH1 and CH2.
-        The user approves each call. Each output gets a shutoff timer unless
-        timer_s is "none". Works only with the master output off, so turn on
-        every channel you want in one call, from every output off. Call
+        """Turn on every enabled channel of the supply, including any this call enables.
+        In series or parallel, CH1 means CH1 and CH2.
+        With timer_s="none", outputs stay on until switched off.
+        The user approves each call. This switches on the master output.
+        It works only with the master output off, so turn on every channel
+        you want in one call, from every output off. Call
         preview_output_on first and pass its will_go_live as channels, its expect and
         its timer_s. Both channels and expect must name every channel that will
         go live, with the setpoints the supply holds now. To keep a channel off,
         disable it first with configure (enabled: false).
-        timer_s is how long each stays on before the supply itself
-        turns it off, or "none" to turn their timers off, so they stay on until
-        turned off: only with the user's approval, never under an arming grant
-        (the preview never proposes it). Just before acting it reads everything again and
+        The supply turns each output off after timer_s seconds unless you
+        choose "none" to disable the timers. Only the user can approve "none".
+        An arming grant never covers it and the preview never proposes it.
+        Just before acting Beamfind reads everything again and
         refuses if anything differs from expect, or is above the bench limits or the
         supply's caps, giving back the expect the supply's state asks for. Before the
         master goes on it installs a voltage cap only where the bench file asks for

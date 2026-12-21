@@ -1300,11 +1300,13 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
         ),
         ToolSpec(
             name="bench_file_edit",
-            title="Edit the bench file",
+            title="Edit an instrument's bench settings",
             description=(
-                "Add, change or remove one instrument in the bench file for the next"
-                " restart. The user approves each edit in Claude Code. To add an"
-                " instrument, put all its settings in after and omit before. Copy any"
+                "Add, change or remove one instrument in the bench file."
+                " Until restart, Beamfind blocks all limits tools and refuses to turn"
+                " on outputs of removed instruments. The user approves each edit in"
+                " Claude Code. To add an instrument, put all its settings in after"
+                " and omit before. Copy any"
                 " shown lines from bench_file_read for the proposed limits. To remove"
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
@@ -1314,8 +1316,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " fields in after. Change limits only with the instrument's limits"
                 " tools. To change serials, the driver or a serial instrument's cable,"
                 " remove the instrument and add it again. Settings stay in effect"
-                " until bench_restart."
-                " Until then, a removed instrument allows only readings and turn-offs."
+                " until bench_restart. For removed instruments, use only readings"
+                " and turn-offs. Beamfind blocks changes that need approval even"
+                " under a grant, but some settings can still change."
             ),
             input_model=EditArgs,
             output_model=EditResult,

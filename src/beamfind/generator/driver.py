@@ -2543,8 +2543,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.ENERGIZE,
     )
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Beamfind can change the generator's live output level and set or remove the automatic shutoff timer.
-        This session can then use the new approved voltage range without asking again.
+        """Change the generator's signal while its output is on and set or remove its shutoff timer.
+        This session can then change the signal within the approved voltage range without asking again.
         Copy preview_set_live's arguments exactly. The channel must read on.
         Each step must fit both the bench limits and the range spanning the
         starting peaks and the new approved range. An armed call must also fit

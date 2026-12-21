@@ -392,7 +392,7 @@ def test_turn_on_and_set_live_are_marked_and_armable(unit_config):
         "Beamfind can turn on one or more generator outputs and set or remove the automatic shutoff timer."
     )
     assert tools["wave_set_live"].description.startswith(
-        "Beamfind can change the generator's live output level and set or remove the automatic shutoff timer."
+        "Change the generator's signal while its output is on and set or remove its shutoff timer."
     )
     for name in ("output_on", "set_live", "preview_output_on", "preview_set_live"):
         assert "unit" not in tools[f"wave_{name}"].description

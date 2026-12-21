@@ -526,9 +526,11 @@ class MeterDriver(Driver):
     async def current_path(
         self, call: CallContext, args: CurrentPathArgs
     ) -> CurrentPathResult:
-        """Switching the meter into or out of current measurement can open or close the circuit.
-        This call can also change just the primary display's range or the meter's speed.
+        """Changing how the meter measures current can open or close the circuit.
+        Even a range or speed change can affect the current path.
         Check the wiring and both displays first.
+        This call can start or stop current measurement, change the primary
+        display's range or change the meter's speed.
         Each call needs approval in Claude Code's prompt.
         Never recall a setup at the panel during a call, even in remote.
         Changing the primary function can clear the secondary display.

@@ -122,8 +122,7 @@ TOOLS = {
         Effect.ENERGIZE,
         True,
         False,
-        "Switching the meter into or out of current measurement can open or close"
-        " the circuit.",
+        "Changing how the meter measures current can open or close the circuit.",
     ),
 }
 # The tools still to be built, and an argument for each.

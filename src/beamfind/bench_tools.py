@@ -1932,9 +1932,10 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_arm",
-            "Arm energizing calls",
-            "Allow repeated turn-ons and live changes on the named supplies or generators"
-            " for 1 to 60 minutes. For a generator, approve the low and high voltages"
+            "Approve repeated output changes without further prompts",
+            "Let this session turn on or change supply or generator outputs without asking again."
+            " Approval covers only the channels and limits shown for 1 to 60 minutes."
+            " For a generator, approve the low and high voltages"
             " at the declared load. Copy the grant notes"
             " from either generator preview. For a supply, approve maximum volts"
             " and amps. Stay within the bench limits. This session can then use"
