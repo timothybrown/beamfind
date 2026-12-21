@@ -100,8 +100,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " apart." + _SETTLED
     ),
     (
-        "Lose ordinary key presses during a remote grab. Locking by key cancels"
-        " edits like SYST:REM. Panel levels work like serial levels and a local"
+        "Lose ordinary key presses during a remote grab. Locking by key preserves"
+        " menus and edits. Panel levels work like serial levels and a local"
         " On/Off turn-on can draw current but leaves the trip latched." + _OPEN
     ),
     (
@@ -434,10 +434,7 @@ class SimOwonOEL:
 
     def panel_shift_on_off(self) -> None:
         if self._key("shift_on_off") is not None:
-            if self.remote:
-                self.remote = False
-            else:
-                self._take_remote()
+            self.remote = not self.remote
 
     def panel_short(self) -> None:
         if (now := self._key("short")) is not None:

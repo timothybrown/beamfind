@@ -374,6 +374,10 @@ def test_panel_actions_are_logged_apart_from_server_writes():
     load.send("SYST:LOC")
     sim.panel_edit_setpoint(0.2)
     assert sim.editing == 0.2
+    sim.panel_shift_on_off()
+    assert sim.remote and sim.editing == 0.2
+    sim.panel_shift_on_off()
+    assert not sim.remote and sim.editing == 0.2
     load.send("SYST:REM")
     sim.panel_on_off()
     assert sim.editing is None
