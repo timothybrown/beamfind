@@ -341,9 +341,11 @@ def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_repl
     load.send("POW:PROT 0.3")
     load.clock.sleep(0.600)
     assert load.port.in_waiting == 0
-    assert load.exchange("MEAS:ALL:INFO?") == (
-        b"5.000,0.000,0.000,OFF,OFF,ON\nCH1 Output_Fault_Code 16"
+    assert load.exchange("MEAS:ALL:INFO?", 0.010) == (
+        b"5.000,0.000,0.000,OFF,OFF,ON\nCH1"
     )
+    assert load.read(0.010) == b""
+    assert load.read(0.011) == b" Output_Fault_Code 16"
     load.send("POW:PROT 1", "INP 1")
     load.clock.sleep(0.250)
     load.sim.fault_position = "before"

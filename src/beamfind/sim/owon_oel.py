@@ -82,7 +82,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP)"
         " has no terminator. It arrived 600 to 850 ms after the flag, sometimes"
-        " right after a reply's LF." + _SETTLED
+        " right after a reply's LF. Two reads ended with LF and CH1, with the"
+        " remaining text arriving separately." + _SETTLED
     ),
     (
         "On/Off toggles in local and is locked in remote. SHIFT then On/Off toggles"
@@ -138,8 +139,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " samples." + _OPEN
     ),
     (
-        "Send the fault in one piece with the first reply in the observed window or"
-        " alone at 850 ms. It can also land in front of that reply." + _OPEN
+        "Send the fault with the first reply in the observed window or alone"
+        " at 850 ms. After a reply, send the rest 20 ms after CH1. The whole"
+        " message can also land in front of a reply." + _OPEN
     ),
     (
         "Extend the OEL1520 protocol to other compact models and firmware. Use"
@@ -300,7 +302,8 @@ class SimOwonOEL:
     """A SimLineDevice. The port supplies the arrival time of each command.
 
     Set fault_position to "before" or "after" for a reply arriving 600 to
-    850 ms after a trip. Outside that window the fault goes out on its own.
+    850 ms after a trip. With "after", CH1 follows LF and the rest comes
+    20 ms later. Outside that window the fault goes out on its own.
     Use lose_next_reply() for a lost line and port.hung_up for an unplug.
     A new port on the same load finds its settings and remote lock intact.
     """
@@ -345,6 +348,7 @@ class SimOwonOEL:
         self.source = _Source()
         self._trip: str | None = None
         self.fault_position: Literal["before", "after"] = "after"
+        self._tail: tuple[float, bytes] | None = None
         self._faults: deque[tuple[float, str]] = deque()
         self._reading = self._target = (0.0, 0.0)
         self._over: str | None = None
@@ -397,6 +401,7 @@ class SimOwonOEL:
         self._last_write = -math.inf
         self._fast_pair = False
         self._reply_at = -math.inf
+        self._tail = None
         self._faults.clear()
         self._pending.clear()
         if self._partial:
@@ -581,11 +586,15 @@ class SimOwonOEL:
         while True:
             reply = self._pending[0][0] if self._pending else math.inf
             fault = self._faults[0][0] + 0.850 if self._faults else math.inf
-            at = min(self._expires, self._sample_at, reply, fault)
+            tail = self._tail[0] if self._tail else math.inf
+            at = min(self._expires, self._sample_at, reply, fault, tail)
             if at > now:
                 return
             if at == self._expires:
                 self._drop_partial(at)
+            elif self._tail and at == tail:
+                self._sent.append(self._tail)
+                self._tail = None
             elif at == self._sample_at:
                 self._sample(at)
             else:
@@ -598,11 +607,11 @@ class SimOwonOEL:
                     _, text = self._faults.popleft()
                     self._log.append(SimEvent(at, "load", "fault", text))
                     message = text.encode("ascii")
-                    data = (
-                        message + data
-                        if self.fault_position == "before"
-                        else data + message
-                    )
+                    if data and self.fault_position == "after":
+                        data += message[:3]
+                        self._tail = at + 0.020, message[3:]
+                    else:
+                        data = message + data
                 self._sent.append((at, data))
 
     def _drop_partial(self, at: float) -> None:
