@@ -31,7 +31,7 @@ from conftest import INTERNAL, FakeClock
 
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import render
-from beamfind.sim import keithley2230
+from beamfind.sim import keithley2230, tek_mso2000
 from beamfind.sim.keithley2230 import (
     DEFAULT_AMPS,
     SAVE_DELAY_S,
@@ -2978,6 +2978,12 @@ def test_readme_counts_simulator_behaviors_and_mutations():
     settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
     assert f"lists {total} behaviors" in readme
     assert f"settled {settled} and {total - settled} are still assumptions" in readme
+    scope = tek_mso2000.SIM_ASSUMPTIONS
+    checked = sum("Settled on the bench" in a for a in scope)
+    assert (
+        f"scope simulator lists {len(scope)} behaviors, {checked} settled"
+        f" and {len(scope) - checked} still assumptions"
+    ) in readme
     assert f"applies {len(MUTANTS)} mutations" in readme
 
 
