@@ -84,6 +84,7 @@ class Adapter:
 class Rig:
     def __init__(self, adapter, tmp_path, *, limit=0.25, **options):
         self.adapter = adapter
+        self.tmp_path = tmp_path
         family = adapter.family
         self.channel = family.models[0].channels[0]
         unit = make_unit_config(
@@ -696,6 +697,40 @@ async def a_refused_identity_leaves_the_outputs_unknown(r):
     with pytest.raises(ToolError):
         await r.direct(r.adapter.identify)
     assert r.worker.state.identity is None and _live(r) == "unknown"
+
+    def approve(authority, unit, generation, effect, values, *, timer_s):
+        assert authority.route == "prompt" and effect is Effect.ENERGIZE
+
+    r.tap.rewrite = None
+    r.driver.timer = TimerBook(
+        "wave",
+        r.driver.unit.instrument_serial,
+        [r.channel],
+        r.tmp_path,
+        clock=r.clock.monotonic,
+        wall=r.clock.wall,
+    )
+    await r.tool("configure", amplitude=0.2)
+    on = (await r.tool("preview_output_on")).arguments
+    r.worker._authorize = approve
+    r.call.authority = Authority("session", "test", "prompt")
+    await r.tool("output_on", **on.model_dump())
+    r.call.authority = Authority("session", "test", "none")
+    # An accepted identity keeps the cover. A refusal ends it even if the
+    # next call identifies the generator again on this same connection.
+    await r.direct(r.adapter.identify)
+    await r.tool("configure", amplitude=0.22)
+    generation = r.worker.state.generation
+    r.garble(r.adapter.identify)
+    with pytest.raises(ToolError):
+        await r.direct(r.adapter.identify)
+    assert r.worker.state.identity is None and _live(r) == "unknown"
+    r.tap.rewrite = None
+    before = r.writes
+    with pytest.raises(ToolError, match="wave_set_live"):
+        await r.tool("configure", amplitude=0.24)
+    assert r.worker.state.identity is not None
+    assert r.worker.state.generation == generation and r.writes == before
 
 
 async def a_write_not_checked_after_leaves_the_output_unknown(r):

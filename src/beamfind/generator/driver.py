@@ -135,8 +135,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     timer: TimerBook | None = None
     # The connection whose error queue was drained since the link's last clear.
     _quiet_generation: int | None = None
-    # A direct identity query's call, with the readings from before it.
-    _held: tuple[SequenceContext, object, float | None] | None = None
+    # Readings and covers held only for this direct identity query.
+    _held: tuple[SequenceContext, object, float | None, dict[str, Cover]] | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -834,6 +834,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             held, self._held = self._held, None
             if held is not None and held[0] is ctx:
                 ctx.unit.snapshot, ctx.unit.snapshot_at = held[1], held[2]
+                self._covers().update(held[3])
             return
         # Every output reading, the class's own and direct ones, is the latest.
         channel = self.output_entry(entry_id)
@@ -847,7 +848,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # A direct reading replaces the output's, even if it fails; an identity
         # check that fails leaves the connection unidentified.
         if parsed.entry.id == IDN_ENTRY:
-            self._held = (ctx, ctx.unit.snapshot, ctx.unit.snapshot_at)
+            self._held = (
+                ctx,
+                ctx.unit.snapshot,
+                ctx.unit.snapshot_at,
+                self._covers().copy(),
+            )
+            self._end_covers()
             self._record(ctx, {}, whole=True)
         elif (channel := self.output_entry(parsed.entry.id)) in self.unit.limits:
             self._forget(ctx, channel)
@@ -858,6 +865,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def identify(self, ctx: SequenceContext) -> Identity:
         # Until this identity is accepted, nothing read before it stands.
         self._held = None
+        self._end_covers()
         self._record(ctx, {}, whole=True)
         identity = super().identify(ctx)
         # It answered on a link that opened or cleared: the panel isn't needed.
