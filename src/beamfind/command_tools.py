@@ -904,7 +904,8 @@ DESCRIPTIONS = {
     ),
     "command_query": (
         "Send one catalog query to the named instrument and return its reply."
-        " Reconnecting first may apply the supply's requested voltage cap."
+        " Reconnecting first may run the instrument's connection setup, such as"
+        " applying a requested voltage cap."
         " The result also includes the instrument's errors. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
         " ASCII." + _FRAMED
