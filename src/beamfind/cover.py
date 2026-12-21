@@ -1,8 +1,9 @@
 """The cover: what an approved turn-on or live change leaves its session.
 
 A cover is a session's approval to change a live output inside the envelope it
-approved, without a new prompt. It lives in memory only, so a service restart
-ends every cover.
+approved, without a new prompt. The envelope is a value the instrument's class
+defines: whatever its approval bounds. A cover lives in memory only, so a
+service restart ends every cover.
 
 **The book** (``CoverBook``), one per instrument, holds one cover per channel.
 The class records a cover once a channel reads on after an approved turn-on or
@@ -19,12 +20,11 @@ grant behind it has ended.
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
-from beamfind.generator.levels import Levels
 from beamfind.workers import SequenceContext
 
 
 @dataclass(frozen=True)
-class Cover:
+class Cover[Envelope]:
     """What a turn-on or a live change approved for its session on one channel."""
 
     channel: str
@@ -34,15 +34,16 @@ class Cover:
     safe_epoch: int
     # On the service timer's clock; None for a timer of "none".
     deadline: float | None
-    envelope: Levels
+    # The class's own value for what the approval bounds.
+    envelope: Envelope
     grant_id: str | None
 
 
-class CoverBook:
+class CoverBook[Envelope]:
     """An instrument's covers, one per channel."""
 
     def __init__(self) -> None:
-        self.covers: dict[str, Cover] = {}
+        self.covers: dict[str, Cover[Envelope]] = {}
 
     def end(self, channels: Iterable[str] | None = None) -> None:
         """End the covers on ``channels`` (every channel by default)."""
@@ -58,7 +59,7 @@ class CoverBook:
         *,
         name: str,
         clock: Callable[[], float] | None,
-    ) -> tuple[Cover | None, str]:
+    ) -> tuple[Cover[Envelope] | None, str]:
         """This session's cover on ``channel`` if it may still be used, else None
         and why not. A cover that has ended for every session is dropped.
         ``name`` is the instrument's; ``clock`` is the service timer's, read only

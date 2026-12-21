@@ -1512,14 +1512,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise Refused("An output is turned on only after the call's commit.")
         self.send_on(ctx, channel)
 
-    def _cover_book(self) -> CoverBook:
-        """The generator's covers, made on first use and kept in memory only."""
+    def _cover_book(self) -> CoverBook[Levels]:
+        """The generator's covers, made on first use and kept in memory only.
+        Each envelope is a signed range of levels."""
         book = self.__dict__.get("_book_of_covers")
         if book is None:
-            book = self.__dict__["_book_of_covers"] = CoverBook()
+            book = self.__dict__["_book_of_covers"] = CoverBook[Levels]()
         return book
 
-    def _covers(self) -> dict[str, Cover]:
+    def _covers(self) -> dict[str, Cover[Levels]]:
         return self._cover_book().covers
 
     def _end_covers(self, channels: Iterable[str] | None = None) -> None:
@@ -1529,7 +1530,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _usable_cover(
         self, ctx: SequenceContext, channel: str, arming: object | None
-    ) -> tuple[Cover | None, str]:
+    ) -> tuple[Cover[Levels] | None, str]:
         """This session's cover on ``channel`` if it may still be used, else None
         and why not. A cover that has ended for every session is dropped. With
         no service timer, a cover's deadline counts as passed."""
