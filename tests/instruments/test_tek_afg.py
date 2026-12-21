@@ -396,6 +396,8 @@ async def test_leaving_dc_with_both_ends_at_the_cover_completes(tmp_path):
         assert done["after"]["settings"]["shape"] == "sine"
         assert done["after"]["nominal_peaks"] == {"low": -0.5, "high": 0.3}
         assert len(live._writes(r, mark)) == 3
+        queries = ("SOURce1:VOLTage:HIGH?", r.adapter.selection, "SOURce1:VOLTage:LOW?")
+        assert live._order(r, mark, *queries) == [0, 1, 2]
         status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
         assert status["output"] == "on" and status["cover"] == HALF_VOLT
 
