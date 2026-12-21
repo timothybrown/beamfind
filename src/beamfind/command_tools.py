@@ -903,8 +903,9 @@ DESCRIPTIONS = {
         " command on the instrument. Search before sending a direct command."
     ),
     "command_query": (
-        "Send one catalog query to the named instrument without changing any settings."
-        " Return its reply and errors. Only executable PASSIVE query"
+        "Send one catalog query to the named instrument and return its reply."
+        " Reconnecting first may apply the supply's requested voltage cap."
+        " The result also includes the instrument's errors. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
         " ASCII." + _FRAMED
     ),

@@ -389,10 +389,7 @@ async def test_the_tools_and_their_marks(app):
 
 
 async def test_descriptions_name_no_instrument(app):
-    """Task 8: the direct-command tools serve every family, so what Claude reads of
-    them (each description, and its input's and output's field descriptions and
-    examples) names none; a family's own rules are in its driver's paragraph of the
-    server's instructions and in its catalog's reasons (Task 13b)."""
+    """Only the warning about reconnecting before a query names the supply."""
     tools = await listed(app)
     family = re.compile(r"2220|2230|Keithley|supply", re.IGNORECASE)
     for name in ("command_search", "command_query", "command_set", "command_live"):
@@ -402,7 +399,14 @@ async def test_descriptions_name_no_instrument(app):
             ("input", json.dumps(tool.input_schema, ensure_ascii=False)),
             ("output", json.dumps(tool.output_schema, ensure_ascii=False)),
         ):
-            assert family.findall(words) == [], (name, part)
+            if name == "command_query" and part == "description":
+                assert words.startswith(
+                    "Send one catalog query to the named instrument and return its reply."
+                    " Reconnecting first may apply the supply's requested voltage cap."
+                )
+                assert family.findall(words) == ["supply"], (name, part)
+            else:
+                assert family.findall(words) == [], (name, part)
 
 
 async def test_commands_are_parsed_with_the_workers_own_catalog(app):
