@@ -2248,6 +2248,8 @@ SETTLED_BY = {
     "Interrupted replies:": "2026-12-09 and 2026-12-13 13:13Z",
     "A reply still coming": None,
     "SET?:": "2026-12-13 13:06Z",
+    "Digital setup:": "2026-12-21",
+    "Digital replay:": None,
     "Restore:": "2026-12-13 13:06Z and 13:30Z",
     "Restore details:": None,
     "Labels:": None,
@@ -2716,7 +2718,7 @@ def test_digital_width_refusals_and_off_source_hangs(scope):
         assert scope.ask("DATa:WIDth?") == "4"
     scope.sim.acquire()
     scope.send("SELect:D0 OFF")
-    # No line on was never tried. Assume the off-channel hang even with a record.
+    # The bench always left a line on. Assume a hang even with a saved record.
     for query in (
         "DATa:COMPosition:AVAILable?",
         "WFMOutpre:RECOrdlength?",
@@ -2847,3 +2849,78 @@ def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
     assert not record.forced and not record.untriggered
     scope.send("ACQ:STOPA RUNST")
     assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
+
+
+def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_inputs(
+    scope,
+):
+    scope.events()
+    scope.send("SELect:CH1 ON")
+    assert scope.ask("SELect:CONTROl?") == "CH1"
+    scope.send("SELect:D0 ON")
+    assert scope.ask("SELect:CONTROl?") == "D0"
+    assert row(scope) == ("0", "SAV", "0")
+    record = scope.sim.acquire()
+    before = fetch(scope, "DIG")
+    scope.send("SELect:D0 OFF")
+    assert scope.ask("SELect:CONTROl?") == "CH1"
+    scope.send("SELect:D0 ON")
+    assert fetch(scope, "DIG") == before
+    assert scope.sim.record is record and row(scope) == ("0", "SAV", "1")
+
+    for label in ("A" * 30, "B" * 31, "it's ready"):
+        scope.send(f'D0:LABel "{label}"')
+        assert scope.ask("D0:LABel?") == f'"{label}"'
+    with pytest.raises(ValueError):
+        scope.sim.turn("D0:LABel", '"' + "A" * 32 + '"')
+    scope.send("D3:THRE 2;:SEL:D8 ON;:TRIG:A:TYP LOG")
+    scope.send("TRIG:A:LOGI:INP:D0 LOW;D8 X;CLOC:EDGE FALL;SOU D8")
+    scope.send("TRIG:A:LOGI:PAT:WHE MORET;DELT 70e-9")
+    assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "D8"
+    learn = scope.ask("SET?")
+    paths = resolve(learn)
+    values = dict(zip(paths, (part.partition(" ")[2] for part in split_units(learn))))
+    for i in range(16):
+        for path in (
+            f":D{i}:THRE",
+            f":TRIG:A:LEV:D{i}",
+            f":TRIG:A:LOW:D{i}",
+            f":TRIG:A:LOGI:THR:D{i}",
+            f":TRIG:A:SETH:THR:D{i}",
+        ):
+            assert values[path] == ("2.0000" if i < 8 else "1.4000")
+    order = [
+        ":D0:THRE",
+        ":D15:LAB",
+        ":HOR:SCA",
+        ":SEL:D0",
+        ":SEL:CONTRO",
+        ":TRIG:A:LEV:D0",
+        ":TRIG:A:LOW:D0",
+        ":TRIG:A:EDGE:SOU",
+        ":TRIG:A:LOGI:CLA",
+        ":TRIG:A:LOGI:THR:D0",
+        ":TRIG:A:LOGI:INP:CH4",
+        ":TRIG:A:LOGI:INP:CLOC:SOU",
+        ":TRIG:A:LOGI:INP:D0",
+        ":TRIG:A:LOGI:PAT:WHE",
+        ":TRIG:A:LOGI:PAT:DELT",
+        ":TRIG:A:SETH:THR:D0",
+        ":DAT:ENC",
+    ]
+    assert [p for p in paths if p in order] == order
+    assert ";CLOC:SOU D8;EDGE FALL;:TRIG:A:LOGI:INP:D0 LOW;" in learn
+    scope.send("SEL:D0 OFF;:TRIG:A:TYP EDG;:DAT:SOU CH1")
+    scope.send(learn)
+    assert scope.events() == ("0", NO_EVENTS)
+    assert scope.ask("SEL:D0?") == "1" and scope.ask("SEL:CONTRO?") == "D8"
+    assert scope.ask("D0:LAB?") == '"it\'s ready"'
+    assert scope.ask("D7:THRE?") == "2.0000"
+    assert scope.ask("TRIG:A:TYP?") == "LOG"
+    assert scope.ask("TRIG:A:LOGI:INP:D0?") == "LOW"
+    assert scope.ask("TRIG:A:LOGI:PAT:WHE?") == "MORET"
+    assert scope.ask("TRIG:A:LOGI:PAT:DELT?") == "70.0000E-9"
+    assert scope.ask("TRIG:A:LOGI:INP:CLOC:EDGE?") == "FALL"
+    # Assume the panel rule also holds on replay (user manual p. 68).
+    assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "NON"
+    assert scope.ask("DAT:SOU?") == "DIG"

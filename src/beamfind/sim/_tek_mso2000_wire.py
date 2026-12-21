@@ -189,6 +189,9 @@ TABLE = [
     _c("TRIGger:A:LEVel", None, "_source_level"),
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
     _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
+    # These aliases occur in the learn string. No separate queries were tried.
+    _c("TRIGger:A:LOW:D<x>", "_set_threshold", None),
+    _c("TRIGger:A:SETH:THR:D<x>", "_set_threshold", None),
     _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),
     _c(
         "TRIGger:A:LOGIc:CLAss",

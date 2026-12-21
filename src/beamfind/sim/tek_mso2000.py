@@ -376,6 +376,23 @@ SIM_ASSUMPTIONS: list[str] = [
         " query: the stricter guess, as the bench hasn't shown other values."
     ),
     (
+        "Digital setup: SET? groups THRE and LAB before horizontal settings,"
+        " D selections before CONTRO, and logic clock source and edge before"
+        " D inputs. Pod thresholds appear also under LEV, LOW, LOGI:THR and"
+        " SETH:THR. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Digital replay: assume the 2026-12-21 learn order on every MSO, with"
+        " the existing analog restore rules and timing. Accept LOW and SETH:THR"
+        " aliases on replay. For analog-only setups with default lines omit the"
+        " redundant SETH group to keep :SET out of the text. The bench included"
+        " it even then. Expect the clock input write to turn a saved state"
+        " trigger back into a pattern (user manual p. 68). Check by restoring a"
+        " setup clocked on D8 and reading its clock back. "
+        "Not yet settled on the bench."
+    ),
+    (
         "Restore: a learn string sent back with a leading :SET is refused whole"
         " (event 100, ESR 32, nothing applied, an answer at once). Sent as read it"
         " applies, and nothing answers for 10.4 to 10.7 s with the *RST or 8.7 s"
@@ -387,8 +404,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Restore details: the longer silence follows any message with *RST in it,"
         " the shorter one a message without *RST that sets every header of the sim's"
-        " learn string but the labels; other messages bring none. Messages during"
-        " the silence take effect at once and their replies come when it ends. A"
+        " learn string except labels and optional SETH copies. Others bring none."
+        " Messages during the silence take effect at once and their replies come"
+        " when it ends. A"
         " *RST resets CH1 to 100 mV/div (2026-12-19) and otherwise uses the"
         " new sim's settings. It leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
@@ -1081,7 +1099,10 @@ def _full_bandwidth(model: str) -> float:
 
 def _is_label(unit: Unit) -> bool:
     """Whether ``unit`` sets a channel's label."""
-    return not unit.query and re.fullmatch(r"CH\d:LABEL", unit.long or "") is not None
+    return (
+        not unit.query
+        and re.fullmatch(r"(?:CH|D)\d+:LABEL", unit.long or "") is not None
+    )
 
 
 def _quoted(label: str) -> str:
@@ -2107,6 +2128,11 @@ class SimMSO2000(SimDevice):
         Labels can move. A separate write appended to the string stays explicit.
         """
         order = self._learn_order
+        # In a digital setup require the entire extra group in its saved place.
+        if any((u.long or "").startswith("TRIGGER:A:SETH:THR:") for u in units):
+            aliases = tuple(f"TRIGGER:A:SETH:THR:{n}" for n in self.lines)
+            i = order.index("DATA:ENCDG")
+            order = order[:i] + aliases + order[i:]
         at = [i for i, unit in enumerate(units) if not _is_label(unit)]
         saved = set()
         for start, i in enumerate(at):
@@ -2413,6 +2439,10 @@ class SimMSO2000(SimDevice):
             f":ALI {int(self.alias)}",
             f":HARDC:INKS {int(self.ink_saver)}",
             f":SAV:IMAG:FILEF {self.image_format}",
+        ]
+        units += [f":{n}:THRE {nr3(s.threshold)}" for n, s in self.lines.items()]
+        units += [f":{n}:LAB {_quoted(s.label)}" for n, s in self.lines.items()]
+        units += [
             f":HOR:SCA {nr3(self.time_scale)}",
             f"RECO {self._actual_record()}",
             f"DEL:MOD {int(self.delay_mode)}",
@@ -2422,6 +2452,9 @@ class SimMSO2000(SimDevice):
             (":SEL:" if i == 0 else "") + f"{name} {int(chans[name].on)}"
             for i, name in enumerate(names)
         ]
+        if self.lines:
+            units += [f"{n} {int(s.on)}" for n, s in self.lines.items()]
+            units.append(f"CONTRO {self.control}")
         for node, value in (
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
@@ -2438,10 +2471,45 @@ class SimMSO2000(SimDevice):
             ("LEV:" if i == 0 else "") + f"{name} {nr3(chans[name].trigger_level)}"
             for i, name in enumerate(names)
         ]
+        thresholds = [f"{n} {nr3(s.threshold)}" for n, s in self.lines.items()]
+        units += thresholds
+        if thresholds:
+            units += [":TRIG:A:LOW:" + thresholds[0], *thresholds[1:]]
         units += [
             f":TRIG:A:HOLD:TIM {nr3(self.holdoff)}",
             f":TRIG:A:EDGE:SOU {self.trigger_source}",
             f"SLO {self.slope}",
+        ]
+        if self.lines:
+            # The bench (2026-12-21) writes the clock before the D inputs.
+            # Replay in that order even when the clock input clears the clock.
+            limit = saved(self.logic_time)
+            units += [
+                ":TRIG:A:LOGI:CLA LOGIC",
+                "FUNC AND",
+                "THR:" + thresholds[0],
+                *thresholds[1:],
+                ":TRIG:A:LOGI:INP:CH1 X",
+                *(f"{name} X" for name in names[1:]),
+                f"CLOC:SOU {self.logic_clock}",
+                f"EDGE {self.logic_edge}",
+                f":TRIG:A:LOGI:INP:D0 {self.logic_inputs['D0']}",
+                *(f"{n} {v}" for n, v in self.logic_inputs.items() if n != "D0"),
+                f":TRIG:A:LOGI:PAT:WHE {self.logic_when}",
+                f"WHE:LESSL {limit}",
+                f"MOREL {limit}",
+                f":TRIG:A:LOGI:PAT:DELT {limit}",
+            ]
+            # Preserve the analog learn string's absence of :SET even inside
+            # :SETH. This fifth copy adds no setting to an analog-only setup.
+            if (
+                self.data_source == "DIG"
+                or self.trigger_source in self.lines
+                or self.trigger_type == "LOG"
+                or any(line != LineState() for line in self.lines.values())
+            ):
+                units += [":TRIG:A:SETH:THR:" + thresholds[0], *thresholds[1:]]
+        units += [
             f":DAT:ENC {self.data_encoding}",
             f"SOU {self.data_source}",
             f"STAR {self.data_start}",
