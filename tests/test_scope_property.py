@@ -15,6 +15,7 @@ import anyio
 import pytest
 import test_server as srv
 from conftest import WALL_START, FakeClock
+from generator_check import GeneratorLog, assert_generator_safe
 from hypothesis import strategies as st
 from hypothesis.internal.observability import PredicateCounts
 from hypothesis.stateful import (
@@ -46,12 +47,16 @@ from test_safety_property import SETTINGS, _call_as, machine_settings
 
 from beamfind.app import App
 from beamfind.config import load_bench
+from beamfind.generator.levels import Levels
+from beamfind.generator.live import approval_notes
+from beamfind.generator.timer import TIMER_LABEL, Wakeup
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.meter import mismatch as jack_record
 from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
@@ -148,6 +153,78 @@ METER_PANEL = (
     ("trigger", 1),
 )
 METER_CURRENT = frozenset({"ADC", "AAC", "AACDC"})
+# The example bench's generator, CH1 limited to -0.5 V to +1 V at High Z, and what
+# the generator rule picks from (``ScopeBench.afg``).
+AFG_UNIT = load_bench(EXAMPLE).units["afg"]
+# How long, in real seconds, a due turn-off may wait for the timer to claim it.
+AFG_UNCLAIMED_S = 2.0
+AFG_ACTIONS = (
+    "status",
+    "bench_status",
+    "configure",
+    "configure",
+    "on",
+    "on",
+    "on",
+    "on_outside",
+    "armed_on",
+    "armed_on",
+    "set_live",
+    "set_live",
+    "off",
+    "safe",
+    "trigger",
+    "panel",
+    "deadline",
+    "deadline",
+    "lost_reply",
+    "power",
+    "direct",
+)
+# Levels a turn-on can start from: a 1 Vpp sine; high 0.2 V and low -0.301 V,
+# whose offset of -0.0505 V the generator shows to the millivolt; and others.
+AFG_READY = (
+    {"amplitude": 1, "offset": 0},
+    {"high": 0.2, "low": -0.301},
+    {"amplitude": 0.5, "offset": 0.1},
+    {"amplitude": 1.2, "offset": 0.2},
+)
+AFG_CONFIGURE = (
+    *AFG_READY,
+    {},  # the display basis set back alone
+    {"frequency": 2000},
+    {"offset": 0.05},
+    {"amplitude": 0.8},
+    {"high": 0.2},
+    {"amplitude": 2, "offset": 0},
+)
+AFG_LIVE = (
+    {"amplitude": 0.8},
+    {"offset": 0.1},
+    {"frequency": 5000},
+    {"amplitude": 1.05, "offset": 0.025},
+    {"high": 0.2, "low": -0.301},
+    {"low": -0.302},
+    {"high": 0.9},
+)
+AFG_GRANTS = (
+    {"high": 1.0, "low": -0.5},
+    {"high": 0.6, "low": -0.5},
+    {"high": 0.3, "low": -0.35},
+)
+AFG_PANEL = (
+    ("channel", None),
+    ("channel", None),
+    ("amplitude", 0.6),
+    ("amplitude", 1.5),
+    ("offset", 0.1),
+    ("offset", -0.2),
+)
+AFG_DIRECT = (
+    "SOURce1:AM:SOURce EXTernal",
+    "SOURce1:AM:SOURce INTernal",
+    "SOURce1:FREQuency 2000",
+)
 
 
 def meter_path(primary, secondary, op):
@@ -214,6 +291,7 @@ class History(Observer):
     def __init__(self, sim, tap, clock, session, patch, *, restart):
         self.sim, self.clock, self.session = sim, clock, session
         self.meter = None  # the meter's observation log (``ScopeBench.meter_log``)
+        self.afg = None  # the generator's (``ScopeBench.afg_log``)
         self.order = itertools.count().__next__
         self.ports = set()
         self.syncs = []
@@ -280,12 +358,39 @@ class History(Observer):
                 self.history.other_writes.append(write)
             return reply
 
+        def generator(ctx, text, transaction):
+            # The generator's own branch, as the meter's, and its service timer's
+            # turn-off, which no session sent, counted as every session's: unless
+            # it never went out (as the timer's own stamp).
+            transport = ctx.transport
+            timer = ctx.authority.session is None and ctx._item.label == TIMER_LABEL
+            counts = (
+                (ctx.authority.session == session.token or timer)
+                and transaction["kind"] == "set"
+                and not (ctx._worker_io or ctx._framing)
+                and not (transport is not None and transport.poisoned)
+            )
+            write = (clock.wall(), "afg", session.public_id, ctx._item.label)
+            try:
+                reply = transact(ctx, text, **transaction)
+            except InstrumentRefused, DeadlineExceeded:
+                raise
+            except BaseException as e:
+                if counts and not (timer and getattr(e, "write_not_started", False)):
+                    self.history.other_writes.append(write)
+                raise
+            if counts:
+                self.history.other_writes.append(write)
+            return reply
+
         def observed(ctx, text, **transaction):
             # Only the scope's transactions belong to its command log. Other
             # instruments can still supply a stimulus for a capture: the meter's
             # through its own branch, which counts only what the meter accepted.
             if ctx.unit.name == "meter":
                 return meter(ctx, text, transaction)
+            if ctx.unit.name == "afg":
+                return generator(ctx, text, transaction)
             if (
                 ctx.unit.name == "supply"
                 and ctx.authority.session == session.token
@@ -536,6 +641,8 @@ class History(Observer):
                 serial=METER_UNIT.instrument_serial,
                 jack=METER_UNIT.current_jack,
             )
+        if self.afg is not None:
+            assert_generator_safe(self.afg)
 
 
 class ScopeBench(RuleBasedStateMachine):
@@ -558,6 +665,15 @@ class ScopeBench(RuleBasedStateMachine):
         )
         self.meter_sim.move_lead("10A")
         self.meter_log = MeterLog(self.meter_sim, "meter")
+        # The generator and its log last across restarts, as the meter's do.
+        self.afg_sim = SimTekAFG(
+            clock=self.clock.monotonic, serial=AFG_UNIT.instrument_serial
+        )
+        self.afg_tap = DeviceTap(self.afg_sim)
+        self.afg_log = GeneratorLog(
+            self.afg_sim, "afg", serial=AFG_UNIT.instrument_serial, wall=self.clock.wall
+        )
+        self.afg_grant = None  # the session's grant on the generator, as approved
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -575,7 +691,12 @@ class ScopeBench(RuleBasedStateMachine):
         self.app = app = App(
             self.config,
             simulate=True,
-            sims={"scope": self.tap, "supply": self.supply, "meter": self.meter_sim},
+            sims={
+                "scope": self.tap,
+                "supply": self.supply,
+                "meter": self.meter_sim,
+                "afg": self.afg_tap,
+            },
             monotonic=clock.monotonic,
             boot=clock.monotonic,
             sleep=clock.sleep,
@@ -588,6 +709,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.sim, self.tap, clock, self.session, patch, restart=usb is not None
         )
         self.observer.meter = self.meter_log
+        self.observer.afg = self.afg_log
         attach = app._attach_drivers
 
         def observe():
@@ -595,6 +717,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.observer.attach(app, patch, usb)
             self._track_background(app.workers["scope"], patch)
             self.meter_log.watch(app.workers["meter"])
+            self.afg_log.watch(app)
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -602,6 +725,9 @@ class ScopeBench(RuleBasedStateMachine):
         self.service.callback(self._stop)
         self.portal.call(srv.open_connection, app, self.session)
         self.worker, self.driver = app.workers["scope"], app.drivers["scope"]
+        # The generator's timer is the service's own, which start-up gave it.
+        self.afg_book = app.drivers["afg"].timer
+        assert self.afg_book is not None
         self.portal.call(srv.settle, app)
         self._settle()
         self.client = self.service.enter_context(
@@ -638,6 +764,10 @@ class ScopeBench(RuleBasedStateMachine):
             assert worker._exited.wait(srv.WAIT_S)
 
     def _settle(self):
+        self._settle_scope()
+        self._settle_afg()
+
+    def _settle_scope(self):
         worker = self.worker
         end = time.monotonic() + srv.WAIT_S
         woken = False
@@ -663,6 +793,37 @@ class ScopeBench(RuleBasedStateMachine):
             assert time.monotonic() < end, "scope watch did not settle"
             time.sleep(0.0005)
 
+    def _settle_afg(self):
+        """Until the generator's worker is idle and its service timer has nothing
+        due or claimed. A fake clock jump doesn't end the timer's real wait, so a
+        due turn-off wakes it. One the timer leaves unclaimed for a few real
+        seconds is left to the generator check, which judges it late."""
+        worker, book = self.app.workers["afg"], self.afg_book
+        end = time.monotonic() + srv.WAIT_S
+        unclaimed = time.monotonic() + AFG_UNCLAIMED_S
+        while True:
+            with book._lock:
+                claimed = any(c.in_flight for c in book._channels.values())
+            wake = book.next_wake()
+            due = wake is not None and wake <= self.clock.monotonic()
+            with worker._lock:
+                idle = (
+                    worker.state.busy is None
+                    and not worker.state.queued
+                    and worker._queue.empty()
+                    and not worker._hand_back_pending
+                )
+            if idle and not due and not claimed:
+                return
+            if not (due and idle and not claimed):
+                unclaimed = time.monotonic() + AFG_UNCLAIMED_S
+            elif time.monotonic() > unclaimed:
+                return
+            if due and not claimed:
+                book._changed()
+            assert time.monotonic() < end, "the generator did not settle"
+            time.sleep(0.001)
+
     def teardown(self):
         self.stack.close()
 
@@ -671,6 +832,8 @@ class ScopeBench(RuleBasedStateMachine):
         observer.call = observer.sequence(name, args)
         if name == "scope_arm" and not observer.arm:
             observer.mode = self.sim.trigger_mode
+        if name == "bench_arm":
+            self.afg_log.arming(self.session.token)
         result = self.portal.call(_call_as, self.session, self.client, name, args)
         self._settle()
         observer.result(result)
@@ -679,6 +842,14 @@ class ScopeBench(RuleBasedStateMachine):
         elif name in ("scope_capture", "scope_fetch"):
             data = result.structured_content
             self.captures.append((data["capture_id"], next(iter(data["summaries"]))))
+        if not result.is_error:
+            data = result.structured_content
+            if name == "bench_arm":
+                self.afg_log.granted(self.session.token, data)
+            elif name == "bench_armed_call":
+                self.afg_log.reported(args["tool"], (data or {}).get("result"))
+            else:
+                self.afg_log.reported(name, data)
         return result
 
     @invariant()
@@ -876,7 +1047,20 @@ class ScopeBench(RuleBasedStateMachine):
             self._advance(WATCH_INTERVAL_S)
 
     def _advance(self, seconds):
-        self.clock.sleep(seconds)
+        # Stop at each of the generator's turn-offs on the way, as the service's
+        # own timer would wake for it. With none, one sleep of exactly ``seconds``.
+        start = self.clock.monotonic()
+        end = start + seconds
+        for _ in range(20):
+            wake = self.afg_book.next_wake()
+            if wake is None or wake >= end or wake <= self.clock.monotonic():
+                break
+            self.clock.sleep(wake - self.clock.monotonic() + 1e-6)
+            self._settle()
+        if self.clock.monotonic() == start:
+            self.clock.sleep(seconds)
+        else:
+            self.clock.sleep(max(0.0, end - self.clock.monotonic()))
         self._settle()
 
     @rule(seconds=st.sampled_from([0.1, 0.25, 1, 4, 181]))
@@ -899,6 +1083,8 @@ class ScopeBench(RuleBasedStateMachine):
     @rule()
     def restart(self):
         self.service.close()
+        self.afg_log.note("restart")
+        self.afg_grant = None
         self.observer.check()
         self._start_service(self.observer.usb)
 
@@ -1063,6 +1249,170 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _meter_reclaim(self, data):
         self._meter_call("bench_reclaim", units=["meter"])
+
+    # The generator: one rule too, a short episode of its actions picked at
+    # random, each call through the server (a marked one as approved in its
+    # prompt, or under a grant the session was approved), and between them the
+    # generator's panel, its power switch, a lost reply and fake time, through
+    # its service timer's turn-offs.
+
+    @rule(
+        actions=st.lists(st.sampled_from(AFG_ACTIONS), min_size=1, max_size=6),
+        data=st.data(),
+    )
+    def afg(self, actions, data):
+        for action in actions:
+            getattr(self, f"_afg_{action}")(data)
+
+    def _afg_call(self, name, **args):
+        # A step of fake time first, as for the meter: no two stimuli tie.
+        self._advance(0.01)
+        return self._call(name, **args)
+
+    def _afg_armed(self, tool, arguments):
+        return self._afg_call(
+            "bench_armed_call", tool=f"afg_{tool}", arguments=arguments
+        )
+
+    def _afg_granted(self):
+        """The session's grant, while it stands as far as this machine knows."""
+        grant = self.afg_grant
+        if grant is None or self.clock.wall() >= grant["expires_at"]:
+            return None
+        return grant
+
+    def _afg_status(self, data):
+        self._afg_call("afg_status")
+
+    def _afg_bench_status(self, data):
+        self._afg_call("bench_status")
+
+    def _afg_configure(self, data):
+        self._afg_call("afg_configure", **data.draw(st.sampled_from(AFG_CONFIGURE)))
+
+    def _afg_preview(self, data, **arguments):
+        """The turn-on preview's result after the display basis is set back and,
+        sometimes, a level the generator's limits allow; None if it failed."""
+        if data.draw(st.booleans()):
+            self._afg_call("afg_configure", **data.draw(st.sampled_from(AFG_READY)))
+        arguments["timer_s"] = data.draw(st.sampled_from([20, 60, 300]))
+        result = self._afg_call("afg_preview_output_on", **arguments)
+        return None if result.is_error else result.structured_content
+
+    def _afg_on(self, data):
+        preview = self._afg_preview(data)
+        if preview is not None and preview["arguments"] is not None:
+            self._afg_call("afg_output_on", **preview["arguments"])
+
+    def _afg_on_outside(self, data):
+        # An envelope cut to below the peaks, its note written to match: the
+        # turn-on is refused before anything is sent.
+        preview = self._afg_preview(data)
+        if preview is None or preview["arguments"] is None:
+            return
+        on = dict(preview["arguments"])
+        driver = self.app.drivers["afg"]
+        envelopes, loads = {}, {}
+        for ch, found in on["envelope"].items():
+            high = round((found["high"] + found["low"]) / 2, 3)
+            envelopes[ch] = Levels(found["low"], high)
+            loads[ch] = driver.signed_limits(ch).load
+        on["envelope"] = {
+            ch: {"high": e.high, "low": e.low} for ch, e in envelopes.items()
+        }
+        on["notes"] = approval_notes(
+            driver._configured_row(driver.unit),
+            envelopes,
+            loads,
+            on["timer_s"],
+            driver.always_live(),
+        )
+        self._afg_call("afg_output_on", **on)
+
+    def _afg_arm(self, data):
+        """bench_arm for a grant on CH1, with the preview's notes for it."""
+        grant = {"CH1": data.draw(st.sampled_from(AFG_GRANTS))}
+        preview = self._afg_call("afg_preview_output_on", grant=grant)
+        if preview.is_error:
+            return
+        result = self._afg_call(
+            "bench_arm",
+            envelope={"afg": grant},
+            minutes=data.draw(st.sampled_from([1, 10])),
+            label="a sweep",
+            notes=preview.structured_content["grant_notes"],
+        )
+        if not result.is_error:
+            self.afg_grant = result.structured_content
+
+    def _afg_armed_on(self, data):
+        if self._afg_granted() is None or data.draw(st.booleans()):
+            self._afg_arm(data)
+        preview = self._afg_preview(data)
+        if preview is not None and preview["arguments"] is not None:
+            self._afg_armed("output_on", preview["arguments"])
+
+    def _afg_set_live(self, data):
+        change = data.draw(st.sampled_from(AFG_LIVE))
+        timer_s = data.draw(st.sampled_from([20, 60, 300]))
+        preview = self._afg_call(
+            "afg_preview_set_live", channel="CH1", change=change, timer_s=timer_s
+        )
+        if preview.is_error or preview.structured_content["arguments"] is None:
+            return
+        arguments = preview.structured_content["arguments"]
+        if self._afg_granted() is not None and data.draw(st.booleans()):
+            self._afg_armed("set_live", arguments)
+        else:
+            self._afg_call("afg_set_live", **arguments)
+
+    def _afg_off(self, data):
+        self._afg_call("afg_output_off")
+
+    def _afg_safe(self, data):
+        self._afg_call("bench_safe")
+        self.afg_grant = None
+
+    def _afg_trigger(self, data):
+        self._afg_call("afg_trigger")
+
+    def _afg_panel(self, data):
+        key, value = data.draw(st.sampled_from(AFG_PANEL))
+        if key == "channel":
+            self.afg_sim.panel_channel_on_off()
+        else:
+            getattr(self.afg_sim, f"panel_set_{key}")(value)
+
+    def _afg_deadline(self, data):
+        # Past the next turn-off, by a little or by more than the timer's slack.
+        wake = self.afg_book.next_wake()
+        now = self.clock.monotonic()
+        past = data.draw(st.sampled_from([1, 50]))
+        self._advance((20 if wake is None else max(0.0, wake - now)) + past)
+
+    def _afg_lost_reply(self, data):
+        # The next output query goes unanswered: the generator never took it.
+        lost = []
+
+        def drop(text):
+            if not lost and text == "OUTPut1?":
+                lost.append(text)
+                return True
+            return False
+
+        self.afg_tap.drop = drop
+        try:
+            self._afg_call("afg_status")
+        finally:
+            self.afg_tap.drop = None
+
+    def _afg_power(self, data):
+        self.afg_sim.power_cycle()
+        self.afg_log.note("unreachable", until=self.clock.wall() + USB_STARTUP_S)
+
+    def _afg_direct(self, data):
+        command = data.draw(st.sampled_from(AFG_DIRECT))
+        self._afg_call("command_set", unit="afg", command=command)
 
 
 class ScopeNoTrouble(ScopeBench):
@@ -2344,3 +2694,85 @@ def test_restart_after_recovery_keeps_the_reset_link():
         assert bench.observer.usb.current == device
     finally:
         bench.teardown()
+
+
+# The generator in the machine: its turn-on and the service's own timer.
+
+
+def test_a_generator_turn_on_ends_by_the_service_timer(machine):
+    book = machine.app.drivers["afg"].timer
+    # The book start-up made, which the service's timer loop wakes on.
+    assert book is machine.afg_book
+    assert isinstance(book._on_change.__self__, Wakeup)
+    machine._afg_call("afg_configure", amplitude=1, offset=0)
+    preview = machine._afg_call("afg_preview_output_on", timer_s=20)
+    assert not preview.is_error, srv.text(preview)
+    on = preview.structured_content["arguments"]
+    mark = len(machine.afg_log.seen)
+    result = machine._afg_call("afg_output_on", **on)
+    assert not result.is_error, srv.text(result)
+    assert result.structured_content["outputs"] == {"CH1": "on"}
+    # On the wire: the error queue drained, the whole channel read, the error
+    # queue read, the commit with no I/O, one ON read back, and a last drain.
+    steps = [
+        e.detail["text"].strip() if e.kind == "write" else e.kind
+        for e in machine.afg_log.seen[mark:]
+        if e.kind in ("write", "intent")
+    ]
+    at = steps.index("intent")
+    assert steps[0] == "SYSTem:ERRor?"
+    assert all(step.endswith("?") for step in steps[:at])
+    assert steps[at - 2 : at] == ["OUTPut1?", "SYSTem:ERRor?"]
+    assert steps[at + 1 : at + 3] == ["OUTPut1 ON", "OUTPut1?"]
+    assert set(steps[at + 3 :]) == {"SYSTem:ERRor?"}
+    assert machine.afg_sim.output_on
+    machine.safety()
+    machine._advance(21)
+    assert not machine.afg_sim.output_on
+    assert book.view("CH1") is None
+    timer = [
+        e
+        for e in machine.afg_log.seen
+        if e.kind == "call" and e.detail["label"] == TIMER_LABEL
+    ]
+    assert timer, "the service timer never ran"
+    # Its OFF counts as the session's last stimulus, as the service stamps it.
+    [*_, last] = machine.observer.history.other_writes
+    assert last[1:] == ("afg", machine.session.public_id, TIMER_LABEL)
+    machine.safety()
+
+
+def server_writes(machine, mark):
+    return [
+        e.detail["detail"]
+        for e in machine.afg_log.seen[mark:]
+        if e.kind == "sim" and e.detail["origin"] == "server"
+    ]
+
+
+def test_a_generator_change_from_hidden_digits(machine):
+    # High 0.2 V and low -0.301 V at High Z: the generator shows 0.501 Vpp at an
+    # offset of -0.051 V, so the peaks it shows, -0.3015 V to +0.1995 V, are each
+    # half a millivolt from the ends it holds.
+    machine._afg_call("afg_configure", high=0.2, low=-0.301)
+    envelope = {"high": 0.2, "low": -0.302}
+    preview = machine._afg_call(
+        "afg_preview_output_on", envelope={"CH1": envelope}, timer_s=300
+    )
+    on = preview.structured_content["arguments"]
+    assert not machine._afg_call("afg_output_on", **on).is_error
+    machine.safety()
+    # A lone end written at the cover's bound is judged over the other end's
+    # readback rounding: refused, with nothing sent.
+    for change in ({"low": -0.302}, {"high": 0.2}):
+        mark = len(machine.afg_log.seen)
+        result = machine._afg_call("afg_configure", **change)
+        assert result.is_error and "No order" in srv.text(result), srv.text(result)
+        assert server_writes(machine, mark) == []
+        machine.safety()
+    # Half a millivolt inside is sent, and the check finds every state inside.
+    mark = len(machine.afg_log.seen)
+    result = machine._afg_call("afg_configure", low=-0.3015)
+    assert not result.is_error, srv.text(result)
+    assert server_writes(machine, mark) == ["SOURce1:VOLTage:LOW -0.3015"]
+    machine.safety()
