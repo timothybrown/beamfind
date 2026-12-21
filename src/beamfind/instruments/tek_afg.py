@@ -168,6 +168,10 @@ _SHAPES = {
     "HAV": "haversine",
 }
 _INTERNAL = {**_SHARED, "TRI": "triangle", "NRAM": "negative_ramp"}
+# Frequency ceilings the bench has shown below the catalog's 20 MHz: run 1
+# switched a 20 MHz sine to ramp and read 200 kHz. Other shapes are left to
+# the generator's own refusal.
+_FREQUENCY_CEILING = {"ramp": 200_000.0}
 
 
 def _number(reply: str) -> float | None:
@@ -822,6 +826,9 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             first.append("shape")
         first.extend(timing)
         return first + [name for name in changes if name not in first]
+
+    def frequency_ceiling(self, shape: Setting) -> float | None:
+        return _FREQUENCY_CEILING.get(shape) if isinstance(shape, str) else None
 
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         actual = after[name]

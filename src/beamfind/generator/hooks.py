@@ -50,6 +50,12 @@ class GeneratorHooks(ABC):
     ) -> list[str]:
         """Order coupled controls, keeping independent level writes in the given order."""
 
+    def frequency_ceiling(self, shape: Setting) -> float | None:
+        """The highest frequency, in Hz, the generator takes for ``shape`` (as
+        configure names it) where the bench has shown one below the catalog's
+        own bound, else None. A request past it is refused before any write."""
+        return None
+
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""

@@ -629,6 +629,29 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 order.insert(order.index("amplitude"), "offset")
         return order
 
+    def _require_frequency(
+        self, changes: dict[str, Setting], settings: Settings
+    ) -> None:
+        """Refuse a frequency past the family's ceiling for the shape the change
+        leaves, before anything of it is sent."""
+        frequency, shape = changes.get("frequency"), changes.get("shape")
+        if shape is None:
+            shape = settings.get("shape")
+        if not isinstance(frequency, int | float) or shape is None:
+            return
+        ceiling = self.frequency_ceiling(shape)
+        if ceiling is not None and frequency > ceiling:
+
+            def hz(value: float) -> str:
+                return f"{Decimal(str(value)).normalize():f} Hz"
+
+            raise ToolError(
+                f"{self.unit.name} takes a {shape} signal up to {hz(ceiling)}, not"
+                f" {hz(frequency)}. Nothing of this change was sent.",
+                unit=self.unit.name,
+                next_step="Choose a frequency at or below that, or another shape.",
+            )
+
     def _configure(
         self,
         ctx: SequenceContext,
@@ -639,6 +662,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         row = self._configured_row(self.unit)
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             before = self._channel(ctx, channel)
+            self._require_frequency(changes, before.settings)
             if changes and before.output != "off":
                 # Only under this session's cover, from a signal inside it.
                 return self._live_configure(
@@ -2251,6 +2275,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         within the limits and under a grant also the grant, so a write may bring
         an outside signal straight inside but never leave one outside. Refuses a
         new envelope outside the limits or not containing the new peaks."""
+        self._require_frequency(change, current.settings)
         row = self._configured_row(self.unit)
         unit = self.unit.name
         limits = self.signed_limits(channel).limits
