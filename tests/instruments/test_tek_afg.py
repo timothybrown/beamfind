@@ -92,8 +92,11 @@ async def test_conformance(check, tmp_path):
         (0.25, 0.2, {"shape": "dc", "offset": -0.2504}, 0.25, True),
         (0.1236, 0.2, {"amplitude": 0.24722}, 0.1236, True),
         (0.1236, 0.2, {"amplitude": 0.2484}, 0.1242, False),
-        (5, 1, {"amplitude": 10}, 5.003, False),
-        (5.003, 1, {"amplitude": 10}, 5.003, True),
+        # At 10 Vpp and above the display shows 10 mV steps, judged the same way:
+        # the displayed peaks, with half that step for a reading alone.
+        (5, 1, {"amplitude": 10}, 5, True),
+        (5, 1, {"amplitude": 10.02}, 5.01, False),
+        (5.003, 1, {"amplitude": 10}, 5, True),
     ],
 )
 async def test_live_peaks_follow_the_display(
@@ -347,6 +350,41 @@ async def test_a_reading_more_than_half_a_step_past_the_bound_stops(tmp_path, ro
         assert status["nominal_peaks"]["high"] == 0.5005
         if route == "armed":
             assert live._ops(r)[-1]["status"] == "unknown"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "offset,peak,allowed",
+    [
+        # 10.01 Vpp at 0 V shows a peak of 5.005 V: half the 10 mV display step
+        # past 5 V, so it counts as at the bound.
+        (0, 5.005, True),
+        # At 0.001 V the peak shows 5.006 V: just beyond half a step.
+        (0.001, 5.006, False),
+    ],
+)
+async def test_a_reading_at_ten_volts_peak_to_peak_gets_half_its_own_step(
+    tmp_path, offset, peak, allowed
+):
+    bounds = {"low": -5, "high": 5}
+    policy = {**bounds, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=10.01)
+        on = await live._preview(r, envelope={"CH1": bounds})
+        assert on["envelope"]["CH1"] == bounds
+        # The reading output_on judges, set while off after the preview.
+        live._ok(await live._call(r, "wave_configure", {"offset": offset}))
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["nominal_peaks"]["high"] == peak
+        mark = len(r.tap.received)
+        result = await live._call(r, "wave_output_on", on)
+        if allowed:
+            live._ok(result)
+            assert r.sim.output_on
+        else:
+            live._refused(result, "+5.006 V", "aren't inside the envelope")
+            assert not live._writes(r, mark)
+            assert not r.sim.output_on
 
 
 async def _endpoint_then_frequency(r, route, change):
@@ -1335,10 +1373,17 @@ async def test_rounded_readbacks_bound_the_retained_signal(tmp_path):
         assert result.after.settings["amplitude"] == 10
         assert result.after.peaks.high >= r.sim.setup.amplitude / 2
         assert result.after.peaks.low <= -r.sim.setup.amplitude / 2
-        assert any(
-            "outside" in note and "wave_output_on" in note for note in result.notes
-        )
+        # The report keeps the bounds, but the turn-on judges the displayed
+        # peaks, +/-5 V: at the limit.
+        assert not any("wave_output_on" in note for note in result.notes)
         assert (await r.tool("status")).channels["CH1"] == result.after
+        again = await r.tool("configure")
+        assert not any("wave_output_on would refuse" in n for n in again.notes)
+        # 10.02 Vpp shows peaks of +/-5.01 V: more than half the 10 mV step past.
+        past = await r.tool("configure", amplitude=10.02)
+        assert any(
+            "outside" in note and "wave_output_on" in note for note in past.notes
+        )
         again = await r.tool("configure")
         assert any("wave_output_on would refuse" in n for n in again.notes)
         # A legitimate maximum can read slightly beyond the rating after scaling.

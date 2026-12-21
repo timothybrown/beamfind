@@ -204,18 +204,15 @@ class ChannelStatus(BaseModel):
         errors = row.readback_errors(self.settings)
         if errors is None:
             return None, Decimal(0)
-        # A reading already resolved to a step or better needs no second
-        # rounding allowance at that step. A coarser display can conceal
-        # whole steps. Keep the full bounds in the report in either case.
+        # The displayed peaks, however coarse the display; the report keeps the
+        # readback's full bounds. The generator can hold digits its display
+        # rounds away, so a reading's displayed peak up to half its own display
+        # step past a bound counts as at the bound. A prediction of writes not
+        # yet made gets no such allowance.
         amplitude, offset = errors
         error = offset if self.settings["shape"] == "dc" else max(amplitude, offset)
         load, declared = self.settings["load"], self.declared_load
         step = at_load(row, 2 * error, load, declared)
-        if step > row.resolution_v:
-            return self.peaks, Decimal(0)
-        # The generator can hold digits its display rounds away, so a displayed
-        # peak up to half a display step past a bound counts as at the bound.
-        # A prediction of writes not yet made gets no such allowance.
         half = Decimal(0) if self._predicted else Decimal(str(step / 2))
         return self.nominal_peaks, half
 
@@ -226,15 +223,14 @@ class ChannelStatus(BaseModel):
         return state
 
     def judged_peaks(self, row: GeneratorModelRow) -> Levels | None:
-        """The peaks every check compares, at the row's resolution: the displayed
-        ones where the display resolves a step or better, else the readback's
-        bounds, which keep a coarser display's uncertainty. None if unknown."""
+        """The peaks every check compares: the displayed ones, at whatever step
+        the display shows. None if unknown."""
         return self._judged(row)[0]
 
     def within(self, row: GeneratorModelRow, bounds: Levels) -> bool:
-        """Compare the readings at the row's resolution, keeping coarser
-        uncertainty. A reading's displayed peaks count as at a bound up to half
-        a display step past it, and exactly half a step is inside."""
+        """Compare the displayed peaks with ``bounds``. A reading's count as at
+        a bound up to half its own display step past it, and exactly half a step
+        is inside; a prediction's get no such allowance."""
         judged, half = self._judged(row)
         return contains(row, bounds, judged, resolved=True, slack=half)
 
