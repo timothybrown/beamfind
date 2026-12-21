@@ -717,6 +717,21 @@ def journal_op(journal, book, op_id, timer_s, status, *, serial=SERIAL, damage=N
         journal.outcome(op_id, status, {})
 
 
+def test_a_replay_keeps_an_obligation_already_overdue_at_restart(tmp_path):
+    # The service was down past the deadline: at start-up the obligation stands,
+    # due at once.
+    clock = FakeClock()
+    journal = Journal(tmp_path)
+    journal_op(journal, make_book(tmp_path, clock), "A", 60, "done")
+    clock.sleep(600)
+    book = make_book(tmp_path, clock)
+    assert book.restore(journal.operations()) == []
+    assert standing(book) == ["A"]
+    assert book.view("CH1")["overdue"] is True
+    [claim] = book.claim_due()
+    assert claim.op_id == "A"
+
+
 # Each case: the commits (op, serial, timer_s, outcome or None for missing), the end
 # record's CH1 entry, and the obligations standing after the replay.
 CASES = {

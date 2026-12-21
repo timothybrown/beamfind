@@ -343,17 +343,20 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     assert not inside.is_error, text(inside)
     publish(app, {"high": 0.5, "low": -0.5, "load": "high_z"})
     refused = await armed_range(app, session, 0.75, -0.5)
-    assert refused.is_error
-    assert "0.75 V is above the bench file's high limit of 0.5 V" in text(refused)
+    said = text(refused)
+    assert (
+        refused.is_error
+        and "0.75 V is above the bench file's high limit of 0.5 V" in said
+    ), said
     lowered = await armed_range(app, session, 0.5, -0.5)
     assert not lowered.is_error, text(lowered)
     # A load changed since, with the same numbers: the user approved a range at
     # High Z, so it covers no call at 50 Ω.
     publish(app, {"high": 0.5, "low": -0.5, "load": 50})
     refused = await armed_range(app, session, 0.5, -0.5)
-    assert refused.is_error
     said = text(refused)
-    assert "declared load changed" in said and f"afg {LIMITS_LINE}" in said, said
+    assert refused.is_error and "declared load changed" in said, said
+    assert f"afg {LIMITS_LINE}" in said, said
     assert "now reads afg CH1 −0.5 V to +1 V at 50 Ω" in said, said
     publish(app, AFG_LIMITS["CH1"])
     # And outside the grant but inside the limits is refused by the grant.
@@ -367,6 +370,43 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     # Every refusal came at the commit's first check, before any intent.
     ops = app.journal.operations()
     assert [(op["route"], op["status"]) for op in ops] == [("arming", "done")] * 2
+
+
+async def test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on(bench):
+    # The bench file allows -0.5 V to +1 V; the grant, -0.25 V to +1 V. A turn-on
+    # whose envelope reaches the bench file's low is refused by the grant.
+    app, session = bench
+    sim = app.sims["afg"]
+    configured = await call(
+        app, session, "afg_configure", {"amplitude": 1, "offset": 0}
+    )
+    assert not configured.is_error, text(configured)
+    preview = await call(
+        app,
+        session,
+        "afg_preview_output_on",
+        {"envelope": {"CH1": {"high": 1.0, "low": -0.5}}, "timer_s": 60},
+    )
+    assert not preview.is_error, text(preview)
+    on = preview.structured_content["arguments"]
+    assert on["envelope"] == {"CH1": {"high": 1.0, "low": -0.5}}
+    granted = await call(
+        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
+    )
+    assert not granted.is_error, text(granted)
+    before = len(sim.log)
+    refused = await call(
+        app,
+        session,
+        "bench_armed_call",
+        {"tool": "afg_output_on", "arguments": on},
+    )
+    said = text(refused)
+    assert refused.is_error and "-0.5 V is below the grant's low of -0.25 V" in said, (
+        said
+    )
+    assert not sim.output_on
+    assert not [e for e in sim.log[before:] if e.kind == "output"]
 
 
 async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
