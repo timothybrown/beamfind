@@ -158,6 +158,7 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
 ]
 
+_INPUT = {"INP 0": False, "INP 1": True}
 _MODES = {"CURR": "current", "VOLT": "voltage", "RES": "resistance", "POW": "power"}
 _FIXED = {
     "MODE?": "0",
@@ -183,6 +184,7 @@ class SimEvent:
 
     Server writes keep their wire text. Only 'write' acted. 'dropped' and
     'refused' distinguish silence from ERR. 'partial' records a lost fragment.
+    Each 'input' records the new switch state with the origin that changed it.
     """
 
     t: float
@@ -276,8 +278,8 @@ class SimOwonOEL:
         self._ready_at = -math.inf
         self.menu_open = False
         self.editing: float | None = None
-        self.log: list[SimEvent] = []
-        self.remote = self.input_on = self.short = False
+        self._log: list[SimEvent] = []
+        self.remote = self._input_on = self.short = False
         self.mode = "CURR"
         volts, amps, watts = _RATINGS.get(model, _RATINGS["OEL1520"])
         levels = {
@@ -295,7 +297,7 @@ class SimOwonOEL:
         self._discard = False
         self._lose_reply = False
         self.source = _Source()
-        self.trip: str | None = None
+        self._trip: str | None = None
         self.fault_position: Literal["before", "after"] = "after"
         self._faults: deque[tuple[float, str]] = deque()
         self._reading = self._target = (0.0, 0.0)
@@ -304,6 +306,22 @@ class SimOwonOEL:
         self._sample_at = math.inf
         self._pending: deque[tuple[float, bytes]] = deque()
         self._sent: deque[tuple[float, bytes]] = deque()
+
+    @property
+    def log(self) -> list[SimEvent]:
+        """Include events due even if nobody has read from the port."""
+        self._advance(self.clock())
+        return self._log
+
+    @property
+    def input_on(self) -> bool:
+        self._advance(self.clock())
+        return self._input_on
+
+    @property
+    def trip(self) -> str | None:
+        self._advance(self.clock())
+        return self._trip
 
     def line_settings_match(self, settings: LineSettings) -> bool:
         return (
@@ -323,9 +341,11 @@ class SimOwonOEL:
             return
         now = self.clock()
         self._advance(now)
-        self.log.append(SimEvent(now, "power", "off", ""))
-        self.powered = self.input_on = self.remote = self.menu_open = False
-        self.editing = self.trip = self._over = None
+        self._log.append(SimEvent(now, "power", "off", ""))
+        if self._input_on:
+            self._log.append(SimEvent(now, "power", "input", "OFF"))
+        self.powered = self._input_on = self.remote = self.menu_open = False
+        self.editing = self._trip = self._over = None
         self._ready_at = self._sample_at = math.inf
         self._last_write = -math.inf
         self._fast_pair = False
@@ -339,7 +359,7 @@ class SimOwonOEL:
         if self.powered:
             return
         now = self.clock()
-        self.log.append(SimEvent(now, "power", "on", ""))
+        self._log.append(SimEvent(now, "power", "on", ""))
         self.powered = True
         self._ready_at = now + _STARTUP[-1][0] + 0.250
         self._reading = self._target = self.source.volts, 0.0
@@ -361,14 +381,14 @@ class SimOwonOEL:
         now = self.clock()
         self._advance(now)
         if now < self._ready_at or (self.remote and key != "shift_on_off"):
-            self.log.append(SimEvent(now, "panel", "ignored", key))
+            self._log.append(SimEvent(now, "panel", "ignored", key))
             return None
-        self.log.append(SimEvent(now, "panel", key, detail))
+        self._log.append(SimEvent(now, "panel", key, detail))
         return now
 
     def panel_on_off(self) -> None:
         if (now := self._key("on_off")) is not None:
-            self._input(not self.input_on, now)
+            self._input(not self._input_on, now, "panel")
 
     def panel_shift_on_off(self) -> None:
         if self._key("shift_on_off") is not None:
@@ -380,7 +400,7 @@ class SimOwonOEL:
     def panel_short(self) -> None:
         if (now := self._key("short")) is not None:
             self.short = not self.short
-            if self.input_on:
+            if self._input_on:
                 self._settle(now)
 
     def panel_open_menu(self) -> None:
@@ -413,22 +433,23 @@ class SimOwonOEL:
         now = self.clock()
         self._advance(now)
         self.source = _Source(volts, current_limit, lead_ohms)
-        self.log.append(SimEvent(now, "source", "change", str(self.source)))
+        self._log.append(SimEvent(now, "source", "change", str(self.source)))
         if self.powered:
             self._settle(now)
 
-    def _input(self, on: bool, now: float) -> None:
+    def _input(self, on: bool, now: float, origin: str) -> None:
         if on:
-            self.trip = None
-        if self.input_on != on:
+            self._trip = None
+        if self._input_on != on:
             self._over = None
-            self.input_on = on
+            self._input_on = on
+            self._log.append(SimEvent(now, origin, "input", _switch(on)))
             self._settle(now, starting=on)
 
     def _settle(self, now: float, *, starting: bool = False) -> None:
-        if self.input_on and self.short:
+        if self._input_on and self.short:
             self._target = self.source.terminal("VOLT", 0)
-        elif self.input_on:
+        elif self._input_on:
             self._target = self.source.terminal(self.mode, self.settings[self.mode])
         else:
             self._target = self.source.volts, 0.0
@@ -440,7 +461,7 @@ class SimOwonOEL:
         last reading, including a turn-off in the middle of a rise."""
         v, i = self._reading
         volts, amps = self._target
-        if self.input_on and not self.short and self.mode == "VOLT" and amps > i:
+        if self._input_on and not self.short and self.mode == "VOLT" and amps > i:
             if starting:
                 for _ in range(4):
                     yield v, i
@@ -449,7 +470,7 @@ class SimOwonOEL:
                 yield self.source.volts - i * self.source.lead_ohms, i
         else:
             fractions = (
-                (0, 0.26, 0.94) if starting else (0.8 if self.input_on else 0.65,)
+                (0, 0.26, 0.94) if starting else (0.8 if self._input_on else 0.65,)
             )
             for fraction in fractions:
                 yield v + fraction * (volts - v), i + fraction * (amps - i)
@@ -466,7 +487,7 @@ class SimOwonOEL:
         reading = next(self._samples, None)
         self._reading = self._target if reading is None else reading
         self._sample_at = math.inf if reading is None else at + 0.100
-        if not self.input_on:
+        if not self._input_on:
             return
         for name, value in self._measurements().items():
             if 0 < self.settings[name + ":PROT"] < value:
@@ -474,9 +495,9 @@ class SimOwonOEL:
                     self._over = name
                     self._sample_at = at + 0.100
                     return
-                self.trip = name
-                self.log.append(SimEvent(at, "load", "trip", name))
-                self._input(False, at)
+                self._trip = name
+                self._log.append(SimEvent(at, "load", "trip", name))
+                self._input(False, at, "load")
                 self._faults.append((at, f"CH1 Output_Fault_Code {_CODES[name]}"))
                 break
         self._over = None
@@ -496,12 +517,12 @@ class SimOwonOEL:
             else:
                 data = self._pending.popleft()[1] if at == reply else b""
                 if at < self._ready_at:
-                    self.log.append(
+                    self._log.append(
                         SimEvent(at, "power", "startup", data.decode("ascii"))
                     )
                 if self._faults and at >= self._faults[0][0] + 0.600:
                     _, text = self._faults.popleft()
-                    self.log.append(SimEvent(at, "load", "fault", text))
+                    self._log.append(SimEvent(at, "load", "fault", text))
                     message = text.encode("ascii")
                     data = (
                         message + data
@@ -512,7 +533,7 @@ class SimOwonOEL:
 
     def _drop_partial(self, at: float) -> None:
         text = self._partial.decode("ascii", "replace")
-        self.log.append(SimEvent(at, "server", "partial", text))
+        self._log.append(SimEvent(at, "server", "partial", text))
         self._partial.clear()
         self._expires = math.inf
         self._discard = True
@@ -529,7 +550,7 @@ class SimOwonOEL:
         if now < self._ready_at:
             for line in data.splitlines(keepends=True):
                 kind = "dropped" if line.endswith((b"\n", b"\r")) else "partial"
-                self.log.append(
+                self._log.append(
                     SimEvent(
                         now,
                         "server",
@@ -540,12 +561,15 @@ class SimOwonOEL:
             return
         for byte in data:
             if byte in (10, 13):
-                self._discard = False
                 self._expires = math.inf
-                if self._partial:
-                    self._line(self._partial.decode("ascii", "replace"), now)
-                    self._partial.clear()
-            elif not self._discard:
+                text = self._partial.decode("ascii", "replace")
+                self._partial.clear()
+                if self._discard:
+                    self._log.append(SimEvent(now, "server", "dropped", text))
+                    self._discard = False
+                elif text:
+                    self._line(text, now)
+            else:
                 self._partial.append(byte)
                 self._expires = now + 0.100
 
@@ -564,11 +588,13 @@ class SimOwonOEL:
             kind = self._write(command, now)
             if kind == "refused":
                 reply = "ERR"
-        self.log.append(SimEvent(now, "server", kind, text))
+        self._log.append(SimEvent(now, "server", kind, text))
+        if kind == "write" and command in _INPUT:
+            self._input(_INPUT[command], now, "server")
         if reply is not None:
             if self._lose_reply:
                 self._lose_reply = False
-                self.log.append(SimEvent(now, "server", "lost", text))
+                self._log.append(SimEvent(now, "server", "lost", text))
             else:
                 self._pending.append((now + 0.010, (reply + "\n").encode("ascii")))
 
@@ -578,14 +604,14 @@ class SimOwonOEL:
         if command == "FUNC?":
             return _MODES[self.mode]
         if command == "INP?":
-            return _switch(self.input_on)
+            return _switch(self._input_on)
         if command == "INP:SHOR?":
             return _switch(self.short)
         if command.startswith("MEAS:"):
             readings = self._measurements()
             if command == "MEAS:ALL:INFO?":
                 values = [f"{readings[name]:.3f}" for name in _CODES]
-                flags = [_switch(self.trip == name) for name in _CODES]
+                flags = [_switch(self._trip == name) for name in _CODES]
                 return ",".join(values + flags)
             if command[5:-1] in readings:
                 return f"{readings[command[5:-1]]:.3f}"
@@ -608,13 +634,13 @@ class SimOwonOEL:
             return "dropped"
         elif command == "SYST:LOC":
             self.remote = False
-        elif command in ("INP 0", "INP 1"):
-            self._input(value == "1", now)
+        elif command in _INPUT:
+            return "write"
         elif header == "FUNC" and value in _MODES:
             if self.short:
                 return "dropped"
             self.mode = value
-            if self.input_on:
+            if self._input_on:
                 self._settle(now)
         elif header in ("CURR:RANG", "VOLT:RANG") and value:
             return "dropped"
@@ -626,14 +652,14 @@ class SimOwonOEL:
             if not low <= number <= self._maximum[header]:
                 return "refused"
             self._set_number(header, number, now)
-            self._fast_pair = header == "CURR" and not self.input_on
+            self._fast_pair = header == "CURR" and not self._input_on
         else:
             return "refused"
         return "write"
 
     def _set_number(self, header: str, number: float, now: float) -> None:
         self.settings[header] = _rounded(header, number)
-        if self.input_on and header == self.mode:
+        if self._input_on and header == self.mode:
             self._settle(now)
         elif header.endswith(":PROT"):
             self._sample_at = min(self._sample_at, now + 0.100)

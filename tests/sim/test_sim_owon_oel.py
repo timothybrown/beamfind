@@ -3,7 +3,7 @@
 import pytest
 from conftest import FakeClock
 
-from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
@@ -142,6 +142,13 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     assert load.exchange("N?") == b""
     assert load.exchange("*IDN?") == IDN
     assert [e.detail for e in load.sim.log if e.kind == "partial"] == ["*ID"]
+    # A complete stop arriving where the tail would go must be visible too.
+    load.port.write(b"CURR ")
+    load.clock.sleep(0.100)
+    load.send("INP 0")
+    assert load.sim.log[-1].kind == "dropped"
+    assert load.sim.log[-1].detail == "INP 0"
+    assert load.exchange("INP?") == b"ON\n"
     load.port.write(b"*ID")
     load.clock.sleep(0.099)
     assert load.exchange("N?") == IDN
@@ -214,7 +221,10 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.clock.sleep(0.200)
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,ON,OFF\n"
     assert load.exchange("SYST:ERR?") == b"0x0000\n"
-    assert load.read(0.6) == b"CH1 Output_Fault_Code 8"
+    load.clock.sleep(0.6)
+    # The event belongs to the trip, even with no reader on the port.
+    assert load.sim.log[-1].kind == "fault"
+    assert load.read(0) == b"CH1 Output_Fault_Code 8"
     trip = next(e for e in load.sim.log if e.kind == "trip")
     fault = next(e for e in load.sim.log if e.kind == "fault")
     assert 0.6 <= fault.t - trip.t <= 0.851
@@ -228,7 +238,10 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
 
     load.send("INP 0", "VOLT:PROT 4")
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
-    load.send("INP 1")
+    load.port.write(b"INP 1\n")
+    load.clock.sleep(0.250)
+    assert not load.sim.input_on
+    assert load.sim.trip == "VOLT"
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
 
@@ -319,11 +332,11 @@ def test_panel_actions_are_logged_apart_from_server_writes():
     assert load.exchange("CURR?") == b"0.000\n"
     load.send("SYST:LOC")
     assert not sim.input_on
-    assert (start, "panel", "level", "CURR:PROT 0.5") in [
-        (e.t, e.origin, e.kind, e.detail) for e in sim.log
-    ]
-    assert (written, "server", "write", "CURR:PROT 1") in [
-        (e.t, e.origin, e.kind, e.detail) for e in sim.log
+    assert SimEvent(start, "panel", "level", "CURR:PROT 0.5") in sim.log
+    assert SimEvent(written, "server", "write", "CURR:PROT 1") in sim.log
+    assert [e.detail for e in sim.log if e.origin == "panel" and e.kind == "input"] == [
+        "ON",
+        "OFF",
     ]
 
 
