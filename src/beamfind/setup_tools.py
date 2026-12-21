@@ -482,16 +482,8 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
     connection: dict[str, Any] = (
         {"usb_port": "1-1"} if cls.allow_usb_port else {"usb_serial": "1234567"}
     )
-    if cls.transport_kind == "serial":
-        connection.update(
-            usb_vid="1a86",
-            usb_pid="7523",
-            baud=115200,
-            data_bits=8,
-            parity="none",
-            stop_bits=1,
-            flow_control="none",
-        )
+    if cls.transport_kind == "serial" and cls.serial_preview_settings is not None:
+        connection.update(cls.serial_preview_settings)
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,

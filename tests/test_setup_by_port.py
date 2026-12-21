@@ -1,5 +1,7 @@
 """Configure a serial instrument whose cable has no USB serial number."""
 
+from typing import ClassVar
+
 import pytest
 
 from beamfind import daemon, setup_tools
@@ -28,7 +30,18 @@ class PortMeter(SerialMeter):
     """A serial driver that can use a port and has limits to preview."""
 
     allow_usb_port = True
-    line_framing = LineFraming(clear_byte=None)
+    line_framing = LineFraming(
+        clear_byte=None, flow_controls=frozenset({"none", "xonxoff"})
+    )
+    serial_preview_settings: ClassVar = {
+        "usb_vid": "0403",
+        "usb_pid": "6001",
+        "baud": 9600,
+        "data_bits": 7,
+        "parity": "even",
+        "stop_bits": 2,
+        "flow_control": "xonxoff",
+    }
     limits_model = LIMITS_MODEL
 
     def resolve(self, channel, policy):
@@ -40,7 +53,8 @@ class PortMeter(SerialMeter):
     def limit_lines(self, *, policies=None, ranges=None):
         # The preview needs the same kind of connection as the addition.
         assert self.unit.usb_port and not self.unit.usb_serial
-        assert (self.unit.usb_vid, self.unit.usb_pid) == ("1a86", "7523")
+        for field, value in self.serial_preview_settings.items():
+            assert getattr(self.unit, field) == value
         return [
             f"{name} {row['volts']:g} V, {row['amps']:g} A"
             for name, row in policies.items()
@@ -105,7 +119,7 @@ def test_both_keys_together_are_refused(unit_config):
 @pytest.fixture
 def cable(tmp_path, monkeypatch):
     ttys = FakeTtys(tmp_path / "sys")
-    ttys.add_cable("ttyUSB0", PORT, "1a86", "7523", serial=None)
+    ttys.add_cable("ttyUSB0", PORT, "0403", "6001", serial=None)
     monkeypatch.setattr(setup_tools, "DEV_ROOT", ttys.dev)
     return ttys
 
@@ -120,6 +134,15 @@ async def test_bench_scan_marks_a_port_without_a_serial_and_names_usb_port(
     notes = " ".join(port["notes"])
     assert "no USB serial number" in notes
     assert "usb_port" in notes and "usb_path" in notes
+
+
+@pytest.mark.anyio
+async def test_the_meter_still_takes_no_proposed_limits(tmp_path):
+    async with served(write_bench(tmp_path)) as (_, client):
+        result = await client.call_tool(
+            "bench_file_read", {"proposed": {"driver": "fluke45", "limits": {}}}
+        )
+        assert result.is_error and text(result) == "The fluke45 driver takes no limits."
 
 
 @pytest.mark.anyio
@@ -146,11 +169,11 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
             "usb_vid": port["vid"],
             "usb_pid": port["pid"],
             "instrument_serial": "1234567",
-            "baud": 115200,
-            "data_bits": 8,
-            "parity": "none",
-            "stop_bits": 1,
-            "flow_control": "none",
+            "baud": 9600,
+            "data_bits": 7,
+            "parity": "even",
+            "stop_bits": 2,
+            "flow_control": "xonxoff",
             "wiring_date": "2026-12-21",
             "wiring": SERIAL_UNIT["wiring"],
         }
@@ -174,7 +197,7 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
         assert 'usb_port: (absent) → "1-6.6"' in added["changes"]
         shown = await table(client, "meter")
         assert shown["usb_port"] == PORT and "usb_serial" not in shown
-        cable.add_cable("ttyUSB1", "1-6.5", "1a86", "7523", serial=None)
+        cable.add_cable("ttyUSB1", "1-6.5", "0403", "6001", serial=None)
         port, other = edited(await client.call_tool("bench_scan"))["serial_ports"]
         assert port["unit"] == "meter" and other["unit"] is None
 

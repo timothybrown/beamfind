@@ -647,6 +647,9 @@ class Driver:
     - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
       instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
       only the identity query goes out on open.
+    - ``serial_preview_settings``: a serial driver with limits supplies values
+      for ``config.SERIAL_FIELDS`` that it accepts when previewing limits. These
+      settings are never written to the bench file or used to open a port.
     - ``line_framing``: a serial family's part of the line settings, which
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
@@ -696,6 +699,7 @@ class Driver:
     limits_model: ClassVar[LimitsModel | None] = None
     transport_kind: ClassVar[Literal["usbtmc", "serial"]] = "usbtmc"
     allow_usb_port: ClassVar[bool] = False
+    serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     wiring_keys: ClassVar[frozenset[str] | None] = None
     simulator: ClassVar[
@@ -1726,6 +1730,12 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
     ),
     "transport_kind": ('"usbtmc" or "serial"', lambda v: v in ("usbtmc", "serial")),
     "allow_usb_port": ("True or False", lambda v: type(v) is bool),
+    "serial_preview_settings": (
+        "None or a mapping with the cable IDs and line settings in SERIAL_FIELDS",
+        lambda v: (
+            v is None or (isinstance(v, Mapping) and set(v) == set(SERIAL_FIELDS))
+        ),
+    ),
     "line_framing": (
         "None or a LineFraming",
         lambda v: v is None or isinstance(v, LineFraming),
