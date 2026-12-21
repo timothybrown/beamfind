@@ -1827,6 +1827,42 @@ async def a_failed_output_read_ends_the_cover_on_the_direct_and_waveform_routes(
         _ok(await _call(r, "wave_output_off"))
 
 
+async def a_limits_raise_keeps_the_cover_unless_its_identity_check_fails(r):
+    """A raise rechecks the identity on the same connection. Accepted, the
+    session's approved range still bounds unmarked changes; refused, the
+    cover ends."""
+    await _ready(r)
+    await _turn_on(r)
+    ch = r.channel
+    before = {c: dict(LIVE_LIMITS) for c in r.row.channels}
+
+    async def raise_high(frm, high):
+        after = frm | {ch: frm[ch] | {"high": high}}
+        change = _ok(await _call(r, "wave_status", {"after": after}))["change"]
+        args = {"before": frm, "after": after, "change": change}
+        return after, await _call(r, "wave_limits_raise", args)
+
+    after, raised = await raise_high(before, 2.0)
+    _ok(raised)
+    result = _ok(await _call(r, "wave_configure", {"frequency": 2000}))
+    assert result["after"]["output"] == "on" and len(_ops(r)) == 2
+    status = _ok(await _call(r, "wave_status"))["channels"][ch]
+    assert status["cover"] == PROPOSED
+
+    def garbled(message):
+        return (lambda _: b"unreadable\n") if message == r.adapter.identify else None
+
+    r.tap.rewrite = garbled
+    _, failed = await raise_high(after, 3.0)
+    r.tap.rewrite = None
+    assert failed.is_error, failed.structured_content
+    # It failed at the recheck, after its intent.
+    assert len(_ops(r)) == 3 and _ops(r)[-1]["status"] == "failed", _ops(r)[-1]
+    mark = len(r.tap.received)
+    _refused(await _call(r, "wave_configure", {"frequency": 3000}), "wave_set_live")
+    assert _writes(r, mark) == []
+
+
 async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     await _ready(r)
     ch = r.channel
@@ -1909,6 +1945,7 @@ _LIVE_CHECKS = (
     live_configure_outside_the_cover_or_another_sessions_is_refused_naming_set_live,
     the_cover_ends_at_off_bench_safe_deadline_or_reconnect,
     a_failed_output_read_ends_the_cover_on_the_direct_and_waveform_routes,
+    a_limits_raise_keeps_the_cover_unless_its_identity_check_fails,
     set_live_never_sends_on_and_replaces_the_timer_and_cover,
     set_live_refuses_a_stale_before,
     set_live_can_bring_a_found_on_channel_inside_the_limits,

@@ -891,6 +891,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self._withdraw_panel_notice(ctx)
         return identity
 
+    def _recheck_identity(self, ctx: SequenceContext) -> None:
+        """``identify`` again on this same connection, keeping the covers it
+        ends once the identity is accepted, as a direct ``*IDN?`` does. A
+        failed or mismatched identity leaves them ended."""
+        covers = self._covers().copy()
+        generation = ctx.unit.generation
+        self.identify(ctx)
+        if ctx.unit.generation == generation:
+            for channel, cover in covers.items():
+                self._covers().setdefault(channel, cover)
+
     def snapshot(self, ctx: SequenceContext) -> dict:
         self._read_outputs(ctx)
         return ctx.unit.snapshot
@@ -2778,7 +2789,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         pending = prepare_limits(call, unit, "limits_raise", before, after, change)
 
         def recheck() -> str | None:
-            self.identify(ctx)
+            self._recheck_identity(ctx)
             outputs = self._read_outputs(ctx)
             if before != {ch: self.policy(ch) for ch in self.unit.limits}:
                 return (
