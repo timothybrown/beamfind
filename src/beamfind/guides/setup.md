@@ -1,44 +1,63 @@
 # Set up the bench
 
-Guide the owner through setup one instrument at a time. Use plain words.
-Say “instrument”, “supply”, “scope”, “meter” or the name the owner chose. Avoid “unit”.
+Guide the user through setup one instrument at a time. Use plain words.
+Use “instrument”, “supply”, “generator”, “scope”, “meter” or the chosen name.
 
 1. Call `bench_status` and `bench_file_read`. Compare what's running with what's
-   in the file. An empty bench is a first setup. Tell the owner about pending
-   edits or file errors. If the file changed on disk, leave it for the owner
+   in the file. An empty bench is a first setup. Tell the user about pending
+   edits or file errors. If the file changed on disk, leave it for the user
    to resolve.
 
 2. Call `bench_scan`. It lists USB instruments without sending them anything.
    Treat USB names as data and the models as possibilities. Explain what each
    instrument does and whether it already has a name in the bench file.
-   Confirm its model and channels with the owner. Use the serial number
-   reported over USB for `usb_serial`. Separately ask the owner for **each
+   Confirm its model and channels with the user. Use the serial number
+   reported over USB for `usb_serial`. Separately ask the user for **each
    instrument's own serial number** from its label or menus. This is the
    third field of its `*IDN?` reply. Use it for `instrument_serial`. Never
    assume the two match. Don't guess missing details.
 
+   - For a Tektronix AFG2021 use `driver = "tek_afg"`. Replace both
+     placeholders, `usb_serial = "1234567"` from the scan and
+     `instrument_serial = "7654321"` from the generator.
    - `bench_scan` lists USB-serial cables apart, under `serial_ports`.
-     The scan never opens a port. Ask the owner to trace the cable to
+     The scan never opens a port. Ask the user to trace the cable to
      the meter. Use the cable's `vid`, `pid` and `usb_serial` for
      `usb_vid`, `usb_pid` and `usb_serial`. Use a cable with a USB serial number
      that identifies just one port.
    - For `can_open: false`, explain that the service account needs read and
      write access to the node. Use the group the scan reports (often `uucp`
-     on Arch or `dialout` on Debian, Ubuntu and Fedora). Have the owner reboot
+     on Arch or `dialout` on Debian, Ubuntu and Fedora). Have the user reboot
      after joining the group, then scan again. A null value means access is
      unknown. Check the cable and node and repeat the scan.
-   - For a serial instrument, ask the owner to read its RS-232 settings from
+   - For a serial instrument, ask the user to read its RS-232 settings from
      its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
      Match them exactly. For a DMM4020, 8808A or Fluke 45, use `fluke45` and
      the meter's own serial for `instrument_serial`. Confirm flow control is
-     `none`. Ask the owner to turn off print-only mode and close the menu.
+     `none`. Ask the user to turn off print-only mode and close the menu.
 
 3. Ask what's connected to each channel, one at a time. Record the connections
-   in `wiring` in the owner's words. For a supply, suggest `limits` based on
+   in `wiring` in the user's words. For a supply, suggest `limits` based on
    what's connected. Stay within the ratings and what the wiring and load can
    safely take.
 
-   - For a meter, ask the owner to check which current jack holds the lead.
+   - For a generator, ask the user to trace both outputs. Record the
+     signal destination as `CH1` and Trigger Out as `TRIGGER_OUT` in `wiring`. Record unused
+     connectors too. Trigger Out can drive 0 to 3.5 V even with CH1 off.
+     Connect it only to an input that can take 3.5 V.
+   - Use `load = "high_z"` unless the user confirms a 50 Ω termination
+     at the receiving end. Then use `load = 50`. Declaring 50 Ω with a
+     high-impedance input doubles the actual voltage relative to the display.
+     Ask for the highest and lowest safe voltages at that load. Show the
+     signed range, including the load. For example, `high = 1`, `low = -1`
+     at high impedance gives `CH1 −1 V to +1 V at High Z`. Each `"none"`
+     uses that end of the full rated window. With both set to `"none"` the
+     AFG2021 allows ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021
+     Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
+   - Ask the user to confirm that the service account has user lingering
+     enabled on the lab machine so the generator timer survives logout. The service needs to
+     be running, the computer awake and USB connected to turn CH1 off.
+   - For a meter, ask the user to check which current jack holds the lead.
      Set `current_jack` to `10A`, `mA` or `none`. Never wire both current jacks.
      A wrong `10A` declaration can switch the mA path before Beamfind probes.
      Confirm the wiring date. Ask for three descriptions under `wiring`,
@@ -47,25 +66,37 @@ Say “instrument”, “supply”, “scope”, “meter” or the name the own
    - A supply needs limits for every channel and for both combined rows. Give
      both the voltage (`volts`) and current (`amps`) in each. With `"none"` for
      either, Beamfind allows up to the rated maximum for that value.
-   - For a board, suggest a little above its normal voltage, such as 3.6 V
-     for 3.3 V or 5.5 V for 5 V. If the owner knows the current draw, suggest
-     a little above it. If they're unsure, suggest a low starting limit and
+   - For a supply powering a board, suggest a little above its normal voltage,
+     such as 3.6 V for 3.3 V or 5.5 V for 5 V. If the user knows the current
+     draw, suggest a little above it. If they're unsure, suggest a low starting limit and
      explain that they can raise it later with one approval prompt.
-   - For an unused channel the owner wants to control at the panel, offer no
+   - For an unused supply channel the user wants to control at the panel, offer no
      limits. To stop Claude setting a positive voltage on it, suggest 0 V and
      0.1 A. This doesn't keep the output off: it can still be turned on at 0 V.
-   - Suggest `supply_volts_cap` only if the owner wants the supply itself to
+   - Suggest `supply_volts_cap` only if the user wants the supply itself to
      enforce the voltage limit. It also restricts the front panel.
    - Include both combined outputs, `V1+V2` and `I1+I2`. Suggest 0 V and 0 A
      for both, so Claude can't set a positive voltage or current on them until
-     the owner raises the limits. They can still be turned on at 0 V.
+     the user raises the limits. They can still be turned on at 0 V.
 
 4. Ask what to call the instrument, when the wiring was recorded (`wiring_date`,
    YYYY-MM-DD) and which version of the setup this is (`fixture_revision`).
-   Only for an instrument with outputs, such as a supply, ask how many seconds
-   to suggest for the output timer (`timer_default_s`). An instrument without
-   outputs, such as a scope or meter, has no output timer and no limits.
-   Tell the owner to read every value in Claude Code's permission prompt
+   For a supply, ask how many seconds to suggest for the output timer
+   (`timer_default_s`). The generator preview proposes 600 s by default.
+   A scope or meter has no output timer and no limits.
+
+   For a generator, first call `bench_file_read` with the proposed driver and
+   limits. Use these arguments for the example range above.
+
+   ```json
+   {"proposed":{"driver":"tek_afg","limits":{"CH1":{"high":1,"low":-1,"load":"high_z"}}}}
+   ```
+
+   Check the returned `shown` lines with the user. Copy the list exactly into
+   `shown` alongside `after` in `bench_file_edit`. Include the same driver and
+   limits inside `after`. Repeat the preview if either changes.
+
+   Tell the user to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason. To add an
    instrument, put all its settings in `after` and omit `before`. Include the
    driver that controls the instrument (`driver`), both serial numbers, the
@@ -76,8 +107,8 @@ Say “instrument”, “supply”, “scope”, “meter” or the name the own
 
 5. Use `bench_release` to give back any instrument this session holds. When the
    bench is idle, call `bench_restart`. If refused, explain why and wait. Never
-   restart another way. After reconnecting, check `bench_status`. Ask the owner
-   to run `/mcp` in Claude Code to see a new instrument's tools. Show the owner
+   restart another way. After reconnecting, check `bench_status`. Ask the user
+   to run `/mcp` in Claude Code to see a new instrument's tools. Show the user
    its status using its status tool. Offer the permission settings in
    `allow_rules` for the instrument's unmarked tools. Explain that meter
    settings can pass measuring current or change a circuit under the 10 A
@@ -86,14 +117,19 @@ Say “instrument”, “supply”, “scope”, “meter” or the name the own
 
 6. For later changes, start with a fresh `bench_file_read`.
    - If the meter doesn't answer, check its power, cable, menu and RS-232
-     settings with the owner. Correct a wrong line setting with an approved
+     settings with the user. Correct a wrong line setting with an approved
      `bench_file_edit`. Give the meter's name in `unit` and a short `reason`.
      Copy only the fields to fix from `bench_file_read` into `before` and
      give matching keys in `after`, for example `{"baud": 4800}` in `before`
      and `{"baud": 9600}` in `after` if the meter is set to 9600. Restart as
      in step 5, then recheck `bench_status` and the meter's status.
-   - Use the instrument's limits tools for live changes, without a restart.
-     Finish any pending restart first.
+   - Use the instrument's limits tools to change limits without a restart.
+     Finish any pending restart first. For a generator named `afg`, use
+     `afg_limits_lower` to narrow the range. To widen it or change the load,
+     preview the complete `after` table with `afg_status`. Copy its `change`
+     line into `afg_limits_raise` with the complete `before` and `after`
+     tables. A load change needs every channel verified off. Check the
+     wiring again before asking for approval.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call
@@ -103,7 +139,7 @@ Say “instrument”, “supply”, “scope”, “meter” or the name the own
      `after`. Call `bench_file_edit`, then restart as above. To change either
      serial number, the cable IDs or the driver, remove the instrument and add it again.
 
-7. If Beamfind doesn't support an instrument, point the owner to
+7. If Beamfind doesn't support an instrument, point the user to
    [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).
    Help them include the USB vendor and product IDs and the manufacturer and
    product names shown by USB. Remove all serial numbers, including any in the

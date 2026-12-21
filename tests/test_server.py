@@ -756,6 +756,17 @@ async def test_setup_prompt_text(app, session):
         assert "bench_file_edit" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
+        for cue in (
+            "tek_afg",
+            "CH1 −1 V to +1 V at High Z",
+            "TRIGGER_OUT",
+            "proposed",
+            "shown",
+            "afg_limits_lower",
+            "afg_limits_raise",
+            "lingering",
+        ):
+            assert cue in guide
         with pytest.raises(MCPError, match="unknown prompt"):
             await client.get_prompt("missing")
 
