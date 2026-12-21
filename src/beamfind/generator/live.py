@@ -21,7 +21,7 @@ Nothing here talks to an instrument or knows a family's commands.
 """
 
 import time
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
@@ -151,19 +151,25 @@ def level_order(
     current: ChannelStatus,
     changes: Mapping[str, Setting],
     bound: Levels,
+    setting_order: Callable[[dict[str, Setting], Settings], list[str]],
 ) -> list[str] | None:
-    """An order of the level writes in ``changes`` that keeps the peaks after
-    each inside ``bound``, or None if no order does. At most 24 orders: high and
-    low never come with amplitude and offset."""
+    """Try each level order with the family's coupled controls in place.
+    The family sees the entire change, including the requested shape."""
     names = [name for name in changes if name in LEVEL_SETTINGS]
-    for order in permutations(names):
+    for levels in permutations(names):
+        candidate = {name: changes[name] for name in levels}
+        candidate.update(changes)
+        order = setting_order(candidate, current.settings)
         written = {}
+        state = current
         for name in order:
-            written[name] = changes[name]
-            if not predict(row, current, written).within(row, bound):
+            if name in LEVEL_SETTINGS:
+                written[name] = changes[name]
+                state = predict(row, current, written)
+            if not state.within(row, bound):
                 break
         else:
-            return list(order)
+            return order
     return None
 
 

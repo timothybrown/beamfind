@@ -612,6 +612,34 @@ async def test_sweep_span_rounds_to_the_requested_width_at_the_lower_edge(tmp_pa
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["configure", "set_live"])
+@pytest.mark.parametrize("from_dc", [False, True])
+async def test_live_pulse_keeps_the_family_timing_order(tmp_path, tool, from_dc):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        start = {"frequency": 1e6, "pulse_hold": "width", "pulse_width": 500e-9}
+        if from_dc:
+            start.update(shape="dc", amplitude=2)
+        live._ok(await live._call(r, "wave_configure", start))
+        await live._turn_on(r, envelope={"CH1": live.PROPOSED})
+        change = {"shape": "pulse", "frequency": 10e6, "pulse_width": 40e-9}
+        if from_dc:
+            # Reduce the swing before leaving DC or the peaks exceed the cover.
+            change["amplitude"] = 1
+        args = await live._live_preview(r, change) if tool == "set_live" else change
+        mark = len(r.tap.received)
+        result = live._ok(await live._call(r, f"wave_{tool}", args))
+        assert [m.split()[0] for m in live._writes(r, mark)] == [
+            *(["SOURce1:VOLTage"] if from_dc else []),
+            "SOURce1:FUNCtion",
+            "SOURce1:PULSe:WIDTh",
+            "SOURce1:FREQuency",
+        ]
+        for name, value in change.items():
+            assert result["after"]["settings"][name] == value
+
+
+@pytest.mark.anyio
 async def test_set_pulse_hold_and_shorten_width_before_a_faster_cycle(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
         await r.tool("configure", shape="pulse", pulse_hold="width")

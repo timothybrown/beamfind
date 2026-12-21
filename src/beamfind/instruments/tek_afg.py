@@ -788,6 +788,12 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             )
 
         first = []
+        # A live change can need a smaller swing before leaving DC. These
+        # leading levels are independent of the timing controls below.
+        for name in changes:
+            if name not in ("amplitude", "offset", "high", "low"):
+                break
+            first.append(name)
         if self._span_first(changes, current):
             first.append("sweep_span")
         # Programmer pp. 2-61 to 2-65. Entering pulse or changing frequency

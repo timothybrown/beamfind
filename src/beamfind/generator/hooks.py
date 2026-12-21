@@ -47,7 +47,7 @@ class GeneratorHooks(ABC):
     def setting_order(
         self, changes: dict[str, Setting], current: Settings
     ) -> list[str]:
-        """Order the requested settings for the family's coupled controls while off."""
+        """Order coupled controls, keeping independent level writes in the given order."""
 
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:

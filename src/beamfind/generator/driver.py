@@ -1849,22 +1849,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         changes: dict[str, Setting],
         bound: Levels,
     ) -> list[str] | None:
-        """The level writes in an order that keeps every state inside ``bound``,
-        then the writes that leave the peaks where they are, in the family's
-        order. None if no order of the level writes works."""
+        """Keep every state inside the bound in an order the family accepts."""
         row = self._configured_row(self.unit)
-        levels = {n: v for n, v in changes.items() if n in LEVEL_SETTINGS}
-        order = level_order(row, current, levels, bound)
-        if order is None:
-            return None
-        rest = {n: v for n, v in changes.items() if n not in LEVEL_SETTINGS}
-        if rest:
-            order += [
-                n
-                for n in self.setting_order(rest, current.settings)
-                if n not in LEVEL_SETTINGS
-            ]
-        return order
+        return level_order(row, current, changes, bound, self.setting_order)
 
     def _live_writes(
         self,
