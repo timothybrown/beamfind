@@ -2804,17 +2804,31 @@ def test_a_generator_change_from_hidden_digits(machine):
     on = preview.structured_content["arguments"]
     assert not machine._afg_call("afg_output_on", **on).is_error
     machine.safety()
-    # A lone end written at the cover's bound is judged over the other end's
-    # readback rounding: refused, with nothing sent.
-    for change in ({"low": -0.302}, {"high": 0.2}):
+    # A lone end written at the cover's bound is judged by the displayed
+    # reading: it is sent, and the check finds every state inside.
+    for change, sent in (
+        ({"low": -0.302}, "SOURce1:VOLTage:LOW -0.302"),
+        ({"high": 0.2}, "SOURce1:VOLTage:HIGH 0.2"),
+    ):
         mark = len(machine.afg_log.seen)
         result = machine._afg_call("afg_configure", **change)
-        assert result.is_error and "No order" in srv.text(result), srv.text(result)
-        assert server_writes(machine, mark) == []
+        assert not result.is_error, srv.text(result)
+        assert server_writes(machine, mark) == [sent]
         machine.safety()
     # Half a millivolt inside is sent, and the check finds every state inside.
     mark = len(machine.afg_log.seen)
     result = machine._afg_call("afg_configure", low=-0.3015)
     assert not result.is_error, srv.text(result)
     assert server_writes(machine, mark) == ["SOURce1:VOLTage:LOW -0.3015"]
+    machine.safety()
+    # High 0.2 V and low -0.197 V show 0.397 Vpp at 0.002 V (an offset of
+    # 0.0015 V rounded): a high peak of +0.2005 V, half a display step past the
+    # cover. The service counts that reading as at the cover, and so does the
+    # check.
+    mark = len(machine.afg_log.seen)
+    result = machine._afg_call("afg_configure", low=-0.197)
+    assert not result.is_error, srv.text(result)
+    assert server_writes(machine, mark) == ["SOURce1:VOLTage:LOW -0.197"]
+    after = result.structured_content["after"]
+    assert after["nominal_peaks"] == {"low": -0.1965, "high": 0.2005}
     machine.safety()
