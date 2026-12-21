@@ -2917,7 +2917,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Allow a wider voltage range for the generator or change its declared load.
+        """Loosen the generator's voltage limits in the bench file, or change the load Beamfind assumes.
         Changes apply at once. A load change ends all temporary approvals
         from bench_arm that cover this generator.
         Beamfind saves the changes in the bench file and updates the running
