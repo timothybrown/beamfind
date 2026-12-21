@@ -166,10 +166,9 @@ _FIELDS = (
 )
 _TABLES = ("limits", "wiring")
 _IDENTITY = ("driver", "usb_serial", "instrument_serial")
-# A serial unit's cable, which changes only as its serials do (its usb_serial is in
-# _IDENTITY). Its line settings change by an ordinary edit, which waits for a
-# restart like any other: a running unit can't take them (Driver.replace_unit).
-_CABLE = ("usb_vid", "usb_pid", "usb_port")
+# Changing the cable's IDs requires removal. Moving it to another port or
+# changing the line settings takes effect at the next restart.
+_CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -1003,7 +1002,7 @@ def _allowed(
 ) -> str | None:
     """Step 5's check, under the writer's lock, against the file's configuration as
     published there (``file_config``): ``before`` against its values as loaded, an
-    addition's name and USB serial or port against the other instruments, and
+    addition's name and USB serial or any new port against the other instruments, and
     the candidate against the file with exactly this edit made."""
     current = app.file_config
     unit = plan.unit
@@ -1012,14 +1011,8 @@ def _allowed(
     if plan.action == "add":
         if old is not None:
             return f"{unit} is already in the bench file"
-        port = plan.after.get("usb_port")
         serial = plan.after.get("usb_serial", "").strip()
         for name, other in current.units.items():
-            if port is not None and other.usb_port == port:
-                return (
-                    f"{name} already uses USB port {port}. Each instrument"
-                    " needs its own."
-                )
             if serial and other.usb_serial.strip() == serial:
                 return (
                     f"{name} already uses USB serial {serial}. Each instrument"
@@ -1046,6 +1039,11 @@ def _allowed(
             if "wiring" in plan.after:
                 update["wiring"] = old.wiring | plan.after["wiring"]
             units = {**current.units, unit: old.model_copy(update=update)}
+    port = plan.after.get("usb_port")
+    if port is not None and (old is None or old.usb_port != port):
+        for name, other in current.units.items():
+            if other.usb_port == port:
+                return f"{name} already uses USB port {port}. Each instrument needs its own."
     if candidate != current.model_copy(update={"units": units}):
         return (
             f"The edit for {unit} would also change other settings, so Beamfind"
@@ -1351,10 +1349,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
-                " serial instrument's line settings, copy the current values from"
+                " serial instrument's usb_port or line settings, copy the current values from"
                 " bench_file_read into before and put the new values for the same"
                 " fields in after. Change limits only with the instrument's limits"
-                " tools. To change serials, the driver or a serial instrument's cable,"
+                " tools. To change serials, the driver or a cable's USB IDs,"
                 " remove the instrument and add it again. Settings stay in effect"
                 " until bench_restart. For removed instruments, use only readings"
                 " and turn-offs. Beamfind blocks changes that need approval even"

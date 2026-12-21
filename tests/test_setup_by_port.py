@@ -4,9 +4,11 @@ from typing import ClassVar
 
 import pytest
 
+from beamfind import app as app_module
 from beamfind import daemon, setup_tools
 from beamfind.config import ChannelLimit, ConfigError, load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.transports.discovery import find_serial
 from beamfind.transports.serial import LineFraming
 from beamfind.workers import Health
 from tests.instruments.test_base import (
@@ -279,10 +281,10 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
         assert duplicate.is_error and "meter already uses USB port 1-6.6" in text(
             duplicate
         )
-        moved = await edit(
-            client, "meter", before={"usb_port": PORT}, after={"usb_port": "1-6.5"}
+        replaced = await edit(
+            client, "meter", before={"usb_pid": "6001"}, after={"usb_pid": "6002"}
         )
-        assert moved.is_error and "remove it and add it again" in text(moved)
+        assert replaced.is_error and "remove it and add it again" in text(replaced)
         incomplete = await edit(
             client, "meter", before={k: v for k, v in shown.items() if k != "usb_port"}
         )
@@ -307,3 +309,76 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
                 for event in app.sims["meter"].log
                 if event.kind in ("line", "clear")
             ] == ["*IDN?"]
+
+
+@pytest.mark.anyio
+async def test_a_moved_cable_is_found_and_identified_after_restart(
+    tmp_path, cable, monkeypatch
+):
+    path = write_bench(tmp_path)
+    install_port_driver(path)
+    entry = SERIAL_UNIT_TABLE.replace(
+        f'usb_serial = "{SERIAL_UNIT["usb_serial"]}"', 'usb_port = "1-6.5"'
+    )
+    spare = entry.replace("units.meter", "units.spare").replace("1-6.5", "1-6.4")
+    path.write_text(path.read_text() + entry + spare)
+
+    # Only connect the simulator if discovery finds the cable at the configured port.
+    sim_opener = app_module._sim_opener
+
+    def with_discovery(sim, cls, unit, *args, **kwargs):
+        opener = sim_opener(sim, cls, unit, *args, **kwargs)
+        if unit.usb_port is None:
+            return opener
+
+        def open_at_port():
+            node = find_serial(
+                unit.usb_vid,
+                unit.usb_pid,
+                usb_port=unit.usb_port,
+                sysfs_root=cable.root,
+                dev_root=cable.dev,
+            )
+            assert node.path == cable.dev / "ttyUSB0"
+            return opener()
+
+        return open_at_port
+
+    monkeypatch.setattr(app_module, "_sim_opener", with_discovery)
+    async with served(path) as (app, client):
+        await settle(app)
+        assert app.workers["meter"].state.health is Health.ABSENT
+        app.scan_root = cable.root
+        [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        assert port["usb_path"] == PORT and port["unit"] is None
+        after = {"usb_port": port["usb_path"]}
+        changed = edited(
+            await edit(client, "meter", before={"usb_port": "1-6.5"}, after=after)
+        )
+        assert changed["changes"] == ['usb_port: "1-6.5" → "1-6.6"']
+        assert changed["waiting_for_restart"] == [
+            f"meter changed (op {changed['op_id']})"
+        ]
+        duplicate = await edit(
+            client, "spare", before={"usb_port": "1-6.4"}, after=after
+        )
+        assert duplicate.is_error and "meter already uses USB port 1-6.6" in text(
+            duplicate
+        )
+        [op] = bench_edits(app)
+        assert (op["route"], op["status"]) == ("prompt", "done")
+        assert app.drivers["meter"].unit.usb_port == "1-6.5"
+        assert app.workers["meter"].state.health is Health.ABSENT
+
+    restarted = from_file(path)
+    assert restarted.drivers["meter"].unit.usb_port == PORT
+    async with running(restarted):
+        await settle(restarted)
+        state = restarted.workers["meter"].state
+        assert state.health is Health.OK
+        assert state.identity.serial == "1234567"
+        assert [
+            event.detail.get("text", event.kind)
+            for event in restarted.sims["meter"].log
+            if event.kind in ("line", "clear")
+        ] == ["*IDN?"]
