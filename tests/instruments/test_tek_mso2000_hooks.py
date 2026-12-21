@@ -1319,10 +1319,15 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         assert r.sent == ["TRIGger:A:LEVel:CH3?"]
         only_the_hook(r)
 
+        width = parse(CATALOG, "DATa:WIDth 2")
+        assert await r.call("direct_snapshot", width) == {"DATa:WIDth?": "1"}
+        assert r.sent == ["DATa:WIDth?"]
+        only_the_hook(r)
+
         # A form with no query of its own, or one the bench hasn't verified, reads
         # nothing.
-        force = parse(CATALOG, "DATa:WIDth 2")
-        assert await r.call("direct_snapshot", force) == {}
+        start = parse(CATALOG, "DATa:STARt 1")
+        assert await r.call("direct_snapshot", start) == {}
         assert r.sent == []
         only_the_hook(r)
         entry = CATALOG.entry("channel.scale")

@@ -41,6 +41,8 @@ NO_RESEARCH = (
 )
 
 BENCH = "2026-12-13 fw v1.56"
+DIGITAL_BENCH = "2026-12-21 fw v1.56"
+DIGITAL_QUERIES = {"data.resolution", "data.width"}
 
 P, C, F = Effect.PASSIVE, Effect.CONFIGURE, Effect.FORBIDDEN
 
@@ -83,9 +85,9 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "data.source": ("DATA:SOURCE", "DATA:SOURCE?"),
     "data.composition": ("DATA:COMPOSITION", "DATA:COMPOSITION?"),
     "data.available": (None, "DATA:COMPOSITION:AVAILABLE?"),
-    "data.resolution": ("DATA:RESOLUTION", None),
+    "data.resolution": ("DATA:RESOLUTION", "DATA:RESOLUTION?"),
     "data.encoding": ("DATA:ENCDG", "DATA:ENCDG?"),
-    "data.width": ("DATA:WIDTH", None),
+    "data.width": ("DATA:WIDTH", "DATA:WIDTH?"),
     "data.start": ("DATA:START", None),
     "data.stop": ("DATA:STOP", None),
     "waveform": (None, "WAVFRM?"),
@@ -117,10 +119,10 @@ ENUMS: dict[str, list[str]] = {
     "channel.bandwidth": ["TWENTY", "FULL"],
     "horizontal.delay_mode": ["ON", "OFF"],
     "horizontal.record": ["100000", "1000000"],
-    "data.source": ["CH1", "CH2", "CH3", "CH4"],
+    "data.source": ["CH1", "CH2", "CH3", "CH4", "DIGITAL"],
     "data.composition": ["COMPOSITE_YT", "SINGULAR_YT"],
     "data.resolution": ["FULL"],
-    "data.encoding": ["RIBINARY"],
+    "data.encoding": ["RIBINARY", "RPBINARY"],
     "data.width": ["1", "2"],
     "image.format": ["PNG", "BMP", "TIFF"],
     "image.inksaver": ["ON", "OFF"],
@@ -145,7 +147,7 @@ INTS: dict[str, tuple[int | None, int | None]] = {
 # line of at most 256 bytes within the default 2 s.
 SPECIAL_REPLIES = {
     ("events.all", "query"): (ReplyKind.LINE, 65_536, 2.0),
-    ("waveform", "query"): (ReplyKind.BINARY, 2_700_000, 30.0),
+    ("waveform", "query"): (ReplyKind.BINARY, 5_100_000, 30.0),
     ("setup.read", "query"): (ReplyKind.LINE, 65_536, 15.0),
     ("image.capture", "set"): (ReplyKind.BINARY, 1_048_576, 10.0),
 }
@@ -472,6 +474,29 @@ def test_internal_forms_refused_by_direct_tools(cat):
                     check_form(tool, cat, parsed)
 
 
+def test_digital_transfer_forms_stay_internal(cat):
+    reason = cat.entry("waveform").query.internal
+    for text, wire in (
+        ("DAT:SOU DIG", "DATa:SOUrce DIGITAL"),
+        ("DAT:ENC RPB", "DATa:ENCdg RPBINARY"),
+        ("DAT:RESO?", "DATa:RESOlution?"),
+        ("DAT:WID?", "DATa:WIDth?"),
+    ):
+        parsed = parse(cat, text)
+        assert render(parsed.form, parsed.args) == wire
+        assert parsed.form.internal == reason
+        if parsed.kind == "query":
+            assert parsed.form.verified_on_bench == DIGITAL_BENCH
+        with pytest.raises(ToolError, match=re.escape(reason)):
+            check_form(f"command_{parsed.kind}", cat, parsed)
+
+    source = cat.entry("data.source").set
+    for n in range(16):
+        refused(cat, f"DATa:SOUrce D{n}")
+        with pytest.raises(CommandRefused, match="isn't one of"):
+            render(source, {"source": f"D{n}"})
+
+
 def test_reset_alone_is_refused(cat):
     """*RST is the raw learn-string form's header, so a direct *RST is refused: on
     its own for its missing argument, and with one as internal."""
@@ -616,17 +641,24 @@ def test_index_page_for_uncatalogued_spellings(cat, text, page):
 # The bench's records
 
 
-def answered_exchanges() -> set[str]:
+def answered_exchanges(pattern: str) -> set[str]:
+    """Exact command texts with a successful read in these bench reports."""
+    return {
+        exchange["cmd"]
+        for path in BENCH_RESULTS.glob(pattern)
+        for exchange in json.loads(path.read_text(encoding="utf-8"))["exchanges"]
+        if exchange.get("kind") == "read" and "error" not in exchange
+    }
+
+
+def answered_before_digital() -> set[str]:
     """Every text answered in the December 13 runs and December 19 probe."""
     answered = set()
     for path in BENCH_RESULTS.glob("probe-mso2000-2026*12*19*.json"):
         report = json.loads(path.read_text(encoding="utf-8"))
         if report["complete"]:
             answered.update(q["query"] for q in report["queries"] if q["reply"])
-    for path in sorted(BENCH_RESULTS.glob("scope-bench-*.json")):
-        for exchange in json.loads(path.read_text(encoding="utf-8"))["exchanges"]:
-            if exchange.get("kind") == "read" and "error" not in exchange:
-                answered.add(exchange["cmd"])
+    answered.update(answered_exchanges("scope-bench-*.json"))
     return answered
 
 
@@ -635,11 +667,12 @@ def test_every_query_and_request_is_verified(cat):
     form needs no record (only queries and forms that answer do)."""
     for entry, kind, form in forms(cat):
         if kind == "query" or form.reply is not ReplyKind.NONE:
-            date = (
-                "2026-12-19 fw v1.56"
-                if entry.id in {"data.encoding", "channel.position"}
-                else BENCH
-            )
+            if entry.id in DIGITAL_QUERIES:
+                date = DIGITAL_BENCH
+            elif entry.id in {"data.encoding", "channel.position"}:
+                date = "2026-12-19 fw v1.56"
+            else:
+                date = BENCH
             assert form.verified_on_bench == date, (entry.id, kind)
             assert cat.unverified(form) is None
         else:
@@ -649,12 +682,15 @@ def test_every_query_and_request_is_verified(cat):
 def test_verified_forms_appear_in_the_bench_reports(cat):
     if not BENCH_RESULTS.is_dir():
         pytest.skip(NO_RESEARCH)
-    answered = answered_exchanges()
-    assert answered, "no scope bench report found"
+    earlier = answered_before_digital()
+    digital = answered_exchanges("scope-digital-2026-12-21*.json")
+    assert earlier, "no scope bench report found"
+    assert digital, "no digital scope bench report found"
     checked = 0
     for entry, kind, form in forms(cat):
         if form.verified_on_bench is None:
             continue
+        answered = digital if form.verified_on_bench == DIGITAL_BENCH else earlier
         values = [arg.values for arg in form.args]
         names = [arg.name for arg in form.args]
         for infixes in infix_values(entry, every=True):
