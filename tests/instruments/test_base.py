@@ -2141,7 +2141,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         ({"open_transport": None}, "make open_transport a classmethod"),
         (
             {"open_transport": classmethod(lambda cls: None)},
-            r"make open_transport a classmethod taking \(cls, unit\)",
+            r"make open_transport a classmethod taking \(cls, instrument\)",
         ),
         (
             {"open_transport": staticmethod(lambda unit: None)},

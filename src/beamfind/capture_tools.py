@@ -307,8 +307,8 @@ def capture_tool_specs() -> list[ToolSpec]:
                 "capture_list",
                 "List saved scope captures",
                 (
-                    "Show up to 50 saved captures, newest first, with their time, label,"
-                    " channels and sample counts."
+                    "Show up to 50 saved scope captures, newest first."
+                    " Each entry gives the time, label, channels and sample counts."
                 ),
                 ListArgs,
                 CaptureListResult,
@@ -318,8 +318,9 @@ def capture_tool_specs() -> list[ToolSpec]:
                 "capture_info",
                 "Inspect a saved scope capture",
                 (
-                    "Read a capture's metadata, voltage statistics and 100-bucket preview"
-                    " per channel. Preview indices count from zero in the full record."
+                    "Show details and a preview of each channel in a saved scope capture."
+                    " Includes the capture's metadata, voltage statistics and a 100-bucket"
+                    " preview per channel. Preview indices count from zero in the full record."
                 ),
                 InfoArgs,
                 CaptureInfoResult,
@@ -329,7 +330,8 @@ def capture_tool_specs() -> list[ToolSpec]:
                 "capture_window",
                 "Read part of a saved scope capture",
                 (
-                    "Read an inclusive time range in seconds relative to the trigger."
+                    "Read part of one channel from a saved scope capture."
+                    " Give the time range in seconds relative to the trigger, including both endpoints."
                     " Return sample times and volts up to max_points (at most 2,000)."
                     " Longer windows return min/max pairs and their times, with one"
                     " bucket per two points (at least one bucket)."

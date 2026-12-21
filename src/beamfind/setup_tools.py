@@ -1279,7 +1279,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             name="bench_file_edit",
             title="Edit the bench file",
             description=(
-                "Add, change or remove an instrument in the bench file for the next"
+                "Add, change or remove one instrument in the bench file for the next"
                 " restart. The user approves each edit in Claude Code. To add an"
                 " instrument, put all its settings in after and omit before. Copy any"
                 " shown lines from bench_file_read for the proposed limits. To remove"

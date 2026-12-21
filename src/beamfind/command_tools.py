@@ -401,8 +401,9 @@ class FormHit(BaseModel):
     )
     args: list[Argument] = Field(
         description=(
-            "Its arguments, in order; those marked safety take only plain decimal"
-            " numbers in base units, within min and max"
+            "Its arguments in order. For those marked safety, give plain decimal"
+            " numbers within min and max on the stated scale (for example, 0.5 for"
+            " 500 millivolts when the catalog specifies volts)."
         )
     )
     refused_while: list[str] = Field(
@@ -888,9 +889,9 @@ _FRAMED = (
 
 DESCRIPTIONS = {
     "command_search": (
-        "Find an instrument's commands by words (case ignored; words under"
-        f" {MIN_WORD} letters or digits are left out) in its manual's index"
-        " of commands and in the catalog's descriptions of them. Nothing is parsed or"
+        "Find commands in the instrument's manual index and catalog descriptions."
+        " The search ignores case and skips words shorter than"
+        f" {MIN_WORD} letters or digits. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
         " in the manual, the catalog's own description (null if the command isn't in"
         " the catalog), the spelling the parser accepts (pattern), and each form"
@@ -902,29 +903,33 @@ DESCRIPTIONS = {
         " command on the instrument. Search before sending a direct command."
     ),
     "command_query": (
-        "Send one query from an instrument's catalog and return its reply and the"
-        " instrument's errors; it changes no setting. Only executable PASSIVE query"
+        "Send one catalog query to the named instrument without changing any settings."
+        " Return its reply and errors. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
         " ASCII." + _FRAMED
     ),
     "command_set": (
-        "Send one CONFIGURE command from an instrument's catalog: it changes a setting and"
-        " never turns an output on. A meter can pass measuring current."
+        "Change a setting on the named instrument without turning on an output."
+        " Send one CONFIGURE command from its catalog. A meter can pass measuring current."
         " Refused for forms of any other class, while a"
         " live-state condition of its form holds (such as an output being on:"
         " command_search lists them), and above the bench file's limits or the"
         " instrument's own cap; the reason names the tool to use, if one does it."
-        " Arguments that bear on safety take plain decimal numbers in base units only"
-        " (no MAX, suffixes or exponents); a string can't hold ';' or '\"'. Reports"
+        " For safety arguments, use plain decimal numbers on the catalog's scale"
+        " (for example, 0.5 for 500 millivolts when it specifies volts)."
+        " No MAX, suffixes or exponents."
+        " A string can't hold ';' or '\"'. Reports"
         " the state before and after, as the instrument's driver reads it, and the"
         " instrument's errors." + _FRAMED
     ),
     "command_live": (
-        "Send one ENERGIZE command from an instrument's catalog; the user approves each"
-        " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on some instruments every one is, and the instrument's own tools do that"
-        " work). Checked as command_set is, against the live state and the limits read"
-        " just before; then the operation is journaled, then sent. Reports the state"
+        "Send one command that can turn an instrument's output on or change it while live."
+        " The user approves each call in Claude Code's prompt. Only executable"
+        " ENERGIZE forms from the instrument's catalog can run. Internal and refused"
+        " forms are never sent. On some instruments that covers every ENERGIZE form,"
+        " so use the instrument's own tools. As with command_set, Beamfind reads"
+        " the live state and limits just before the change and checks both."
+        " It then journals the operation and sends the command. Reports the state"
         " before and after, the instrument's errors and the operation's ID." + _FRAMED
     ),
 }

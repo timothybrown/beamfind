@@ -74,6 +74,7 @@ from pydantic import (
     BaseModel,
     Discriminator,
     Field,
+    GetPydanticSchema,
     StringConstraints,
     Tag,
     ValidationError,
@@ -195,10 +196,24 @@ def _bound_kind(value: object) -> str:
     return "volts_amps"
 
 
+def _supply_grant_schema(schema, handler):
+    """Describe the shared channel limit as it applies to a grant."""
+    result = handler(schema)
+    handler.resolve_ref_schema(result)["description"] = (
+        "A supply channel's maximum volts and amps, both given as numbers."
+    )
+    return result
+
+
 # A grant's entry for one channel: a supply's most volts and amps, or a generator's
 # signed range at its declared load.
 GrantBound = Annotated[
-    Annotated[ChannelLimit, Tag("volts_amps")] | Annotated[LevelRange, Tag("range")],
+    Annotated[
+        ChannelLimit,
+        Tag("volts_amps"),
+        GetPydanticSchema(get_pydantic_json_schema=_supply_grant_schema),
+    ]
+    | Annotated[LevelRange, Tag("range")],
     Discriminator(_bound_kind),
 ]
 
@@ -1839,8 +1854,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_log",
             "Audit log",
-            "The newest audit records, oldest first: every command sent to an"
-            " instrument with its session's public ID, reply and errors, and events"
+            "Show recent commands and events for the bench instruments."
+            " The newest audit records appear oldest first. They include every command"
+            " with its session's public ID, reply and errors, and events"
             " such as calls refused or cancelled before their point of no return,"
             f" health changes and bench_safe. limit is 1 to {LOG_MAX}.",
             _bench_log,
@@ -1851,9 +1867,10 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_reserve",
             "Reserve instruments",
-            "Hold instruments for this session, all or none, for 1 to 240 minutes, so no"
-            " other session can change them between your calls (reads stay open to"
-            " everyone). label names you to other sessions and purpose says why."
+            "Reserve the named instruments for this session for 1 to 240 minutes."
+            " The reservation covers all or none of them. Other sessions can read"
+            " them but can't change them between your calls."
+            " label names you to other sessions and purpose says why."
             " Refused if another session holds any of them. Call it before"
             " multi-step work. If a Keithley 2220/2230 supply starts in local mode,"
             " a reservation and reads leave it there. The session's first write"
@@ -1866,8 +1883,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_release",
             "Release instruments",
-            "End this session's leases on instruments: its reservations and the automatic"
-            " lease after its writes. Others' leases are left alone.",
+            "End this session's leases on the named instruments."
+            " This includes reservations and automatic leases after writes."
+            " Others' leases are left alone.",
             _bench_release,
             ReleaseArgs,
             ReleaseResult,
@@ -1876,7 +1894,7 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_reclaim",
             "Reclaim instruments taken back",
-            "Ask the user to let Beamfind control the named instruments again."
+            "Let Beamfind control the named instruments again."
             " A panel takeover blocks reservations and changes until the user"
             " approves bench_reclaim in Claude Code. Name each instrument once."
             " Call this only when the user wants to give back control. This sends"
@@ -1893,7 +1911,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_safe",
             "Request a stop on all switchable outputs",
-            "Request a stop on every switchable output at once, past any lease."
+            "Ask every instrument with switchable outputs to turn them all off at once."
+            " This bypasses every lease."
             " Check each reading and cannot_switch. Treat Trigger Out as live."
             " This skips the meter and jumps the queues without asking."
             " It tries to clear"
@@ -1914,8 +1933,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_arm",
             "Arm energizing calls",
-            "Approve repeated calls for 1 to 60 minutes. For a generator, approve"
-            " the low and high voltages at the declared load. Copy the grant notes"
+            "Allow repeated turn-ons and live changes on the named supplies or generators"
+            " for 1 to 60 minutes. For a generator, approve the low and high voltages"
+            " at the declared load. Copy the grant notes"
             " from either generator preview. For a supply, approve maximum volts"
             " and amps. Stay within the bench limits. This session can then use"
             " bench_armed_call within those bounds without another prompt."
@@ -1934,7 +1954,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_armed_call",
             "Energize within the arming grant",
-            "Run an approved tool without another prompt under this session's grant."
+            "Turn on a supply or generator output or change it live under this session's grant."
+            " This runs an approved tool without another prompt."
             " Use the tool's own arguments, for example with supply_output_on or"
             " supply_set_live to change a live channel. The grant must be active"
             " and cover the instrument. Only eligible tools can run this way."
