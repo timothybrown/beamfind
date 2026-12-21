@@ -1,5 +1,6 @@
 """OEL1520 over front USB, as the bench showed on 2026-12-21 at V1.5.0."""
 
+import pytest
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SimOwonOEL
@@ -144,3 +145,113 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     load.port.write(b"*ID")
     load.clock.sleep(0.099)
     assert load.exchange("N?") == IDN
+
+
+def test_the_source_model_in_each_mode():
+    load = Load()
+    load.sim.set_source(volts=5, current_limit=0.2, lead_ohms=0.06)
+    load.send("SYST:REM", "CURR 0.05", "INP 1")
+    assert 0 < float(load.exchange("MEAS:CURR?")) < 0.05
+    load.clock.sleep(0.170)
+    assert load.exchange("MEAS:ALL:INFO?") == b"4.997,0.050,0.250,OFF,OFF,OFF\n"
+    assert load.exchange("CURR 0.1", 0.020) == b""
+    assert load.exchange("MEAS:CURR?") == b"0.050\n"
+    load.clock.sleep(0.2)
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    assert load.exchange("MEAS:VOLT?") == b"4.994\n"
+    load.send("INP 0")
+    assert load.exchange("MEAS:CURR?") == b"0.000\n"
+    load.send("CURR:LIM 0.08", "FUNC RES", "RES 50", "INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("CURR:LIM?") == b"0.080\n"
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.send("INP 0", "FUNC POW", "POW 0.5", "INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:POW?") == b"0.500\n"
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.send("INP 0", "FUNC VOLT", "VOLT 4", "INP 1")
+    load.clock.sleep(0.300)
+    rising = float(load.exchange("MEAS:CURR?", 0.100))
+    assert 0 < rising < 0.2
+    assert float(load.exchange("MEAS:CURR?")) == pytest.approx(rising + 0.05)
+    load.clock.sleep(0.350)
+    assert load.exchange("MEAS:ALL:INFO?") == b"4.000,0.200,0.800,OFF,OFF,OFF\n"
+
+
+def test_only_inp_0_or_a_trip_turns_the_input_off():
+    load = Load()
+    load.sim.set_source(5, 0.2)
+    load.send("SYST:REM", "CURR 0.1", "INP 1", "SYST:LOC")
+    load.send("INP 0", "SYST:REM")
+    assert load.exchange("INP?") == b"ON\n"
+    load.port.close()
+    load.reopen()
+    assert load.exchange("INP?") == b"ON\n"
+    load.port.hung_up = True
+    assert load.port.in_waiting and load.port.read(1) == b""
+    load.reopen()
+    assert load.exchange("INP?") == b"ON\n"
+    load.sim.set_source(0, 0.2)
+    load.clock.sleep(0.350)
+    assert load.exchange("MEAS:ALL:INFO?") == b"0.000,0.000,0.000,OFF,OFF,OFF\n"
+    assert load.exchange("INP?") == b"ON\n"
+    load.sim.set_source(5, 0.2)
+    load.clock.sleep(0.350)
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.send("INP 0")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:VOLT?") == b"5.000\n"
+
+
+def test_a_trip_latches_and_only_inp_1_clears_it():
+    load = Load()
+    load.sim.set_source(5, 0.2, lead_ohms=0)
+    load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 5", "INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
+    load.send("CURR:PROT 0.05")
+    assert load.exchange("INP?") == b"OFF\n"
+    load.clock.sleep(0.200)
+    assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,ON,OFF\n"
+    assert load.exchange("SYST:ERR?") == b"0x0000\n"
+    assert load.read(0.6) == b"CH1 Output_Fault_Code 8"
+    trip = next(e for e in load.sim.log if e.kind == "trip")
+    fault = next(e for e in load.sim.log if e.kind == "fault")
+    assert 0.6 <= fault.t - trip.t <= 0.851
+    load.send("CURR:PROT 1", "INP 0")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    load.send("INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("INP?") == b"ON\n"
+    assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
+
+    load.send("INP 0", "VOLT:PROT 4")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    load.send("INP 1")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
+
+
+def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_reply():
+    load = Load()
+    load.sim.set_source(5, 0.2, lead_ohms=0)
+    load.send("SYST:REM", "CURR 0.1", "INP 1")
+    load.clock.sleep(0.250)
+    load.sim.fault_position = "after"
+    load.send("POW:PROT 0.3")
+    load.clock.sleep(0.600)
+    assert load.port.in_waiting == 0
+    assert load.exchange("MEAS:ALL:INFO?") == (
+        b"5.000,0.000,0.000,OFF,OFF,ON\nCH1 Output_Fault_Code 16"
+    )
+    load.send("POW:PROT 1", "INP 1")
+    load.clock.sleep(0.250)
+    load.sim.fault_position = "before"
+    load.send("VOLT:PROT 4")
+    load.clock.sleep(0.550)
+    assert load.port.in_waiting == 0
+    assert load.exchange("MEAS:ALL:INFO?") == (
+        b"CH1 Output_Fault_Code 25.000,0.000,0.000,ON,OFF,OFF\n"
+    )
+    assert load.exchange("INP?") == b"OFF\n"
