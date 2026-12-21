@@ -255,3 +255,111 @@ def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_repl
         b"CH1 Output_Fault_Code 25.000,0.000,0.000,ON,OFF,OFF\n"
     )
     assert load.exchange("INP?") == b"OFF\n"
+
+
+def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
+    load = Load()
+    load.send("SYST:REM", "CURR 0.1", "FUNC VOLT", "VOLT 1.2345", "CURR 0.7")
+    assert load.exchange("FUNC?") == b"voltage\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    load.send("FUNC POW", "POW 0.5", "FUNC CURR", "VOLT 7")
+    assert load.exchange("VOLT?") == b"1.235\n"
+    assert load.exchange("POW?") == b"0.500\n"
+    load.send("SYST:LOC")
+    load.sim.panel_short()
+    load.send("SYST:REM", "FUNC CURR", "FUNC RES", "CURR 0.2")
+    assert load.exchange("INP:SHOR?") == b"ON\n"
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("FUNC?") == b"current\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    load.sim.set_source(5, 0.2)
+    load.send("INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:CURR?") == b"0.200\n"
+    load.send("INP 0", "SYST:LOC")
+    load.sim.panel_short()
+    load.send("SYST:REM", "FUNC RES", "RES 100", "INP 1")
+    assert load.exchange("FUNC?") == b"resistance\n"
+    load.send("FUNC POW")
+    assert load.exchange("FUNC?") == b"power\n"
+    assert load.exchange("INP?") == b"ON\n"
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    assert load.exchange("RES?") == b"100.00\n"
+
+
+def test_panel_actions_are_logged_apart_from_server_writes():
+    load = Load()
+    sim = load.sim
+    start = load.clock.now
+    sim.panel_set_level("CURR", 0.5)
+    sim.panel_shift_on_off()
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("FUNC?") == b"current\n"
+    assert load.exchange("CURR:PROT?") == b"0.500\n"
+    written = load.clock.now
+    load.send("CURR:PROT 1", "SYST:LOC")
+    assert load.exchange("INP?") == b"\n"
+    sim.panel_on_off()
+    sim.panel_shift_on_off()
+    sim.panel_on_off()
+    assert load.exchange("INP?") == b"ON\n"
+    sim.panel_shift_on_off()
+    sim.panel_on_off()
+    sim.panel_open_menu()
+    assert sim.menu_open
+    load.send("SYST:REM")
+    assert not sim.menu_open
+    assert load.exchange("INP?") == b"OFF\n"
+    load.send("SYST:LOC")
+    sim.panel_edit_setpoint(0.2)
+    assert sim.editing == 0.2
+    load.send("SYST:REM")
+    sim.panel_on_off()
+    assert sim.editing is None
+    assert load.exchange("CURR?") == b"0.000\n"
+    load.send("SYST:LOC")
+    assert not sim.input_on
+    assert (start, "panel", "level", "CURR:PROT 0.5") in [
+        (e.t, e.origin, e.kind, e.detail) for e in sim.log
+    ]
+    assert (written, "server", "write", "CURR:PROT 1") in [
+        (e.t, e.origin, e.kind, e.detail) for e in sim.log
+    ]
+
+
+def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_off():
+    load = Load()
+    load.send("SYST:REM", "CURR 0.05", "CURR:LIM 10", "CURR:PROT 0.5")
+    load.send("VOLT:PROT 100", "POW:PROT 100", "FUNC RES", "RES 50", "INP 1")
+    assert load.exchange("INP?") == b"ON\n"
+    load.sim.switch_off()
+    assert load.exchange("*IDN?", 2) == b""
+    assert load.exchange("INP?", 2) == b""
+    load.sim.switch_on()
+    assert load.read(0) == b"main.c(1016): CPU,CLK=240000000Hz\n"
+    assert load.exchange("*IDN?") == b""
+    assert load.read(0.160) == (
+        b"main.c(1048): CPU,GET_CLK=240000000Hz\n"
+        b"main.c(1049): Normal startup,Table=440,TXT=1024\n"
+        b"main.c(1050): Date of build:(Jun  3 2026) Time: (20:31:34)\n"
+        b"main.c(1051): LCD ID=0x4858552,MADCTL=0x0\n"
+        b"main.c(1052): specialNum=0x55aa1357\n"
+    )
+    assert load.read(0.80) == b""
+    assert load.read(0.050) == (
+        b"enter rtos \nTask_machine(29): 0\nOS_init_task(43): OS_init_task\n"
+    )
+    assert load.exchange("SYST:REM", 1) == b""
+    assert load.exchange("*IDN?") == IDN
+    assert load.exchange("INP?") == b"\n"
+    load.send("SYST:REM")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("FUNC?") == b"resistance\n"
+    assert load.exchange("RES?") == b"50.00\n"
+    assert load.exchange("CURR?") == b"0.050\n"
+    assert load.exchange("CURR:LIM?") == b"10.000\n"
+    assert load.exchange("CURR:PROT?") == b"0.500\n"
+    assert load.exchange("VOLT:PROT?") == b"100.000\n"
+    assert load.exchange("POW:PROT?") == b"100.000\n"
+    assert load.exchange("MEAS:ALL:INFO?") == b"0.000,0.000,0.000,OFF,OFF,OFF\n"
+    assert len([e for e in load.sim.log if e.kind == "startup"]) == 3

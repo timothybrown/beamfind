@@ -80,6 +80,35 @@ SIM_ASSUMPTIONS: list[str] = [
         " right after a reply's LF."
     ),
     (
+        "On/Off toggles in local and is locked in remote. SHIFT then On/Off"
+        " toggles remote without changing the input. SYST:LOC unlocks either"
+        " way. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
+    ),
+    (
+        "Short has its own panel key. With the input off it stays off."
+        " INP:SHOR? reads ON or OFF. FUNC leaves short on and a mode change"
+        " is silently ignored while short is on."
+    ),
+    (
+        "Mains off leaves the USB port up but silent. Power-up is local with"
+        " input off and no trip flags. Mode, setpoints, protection levels and"
+        " CURR:LIM survive. Nine LF lines arrive unasked in three bursts"
+        " about 180 and 850 ms apart."
+    ),
+    (
+        "Guess: ignore keys during a remote grab. Locking by key cancels"
+        " edits like SYST:REM. Panel levels work like serial levels and a"
+        " local On/Off turn-on acts like INP 1, including clearing a latch."
+    ),
+    (
+        "Guess: short also blocks setpoint writes, survives a power cycle"
+        " and draws all available current with the input on."
+    ),
+    (
+        "Guess: ignore commands and keys until 250 ms past the last startup"
+        " line. Switching off cuts off partial commands and unsent bytes."
+    ),
+    (
         "Guess: ideal source with current limiting and resistive leads. Use the"
         " stable high-voltage solution in CP, zero terminal volts on overload"
         " in CC or CP, and noiseless readings."
@@ -178,6 +207,22 @@ def _rounded(header: str, value: float) -> float:
     return round(single, 2 if header == "RES" else 3)
 
 
+_STARTUP = (
+    (0.0, b"main.c(1016): CPU,CLK=240000000Hz\n"),
+    (
+        0.180,
+        (
+            b"main.c(1048): CPU,GET_CLK=240000000Hz\n"
+            b"main.c(1049): Normal startup,Table=440,TXT=1024\n"
+            b"main.c(1050): Date of build:(Jun  3 2026) Time: (20:31:34)\n"
+            b"main.c(1051): LCD ID=0x4858552,MADCTL=0x0\n"
+            b"main.c(1052): specialNum=0x55aa1357\n"
+        ),
+    ),
+    (1.030, b"enter rtos \nTask_machine(29): 0\nOS_init_task(43): OS_init_task\n"),
+)
+
+
 _CODES = {"VOLT": 2, "CURR": 8, "POW": 16}
 
 
@@ -227,6 +272,10 @@ class SimOwonOEL:
         self.serial = serial
         self.firmware = firmware
         self.gone = False
+        self.powered = True
+        self._ready_at = -math.inf
+        self.menu_open = False
+        self.editing: float | None = None
         self.log: list[SimEvent] = []
         self.remote = self.input_on = self.short = False
         self.mode = "CURR"
@@ -268,6 +317,91 @@ class SimOwonOEL:
         """Lose one reply on the way back, leaving the command in effect."""
         self._lose_reply = True
 
+    def switch_off(self) -> None:
+        """Cut mains power. The USB serial chip stays powered."""
+        if not self.powered:
+            return
+        now = self.clock()
+        self._advance(now)
+        self.log.append(SimEvent(now, "power", "off", ""))
+        self.powered = self.input_on = self.remote = self.menu_open = False
+        self.editing = self.trip = self._over = None
+        self._ready_at = self._sample_at = math.inf
+        self._last_write = -math.inf
+        self._fast_pair = False
+        self._faults.clear()
+        self._pending.clear()
+        if self._partial:
+            self._drop_partial(now)
+        self._discard = False
+
+    def switch_on(self) -> None:
+        if self.powered:
+            return
+        now = self.clock()
+        self.log.append(SimEvent(now, "power", "on", ""))
+        self.powered = True
+        self._ready_at = now + _STARTUP[-1][0] + 0.250
+        self._reading = self._target = self.source.volts, 0.0
+        self._samples = iter(())
+        if self.model in _RATINGS:
+            self._pending.extend((now + delay, data) for delay, data in _STARTUP)
+            self._advance(now)
+
+    def power_cycle(self) -> None:
+        self.switch_off()
+        self.switch_on()
+
+    def _take_remote(self) -> None:
+        self.remote = True
+        self.menu_open = False
+        self.editing = None
+
+    def _key(self, key: str, detail: str = "") -> float | None:
+        now = self.clock()
+        self._advance(now)
+        if now < self._ready_at or (self.remote and key != "shift_on_off"):
+            self.log.append(SimEvent(now, "panel", "ignored", key))
+            return None
+        self.log.append(SimEvent(now, "panel", key, detail))
+        return now
+
+    def panel_on_off(self) -> None:
+        if (now := self._key("on_off")) is not None:
+            self._input(not self.input_on, now)
+
+    def panel_shift_on_off(self) -> None:
+        if self._key("shift_on_off") is not None:
+            if self.remote:
+                self.remote = False
+            else:
+                self._take_remote()
+
+    def panel_short(self) -> None:
+        if (now := self._key("short")) is not None:
+            self.short = not self.short
+            if self.input_on:
+                self._settle(now)
+
+    def panel_open_menu(self) -> None:
+        if self._key("menu") is not None:
+            self.menu_open = True
+            self.editing = None
+
+    def panel_edit_setpoint(self, value: float) -> None:
+        """Leave an uncommitted edit on the home screen."""
+        if self._key("edit", str(value)) is not None:
+            self.menu_open = False
+            self.editing = value
+
+    def panel_set_level(self, quantity: str, value: float) -> None:
+        """Change a VOLT, CURR or POW protection level at the panel."""
+        header = quantity + ":PROT"
+        if quantity not in _CODES or not 0 <= value <= self._maximum[header]:
+            raise ValueError("invalid protection level")
+        if (now := self._key("level", f"{header} {value}")) is not None:
+            self._set_number(header, value, now)
+
     def set_source(
         self, volts: float, current_limit: float, lead_ohms: float = 0.06
     ) -> None:
@@ -280,7 +414,8 @@ class SimOwonOEL:
         self._advance(now)
         self.source = _Source(volts, current_limit, lead_ohms)
         self.log.append(SimEvent(now, "source", "change", str(self.source)))
-        self._settle(now)
+        if self.powered:
+            self._settle(now)
 
     def _input(self, on: bool, now: float) -> None:
         if on:
@@ -291,7 +426,9 @@ class SimOwonOEL:
             self._settle(now, starting=on)
 
     def _settle(self, now: float, *, starting: bool = False) -> None:
-        if self.input_on:
+        if self.input_on and self.short:
+            self._target = self.source.terminal("VOLT", 0)
+        elif self.input_on:
             self._target = self.source.terminal(self.mode, self.settings[self.mode])
         else:
             self._target = self.source.volts, 0.0
@@ -303,7 +440,7 @@ class SimOwonOEL:
         last reading, including a turn-off in the middle of a rise."""
         v, i = self._reading
         volts, amps = self._target
-        if self.input_on and self.mode == "VOLT" and amps > i:
+        if self.input_on and not self.short and self.mode == "VOLT" and amps > i:
             if starting:
                 for _ in range(4):
                     yield v, i
@@ -358,6 +495,10 @@ class SimOwonOEL:
                 self._sample(at)
             else:
                 data = self._pending.popleft()[1] if at == reply else b""
+                if at < self._ready_at:
+                    self.log.append(
+                        SimEvent(at, "power", "startup", data.decode("ascii"))
+                    )
                 if self._faults and at >= self._faults[0][0] + 0.600:
                     _, text = self._faults.popleft()
                     self.log.append(SimEvent(at, "load", "fault", text))
@@ -385,6 +526,18 @@ class SimOwonOEL:
 
     def receive_bytes(self, data: bytes, now: float) -> None:
         self._advance(now)
+        if now < self._ready_at:
+            for line in data.splitlines(keepends=True):
+                kind = "dropped" if line.endswith((b"\n", b"\r")) else "partial"
+                self.log.append(
+                    SimEvent(
+                        now,
+                        "server",
+                        kind,
+                        line.rstrip(b"\r\n").decode("ascii", "replace"),
+                    )
+                )
+            return
         for byte in data:
             if byte in (10, 13):
                 self._discard = False
@@ -450,7 +603,7 @@ class SimOwonOEL:
         if too_soon:
             return "dropped"
         if command in ("SYST:REM", "SYSTEM:REMOTE"):
-            self.remote = True
+            self._take_remote()
         elif not self.remote:
             return "dropped"
         elif command == "SYST:LOC":
@@ -458,24 +611,29 @@ class SimOwonOEL:
         elif command in ("INP 0", "INP 1"):
             self._input(value == "1", now)
         elif header == "FUNC" and value in _MODES:
+            if self.short:
+                return "dropped"
             self.mode = value
             if self.input_on:
                 self._settle(now)
         elif header in ("CURR:RANG", "VOLT:RANG") and value:
             return "dropped"
         elif header in self.settings and value:
-            if header in _MODES and header != self.mode:
+            if header in _MODES and (self.short or header != self.mode):
                 return "dropped"
             number = _number(value)
             low = 0.05 if header == "RES" else 0
             if not low <= number <= self._maximum[header]:
                 return "refused"
-            self.settings[header] = _rounded(header, number)
-            if self.input_on and header == self.mode:
-                self._settle(now)
-            elif header.endswith(":PROT"):
-                self._sample_at = min(self._sample_at, now + 0.100)
+            self._set_number(header, number, now)
             self._fast_pair = header == "CURR" and not self.input_on
         else:
             return "refused"
         return "write"
+
+    def _set_number(self, header: str, number: float, now: float) -> None:
+        self.settings[header] = _rounded(header, number)
+        if self.input_on and header == self.mode:
+            self._settle(now)
+        elif header.endswith(":PROT"):
+            self._sample_at = min(self._sample_at, now + 0.100)
