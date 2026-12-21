@@ -12,8 +12,6 @@ from beamfind.config import load_bench
 from beamfind.instruments.loader import load_drivers
 from beamfind.server import build_server
 
-_NOT_YET_SWEPT: set[str] = set()
-
 
 def _objects(value):
     """Visit schema objects inside definitions, alternatives and arrays too."""
@@ -86,7 +84,4 @@ async def test_instrument_wording(tmp_path):
     for name, tool in tools.items():
         for obj in _objects(tool.input_schema):
             assert not {"unit", "units"}.intersection(obj.get("properties", {})), name
-
-    for name, tool in tools.items():
-        if families.get(name) not in _NOT_YET_SWEPT:
-            _check_descriptions(tool)
+        _check_descriptions(tool)
