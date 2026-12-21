@@ -288,8 +288,8 @@ def checked_text_problem(
             continue
         if char := _changing(line):
             return (
-                f"Approval text contains {char!r} (U+{ord(char):04X}"
-                f" {unicodedata.name(char)}), which changes under Unicode normalization"
+                f"The character {char!r} can change the meaning of the approval text."
+                f" Copy the original text exactly. {mismatch}"
             )
         if index < len(expected) and _changing(expected[index]):
             return mismatch

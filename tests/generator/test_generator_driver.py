@@ -217,7 +217,7 @@ def test_a_lower_that_loosens_or_changes_the_load_is_refused_naming_the_raise(
         with pytest.raises(ToolError, match="wave_limits_raise"):
             driver._lower_policies({"CH1": fields})
     for fields in ({}, {"low": -1}, {"low": -1, "high": 0.5}, {"low": 2}):
-        with pytest.raises(ToolError, match="tighten|high must"):
+        with pytest.raises(ToolError, match="[Rr]educe high or increase low|high must"):
             driver._lower_policies({"CH1": fields})
     with pytest.raises(ToolError, match="CH2"):
         driver._lower_policies({"CH2": {"high": 0}})

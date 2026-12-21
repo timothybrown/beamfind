@@ -232,7 +232,10 @@ class _Field:
         for word, normalized in self.words.items():
             if value == normalized:
                 return word.strip('"')
-        raise ToolError(f"The generator does not support {value!r} for {self.entry}.")
+        raise ToolError(
+            f"The generator does not support {value!r} for this setting."
+            f" Choose one of {', '.join(dict.fromkeys(map(str, self.words.values())))}."
+        )
 
 
 # Programmer pp. 2-33 to 2-35, 2-37 to 2-77 and 2-94 to 2-95.
@@ -564,7 +567,11 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def upload_waveform(self, ctx: SequenceContext, data: bytes) -> None:
         ctx.send_block("trace.data", data, {"memory": "EMEMory"})
         if ctx.query("common.opc").strip(_SPACE) != "1":
-            raise ToolError("The generator did not confirm the waveform upload.")
+            raise ToolError(
+                "The generator did not confirm the waveform upload. Edit memory"
+                " may have changed. Keep any channel that uses it off and load"
+                " the waveform again."
+            )
 
     def slot_locked(self, ctx: SequenceContext, slot: str) -> bool | None:
         # Programmer pp. 2-89 and 2-92. Only a user slot can be the destination.
@@ -575,7 +582,10 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     def save_waveform(self, ctx: SequenceContext, slot: str) -> None:
         ctx.send("trace.copy", {"slot": slot, "memory": "EMEMory"})
         if ctx.query("common.opc").strip(_SPACE) != "1":
-            raise ToolError("The generator did not confirm the waveform copy.")
+            raise ToolError(
+                "The generator did not confirm the waveform copy."
+                f" Check {slot} before using it or approving another overwrite."
+            )
 
     def send_off(self, ctx: SequenceContext, channel: str) -> None:
         self._check_channel(channel)
@@ -641,7 +651,8 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
         field = _FIELDS[name]
         if (field.words is _SOURCE or name == "noise_add") and value == "external":
             raise ToolError(
-                "The generator cannot use an external modulation or add input."
+                "Beamfind supports internal modulation only. Choose internal"
+                " sources and leave the external add input off."
             )
         if name == "burst_cycles" and value == "infinite":
             # The catalog addresses the default source for this spelling.
@@ -896,13 +907,17 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             and wire.endswith(":SOURCE")
             and str(args.get("source")).upper() not in ("INT", "INTERNAL")
         ):
-            raise ToolError("The generator cannot use an external modulation source.")
+            raise ToolError(
+                "Beamfind does not support external modulation. Choose an internal source."
+            )
         if wire == "SOURCE{X}:COMBINE:FEED" and str(args.get("feed")).upper() not in (
             "",
             "NOIS",
             "NOISE",
         ):
-            raise ToolError("The generator cannot use the external add input.")
+            raise ToolError(
+                "Beamfind does not support the external add input. Leave it off."
+            )
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
         self.check_wire(parsed.form, parsed.args)

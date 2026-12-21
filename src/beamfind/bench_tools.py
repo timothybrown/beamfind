@@ -1474,8 +1474,8 @@ def _notes_problem(
         for line in app.drivers[unit].grant_notes(envelope[unit])
     ]
     mismatch = (
-        "notes must be these lines, word for word and in this order, which the"
-        f" user sees in the prompt: {json.dumps(expected, ensure_ascii=False)}"
+        "Copy grant_notes from the generator preview. The user must see these"
+        f" lines in this order in the prompt: {json.dumps(expected, ensure_ascii=False)}"
         if expected
         else "this grant needs no notes: leave notes out"
     )
@@ -1727,7 +1727,8 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     if spec.unit not in grant.envelope:
         raise Refused(
             f"{spec.unit} isn't in this session's arming grant {grant.id}, which"
-            f" covers {_listed(sorted(grant.envelope))}"
+            f" covers {_listed(sorted(grant.envelope))}. Request a grant including"
+            f" {spec.unit} with bench_arm or call {spec.name} directly for approval."
         )
     # The server's Authority, so the epochs it recorded on receipt go with the call.
     authority = dataclasses.replace(

@@ -1710,7 +1710,9 @@ async def live_configure_orders_writes_so_no_state_leaves_the_cover(r):
         "wave_output_off",
         "wave_preview_output_on",
     )
-    assert "No order" in message and _writes(r, mark) == []
+    assert (
+        "cannot make these changes one at a time" in message and _writes(r, mark) == []
+    )
     assert len(_ops(r)) == 1 and r.adapter.is_on(r.sim)
 
 

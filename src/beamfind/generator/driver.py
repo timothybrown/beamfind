@@ -307,7 +307,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.unit.connection_notes.append(error.text)
         if locked is not False:
             raise ToolError(
-                "The panel lock did not read unlocked.", next_step=self.panel_stop()
+                "Beamfind could not confirm that the generator's panel is unlocked.",
+                next_step=self.panel_stop(),
             )
 
     def begin_write(
@@ -373,7 +374,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             peaks=signal,
             peaks_reason=None
             if signal
-            else "Need a known shape and consistent load, Vpp levels and instrument limits.",
+            else (
+                "Beamfind cannot calculate the peaks. Check the waveform, load,"
+                " peak-to-peak voltage and generator limits."
+            ),
             limits=format_range(
                 row, channel, bounds.limits, bounds.load, none=bounds.none
             ),
@@ -1004,7 +1008,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         transport = ctx.transport
         if transport is None:
-            raise ToolError("the transport isn't open", unit=unit)
+            raise ToolError("Beamfind is not connected to the generator.", unit=unit)
         if transport.poisoned:
             try:
                 self._clear_link(ctx)
@@ -1290,9 +1294,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
             with self.write_sequence(ctx) as found:
                 locked = memory.slot_locked(ctx, slot)
                 if locked is None:
-                    raise ToolError(f"Could not read the lock on {slot}.")
+                    raise ToolError(
+                        f"Beamfind could not check whether {slot} is locked."
+                        " Check the slot at the generator or choose another unlocked slot."
+                    )
                 if locked:
-                    raise ToolError(f"The destination {slot} is locked.")
+                    raise ToolError(
+                        f"{slot} is locked. Choose an unlocked slot that no channel or"
+                        " active modulator uses."
+                    )
                 for channel in self.unit.limits:
                     selected = memory.selected_waveforms(ctx, channel)
                     if selected is None or slot in selected:
@@ -1356,14 +1366,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         and why not. A cover that has ended for every session is dropped."""
         cover = self._covers().get(channel)
         if cover is None:
-            return None, f"no turn-on or live change of this session's covers {channel}"
+            return (
+                None,
+                f"this session has no current approval to change {channel} while it is on",
+            )
         if cover.session != ctx.authority.session:
-            return None, f"another session's turn-on covers {channel}"
+            return None, f"the approval for {channel} belongs to another session"
         why = None
         if cover.generation != ctx.unit.generation:
-            why = f"{self.unit.name} reconnected since {channel}'s cover began"
+            why = f"{self.unit.name} reconnected since the range for {channel} was approved"
         elif cover.safe_epoch != ctx.unit.safe_epoch:
-            why = f"bench_safe ran since {channel}'s cover began"
+            why = f"bench_safe ran since the range for {channel} was approved"
         elif cover.deadline is not None and (
             self.timer is None or self.timer.clock() >= cover.deadline
         ):
@@ -1372,7 +1385,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             active = getattr(arming, "active", None)
             grant = active(ctx.authority.session) if active is not None else None
             if grant is None or grant.id != cover.grant_id:
-                why = f"the grant {channel}'s cover was armed under has ended"
+                why = f"the grant that authorized changes to {channel} has ended"
         if why is not None:
             self._end_covers([channel])
             return None, why
@@ -1384,9 +1397,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         if output == "on":
             raise ToolError(
-                f"{channel} is on and {why}. Use {unit}_set_live.",
+                f"{channel} is on and {why}.",
                 unit=unit,
-                next_step=f"{unit}_preview_set_live prepares it.",
+                next_step=(
+                    f"Preview a change with {unit}_preview_set_live, then use"
+                    f" {unit}_set_live for approval. Otherwise use {unit}_output_off."
+                ),
             )
         self.require_off(channel, output)
         raise ToolError(f"{channel} is off: nothing live to change.", unit=unit)
@@ -1411,7 +1427,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise ToolError(
                 f"{channel} has an external input on or unread: {what}.",
                 unit=self.unit.name,
-                next_step=f"Select internal sources with {self.unit.name}_configure.",
+                next_step=(
+                    f"Turn {channel} off. Use {self.unit.name}_configure to select"
+                    " internal modulation sources and set noise_add to false."
+                    f" Check {self.unit.name}_status before retrying."
+                ),
             )
 
     def _show(self, channel: str, bounds: Levels) -> str:
@@ -1457,8 +1477,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         if any(e is not False for e in current.external_inputs.values()):
             return (
-                f"{channel} has an external input on or unread: {unit}_configure"
-                " selects internal sources"
+                f"{channel} has an external input selected or unreadable. Turn"
+                f" {channel} off before using {unit}_configure to select internal"
+                f" modulation sources and set noise_add to false. Check {unit}_status."
             )
         if current.judged_peaks(self._configured_row(self.unit)) is None:
             return f"{channel}'s peaks are unknown: {unit}_status reads them"
@@ -1595,8 +1616,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if clipped is None or not current.within(row, grant):
             blocked.append(
                 f"{channel}'s requested signal or envelope falls outside the grant"
-                f" {self._show(channel, grant)}. Going beyond the grant needs"
-                " Claude Code's prompt."
+                f" {self._show(channel, grant)}. Choose a signal and range inside"
+                " the grant, request a new grant with bench_arm or call the tool"
+                " directly for Claude Code's prompt."
             )
             return None
         return clipped
@@ -1634,7 +1656,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if envelope is None:
                 continue
             if problem := self._envelope_problem(channel, current, envelope):
-                blocked.append(problem)
+                blocked.append(
+                    f"{problem}. Choose a range containing the peaks within the"
+                    " bench limits, or omit envelope and preview again."
+                )
                 continue
             envelopes[channel] = LevelRange(high=envelope.high, low=envelope.low)
             loads[channel] = current.declared_load
@@ -1763,7 +1788,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     raise ToolError(
                         f"{'; '.join(problems)}. Nothing was turned on.",
                         unit=unit,
-                        next_step=f"{unit}_preview_output_on proposes an envelope.",
+                        next_step=(
+                            f"Use {unit}_preview_output_on without envelope to check"
+                            " the peaks against the bench limits."
+                        ),
                     )
                 loads = {ch: currents[ch].declared_load for ch in channels}
                 expect = {
@@ -2051,11 +2079,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             judged = current.judged_peaks(row)
             read = "unknown" if judged is None else self._show(channel, judged)
             raise ToolError(
-                f"{channel}'s present peaks, {read}, aren't inside your cover"
+                f"{channel}'s present peaks, {read}, do not fit both the approved range"
                 f" {self._show(channel, cover.envelope)} and the limits"
                 f" {self._show(channel, limits)}.",
                 unit=unit,
-                next_step=f"Use {unit}_set_live to approve the signal as it is.",
+                next_step=(
+                    f"Check {unit}_status. For a live change within the bench limits,"
+                    f" give {unit}_preview_set_live the settings you want and use"
+                    f" {unit}_set_live for approval. Otherwise turn {channel} off,"
+                    " configure it and preview a new turn-on."
+                ),
             )
         return bound
 
@@ -2076,8 +2109,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         order = self._live_order(current, changes, bound)
         if order is None:
             raise ToolError(
-                f"No order of these level writes keeps every state inside"
-                f" {self._show(channel, bound)}, your cover within the limits.",
+                f"Beamfind cannot make these changes one at a time within"
+                f" {channel}'s approved range and bench limits"
+                f" ({self._show(channel, bound)}).",
                 unit=unit,
                 next_step=(
                     f"Use {unit}_set_live, or turn the output off with"
@@ -2102,7 +2136,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             after=after,
             side_effects=sorted(side_effects),
             unexpected=[],
-            notes=[*found, f"Sent under your cover: {', '.join(sent)}."],
+            notes=[
+                *found,
+                f"Sent and verified {', '.join(sent)} on {channel} within this session's approved range.",
+            ],
         )
 
     def _armed_range(
@@ -2113,13 +2150,22 @@ class GeneratorDriver(GeneratorHooks, Driver):
         grant = active(ctx.authority.session) if active is not None else None
         if grant is None or grant.id != ctx.authority.grant_id:
             raise ToolError(
-                "The arming grant this call runs under has ended.", unit=self.unit.name
+                "The arming grant for this call has ended.",
+                unit=self.unit.name,
+                next_step=(
+                    f"Request a new grant covering {channel} with bench_arm or"
+                    f" call {self.unit.name}_set_live directly for approval."
+                ),
             )
         bounds = grant.envelope.get(self.unit.name, {}).get(channel)
         if not isinstance(bounds, LevelRange):
             raise ToolError(
-                f"The arming grant gives {channel} no signed range.",
+                f"The grant has no voltage range for {channel}.",
                 unit=self.unit.name,
+                next_step=(
+                    f"Request a new grant covering {channel} with bench_arm or"
+                    f" call {self.unit.name}_set_live directly for approval."
+                ),
             )
         return Levels(bounds.low, bounds.high)
 
@@ -2144,7 +2190,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"The new envelope {self._show(channel, envelope)} isn't within the"
                 f" limits {self._show(channel, limits)}.",
                 unit=unit,
-                next_step=f"{unit}_preview_set_live proposes one.",
+                next_step=f"Omit envelope and use {unit}_preview_set_live again to check"
+                " the requested change against the bench limits.",
             )
         predicted = predict(row, current, change)
         if not predicted.within(row, envelope):
@@ -2154,7 +2201,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"The new peaks, {shown}, aren't inside the new envelope"
                 f" {self._show(channel, envelope)}.",
                 unit=unit,
-                next_step=f"{unit}_preview_set_live proposes one.",
+                next_step=f"Omit envelope and use {unit}_preview_set_live again to check"
+                " the requested change against the bench limits.",
             )
         judged = current.judged_peaks(row)
         assert judged is not None
@@ -2168,12 +2216,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if order is None or bound is None:
             inside = "nothing" if bound is None else self._show(channel, bound)
             what = (
-                "the present peaks and the new envelope, within the grant"
+                "the range spanning the starting peaks and the new envelope, within the bench limits and grant"
                 if grant is not None
-                else "the present peaks and the new envelope, within the limits"
+                else "the range spanning the starting peaks and the new envelope, within the bench limits"
             )
             raise ToolError(
-                f"No order of these writes keeps every state inside {inside}, {what}.",
+                f"Beamfind cannot make these changes one at a time on {channel}"
+                f" within {what}. The resulting range is {inside}.",
                 unit=unit,
                 next_step=(
                     f"Turn the output off with {unit}_output_off, configure it, then"
@@ -2410,7 +2459,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
             new = predicted.judged_peaks(row)
             if new is None:
                 envelope = None
-                blocked.append(f"{channel}'s new peaks can't be predicted")
+                blocked.append(
+                    f"Beamfind cannot predict {channel}'s new peaks. Compare the"
+                    f" requested levels with {unit}_status, or turn {channel} off"
+                    f" and use {unit}_configure first."
+                )
             else:
                 envelope = self._preview_envelope(
                     channel, predicted, args.envelope, clip, blocked, live=True
@@ -2531,11 +2584,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f"To loosen a bound or change the load, use {self.unit.name}_limits_raise."
             )
         if direction != "lower":
-            raise ToolError("A lower must tighten at least one bound.")
+            raise ToolError("Reduce high or increase low. Leave unchanged values out.")
         after = {}
         for ch, fields in partial.items():
             if not fields or any(before[ch][k] == v for k, v in fields.items()):
-                raise ToolError(f"Every field given for {ch} must tighten a bound.")
+                raise ToolError(
+                    f"For {ch}, reduce high or increase low. Leave unchanged values out."
+                )
             try:
                 policy = model.merge(ch, before[ch], fields)
             except LimitsError as e:
@@ -2652,7 +2707,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self.identify(ctx)
             outputs = self._read_outputs(ctx)
             if before != {ch: self.policy(ch) for ch in self.unit.limits}:
-                return "The limits changed after the intent was written."
+                return (
+                    "The limits changed while Beamfind was checking this call."
+                    f" Read {unit}_status with the proposed settings again."
+                )
             if load_changed:
                 self._check_load_change(outputs)
             return None
