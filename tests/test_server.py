@@ -513,6 +513,8 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
         "afg_limits_raise",
         "afg_output_on",
         "afg_set_live",
+        "load_input_on",
+        "load_limits_raise",
     }
     assert tools["bench_status"].meta == {ALWAYS: True}
     assert tools["command_search"].meta == {ALWAYS: True}

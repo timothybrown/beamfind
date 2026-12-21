@@ -21,6 +21,11 @@ capture_window
 command_query
 command_search
 command_set
+load_configure
+load_input_off
+load_limits_lower
+load_preview_input_on
+load_status
 meter_configure
 meter_read
 meter_status
