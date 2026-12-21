@@ -1158,9 +1158,9 @@ first write keeps it in remote while held (by reservation or for 3 minutes after
 While REM shows, only the local key works. It takes the panel back. \
 Menu is the 2230's local key, so changing the combine mode at the panel ends the remote hold. \
 bench_release hands the panel back.
-- Turning on: the master switch turns on every enabled channel, so turn on every \
-channel you want in one <unit>_output_on call, from every output off; \
-<unit>_preview_output_on gives its arguments.
+- The master switch turns on every enabled channel, so turn on every \
+channel you want in one <instrument>_output_on call, from every output off. \
+<instrument>_preview_output_on gives its arguments.
 """
 
 
@@ -7073,20 +7073,25 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="status", title="Supply status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
-        """Read the Keithley 2220/2230 supply: the master output, POSetup, combine mode,
-        and per channel its setpoints, enable, whether it is live, measured volts and
-        amps, voltage cap and output timer. CH3 exists on 2230 models only.
+        """Read the supply's settings and check which outputs are on.
+        Reports the Keithley 2220/2230's master output, POSetup and combine mode.
+        For each channel it reports whether it's enabled and whether it's live,
+        its setpoints, measured volts and amps, voltage cap and output timer.
+        CH3 exists on 2230 models only.
         Briefly enters remote to read the true per-channel settings, then hands the
-        panel back as it was. Changes nothing."""
+        panel back as it was. The read leaves output settings unchanged but clears
+        status events and the error queue (*CLS). Connecting first may apply a
+        requested voltage cap and lower an off channel's voltage setting."""
         return await self._submit(call, "status", self._status, writes=False)
 
     @tool(name="configure", title="Configure supply channels", effect=Effect.CONFIGURE)
     async def configure(
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
-        """Change setpoints (volts, amps) or enables of supply channels that are off;
-        never energizes anything. Refused for a live channel's setpoints (set_live
-        changes those, with the user's approval), for enabling a channel while the
+        """Change settings or combine channels on the supply without turning any output on.
+        While a channel is off, set its voltage or current limit, enable it or
+        disable it. Refused for a live channel's setpoints (set_live changes
+        those, with the user's approval), for enabling a channel while the
         master output is on, and for values above the bench file's limits or the
         supply's cap. With the master and every output off, combine CH1 and CH2
         in series or parallel, or leave a mode with combine="off". Output settings
@@ -7103,9 +7108,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="output_off", title="Turn supply outputs off", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Turn off the named channels, or every channel if no list is given.
+        """Turn off the listed supply outputs, or all outputs if no list is given.
         In series, parallel or an unreadable mode, naming CH1 or CH2 turns off
-        the whole unit, including CH3 if present. Never asks and jumps the queue.
+        the whole supply, including CH3 if present. Never asks and jumps the queue.
         Naming V1+V2 or I1+I2 works past leases, drains and quarantine.
         Emergency recovery stops the whole supply.
         Reports each channel as off, on or unknown, with its readings."""
@@ -7167,13 +7172,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
     async def preview_output_on(
         self, call: CallContext, args: PreviewOnArgs
     ) -> PreviewOnResult:
-        """What output_on needs to turn these channels on, read now; changes nothing.
+        """Preview which supply outputs would turn on and at what settings.
+        The preview reads the settings for output_on without changing them.
+        Connecting first may apply a requested voltage cap and lower an off
+        channel's voltage setting.
         The master switch turns on every enabled channel, so will_go_live is each
         enabled channel plus the ones named, and expect gives the setpoints each of
-        them holds. timer_s is the proposed dead-man timer: the unit's default, or
-        under this session's arming grant on the unit, no longer than the grant's
-        seconds left less a minute, so an armed output_on with it fits. blocked lists every reason output_on would refuse now (such as "the master is
-        on"). Output_on installs a cap only where the bench file asks for one.
+        them holds. timer_s proposes the supply's default shutoff time in seconds.
+        If this session has an arming grant for the supply, the preview caps
+        timer_s at the grant's remaining time minus one minute (minimum one
+        second) so an armed output_on fits. blocked lists every reason output_on
+        would refuse now (such as "the master is on"). output_on installs a cap
+        only where the bench file asks for one.
         Then call output_on with channels = will_go_live and this expect and
         timer_s. Pass high_voltage word for word when present. Turn on every
         channel you want in one call, from every output off; to keep a channel off,
@@ -7227,8 +7237,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Turn supply channels on, each with its dead-man output timer armed; the
-        user approves each call. Works only with the master output off, so turn on
+        """Turn on the listed supply outputs, which must include every enabled channel.
+        The user approves each call. Each output gets a shutoff timer unless
+        timer_s is "none". Works only with the master output off, so turn on
         every channel you want in one call, from every output off. Call
         preview_output_on first and pass its will_go_live as channels, its expect and
         its timer_s. The master switch turns on every enabled channel, so channels and
@@ -7258,9 +7269,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=True,
         )
 
-    @tool(name="set_live", title="Change a live supply channel", effect=Effect.ENERGIZE)
+    @tool(name="set_live", title="Change a live supply output", effect=Effect.ENERGIZE)
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Change the voltage setpoint, the current limit or both of a live output.
+        """Raise or lower the voltage setting, current limit or both on a live supply output.
         While combined, name the combined output (V1+V2 in series or I1+I2 in
         parallel). CH1 means that output and CH2 accepts only a turn-off.
         If the resulting voltage exceeds its line, even on an amps-only change,
@@ -7307,15 +7318,18 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=True,
         )
 
-    @tool(name="setup_save", title="Save the supply's setup", effect=Effect.DESTRUCTIVE)
+    @tool(
+        name="setup_save", title="Overwrite a supply setup", effect=Effect.DESTRUCTIVE
+    )
     async def setup_save(
         self, call: CallContext, args: SetupSaveArgs
     ) -> SetupSaveResult:
-        """Save the supply's settings (setpoints, enables, caps and timers) in setup
-        memory slot 1 to 30, overwriting what the slot held; the user approves each
-        call. The settings are read just before and returned, and the journal keeps
-        which unit and which settings went into which slot. Recalling a setup isn't
-        offered. Like every supply tool that writes, it clears the supply's status
+        """Overwrite the selected setup slot with the supply's current settings.
+        The user approves each call. Choose a slot from 1 to 30. The supply saves
+        setpoints, enables, caps and timers. Beamfind reads the settings just
+        before saving and returns them. The journal records the supply, the
+        settings and the slot. Recalling a setup isn't offered.
+        Like every supply tool that writes, it clears the supply's status
         event registers and error queue (*CLS)."""
         return await self._submit(
             call,
