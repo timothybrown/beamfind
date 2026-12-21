@@ -379,6 +379,98 @@ async def test_an_unexplained_move_of_the_other_end_stops_an_endpoint_write(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+@pytest.mark.parametrize(
+    "limit,amplitude,high,low",
+    [
+        # 10 Vpp shows as 10.00 and the offset 0.0015 V as 0.002 V: low −4.998 V.
+        (6, 10, 5.003, -4.998),
+        # 12.345 Vpp shows as 12.35, low −6.175 V. After high 6.2 V the generator
+        # holds 12.3725 Vpp at 0.01375 V, shown 12.37 at 0.014 V: low −6.171 V.
+        (7, 12.345, 6.2, -6.171),
+    ],
+)
+async def test_an_endpoint_write_at_ten_volts_peak_to_peak_lets_the_other_end_follow(
+    tmp_path, route, limit, amplitude, high, low
+):
+    # At 10 Vpp and above the amplitude shows in 10 mV steps, so the other end,
+    # shown again from the new rounded pair, can move by several millivolts.
+    bounds = {"low": -limit, "high": limit}
+    policy = {**bounds, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=amplitude)
+        await live._turn_on(r, envelope={"CH1": bounds})
+        if route == "set_live":
+            args = await live._live_preview(r, {"high": high}, envelope=bounds)
+            done = live._ok(await live._call(r, "wave_set_live", args))
+        else:
+            done = live._ok(await live._call(r, "wave_configure", {"high": high}))
+            assert "low" in done["side_effects"] and not done["unexpected"]
+        assert done["after"]["settings"]["low"] == low
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["output"] == "on" and status["cover"] is not None
+        assert r.sim.output_on
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+@pytest.mark.parametrize(
+    "start,high,after,low,allowed",
+    [
+        # Below 10 Vpp each reading of low can lie 1.25 mV from the level the
+        # generator keeps: half the offset's 1 mV step, a quarter of the
+        # amplitude's 1 mV step and half its own 1 mV step. Two readings can
+        # differ by 2.5 mV.
+        ((1, -0.2), 0.32, (1.022, -0.191), -0.702, True),
+        ((1, -0.2), 0.32, (1.023, -0.191), -0.703, False),
+        # At 10 Vpp the amplitude's step is 10 mV: 3.5 mV for each, 7 mV in all.
+        ((10, 0), 5.003, (10.01, -0.002), -5.007, True),
+        ((10, 0), 5.003, (10.01, -0.003), -5.008, False),
+    ],
+)
+async def test_the_other_end_may_move_by_both_readings_rounding_and_no_more(
+    tmp_path, route, start, high, after, low, allowed
+):
+    limit = 1 if start[0] < 10 else 6
+    bounds = {"low": -limit, "high": limit}
+    policy = {**bounds, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=start[0], offset=start[1])
+        await live._turn_on(r, envelope={"CH1": bounds})
+
+        def move(m):
+            # High reads where it was sent, within its rounding, and low moves.
+            if m.startswith("SOURce1:VOLTage:HIGH "):
+                r.sim.setup.amplitude, r.sim.setup.offset = after
+
+        change = {"high": high, "frequency": 2000}
+        if route == "set_live":
+            args = await live._live_preview(r, change, envelope=bounds)
+        mark = len(r.tap.received)
+        r.tap.after = move
+        if route == "set_live":
+            result = await live._call(r, "wave_set_live", args)
+        else:
+            result = await live._call(r, "wave_configure", change)
+        r.tap.after = None
+        headers = [m.partition(" ")[0] for m in live._writes(r, mark)]
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["settings"]["low"] == low
+        if allowed:
+            done = live._ok(result)
+            assert done["after"]["settings"]["low"] == low
+            assert headers == ["SOURce1:VOLTage:HIGH", "SOURce1:FREQuency"]
+            assert status["output"] == "on" and status["cover"] is not None
+        else:
+            live._refused(
+                result, "low moved unexpectedly after high", "Nothing more was sent"
+            )
+            assert headers == ["SOURce1:VOLTage:HIGH"]
+            if route == "set_live":
+                assert live._ops(r)[-1]["status"] == "unknown"
+
+
+@pytest.mark.anyio
 async def test_leaving_dc_with_both_ends_at_the_cover_completes(tmp_path):
     # DC at 0.3 V with 0.8 Vpp stored: sine first would reach 0.7 V. High goes
     # first, then the shape, then low lands on the cover.

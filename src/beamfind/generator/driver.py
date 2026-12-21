@@ -1970,8 +1970,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 if key != name and current.settings.get(key) != old
             }
             # An endpoint write keeps the other end, which the generator shows
-            # again from its new rounded pair: a move of one display step is
-            # that rounding, and anything more is unexplained.
+            # again from its new rounded pair: each reading of that end can lie
+            # from the level kept by its display error, so the two readings may
+            # differ by both errors together, and anything more is unexplained.
             other = {"high": "low", "low": "high"}.get(name)
             if other is not None:
                 expected = expected - {other}
@@ -2011,14 +2012,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _ticked(self, name: str, before: Settings, after: Settings) -> bool:
         """Whether ``name`` read after a write differs from its earlier reading
-        by at most the generator's display step at either reading."""
+        by at most the two readings' display errors together."""
         old, new = before.get(name), after.get(name)
         if not isinstance(old, int | float) or not isinstance(new, int | float):
             return False
-        steps = [self.display_step(name, old), self.display_step(name, new)]
-        if None in steps:
+        first, second = (
+            self.display_error(name, before),
+            self.display_error(name, after),
+        )
+        if first is None or second is None:
             return False
-        return abs(Decimal(str(new)) - Decimal(str(old))) <= max(steps)
+        return abs(Decimal(str(new)) - Decimal(str(old))) <= first + second
 
     def _live_start(
         self, ctx: SequenceContext, channel: str, before: ChannelStatus

@@ -54,10 +54,12 @@ class GeneratorHooks(ABC):
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""
 
-    def display_step(self, name: str, value: Setting) -> Decimal | None:
-        """The step in which the generator shows ``name`` at the reading
-        ``value``, or None if the family gives none. After an endpoint write the
-        other end may move by this much and no more."""
+    def display_error(self, name: str, settings: Settings) -> Decimal | None:
+        """How far the reading of ``name`` in ``settings`` can lie from the level
+        the generator holds, from the rounding of its display alone, or None if
+        the family gives none. After an endpoint write the generator keeps the
+        other end, so two readings of it may differ by their two errors together
+        and no more."""
         return None
 
     @abstractmethod

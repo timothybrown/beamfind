@@ -346,7 +346,7 @@ _FIXED_PLACES = {
 # The bench saw a shape change reduce the frequency or drop a mode,
 # and enabling a mode drop the previous one, all without an error. An
 # endpoint write keeps the other end, but that end is shown again from the
-# new rounded pair, so it can read a display step away (display_step).
+# new rounded pair, so it can read a little away (display_error).
 _MOVES = {
     "shape": {"frequency", "unit", *_MODES},
     **{name: _MODES - {name} for name in _MODES},
@@ -844,11 +844,23 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
             )
         return False
 
-    def display_step(self, name: str, value: Setting) -> Decimal | None:
-        # Run 1 showed high and low to four significant digits, down to 1 mV.
-        if name in ("high", "low") and type(value) in (int, float):
-            return _step(value, 4, 3)
-        return None
+    def display_error(self, name: str, settings: Settings) -> Decimal | None:
+        # Run 1 showed high and low derived from the displayed offset and Vpp,
+        # each end then shown to four significant digits, down to 1 mV, as in
+        # displayed_levels. A shown end lies from the level held by at most half
+        # the offset's step, half of half the Vpp's step, and half its own step.
+        if name not in ("high", "low"):
+            return None
+        amplitude, offset, end = (
+            settings.get(k) for k in ("amplitude", "offset", name)
+        )
+        if not all(type(v) in (int, float) for v in (amplitude, offset, end)):
+            return None
+        return (
+            _step(offset, *_PRECISION["offset"]) / 2
+            + _step(amplitude, *_PRECISION["amplitude"]) / 4
+            + _step(end, 4, 3) / 2
+        )
 
     def write_setting(
         self,
