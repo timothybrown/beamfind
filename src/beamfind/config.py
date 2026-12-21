@@ -30,9 +30,7 @@ RESERVED_UNIT_NAMES = frozenset({"bench", "capture", "command", "job"})
 
 # The rates a serial unit's line can run at: the standard ones from 300 to 115200 baud.
 BAUD_RATES = (300, 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200)
-# A serial unit's cable (its USB IDs) and line settings. A unit on a serial driver
-# gives every one of them, and its cable's usb_serial; a unit on a USBTMC driver gives
-# none of them, nor a current_jack (``Driver`` checks a unit against its driver).
+# A serial instrument needs all these settings plus the cable's serial or port.
 SERIAL_FIELDS = (
     "usb_vid",
     "usb_pid",
@@ -44,7 +42,7 @@ SERIAL_FIELDS = (
 )
 # The fields that are None unless the unit's driver uses them. None is never written
 # into a unit's table, nor shown as a value.
-OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack")
+OPTIONAL_FIELDS = (*SERIAL_FIELDS, "current_jack", "usb_port")
 
 # Limits are finite and not negative: a NaN limit would pass every comparison with a maximum.
 # Strict, so true or "0.5" is refused; a TOML integer is still accepted.
@@ -76,6 +74,10 @@ def _one_of[T](allowed: tuple[T, ...]) -> AfterValidator:
 
 # A USB vendor or product ID as sysfs shows it: four lower-case hex digits.
 UsbId = Annotated[str, Field(strict=True, pattern=r"^[0-9a-f]{4}$")]
+# A sysfs device name, such as 1-6.6. Each hub adds a port number.
+UsbPort = Annotated[
+    str, Field(strict=True, pattern=r"^[1-9][0-9]*-[1-9][0-9]*(\.[1-9][0-9]*)*$")
+]
 # Strict, so true or "9600" is refused; each a TOML integer.
 Baud = Annotated[int, Field(strict=True), _one_of(BAUD_RATES)]
 DataBits = Annotated[int, Field(strict=True), _one_of((7, 8))]
@@ -111,7 +113,10 @@ LimitValue = StrictBool | StrictInt | StrictFloat | StrictStr
 class UnitConfig(_Model):
     name: str
     driver: str
-    usb_serial: str
+    # Keep a string for callers that strip serials. None is a wildcard in USBTMC
+    # discovery. A cable named by port has no serial to show or write.
+    usb_serial: str = Field("", exclude_if=lambda serial: not serial)
+    usb_port: UsbPort | None = None
     instrument_serial: str
     fixture_revision: int = Field(1, strict=True)
     # Each channel's limits as the file spells them: the unit's driver checks them
@@ -199,6 +204,7 @@ def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}, line {e.lineno}, column {e.colno}: {e.msg}") from e
 
+    missing_serials = []
     units = data.get("units")
     if isinstance(units, dict):
         for name, table in units.items():
@@ -207,13 +213,19 @@ def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
                     raise ConfigError(
                         f"{path}: units.{name}.name: not allowed; an instrument's name is its table key"
                     )
+                if "usb_serial" not in table and "usb_port" not in table:
+                    missing_serials.append(f"units.{name}.usb_serial: Field required")
                 table["name"] = name
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")
 
     try:
-        return BenchConfig.model_validate(data), raw
+        config = BenchConfig.model_validate(data)
     except ValidationError as e:
-        raise ConfigError(f"{path}: {_describe(e)}") from e
+        problems = "; ".join([*missing_serials, _describe(e)])
+        raise ConfigError(f"{path}: {problems}") from e
+    if missing_serials:
+        raise ConfigError(f"{path}: {'; '.join(missing_serials)}")
+    return config, raw
 
 
 def _describe(error: ValidationError) -> str:
