@@ -745,12 +745,12 @@ async def test_safe_prints_report(bench_app, short_socket_path, capsys, conditio
         for channel in ("CH1", "CH2", "CH3"):
             assert f"{channel} unknown" in out
         assert NEXT_STEPS[Health.ABSENT] in out
-        assert "not every output read off" in out + err
+        assert "not every switchable output read off" in out + err
     else:
         assert code == 0, out + err
         for channel in ("CH1", "CH2", "CH3"):
             assert f"{channel} off" in out
-        assert "every output read off" in out
+        assert "every switchable output read off" in out
         assert sim.master is False and sim.live() == set()
 
 

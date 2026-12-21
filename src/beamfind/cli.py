@@ -291,9 +291,8 @@ def hold_signals() -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="The Beamfind service's command line: the bench's status,"
-        " turning every output off, the audit log, and restarting or promoting a"
-        " release.",
+        description="Check bench status, request a stop on switchable outputs,"
+        " read the audit log, restart Beamfind or promote a release.",
     )
     where = (
         "the service's socket (default: $BEAMFIND_SOCKET, else"
@@ -328,10 +327,11 @@ def _parser() -> argparse.ArgumentParser:
     safe = commands.add_parser(
         "safe",
         parents=[common],
-        help="turn every output off, skipping the meter (bench_safe)",
-        description="Turn every output on the bench off at once (bench_safe) and"
-        " print each report. This skips the meter, which has no output-off tool."
-        " Exits 0 only if every output read off.",
+        help="request a stop on switchable outputs (bench_safe)",
+        description="Request a stop on all switchable outputs at once (bench_safe)."
+        " Check each reading. This skips the meter. Treat Trigger Out as live."
+        " Exits 0 only if at least one switchable output was checked and all"
+        " switchable outputs read off.",
     )
     safe.add_argument("--json", action="store_true", help="print the whole result")
     safe.set_defaults(run=_safe)
@@ -473,14 +473,14 @@ def _safe(args: argparse.Namespace) -> int:
     _out(_shown(result, args.json, render_safe))
     if result.get("all_off") is True:
         if not args.json:
-            _out("every output read off")
+            _out("every switchable output read off")
         return EXIT_OK
     if result.get("units") == {}:
         _error("no outputs were checked")
     else:
         _error(
-            "not every output read off: an output on or unknown is shown above; check"
-            " the bench"
+            "not every switchable output read off. Check the bench for outputs"
+            " marked on or unknown."
         )
     return EXIT_FAILED
 
@@ -881,7 +881,7 @@ def _operation(op: dict) -> str:
 
 
 def render_safe(result: dict) -> str:
-    """bench_safe's report: each unit's outputs, with the readings behind each, then
+    """bench_safe's report on each instrument's switchable and fixed outputs, then
     what else it found."""
     lines: list[str] = []
     for name, report in sorted(result["units"].items()):

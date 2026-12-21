@@ -1076,9 +1076,9 @@ class App:
             if not late:
                 continue
             message = (
-                f"The service timer didn't turn {late} off before the service"
-                " stopped. Outputs are unknown. Call bench_safe once the service"
-                " is back."
+                f"The service timer could not confirm a stop on {late} before"
+                " shutdown. The output state is unknown. Check at the panel now."
+                " Use bench_safe when the service returns and verify off."
             )
             why = self.unfinished.get(name)
             self.unfinished[name] = message if why is None else f"{why} {message}"
@@ -1673,7 +1673,7 @@ def _report_stopped(book: TimerBook) -> None:
 
 
 def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
-    """Each of ``channels`` whose service timer is due and hasn't read off, with
+    """Each of ``channels`` whose service timer is due without a confirmed stop, with
     its deadline, such as "CH1 (due at 12:00:05)"; empty with none."""
     late = []
     for channel in sorted(channels):

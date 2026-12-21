@@ -284,7 +284,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
         """What a grant on this generator must show, word for word, since its armed
         calls are never prompted: each range at the declared load, each output that
-        is always live, and who turns an armed output off."""
+        is always live and what a timed stop needs."""
         unit = self.unit.name
         return [
             *(f"{unit} {line}" for line in self.limit_lines(ranges=ranges)),
@@ -1106,8 +1106,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return self._turn_off(ctx, list(self.unit.limits), emergency=False)
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
-        """On a quarantined or wedged unit: clear a poisoned link, check the
-        identity, then turn every output off and read it. No on_connect."""
+        """Clear the connection to a quarantined or wedged generator and check
+        its identity. Request a stop on each switchable output and read it."""
         return self._turn_off(ctx, list(self.unit.limits), emergency=True)
 
     def _named(self, names: list[str] | None) -> tuple[list[str], list[str]]:

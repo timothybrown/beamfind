@@ -1077,12 +1077,12 @@ class Driver:
         return Health.QUARANTINED
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
-        """Turn every output off and verify it, for bench_safe on a healthy unit."""
+        """Request and verify a stop on each switchable output for bench_safe."""
         raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
-        """Clear, identify and turn every output off, for bench_safe on a quarantined
-        or wedged unit, with no on_connect first (ledger ruling R1)."""
+        """Clear the connection, identify the instrument and request a stop on
+        each switchable output without running on_connect first."""
         raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
 
     def live_predicates(

@@ -3681,8 +3681,8 @@ class InstrumentWorker:
         self._set_health(Health.ABSENT, reason)
 
     def _end_quarantine_if_verified(self, item: _Item) -> None:
-        """A bench_safe item that verified every output off, with no fault, ends a
-        quarantine or a wedge."""
+        """End a quarantine or wedge after bench_safe confirms that every
+        switchable output is off without a fault."""
         if item.authority.route != "safe" or not self.state.off_verified:
             return
         transport = self._transport
@@ -3691,7 +3691,9 @@ class InstrumentWorker:
         with self._lock:
             unhealthy = self.state.health in (Health.QUARANTINED, Health.WEDGED)
         if unhealthy:
-            self._set_health(Health.OK, f"{item.label} verified every output off")
+            self._set_health(
+                Health.OK, f"{item.label} verified every switchable output off"
+            )
 
     # Quarantine incidents: a unit that leaves a quarantine by re-enumeration
 

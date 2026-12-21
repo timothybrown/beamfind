@@ -30,24 +30,24 @@ restore could bring a turn-off forward.
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
 past a quarantine. It checks that its operation is still the channel's earliest
-due obligation, then turns off that channel only, by the emergency route where
-the worker delegated identity, stamped as a sessionless stimulus. Until the
-channel reads off it is tried again every ``RETRY_S`` and at each new connection
+due obligation, then requests a stop on that channel only. It uses the emergency
+route where the worker delegated identity, stamped as a sessionless stimulus.
+Until a stop is confirmed it retries every ``RETRY_S`` and at each new connection
 (``on_generation``), and a standing notice names the channel and the deadline.
 
-**The end record** (``END_RECORD``), one small JSON file per generator unit in the
+**The end record** (``END_RECORD``), one small JSON file per generator in the
 state directory, holds for each instrument serial and channel the newest
 operation a verified Beamfind off ended, so an instrument swapped out and back
 keeps its own. It is written after the verified read,
 never before the OFF, with no lock held that a turn-off needs. A write that fails
-leaves the timer ended in memory; a restart then re-arms it, and sends one extra
-OFF, the safe way.
+leaves the timer ended in memory. A restart can restore it and prompt another
+stop request.
 
 **After a restart** ``restore`` replays the journal's operations in order, per
 instrument serial and channel, by the same rules, then ends every obligation at
 or before the operation the end record names. An overdue one fires at once. A
 journal that can't be read gives every channel a standing notice naming the
-unit's output-off tool.
+generator's output-off tool.
 
 **Time.** Deadlines are on a clock that counts time asleep
 (``CLOCK_BOOTTIME`` or the injected fake clock in tests).
@@ -703,8 +703,8 @@ class TimerBook:
         self.publish()
 
     def notices(self) -> list[str]:
-        """The standing notices: each channel whose turn-off is due and hasn't read
-        off, and each that may have a timer the journal couldn't show."""
+        """List channels due for a stop without confirmation and channels that
+        may have a timer the journal couldn't show."""
         now = self.clock()
         lines = []
         with self._lock:
