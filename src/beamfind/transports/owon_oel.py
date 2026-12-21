@@ -124,7 +124,8 @@ class OwonOELTransport(Transport):
         self._quiet_due = False
         self._written = False  # whether a write began on this connection
         self._starting = False  # a startup line came, and its wait isn't over
-        self.restarted = False  # a startup line came on this connection
+        # A startup line came on this connection. The driver clears it once used.
+        self.restarted = False
         self._aside: deque[tuple[SetAside, str]] = deque(maxlen=UNSOLICITED_KEPT)
         self.unsolicited_dropped = 0
 

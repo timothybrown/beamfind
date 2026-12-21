@@ -228,10 +228,11 @@ class LoadDriver(LoadHooks, Driver):
         identity = self.check_identity(self.read_identity(ctx))
         self.row = identity.row
         if ctx.transport is not self._link:
-            links = self._link, ctx.transport
+            links = [link for link in (self._link, ctx.transport) if link is not None]
             self._link = ctx.transport
-            if any(link is not None and self.restarted(link) for link in links):
-                # It powers up in local, so finding it there is no takeover.
+            restarted = [self.restarted(link) for link in links]  # each is asked
+            if any(restarted):
+                # Finding it in local is no takeover then.
                 ctx.record_remote("local")
         self._withdraw_panel_notice(ctx)
         return identity

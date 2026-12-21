@@ -228,6 +228,13 @@ class Rig:
         reclaimed = await self.tool("bench_reclaim", instruments=["load"])
         assert not reclaimed.is_error, text(reclaimed)
 
+    async def unplug(self):
+        """Pull the cable, let a call notice, and plug it back in."""
+        self.sim.gone = True
+        with pytest.raises(TransportError):
+            await self.read()
+        self.sim.gone = False
+
     async def quarantine(self):
         self.adapter.lose_reply(self.sim)
         with pytest.raises(TransportError):
@@ -763,6 +770,18 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     with pytest.raises(DeviceGone):
         await r.read()
     assert r.live == "unknown" and not r.sim.input_on
+
+    # A restart explains one find in local. Seen before the first write on a new
+    # connection, and dealt with, it doesn't explain the next one, on a later cable.
+    await r.unplug()
+    a.restart(r.sim)
+    await r.hold()
+    assert r.worker.takeovers() == 0
+    a.take_panel(r.sim)
+    await r.unplug()
+    with pytest.raises(ToolError, match="bench_reclaim"):
+        await r.write()
+    assert r.worker.takeovers() == 1 and not a.is_remote(r.sim)
 
 
 CHECKS = {

@@ -251,7 +251,12 @@ class OwonOELFamily(LoadDriver):
         return messages, could_be_reply
 
     def restarted(self, transport: Transport) -> bool:
-        return getattr(transport, "restarted", False)
+        """The load powers up in local. Each restart counts once: one already dealt with
+        must not explain a load found in local later."""
+        restarted = getattr(transport, "restarted", False)
+        if restarted:
+            transport.restarted = False
+        return restarted
 
     def panel_stop(self) -> str:
         if self.row is None:

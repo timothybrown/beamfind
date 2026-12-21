@@ -55,8 +55,8 @@ class LoadHooks(ABC):
 
     @abstractmethod
     def restarted(self, transport: Transport) -> bool:
-        """Whether the load showed on this connection that it had restarted, which
-        leaves it in local."""
+        """Whether a restart left the load in local, seen on this connection since
+        the last call. No I/O."""
 
     @abstractmethod
     def panel_stop(self) -> str:
