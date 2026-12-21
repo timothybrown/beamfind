@@ -100,4 +100,4 @@ The [generator tools](README.md#using-the-generator) use USBTMC. The driver read
 
 - **CH1** has a [service timer](README.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](README.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
-- **Waveform files.** Give `afg_arb_load` the absolute path in `file` on the machine running Beamfind. Use UTF-8 text or CSV (up to 4 MiB) with 2 to 131,072 whole numbers from 0 to 16382, separated by commas, spaces or newlines.
+- **Waveform files.** Pass the absolute path on the machine running Beamfind as `file` to `afg_arb_load`. Use UTF-8 text or CSV (up to 4 MiB) with an optional header and 2 to 131,072 sample codes, one whole number from 0 to 16382 per line. Each line may start with a numeric index or time followed by a comma, spaces or tabs. Use the same number of columns throughout.

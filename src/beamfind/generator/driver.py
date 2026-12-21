@@ -1311,9 +1311,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
     )
     async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
         """Load one cycle from inline points or a file of whole numbers on the Beamfind host.
-        Use UTF-8 text or CSV up to 4 MiB. Separate sample codes with commas,
-        spaces or newlines. Beamfind skips the first nonblank line if it has
-        no whole numbers.
+        The file has one sample code per line, optionally after an index or
+        time column, with an optional header. Use UTF-8 text or CSV up to 4 MiB.
         Turn off any channel that may play it first."""
         memory = self._waveforms()
         points = args.points

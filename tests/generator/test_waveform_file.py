@@ -34,7 +34,7 @@ async def test_utf8_bom_preserves_first_sample(tmp_path):
 async def test_long_zero_padding_preserves_sample_values(tmp_path):
     path = tmp_path / "cycle.csv"
     zeros = "0" * 5000
-    path.write_text(f"{zeros}7,{zeros},+{zeros}16382\n")
+    path.write_text(f"{zeros}7\n{zeros}\n+{zeros}16382\n")
     async with generator_rig(ADAPTER, tmp_path) as r:
         await r.tool("arb_load", file=str(path))
         assert r.sim.edit == (7, 0, 16382)
@@ -42,7 +42,10 @@ async def test_long_zero_padding_preserves_sample_values(tmp_path):
 
 async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
     path = tmp_path / "cycle.csv"
-    data = b" \t\r\nprivate,header\r\n 0\t, \t0007 \r\n\r\n35\t42  16382\r\n"
+    data = (
+        b" \t\r\nprivate,header\r\n 0\t, 0\r\n 1\t, \t0007 \r\n\r\n"
+        b"2\t35\r\n3  42\r\n4,16382\r\n"
+    )
     path.write_bytes(data.ljust(4 * 1024**2))
     async with generator_rig(ADAPTER, tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
@@ -91,7 +94,7 @@ async def test_invalid_separator_cannot_turn_data_into_a_header(tmp_path, separa
 )
 async def test_bad_point_names_only_the_line_and_rule(tmp_path, bad):
     path = tmp_path / "cycle.csv"
-    path.write_text(f"\nprivate,header\n8844\n\n9273,{bad}\n")
+    path.write_text(f"\nprivate,header\n0,8844\n\n9273,{bad}\n")
     async with generator_rig(ADAPTER, tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
@@ -102,16 +105,66 @@ async def test_bad_point_names_only_the_line_and_rule(tmp_path, bad):
         assert not r.tap.received
 
 
-async def test_first_line_with_any_number_is_data(tmp_path):
+@pytest.mark.parametrize(
+    "header", ["", "index,code\n", ",0\n", "private,4321\n", "0,private\n"]
+)
+async def test_index_and_header_are_not_samples(tmp_path, header):
     path = tmp_path / "cycle.csv"
-    path.write_text("\nprivate,4321\n8844,9273")
+    path.write_text(f"\n{header}0,8191\n1,8200\n2,8300\n")
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        loaded = await r.tool("arb_load", file=str(path))
+        assert loaded.points == 3
+        assert r.sim.edit == (8191, 8200, 8300)
+
+
+@pytest.mark.parametrize("header", ["", "time,value\n"])
+async def test_decimal_times_are_not_samples(tmp_path, header):
+    path = tmp_path / "cycle.csv"
+    path.write_text(f"{header}-0.25,17\n1.5e-06,18\n+2E3,19\n")
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        loaded = await r.tool("arb_load", file=str(path))
+        assert loaded.points == 3
+        assert r.sim.edit == (17, 18, 19)
+
+
+async def test_one_column_ramp_keeps_every_sample(tmp_path):
+    path = tmp_path / "cycle.txt"
+    path.write_text("0\n1\n2\n3\n4\n")
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("arb_load", file=str(path))
+        assert r.sim.edit == (0, 1, 2, 3, 4)
+
+
+@pytest.mark.parametrize(
+    "data,reason",
+    [
+        (
+            "0,1,2",
+            "Line 1 has 3 fields. Give one column of sample codes, or an index or time column and then the codes.",
+        ),
+        (
+            "time,value\n1 2\n3 4 5",
+            "Line 3 has 3 fields. Give one column of sample codes, or an index or time column and then the codes.",
+        ),
+        ("17\n\n1,18", "Line 3 must have 1 field like the first data line."),
+        ("0,17\n18", "Line 2 must have 2 fields like the first data line."),
+        ("0,17\n,18", "A value is missing on line 2."),
+        ("0,17\n1,", "A value is missing on line 2."),
+        ("0,17\nprivate,4321", "The index or time on line 2 must be a number."),
+        ("index,code\nNaN,17\n1,18", "The index or time on line 2 must be a number."),
+        (
+            "0,1.5\n1,17\n2,18",
+            "Each point on line 1 must be a whole number from 0 to 16382.",
+        ),
+    ],
+)
+async def test_bad_waveform_columns_refuse_before_io(tmp_path, data, reason):
+    path = tmp_path / "cycle.csv"
+    path.write_text(data)
     async with generator_rig(ADAPTER, tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
-        assert (
-            str(error.value)
-            == "Each point on line 2 must be a whole number from 0 to 16382."
-        )
+        assert str(error.value) == reason
         assert not r.tap.received
 
 
@@ -119,6 +172,7 @@ async def test_first_line_with_any_number_is_data(tmp_path):
     "data,reason",
     [
         (b"", "The file has 0 points. Give 2 to 131072 points."),
+        (b"0,8191", "The file has 1 point through line 1. Give 2 to 131072 points."),
         (
             b"private\n\n8844",
             "The file has 1 point through line 3. Give 2 to 131072 points.",
@@ -131,7 +185,7 @@ async def test_first_line_with_any_number_is_data(tmp_path):
         (b"private\r\n8844\r\n9273,\xff", "Line 3 must be UTF-8 text."),
         (b"private\x00\n8844,9273", "Line 1 must be UTF-8 text."),
     ],
-    ids=["empty", "short", "long", "oversize", "binary", "nul"],
+    ids=["empty", "one-row", "short", "long", "oversize", "binary", "nul"],
 )
 async def test_file_limits_and_encoding(tmp_path, data, reason):
     path = tmp_path / "cycle.txt"

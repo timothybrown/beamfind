@@ -12,6 +12,7 @@ from beamfind.instruments.base import ToolError
 
 _MAX_BYTES = 4 * 1024**2
 _INTEGER = re.compile(r"([+-]?)([0-9]+)")
+_NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
 def _read(path: str) -> bytes:
@@ -49,10 +50,7 @@ def _fields(raw: bytes, line: int) -> list[str]:
         raise ToolError(f"Line {line} contains an invalid separator.")
     if "," not in text:
         return text.split()
-    fields = [field.strip(" ") for field in text.split(",")]
-    if "" in fields:
-        raise ToolError(f"A value is missing on line {line}.")
-    return fields
+    return [field.strip(" ") for field in text.split(",")]
 
 
 def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
@@ -61,6 +59,7 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
     minimum, maximum = memory.waveform_length
     points = []
     first = True
+    columns = None
     count = 0
     line = 0
     data = _read(path).removeprefix(BOM_UTF8)
@@ -68,29 +67,47 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
         fields = _fields(raw, line)
         if not fields:
             continue
+        # A CSV header may leave the index unnamed, as in pandas' ",0".
+        if "" in fields and not (
+            first and len(fields) == 2 and not fields[0] and fields[1]
+        ):
+            raise ToolError(f"A value is missing on line {line}.")
         if first:
             first = False
-            if not any(_INTEGER.fullmatch(field) for field in fields):
+            if not all(_NUMBER.fullmatch(field) for field in fields):
                 continue
-        for field in fields:
-            try:
-                match = _INTEGER.fullmatch(field)
-                if not match:
-                    raise ValueError
-                sign, digits = match.groups()
-                digits = digits.lstrip("0") or "0"
-                if len(digits) > max_digits:
-                    raise ValueError
-                code = int(sign + digits)
-                if not low <= code <= high:
-                    raise ValueError
-            except ValueError:
-                raise ToolError(
-                    f"Each point on line {line} must be a whole number from {low} to {high}."
-                ) from None
-            count += 1
-            if count <= maximum:
-                points.append(code)
+        if len(fields) > 2:
+            raise ToolError(
+                f"Line {line} has {len(fields)} fields. Give one column of sample codes,"
+                " or an index or time column and then the codes."
+            )
+        if columns is None:
+            columns = len(fields)
+        elif len(fields) != columns:
+            noun = "field" if columns == 1 else "fields"
+            raise ToolError(
+                f"Line {line} must have {columns} {noun} like the first data line."
+            )
+        if columns == 2 and not _NUMBER.fullmatch(fields[0]):
+            raise ToolError(f"The index or time on line {line} must be a number.")
+        try:
+            match = _INTEGER.fullmatch(fields[-1])
+            if not match:
+                raise ValueError
+            sign, digits = match.groups()
+            digits = digits.lstrip("0") or "0"
+            if len(digits) > max_digits:
+                raise ValueError
+            code = int(sign + digits)
+            if not low <= code <= high:
+                raise ValueError
+        except ValueError:
+            raise ToolError(
+                f"Each point on line {line} must be a whole number from {low} to {high}."
+            ) from None
+        count += 1
+        if count <= maximum:
+            points.append(code)
 
     if not minimum <= count <= maximum:
         noun = "point" if count == 1 else "points"
