@@ -173,6 +173,31 @@ async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path)
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+async def test_an_endpoint_write_expects_the_other_end_to_tick(tmp_path, route):
+    # High 0.301 V and low −0.5 V sum to an odd number of millivolts: the offset
+    # rounds half up and the low end reads −0.501 V.
+    policy = {"low": -1, "high": 1, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=0.8, offset=-0.1)
+        await live._turn_on(r)
+        if route == "set_live":
+            args = await live._live_preview(r, {"high": 0.301})
+            done = live._ok(await live._call(r, "wave_set_live", args))
+            cover = args["envelope"]
+        else:
+            done = live._ok(await live._call(r, "wave_configure", {"high": 0.301}))
+            assert "low" in done["side_effects"] and not done["unexpected"]
+            cover = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"][
+                "cover"
+            ]
+            assert cover is not None
+        assert done["after"]["settings"]["low"] == -0.501
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["output"] == "on" and status["cover"] == cover
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["unknown", "on", "stale", None])
 async def test_output_on_checks_the_second_output_after_display_repair(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:

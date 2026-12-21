@@ -344,12 +344,14 @@ _FIXED_PLACES = {
 }
 
 # The bench saw a shape change reduce the frequency or drop a mode,
-# and enabling a mode drop the previous one, all without an error.
+# and enabling a mode drop the previous one, all without an error. An
+# endpoint write keeps the other end, but that end is shown again from the
+# new rounded pair, so it can read a millivolt away.
 _MOVES = {
     "shape": {"frequency", "unit", *_MODES},
     **{name: _MODES - {name} for name in _MODES},
-    "high": {"amplitude", "offset"},
-    "low": {"amplitude", "offset"},
+    "high": {"amplitude", "offset", "low"},
+    "low": {"amplitude", "offset", "high"},
     "amplitude": {"high", "low"},
     "offset": {"high", "low"},
     "pulse_width": {"pulse_duty"},
