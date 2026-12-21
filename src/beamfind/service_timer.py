@@ -1,4 +1,8 @@
-"""The generator's service timer: how Beamfind tries to stop a channel, across reconnects and restarts.
+"""The service timer: how Beamfind tries to stop a channel, across reconnects and restarts.
+
+It serves every kind of instrument whose outputs Beamfind turns off at a
+deadline. Its texts take the instrument's kind (``instrument``) and its off
+tool's name (``off_tool``) from the class that makes its book.
 
 **Obligations.** Every turn-on and every live change commits with a timer: a
 deadline for Beamfind to try to turn the channel off. The class plans it before
@@ -20,7 +24,7 @@ channel reads off. Every obligation recorded before the mark ends; nothing else
 ends one. A panel change, the user turning the channel off and on, a reconnect
 or a restart doesn't.
 
-**Waking.** The App runs ``run_timer`` for each generator. The loop rechecks
+**Waking.** The App runs ``run_timer`` for each timed instrument. The loop rechecks
 deadlines at least every second so it catches a deadline that passed during
 suspend. It waits less if ``wait_s()`` gives a shorter delay. The book calls
 ``Wakeup.set`` through ``on_change`` to end the wait immediately from any thread
@@ -38,8 +42,8 @@ route where the worker delegated identity, stamped as a sessionless stimulus.
 Until a stop is confirmed it retries every ``RETRY_S`` and at each new connection
 (``on_generation``), and a standing notice names the channel and the deadline.
 
-**The end record** (``END_RECORD``), one small JSON file per generator in the
-state directory, holds for each instrument serial and channel the newest
+**The end record** (``END_RECORD``), one small JSON file per timed instrument
+in the state directory, holds for each instrument serial and channel the newest
 operation a verified Beamfind off ended, so an instrument swapped out and back
 keeps its own. It is written after the verified read,
 never before the OFF, with no lock held that a turn-off needs. A write that fails
@@ -50,10 +54,11 @@ stop request.
 instrument serial and channel, by the same rules, then ends every obligation at
 or before the operation the end record names. An overdue one fires at once. A
 journal that can't be read gives every channel a standing notice naming the
-generator's output-off tool.
+instrument's off tool.
 
-**Time.** Deadlines are on a clock that counts time asleep
-(``CLOCK_BOOTTIME`` or the injected fake clock in tests).
+**Time.** Deadlines are on a clock that counts time asleep, which the book's
+maker gives it (``CLOCK_BOOTTIME`` in the service, the injected fake clock in
+tests).
 The intent records the deadline's wall time. A restart uses it to restore
 the deadline on that clock. The wall clock's jumps aren't checked for.
 
@@ -106,30 +111,14 @@ TIMER_LABEL = "service timer"
 TIMER_AUTHORITY = Authority(None, "timer", "safe")
 # How every standing notice of the timer begins, so the item can replace them.
 NOTICE_PREFIX = "Service timer:"
-# The end record's file name in the state directory, per generator unit, and the
-# pattern that finds every unit's: an instrument moved to another unit name keeps
-# its ends.
+# The end record's file name in the state directory, one per timed instrument by
+# its name in the bench file, and the pattern that finds every one: an
+# instrument moved to another name keeps its ends.
 END_RECORD = "timer-ended-{unit}.json"
 END_RECORDS = "timer-ended-*.json"
-BOOTTIME_REQUIRED = (
-    "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
-    " for arming grants and generator timers."
-)
 
 Reading = Literal["off", "on", "unknown"]
 Result = Literal["stale", "off", "on", "unknown", "failed"]
-
-
-def suspend_counting_clock() -> Callable[[], float]:
-    """The Linux clock that counts time spent in suspend."""
-    boottime = getattr(time, "CLOCK_BOOTTIME", None)
-    if boottime is None:
-        raise RuntimeError(BOOTTIME_REQUIRED)
-
-    def clock() -> float:
-        return time.clock_gettime(boottime)
-
-    return clock
 
 
 def _clock_text(wall: float) -> str:
@@ -428,13 +417,14 @@ class Stamps(Protocol):
 
 class ChannelTurnOff(Protocol):
     """The class's turn-off of one channel, in the turn-off orders: OFF, then the
-    verifying read, which it returns. ``emergency`` asks for the route of a unit
-    whose identity the worker delegated (bench_safe's ``emergency_off``): clear,
-    identify, then OFF. It sends each OFF inside ``with sending():``, and nothing
-    else there, so the item knows that OFF may have gone out, ambiguously or
-    not, and when its send began. A ``DeadlineExceeded`` out of that block (the
-    send refused before any I/O) withdraws it: that OFF never went out. With no
-    such block, no OFF went out, and a read of off ends nothing."""
+    verifying read, which it returns. ``emergency`` asks for the route of an
+    instrument whose identity the worker delegated (bench_safe's
+    ``emergency_off``): clear, identify, then OFF. It sends each OFF inside
+    ``with sending():``, and nothing else there, so the item knows that OFF may
+    have gone out, ambiguously or not, and when its send began. A
+    ``DeadlineExceeded`` out of that block (the send refused before any I/O)
+    withdraws it: that OFF never went out. With no such block, no OFF went out,
+    and a read of off ends nothing."""
 
     def __call__(
         self,
@@ -468,10 +458,15 @@ class TimerStopped(RuntimeError):
 
 
 class TimerBook:
-    """One generator unit's obligations, for the instrument ``serial`` and its
+    """One timed instrument's obligations, for the instrument ``serial`` and its
     ``channels``. Any thread may call it: its one lock is held only in memory.
 
-    ``clock`` counts time asleep (``suspend_counting_clock`` by default; the one
+    Its texts name the instrument by ``unit`` (its name in the bench file) and
+    its kind, ``instrument``, as its class words it, and tell the user to turn it
+    off with ``off_tool`` (the name of the tool that turns its outputs off) or
+    bench_safe.
+
+    ``clock`` counts time asleep (``CLOCK_BOOTTIME`` in the service; the one
     fake clock in tests); ``wall`` is the App's wall clock, which dates the
     deadlines in the journal and the stimulus stamp. ``write`` writes the end
     record (``stores.write_json_atomic``).
@@ -499,7 +494,9 @@ class TimerBook:
         channels: Iterable[str],
         state_dir: Path,
         *,
-        clock: Callable[[], float] | None = None,
+        instrument: str,
+        off_tool: str,
+        clock: Callable[[], float],
         wall: Callable[[], float] = time.time,
         write: Callable[[Path, Any], None] = write_json_atomic,
         edit_notices: Callable[[Callable[[list[str]], list[str]]], None] | None = None,
@@ -512,7 +509,9 @@ class TimerBook:
             )
         self.unit = unit
         self.serial = serial
-        self.clock = clock if clock is not None else suspend_counting_clock()
+        self.instrument = instrument
+        self.off_tool = off_tool
+        self.clock = clock
         self.wall = wall
         self.path = Path(state_dir) / END_RECORD.format(unit=unit)
         self._write = write
@@ -561,7 +560,8 @@ class TimerBook:
         energizes is sent: uncertain until ``settle``."""
         if plan.serial != self.serial:
             raise ValueError(
-                f"The timer names serial {plan.serial}. This generator has serial {self.serial}."
+                f"The timer names serial {plan.serial}."
+                f" This {self.instrument} has serial {self.serial}."
             )
         _check_channels(plan.channels, self._channels)
         with self._lock:
@@ -655,7 +655,7 @@ class TimerBook:
             for name, channel in sorted(self._channels.items()):
                 found = self._earliest(channel.obligations)
                 off = (
-                    f"Use {self.unit}_output_off or bench_safe and check that"
+                    f"Use {self.off_tool} or bench_safe and check that"
                     f" {name} reads off."
                 )
                 if channel.unreadable is not None:
@@ -708,7 +708,7 @@ class TimerBook:
             warning = (
                 f"{self.unit}'s service timer stopped unexpectedly."
                 " Automatic turn-off is unavailable until the service restarts."
-                f" Use {self.unit}_output_off or bench_safe and check the result."
+                f" Use {self.off_tool} or bench_safe and check the result."
             )
             self._edit_notices(lambda notices: [*notices, warning])
         self.publish()
@@ -729,7 +729,7 @@ class TimerBook:
                     lines.append(
                         f"{NOTICE_PREFIX} {self.unit} {name} may have a timer"
                         f" Beamfind can't see (the journal couldn't be read at"
-                        f" start: {channel.unreadable}). Use {self.unit}_output_off or"
+                        f" start: {channel.unreadable}). Use {self.off_tool} or"
                         " bench_safe. Only a confirmed stop clears the timer."
                     )
                 found = self._earliest(channel.obligations)
@@ -744,7 +744,7 @@ class TimerBook:
                     else:
                         lines.append(
                             f"{overdue}. It tries again after {RETRY_S:.0f} s or on"
-                            f" reconnection. Use {self.unit}_output_off or bench_safe"
+                            f" reconnection. Use {self.off_tool} or bench_safe"
                             " and check the result."
                         )
         return lines
@@ -1296,7 +1296,7 @@ async def run_timer(
     stamps: Stamps,
     turn_off: ChannelTurnOff,
 ) -> None:
-    """The App's timer loop for one generator unit, whose book was given
+    """The App's timer loop for one timed instrument, whose book was given
     ``wakeup.set`` as ``on_change``; it runs until cancelled. Each round clears
     the wakeup before it reads the book, so a change made while it runs or
     waits ends the next wait at once."""
