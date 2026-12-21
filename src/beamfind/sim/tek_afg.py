@@ -121,11 +121,13 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Hidden digits: Vpp and offset are kept as sent, finer than the four"
-        " digits the AFG shows. By design a peak is judged at the AFG's"
-        " displayed resolution, so a signal that reads exactly at a limit"
-        " passes, though hidden digits could put the true peak past it by up"
-        " to the readings' rounding. Not yet settled on the bench: if the AFG"
-        " keeps digits below its display, the rule is to be reconsidered."
+        " digits the AFG shows, and an endpoint write keeps the other end as"
+        " held, not as shown. By design a peak is judged at the AFG's displayed"
+        " resolution: since a reading rounds such digits away, a displayed peak"
+        " up to half a display step past a limit counts as at the limit, though"
+        " the true peak could lie past it by up to the readings' rounding. A"
+        " prediction of a write's result gets no such allowance. Not yet"
+        " settled on the bench."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"

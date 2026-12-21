@@ -167,13 +167,17 @@ def contains(
     inner: Levels | None,
     *,
     resolved: bool = False,
+    slack: Decimal = Decimal(0),
 ) -> bool:
-    """Keep exact bounds for values already resolved by the instrument."""
+    """Keep exact bounds for values already resolved by the instrument.
+    ``slack`` widens each resolved bound by that many volts, for a reading's
+    rounding residual."""
+    assert resolved or not slack
 
     def within(value: float, ceiling: float) -> bool:
         bound = Decimal(str(ceiling))
         if resolved or level(row, ceiling) != bound:
-            return Decimal(str(value)) <= bound
+            return Decimal(str(value)) <= bound + slack
         return level(row, value) <= bound
 
     return (

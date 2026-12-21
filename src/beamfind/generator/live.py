@@ -124,6 +124,10 @@ def predict(
 
     Apply the settings before rounding. An endpoint setter retains the other
     end, including any extra digits from an earlier write in this order.
+
+    A projection of level writes is judged exactly against a bound: only a
+    reading's peaks may lie up to half a display step past one. Writes that
+    leave the levels alone leave the reading's peaks, judged as that reading.
     """
     settings = current.settings
     for name, value in changes.items():
@@ -135,7 +139,7 @@ def predict(
     displayed = row.displayed_levels(settings)
     limits = {key: current.instrument_limits.get(key) for key in ("high", "low")}
     signal = peaks(row, displayed, load, instrument_limits=limits) if possible else None
-    return current.model_copy(
+    state = current.model_copy(
         update={
             "settings": displayed,
             "peaks": signal,
@@ -144,6 +148,9 @@ def predict(
             else None,
         }
     )
+    if any(name in LEVEL_SETTINGS for name in changes):
+        return state.as_prediction()
+    return state
 
 
 def level_order(

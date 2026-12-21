@@ -82,13 +82,14 @@ async def test_conformance(check, tmp_path):
 @pytest.mark.parametrize(
     "limit,initial,change,peak,allowed",
     [
-        (0.5, 0.799, {"offset": 0.1005}, 0.5005, False),
-        (0.5, 0.799, {"offset": -0.1005}, 0.5005, False),
+        # Past the bound by more than half the 1 mV display step.
+        (0.5, 0.7992, {"offset": 0.1005}, 0.5006, False),
+        (0.5, 0.7992, {"offset": -0.1005}, 0.5006, False),
         (0.5, 0.799, {"offset": 0.1004}, 0.4995, True),
         (0.25, 0.2, {"shape": "dc", "offset": 0.2504}, 0.25, True),
         (0.25, 0.2, {"shape": "dc", "offset": -0.2504}, 0.25, True),
         (0.1236, 0.2, {"amplitude": 0.24722}, 0.1236, True),
-        (0.1236, 0.2, {"amplitude": 0.2478}, 0.1239, False),
+        (0.1236, 0.2, {"amplitude": 0.2484}, 0.1242, False),
         (5, 1, {"amplitude": 10}, 5.003, False),
         (5.003, 1, {"amplitude": 10}, 5.003, True),
     ],
@@ -158,11 +159,12 @@ async def test_set_live_refuses_an_inward_change_that_rounds_outward(tmp_path):
 async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path):
     async with live._live_rig(ADAPTER, tmp_path) as r:
         # The offset reads 0.2. The hidden digit in the retained low end
-        # makes the new midpoint round up, leaving a high peak of 0.5005 V.
+        # makes the new midpoint round up, leaving a high peak of 0.5005 V,
+        # predicted at 0.49955 V: more than half a display step past 0.4999 V.
         await live._ready(r, amplitude=0.7982, offset=0.2001)
         first, on = await live._turn_on(r, timer_s=60)
         args = await live._live_preview(
-            r, {"high": 0.5}, envelope={"low": -0.5, "high": 0.5}, timer_s="none"
+            r, {"high": 0.5}, envelope={"low": -0.5, "high": 0.4999}, timer_s="none"
         )
         result = await live._call(r, "wave_set_live", args)
         live._refused(result, "uncertain", "envelope", "high")
@@ -196,6 +198,75 @@ async def test_an_endpoint_write_expects_the_other_end_to_tick(tmp_path, route):
         assert done["after"]["settings"]["low"] == -0.501
         status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
         assert status["output"] == "on" and status["cover"] == cover
+
+
+HALF_VOLT = {"low": -0.5, "high": 0.5}
+
+
+async def _hidden_digit_start(r, route, bounds):
+    """Set while off, high 0.2 V and low −0.301 V leave the offset at −0.0505 V,
+    which reads −0.051 V. Then turn on with the envelope ``bounds``: through a
+    grant of the same range for the armed route."""
+    await live._ready(r)
+    live._ok(await live._call(r, "wave_configure", {"high": 0.2, "low": -0.301}))
+    assert r.sim.setup.offset == pytest.approx(-0.0505)
+    settings = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+    assert settings["settings"]["offset"] == -0.051
+    if route == "armed":
+        await live._arm(r, {"CH1": bounds})
+        on = await live._preview(r, envelope={"CH1": bounds})
+        live._armed_ok(await live._armed(r, "output_on", on))
+    else:
+        await live._turn_on(r, envelope={"CH1": bounds})
+
+
+async def _high_half_a_volt(r, route, bounds):
+    """From the displayed pair, high 0.5 V predicts a high peak of 0.49975 V. The
+    low end the generator keeps is −0.301 V, not the −0.3015 V it shows, so the
+    high peak reads 0.5005 V: the offset 0.0995 V reads 0.1 V."""
+    if route == "armed":
+        args = await live._live_preview(r, {"high": 0.5}, envelope=bounds)
+        return await live._armed(r, "set_live", args)
+    return await live._call(r, "wave_configure", {"high": 0.5})
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "armed"])
+async def test_a_reading_half_a_step_past_the_bound_counts_as_at_it(tmp_path, route):
+    # The AFG can hold digits its display rounds away, so a displayed peak up to
+    # half a display step past a bound counts as at the bound: here 0.5 mV.
+    policy = {**HALF_VOLT, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await _hidden_digit_start(r, route, HALF_VOLT)
+        result = await _high_half_a_volt(r, route, HALF_VOLT)
+        done = (live._armed_ok if route == "armed" else live._ok)(result)
+        assert done["after"]["nominal_peaks"]["high"] == 0.5005
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["output"] == "on" and status["cover"] == HALF_VOLT
+        assert r.sim.output_on
+        # A write that leaves the levels alone is judged by that same reading.
+        mark = len(r.tap.received)
+        live._ok(await live._call(r, "wave_configure", {"frequency": 2000}))
+        assert live._writes(r, mark)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "armed"])
+async def test_a_reading_more_than_half_a_step_past_the_bound_stops(tmp_path, route):
+    # Under ±0.4998 V the same write is predicted inside, at 0.49975 V, but reads
+    # 0.5005 V: 0.7 mV past the bound, more than half the 1 mV display step.
+    bounds = {"low": -0.4998, "high": 0.4998}
+    policy = {**bounds, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await _hidden_digit_start(r, route, bounds)
+        mark = len(r.tap.received)
+        result = await _high_half_a_volt(r, route, bounds)
+        live._refused(result, "outside", "Nothing more was sent")
+        assert len(live._writes(r, mark)) == 1
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["nominal_peaks"]["high"] == 0.5005
+        if route == "armed":
+            assert live._ops(r)[-1]["status"] == "unknown"
 
 
 @pytest.mark.anyio

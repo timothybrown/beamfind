@@ -1,11 +1,13 @@
 """Generator arguments and readbacks. An unread setting is always null."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     field_validator,
@@ -192,26 +194,49 @@ class ChannelStatus(BaseModel):
     timer: dict | None = None
     settings: Settings
 
-    def judged_peaks(self, row: GeneratorModelRow) -> Levels | None:
-        """The peaks every check compares, at the row's resolution: the displayed
-        ones where the display resolves a step or better, else the readback's
-        bounds, which keep a coarser display's uncertainty. None if unknown."""
+    # Set on a projection of writes not yet made; a reading leaves it unset.
+    _predicted: bool = PrivateAttr(default=False)
+
+    def _judged(self, row: GeneratorModelRow) -> tuple[Levels | None, Decimal]:
+        """The judged peaks, and how far past a bound a reading's may lie."""
         if self.peaks is None:
-            return None
+            return None, Decimal(0)
         errors = row.readback_errors(self.settings)
         if errors is None:
-            return None
+            return None, Decimal(0)
         # A reading already resolved to a step or better needs no second
         # rounding allowance at that step. A coarser display can conceal
         # whole steps. Keep the full bounds in the report in either case.
         amplitude, offset = errors
         error = offset if self.settings["shape"] == "dc" else max(amplitude, offset)
-        step = at_load(row, 2 * error, self.settings["load"], self.declared_load)
-        return self.nominal_peaks if step <= row.resolution_v else self.peaks
+        load, declared = self.settings["load"], self.declared_load
+        step = at_load(row, 2 * error, load, declared)
+        if step > row.resolution_v:
+            return self.peaks, Decimal(0)
+        # The generator can hold digits its display rounds away, so a displayed
+        # peak up to half a display step past a bound counts as at the bound.
+        # A prediction of writes not yet made gets no such allowance.
+        half = Decimal(0) if self._predicted else Decimal(str(step / 2))
+        return self.nominal_peaks, half
+
+    def as_prediction(self) -> Self:
+        """This status as a projection of writes not yet made."""
+        state = self.model_copy()
+        state._predicted = True
+        return state
+
+    def judged_peaks(self, row: GeneratorModelRow) -> Levels | None:
+        """The peaks every check compares, at the row's resolution: the displayed
+        ones where the display resolves a step or better, else the readback's
+        bounds, which keep a coarser display's uncertainty. None if unknown."""
+        return self._judged(row)[0]
 
     def within(self, row: GeneratorModelRow, bounds: Levels) -> bool:
-        """Compare the readings at the row's resolution, keeping coarser uncertainty."""
-        return contains(row, bounds, self.judged_peaks(row), resolved=True)
+        """Compare the readings at the row's resolution, keeping coarser
+        uncertainty. A reading's displayed peaks count as at a bound up to half
+        a display step past it, and exactly half a step is inside."""
+        judged, half = self._judged(row)
+        return contains(row, bounds, judged, resolved=True, slack=half)
 
 
 class GeneratorStatus(ToolResult):
