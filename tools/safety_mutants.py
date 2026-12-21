@@ -535,6 +535,7 @@ _HELD_TAKEOVER = (
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
+_GEN_COVERS = "src/beamfind/cover.py"
 _TEK_AFG = "src/beamfind/instruments/tek_afg.py"
 _TEK_AFG_TRANSPORT = "src/beamfind/transports/tek_afg.py"
 _ARMING = "src/beamfind/arming.py"
@@ -2924,7 +2925,7 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
+                _GEN_COVERS,
                 "        elif cover.safe_epoch != ctx.unit.safe_epoch:\n",
                 "        elif False:\n",
             ),
@@ -2938,7 +2939,7 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
+                _GEN_COVERS,
                 "        if cover.generation != ctx.unit.generation:\n",
                 "        if False:\n",
             ),

@@ -1,0 +1,91 @@
+"""The cover: what an approved turn-on or live change leaves its session.
+
+A cover is a session's approval to change a live output inside the envelope it
+approved, without a new prompt. It lives in memory only, so a service restart
+ends every cover.
+
+**The book** (``CoverBook``), one per instrument, holds one cover per channel.
+The class records a cover once a channel reads on after an approved turn-on or
+live change, and ends it (``end``) on a reading that isn't on, a read that
+fails, a lost link, a failed identity check and the start of any turn-off.
+
+**Judging a cover** (``usable``). A cover belongs to the session's token, so it
+lasts across that session's reconnects, and no other session may use it. It
+ends, judged in this order, once the instrument has reconnected, bench_safe has
+run, its deadline has passed (or there is no clock to judge one by), or the
+grant behind it has ended.
+"""
+
+from collections.abc import Callable, Iterable
+from dataclasses import dataclass
+
+from beamfind.generator.levels import Levels
+from beamfind.workers import SequenceContext
+
+
+@dataclass(frozen=True)
+class Cover:
+    """What a turn-on or a live change approved for its session on one channel."""
+
+    channel: str
+    session: str | None
+    op_id: str
+    generation: int
+    safe_epoch: int
+    # On the service timer's clock; None for a timer of "none".
+    deadline: float | None
+    envelope: Levels
+    grant_id: str | None
+
+
+class CoverBook:
+    """An instrument's covers, one per channel."""
+
+    def __init__(self) -> None:
+        self.covers: dict[str, Cover] = {}
+
+    def end(self, channels: Iterable[str] | None = None) -> None:
+        """End the covers on ``channels`` (every channel by default)."""
+        covers = self.covers
+        for channel in list(covers) if channels is None else list(channels):
+            covers.pop(channel, None)
+
+    def usable(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        arming: object | None,
+        *,
+        name: str,
+        clock: Callable[[], float] | None,
+    ) -> tuple[Cover | None, str]:
+        """This session's cover on ``channel`` if it may still be used, else None
+        and why not. A cover that has ended for every session is dropped.
+        ``name`` is the instrument's; ``clock`` is the service timer's, read only
+        to judge a deadline, and None when there is no timer."""
+        cover = self.covers.get(channel)
+        if cover is None:
+            return (
+                None,
+                f"this session has no current approval to change {channel} while it is on",
+            )
+        if cover.session != ctx.authority.session:
+            return None, f"the approval for {channel} belongs to another session"
+        why = None
+        if cover.generation != ctx.unit.generation:
+            why = f"{name} reconnected since the range for {channel} was approved"
+        elif cover.safe_epoch != ctx.unit.safe_epoch:
+            why = f"bench_safe ran since the range for {channel} was approved"
+        elif cover.deadline is not None and (
+            clock is None or clock() >= cover.deadline
+        ):
+            why = f"{channel}'s timer deadline has passed"
+        elif cover.grant_id is not None:
+            active = getattr(arming, "active", None)
+            grant = active(ctx.authority.session) if active is not None else None
+            if grant is None or grant.id != cover.grant_id:
+                why = f"the grant that authorized changes to {channel} has ended"
+        if why is not None:
+            self.end([channel])
+            return None, why
+        return cover, ""

@@ -16,6 +16,7 @@ import anyio.to_thread
 from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
+from beamfind.cover import Cover, CoverBook
 from beamfind.effects import Effect
 from beamfind.generator.hooks import GeneratorHooks, WaveformHooks
 from beamfind.generator.levels import (
@@ -42,7 +43,6 @@ from beamfind.generator.limit_changes import (
 from beamfind.generator.live import (
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
-    Cover,
     approval_notes,
     clock_text,
     describe,
@@ -1512,50 +1512,35 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise Refused("An output is turned on only after the call's commit.")
         self.send_on(ctx, channel)
 
+    def _cover_book(self) -> CoverBook:
+        """The generator's covers, made on first use and kept in memory only."""
+        book = self.__dict__.get("_book_of_covers")
+        if book is None:
+            book = self.__dict__["_book_of_covers"] = CoverBook()
+        return book
+
     def _covers(self) -> dict[str, Cover]:
-        covers = self.__dict__.get("_cover_map")
-        if covers is None:
-            covers = self.__dict__["_cover_map"] = {}
-        return covers
+        return self._cover_book().covers
 
     def _end_covers(self, channels: Iterable[str] | None = None) -> None:
         """End the covers on ``channels`` (every channel by default): a reading
         that isn't on, a failed read, a lost link or any OFF ends them."""
-        covers = self._covers()
-        for channel in list(covers) if channels is None else list(channels):
-            covers.pop(channel, None)
+        self._cover_book().end(channels)
 
     def _usable_cover(
         self, ctx: SequenceContext, channel: str, arming: object | None
     ) -> tuple[Cover | None, str]:
         """This session's cover on ``channel`` if it may still be used, else None
-        and why not. A cover that has ended for every session is dropped."""
-        cover = self._covers().get(channel)
-        if cover is None:
-            return (
-                None,
-                f"this session has no current approval to change {channel} while it is on",
-            )
-        if cover.session != ctx.authority.session:
-            return None, f"the approval for {channel} belongs to another session"
-        why = None
-        if cover.generation != ctx.unit.generation:
-            why = f"{self.unit.name} reconnected since the range for {channel} was approved"
-        elif cover.safe_epoch != ctx.unit.safe_epoch:
-            why = f"bench_safe ran since the range for {channel} was approved"
-        elif cover.deadline is not None and (
-            self.timer is None or self.timer.clock() >= cover.deadline
-        ):
-            why = f"{channel}'s timer deadline has passed"
-        elif cover.grant_id is not None:
-            active = getattr(arming, "active", None)
-            grant = active(ctx.authority.session) if active is not None else None
-            if grant is None or grant.id != cover.grant_id:
-                why = f"the grant that authorized changes to {channel} has ended"
-        if why is not None:
-            self._end_covers([channel])
-            return None, why
-        return cover, ""
+        and why not. A cover that has ended for every session is dropped. With
+        no service timer, a cover's deadline counts as passed."""
+        timer = self.timer
+        return self._cover_book().usable(
+            ctx,
+            channel,
+            arming,
+            name=self.unit.name,
+            clock=None if timer is None else timer.clock,
+        )
 
     def _refuse_live(self, channel: str, output: OutputState, why: str) -> NoReturn:
         """No usable cover, or the output isn't on: only a turn-off and the
