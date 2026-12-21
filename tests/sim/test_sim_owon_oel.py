@@ -381,6 +381,9 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
     assert load.exchange("CURR:PROT 1", 0.020) == b""
     assert load.exchange("MEAS:ALL:INFO?", 0.230) == b""
+    # Lowering a level without crossing the live reading was not probed.
+    assert load.exchange("CURR:PROT 0.5", 0.020) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.230) == b""
     assert load.exchange("CURR:PROT 0.05", 0.020) == b""
     assert load.exchange("MEAS:ALL:INFO?", 0.230).startswith(b"5.000,0.100,")
     assert load.exchange("INP?") == b"OFF\n"
@@ -394,7 +397,7 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     trip = next(e for e in load.sim.log if e.kind == "trip")
     fault = next(e for e in load.sim.log if e.kind == "fault")
     assert 0.6 <= fault.t - trip.t <= 0.851
-    assert load.exchange("CURR:PROT 1", 0.050) == b""
+    assert load.exchange("CURR:PROT 0.5", 0.050) == b""
     assert load.exchange("INP?", 0.200) == b"OFF\n"
     assert not any(
         e.kind == "input" and e.detail == "ON" and e.t >= trip.t for e in load.sim.log

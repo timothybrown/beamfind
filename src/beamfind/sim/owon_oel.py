@@ -178,17 +178,17 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "At 20 ms MEAS:CURR? worked after INP 0, INP 1, CURR and CURR:LIM."
-        " MEAS:ALL:INFO? worked after INP 1, CURR:LIM and lowering a live level."
-        " INP? worked 50 ms after restoring the level that tripped the input"
-        " and 250 ms after INP 0." + _SETTLED
+        " MEAS:ALL:INFO? worked after INP 1, CURR:LIM and lowering a level"
+        " below the live reading. INP? worked 50 ms after restoring the level"
+        " that tripped the input and 250 ms after INP 0." + _SETTLED
     ),
     (
         "Lose and log queries before the observed first poll or 20 ms after"
         " a reply. Allow 250 ms for untested write and query pairs. A reply to"
-        " an older command cannot shorten the gap. Only an exact restoration of"
-        " the last live level lowered gets the fast input check after a trip."
-        " Allow one floating-point"
-        " step at an absolute query deadline, capped at 1 ms." + _OPEN
+        " an older command cannot shorten the gap. Reserve fast protection polls"
+        " for lowering a nonzero level across the live reading and restoring that"
+        " exact level after a trip. Allow one floating-point step at an absolute"
+        " query deadline, capped at 1 ms." + _OPEN
     ),
     (
         "Losing a reply does not wedge the load. This establishes no safe recovery"
@@ -832,13 +832,18 @@ class SimOwonOEL:
             restore = self._restore
             self._set_number(header, number, now)
             if header.endswith(":PROT"):
+                quantity = header.removesuffix(":PROT")
                 level = self.settings[header]
-                if self._input_on and not self.short and 0 < level < old:
+                if (
+                    self._input_on
+                    and not self.short
+                    and 0 < level < self._measurements()[quantity] <= old
+                ):
                     self._restore = header, old
                     self._first_poll = {"MEAS:ALL:INFO?": 0.020}
                 elif (
                     not self._input_on
-                    and self._trip == header[:-5]
+                    and self._trip == quantity
                     and restore == (header, level)
                 ):
                     self._first_poll = {"INP?": 0.050}
