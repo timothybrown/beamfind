@@ -28,11 +28,10 @@ async def test_generator_status_and_turn_off_through_the_bridge(
             assert stopped["outputs"] == {"CH1": "off"}
             assert stopped["cannot_switch"] == [trigger]
     # CH1 started off. Check that the stop still sent OFF and read it back.
-    commands = [
-        r["command"]
-        for r in audit(state)
-        if r["type"] == "command" and r["unit"] == "afg"
-    ]
-    stop = commands.index("OUTPut1 OFF")
-    assert commands[stop + 1] == "OUTPut1?"
+    records = [r for r in audit(state) if r["type"] == "command" and r["unit"] == "afg"]
+    stop = next(i for i, r in enumerate(records) if r["command"] == "OUTPut1 OFF")
+    verification = records[stop + 1]
+    assert verification["command"] == "OUTPut1?"
+    assert verification["reply"].strip() == "0"
+    assert verification["errors"] == []
     assert_no_token(tmp_path, set(), replies)
