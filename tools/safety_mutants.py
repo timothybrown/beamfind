@@ -2952,6 +2952,20 @@ MUTANTS = (
         (_GEN_COVER_ENDS,),
         '"reconnected since" in text(result)',
     ),
+    Mutant(
+        "GEN_GRANT_NO_NOTES",
+        "bench_arm grants a generator range without checking its required notes",
+        None,
+        (
+            (
+                "src/beamfind/bench_tools.py",
+                "        problem = _notes_problem(app, args.envelope, args.notes)\n",
+                "        problem = None\n",
+            ),
+        ),
+        (f"{_GEN_GRANTS}::test_bench_arm_needs_the_generator_notes_and_names_them",),
+        "assert refused.is_error, notes",
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 
