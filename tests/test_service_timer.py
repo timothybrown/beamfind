@@ -1,6 +1,8 @@
 """The shared service timer (``beamfind.service_timer``): the generator's timer
-runs on it in the generator's own words."""
+runs on it in the generator's own words, and the App finds a timed driver by its
+hook, ``Driver.service_timer``, never by its class."""
 
+import inspect
 import json
 import time
 
@@ -12,7 +14,14 @@ from beamfind.app import App
 from beamfind.config import BenchConfig
 from beamfind.generator import driver as generator_driver
 from beamfind.generator import timer as generator_timer
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.instruments.base import Driver
+from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal
+from beamfind.meter.driver import MeterDriver
+from beamfind.scope.driver import ScopeDriver
+from beamfind.service_timer import TimerHooks
 from tests.generator import test_timer as generator_tests
 from tests.generator.test_timer import (
     SERIAL,
@@ -26,7 +35,7 @@ from tests.generator.test_timer import (
     turn_on,
 )
 from tests.test_generator_grants import SleepingClock
-from tests.test_server import running, settle
+from tests.test_server import running, settle, sim_on, wait_for
 
 pytestmark = pytest.mark.anyio
 
@@ -74,6 +83,55 @@ SHARED = (
     "sync_notices",
     "timer_item",
 )
+
+
+class TimedSupply(Keithley2230):
+    """The 2230's driver with a service timer of its own on CH1: not a
+    generator, so only its hook can tell the App it is timed. Its turn-off
+    records the channel and reads it off."""
+
+    instrument_label = "supply"
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.timer: service_timer.TimerBook | None = None
+        self.state = None
+        self.turned_off: list[tuple[str, bool]] = []
+
+    def service_timer(self) -> TimerHooks:
+        return TimerHooks(new_book=self._new_book, turn_off=self._turn_off)
+
+    def _new_book(self, unit, state_dir, *, state, **options):
+        self.state = state
+        self.timer = service_timer.TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            ["CH1"],
+            state_dir,
+            instrument="supply",
+            off_tool=f"{unit}_output_off",
+            **options,
+        )
+        return self.timer
+
+    def _turn_off(self, ctx, channel, *, emergency, sending):
+        with sending():
+            self.turned_off.append((channel, emergency))
+        return "off"
+
+
+def supply_app(tmp_path, unit_config, clock, **clocks) -> App:
+    """A simulated bench with one supply, ``supply``, on ``clock``."""
+    return App(
+        BenchConfig(units={"supply": unit_config()}, state_dir=tmp_path),
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+        **clocks,
+    )
 
 
 class Notices:
@@ -305,3 +363,77 @@ async def test_the_generators_texts_are_unchanged(tmp_path, monkeypatch, unit_co
                 " Use afg_output_off or bench_safe and check that CH1 reads off."
             )
         ]
+
+
+async def test_the_app_finds_a_timed_driver_by_its_hook(
+    tmp_path, monkeypatch, unit_config
+):
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": TimedSupply}
+    )
+    clock = SleepingClock()
+    # Its timer needs a boot clock beside a custom monotonic one, as a generator's.
+    unbooted = supply_app(tmp_path / "unbooted", unit_config, clock)
+    with pytest.raises(RuntimeError) as refused:
+        await unbooted.start()
+    assert str(refused.value) == (
+        "A supply timer needs an explicit boot clock with a custom monotonic clock."
+    )
+
+    app = supply_app(tmp_path, unit_config, clock, boot=clock.boot)
+    driver = app.drivers["supply"]
+    assert not isinstance(driver, GeneratorDriver)
+    async with running(app):
+        await settle(app)
+        worker = app.workers["supply"]
+        # Start-up asked the driver for its book, with its worker's state, and
+        # runs its timer; the worker keeps turn-offs through a drain.
+        book = driver.timer
+        assert book is not None and book.clock == clock.boot
+        assert driver.state is worker.state
+        assert app._timed_units() == {"supply": book}
+        assert len(app._timer_tasks) == 1
+        assert worker._drain_turn_offs is True
+        # Each new connection reaches its book.
+        assert book.connections == worker.state.generation >= 1
+        # A due timer is turned off through the hook's turn-off, which ends it.
+        turn_on(book, "start", 1)
+        clock.sleep(1)
+        await wait_for(lambda: driver.turned_off)
+        await settle(app)
+        assert driver.turned_off == [("CH1", False)]
+        assert book.pending_op("CH1") is None
+        record = json.loads(book.path.read_text())
+        assert record["ended"] == [
+            {"serial": SERIAL, "channel": "CH1", "op_id": "start"}
+        ]
+
+
+async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
+    # The generators declare the hook; the supply, scope and meter drivers keep
+    # the base's.
+    kinds = (GeneratorDriver, Keithley2230, ScopeDriver, MeterDriver)
+    seen = set()
+    for cls in load_drivers(None).values():
+        declared = inspect.getattr_static(cls, "service_timer")
+        for kind in kinds:
+            if issubclass(cls, kind):
+                seen.add(kind)
+                where = GeneratorDriver if kind is GeneratorDriver else Driver
+                assert declared is vars(where)["service_timer"], cls
+    assert seen == set(kinds)
+    # A bench with no timed driver starts on a custom monotonic clock alone.
+    clock = FakeClock()
+    app = supply_app(tmp_path, unit_config, clock)
+    driver = app.drivers["supply"]
+    assert driver.service_timer() is None
+    async with running(app):
+        await settle(app)
+        worker = app.workers["supply"]
+        # Connected, with no book for the connection to reach, no timer loop
+        # and the drain as before.
+        assert worker.state.generation >= 1
+        assert app._timed_units() == {}
+        assert app._timer_tasks == [] and app._timer_supervisor is None
+        assert worker._drain_turn_offs is False
+    assert not list(tmp_path.glob("timer-ended-*.json"))

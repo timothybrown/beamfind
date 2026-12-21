@@ -7,6 +7,8 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
+from functools import partial
+from pathlib import Path
 from typing import ClassVar, NoReturn
 
 import anyio.to_thread
@@ -93,7 +95,7 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
-from beamfind.service_timer import TimerPlan, TimerStopped
+from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import (
     Cancelled,
@@ -1152,6 +1154,39 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx, [channel], emergency=emergency, sending=sending, timer_item=True
         )
         return report.outputs.get(channel, "unknown")
+
+    def service_timer(self) -> TimerHooks:
+        """A generator's outputs have a service timer, which every turn-on and
+        live change arms: the App makes its book at start-up (``_new_timer``),
+        and the timer's item turns a channel off with ``turn_off_channel``."""
+        return TimerHooks(new_book=self._new_timer, turn_off=self.turn_off_channel)
+
+    def _new_timer(
+        self,
+        unit: str,
+        state_dir: Path,
+        *,
+        state: UnitState,
+        clock: Callable[[], float],
+        wall: Callable[[], float],
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None],
+        on_change: Callable[[], None],
+    ) -> TimerBook:
+        """The generator's book, kept as ``timer``: for the instrument's serial
+        and every channel, refreshing ``state``'s timer flags whenever the
+        obligations change (``refresh_timers``)."""
+        self.timer = TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            self.unit.limits,
+            state_dir,
+            clock=clock,
+            wall=wall,
+            edit_notices=edit_notices,
+            on_change=on_change,
+            on_update=partial(self.refresh_timers, state),
+        )
+        return self.timer
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
         return self._turn_off(ctx, list(self.unit.limits), emergency=False)

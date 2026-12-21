@@ -29,7 +29,7 @@ App is built once, before the first is accepted (Design 5.1).
   bench_status. Start-up
   builds the workers, lends each driver its services (``Driver.attach``: the
   leases, the stimulus stamps, the wall clock, the state directory and its
-  worker's background schedule), restores generator timers on a thread, starts
+  worker's background schedule), restores the service timers on a thread, starts
   the workers, freezes the registry and queues each worker's initialization.
   The timer loops then submit due stops on the safe route. Startup never waits
   for a device, so the tool list answers while instruments initialize.
@@ -85,7 +85,7 @@ App is built once, before the first is accepted (Design 5.1).
   stimulus stamps below: one wall clock for them and for whatever is compared with
   them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
   well as on ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit
-  ``boot`` for range grants and generator timers. A test can pass its one fake
+  ``boot`` for range grants and service timers. A test can pass its one fake
   clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
@@ -158,14 +158,7 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.timer import (
-    BOOTTIME_REQUIRED,
-    TimerBook,
-    Wakeup,
-    run_timer,
-    suspend_counting_clock,
-)
+from beamfind.generator.timer import BOOTTIME_REQUIRED, suspend_counting_clock
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
@@ -175,6 +168,7 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
+from beamfind.service_timer import TimerBook, TimerHooks, Wakeup, run_timer
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
@@ -332,6 +326,9 @@ class App:
         self.arming = Arming(monotonic, boot)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        # Each timed instrument's service timer book, by name, made at start-up
+        # (``_restore_timers``).
+        self._timer_books: dict[str, TimerBook] = {}
         self._timer_tasks: list[asyncio.Task[None]] = []
         self._timer_supervisor: asyncio.Task[None] | None = None
         self._stopping_timers = False
@@ -447,14 +444,15 @@ class App:
         if self._started:
             raise RuntimeError("the App has already started")
         # Check the clock chosen for arming. With the system clock even a
-        # bench without a generator needs CLOCK_BOOTTIME at start-up.
+        # bench without a timed instrument needs CLOCK_BOOTTIME at start-up.
         if self.boot is None:
             if self.monotonic is time.monotonic:
                 raise RuntimeError(BOOTTIME_REQUIRED)
-            if any(isinstance(d, GeneratorDriver) for d in self.drivers.values()):
+            timed = [d for d in self.drivers.values() if d.service_timer() is not None]
+            if timed:
                 raise RuntimeError(
-                    "A generator timer needs an explicit boot clock with a custom"
-                    " monotonic clock."
+                    f"A {timed[0].instrument_label} timer needs an explicit boot"
+                    " clock with a custom monotonic clock."
                 )
         self._started = True
         await anyio.to_thread.run_sync(self._open_state)
@@ -491,26 +489,26 @@ class App:
             raise
 
     async def _supervise_timers(
-        self, timers: list[tuple[GeneratorDriver, TimerBook, Wakeup]]
+        self, timers: list[tuple[TimerHooks, TimerBook, Wakeup]]
     ) -> None:
         async with asyncio.TaskGroup() as group:
-            for driver, book, wakeup in timers:
+            for hooks, book, wakeup in timers:
                 task = group.create_task(
-                    self._run_timer(driver, book, wakeup), eager_start=True
+                    self._run_timer(hooks, book, wakeup), eager_start=True
                 )
                 self._timer_tasks.append(task)
 
     async def _run_timer(
-        self, driver: GeneratorDriver, book: TimerBook, wakeup: Wakeup
+        self, hooks: TimerHooks, book: TimerBook, wakeup: Wakeup
     ) -> None:
-        """Report a lost timer without cancelling any other generator's timer."""
+        """Report a lost timer without cancelling any other instrument's timer."""
         try:
             await run_timer(
                 book,
                 wakeup,
                 submit=self.workers[book.unit].submit,
                 stamps=self,
-                turn_off=driver.turn_off_channel,
+                turn_off=hooks.turn_off,
             )
         except asyncio.CancelledError:
             if not self._stopping_timers:
@@ -525,32 +523,33 @@ class App:
             log.error("%s: service timer stopped unexpectedly (returned)", book.unit)
         _report_stopped(book)
 
-    async def _restore_timers(self) -> list[tuple[GeneratorDriver, TimerBook, Wakeup]]:
-        """Replay before the workers take their first readings. Each generator
-        wakes independently so a slow stop on one never delays another."""
+    async def _restore_timers(self) -> list[tuple[TimerHooks, TimerBook, Wakeup]]:
+        """Replay before the workers take their first readings. Each driver with
+        a service timer (``Driver.service_timer``) makes and keeps its own book,
+        and each wakes independently so a slow stop on one never delays
+        another."""
         assert self.journal is not None
         timers = []
         for name, driver in self.drivers.items():
-            if not isinstance(driver, GeneratorDriver):
+            hooks = driver.service_timer()
+            if hooks is None:
                 continue
             wakeup = Wakeup()
             worker = self.workers[name]
-            book = TimerBook(
+            book = hooks.new_book(
                 name,
-                driver.unit.instrument_serial,
-                driver.unit.limits,
                 self.config.state_dir,
+                state=worker.state,
                 clock=self.boot,
                 wall=self.wall,
                 edit_notices=worker._edit_notices,
                 on_change=wakeup.set,
-                on_update=partial(driver.refresh_timers, worker.state),
             )
-            driver.timer = book
+            self._timer_books[name] = book
             problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
             for problem in problems:
                 self.notices.append(f"{name} service timer reported {problem}")
-            timers.append((driver, book, wakeup))
+            timers.append((hooks, book, wakeup))
         return timers
 
     def _open_state(self) -> None:
@@ -989,12 +988,12 @@ class App:
 
     async def stop(self, drain_s: float) -> bool:
         """Set ``draining``, drain every worker, then wait up to ``drain_s`` for them
-        all together. A committed sequence or bench_safe still running, or a
-        generator turn-off queued or running, prevents a clean stop. The service
+        all together. A committed sequence or bench_safe still running, or a timed
+        instrument's turn-off queued or running, prevents a clean stop. The service
         log and ``unfinished`` name each affected instrument and say what could be
         checked and journaled, including any failure to stop its worker.
 
-        A generator with a service timer gets its stop marker only once every
+        An instrument with a service timer gets its stop marker only once every
         other worker has stopped, in the time left, so a timer that falls due
         while another instrument drains still finds its worker taking turn-offs.
         A timer due by the time its loop is cancelled that hasn't read off, for
@@ -1016,10 +1015,10 @@ class App:
         finished: dict[str, bool] = {}
         began = self.monotonic()
         timed = self._timed_units()
-        # Only a running timer can still submit: its generator stops last.
+        # Only a running timer can still submit: its instrument stops last.
         last = timed if self._timer_supervisor is not None else {}
         others = [w for w in workers if w.unit.name not in last]
-        generators = [w for w in workers if w.unit.name in last]
+        timed_workers = [w for w in workers if w.unit.name in last]
 
         async def stop_one(worker: InstrumentWorker, drain_s: float) -> None:
             name = worker.unit.name
@@ -1036,12 +1035,12 @@ class App:
             async with anyio.create_task_group() as tg:
                 for worker in others:
                     tg.start_soon(stop_one, worker, drain_s)
-            if generators:
-                # Each generator's worker kept taking turn-offs meanwhile, its
-                # timer still running: now it stops too, within the same bound.
+            if timed_workers:
+                # Each timed instrument's worker kept taking turn-offs meanwhile,
+                # its timer still running: now it stops too, within the same bound.
                 left = max(0.0, drain_s - (self.monotonic() - began))
                 async with anyio.create_task_group() as tg:
-                    for worker in generators:
+                    for worker in timed_workers:
                         tg.start_soon(stop_one, worker, left)
         finally:
             # Keep taking due stops through the drain. A stop already queued
@@ -1086,12 +1085,8 @@ class App:
         return not self.unfinished
 
     def _timed_units(self) -> dict[str, TimerBook]:
-        """Each generator with a service timer, by unit name."""
-        return {
-            name: driver.timer
-            for name, driver in self.drivers.items()
-            if isinstance(driver, GeneratorDriver) and driver.timer is not None
-        }
+        """Each instrument with a service timer, by name: its book."""
+        return dict(self._timer_books)
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
@@ -1126,7 +1121,7 @@ class App:
             authorize_limits=self.authorize_limits,
             finished=self.finished,
             on_generation=self.on_generation,
-            drain_turn_offs=isinstance(driver, GeneratorDriver),
+            drain_turn_offs=driver.service_timer() is not None,
             clock=self.monotonic,
             sleep=self.sleep,
             hold=self.hold,
@@ -1616,9 +1611,9 @@ class App:
         """A new connection to ``unit``: end the grants covering it, and refuse a
         grant later recorded on an older one."""
         self.arming.revoke_unit(unit, generation)
-        driver = self.drivers.get(unit)
-        if isinstance(driver, GeneratorDriver) and driver.timer is not None:
-            driver.timer.on_generation(generation)
+        book = self._timer_books.get(unit)
+        if book is not None:
+            book.on_generation(generation)
 
     # For the server and the tools
 
@@ -1666,7 +1661,7 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
 
 def _report_stopped(book: TimerBook) -> None:
     """``book.stopped()``, logged if it fails: a timer task that raised would
-    cancel every other generator's timer in the group."""
+    cancel every other instrument's timer in the group."""
     try:
         book.stopped()
     except Exception:

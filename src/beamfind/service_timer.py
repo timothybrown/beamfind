@@ -1,8 +1,10 @@
 """The service timer: how Beamfind tries to stop a channel, across reconnects and restarts.
 
 It serves every kind of instrument whose outputs Beamfind turns off at a
-deadline. Its texts take the instrument's kind (``instrument``) and its off
-tool's name (``off_tool``) from the class that makes its book.
+deadline: a driver says it has one through its hook, ``Driver.service_timer``
+(``TimerHooks``), which makes its book and turns one channel off. Its texts take
+the instrument's kind (``instrument``) and its off tool's name (``off_tool``)
+from the class that makes its book.
 
 **Obligations.** Every turn-on and every live change commits with a timer: a
 deadline for Beamfind to try to turn the channel off. The class plans it before
@@ -91,7 +93,7 @@ from beamfind.transports.base import DeadlineExceeded, DeviceGone
 from beamfind.workers import Authority, Priority
 
 if TYPE_CHECKING:
-    from beamfind.workers import SequenceContext
+    from beamfind.workers import SequenceContext, UnitState
 
 log = logging.getLogger(__name__)
 
@@ -1054,6 +1056,37 @@ class TimerBook:
     @staticmethod
     def _earliest(obligations: list[Obligation]) -> Obligation | None:
         return min(obligations, key=lambda o: (o.deadline, o.seq), default=None)
+
+
+class NewBook(Protocol):
+    """A timed driver's way to make its book (``TimerHooks.new_book``). The App
+    calls it once, at start-up, before the worker connects: the driver makes a
+    ``TimerBook`` for ``unit`` (its name in the bench file) in ``state_dir``,
+    with its own serial, channels and words, keeps it, and returns it.
+    ``state`` is its worker's, for the book's ``on_update``; the App gives the
+    rest of the book's arguments alike to every timed driver."""
+
+    def __call__(
+        self,
+        unit: str,
+        state_dir: Path,
+        *,
+        state: UnitState,
+        clock: Callable[[], float],
+        wall: Callable[[], float],
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None],
+        on_change: Callable[[], None],
+    ) -> TimerBook: ...
+
+
+@dataclass(frozen=True)
+class TimerHooks:
+    """What a driver whose outputs have a service timer gives the App
+    (``Driver.service_timer``): ``new_book``, which makes and keeps its book,
+    and ``turn_off``, its turn-off of one channel for the timer's item."""
+
+    new_book: NewBook
+    turn_off: ChannelTurnOff
 
 
 def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:

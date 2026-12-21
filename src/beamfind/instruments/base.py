@@ -86,6 +86,7 @@ from beamfind.workers import (
 
 if TYPE_CHECKING:
     from beamfind.app import App, SessionInfo
+    from beamfind.service_timer import TimerHooks
 
 # The repository's, or a release's, catalogs/ folder (Design 14), found from this
 # file's own location, never from the working directory. Releases are installed
@@ -1193,6 +1194,15 @@ class Driver:
         if not self.output_bearing:
             return []
         return [f"{self.model}'s driver can't read its outputs off"]
+
+    def service_timer(self) -> TimerHooks | None:
+        """The service timer's hooks (``beamfind.service_timer.TimerHooks``) for a
+        driver whose outputs Beamfind turns off at a deadline: the App asks every
+        driver, makes each such driver's book at start-up, runs its timer loop,
+        tells the book of each new connection, keeps the worker's turn-offs
+        through a drain and, while its timer runs, stops that worker last. The
+        base has none: no book, no timer and an ordinary drain."""
+        return None
 
     # Write sequences
 
