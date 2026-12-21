@@ -37,6 +37,24 @@ def _read(path: str) -> bytes:
         ) from None
 
 
+def _fields(raw: bytes, line: int) -> list[str]:
+    try:
+        if b"\x00" in raw:
+            raise ValueError
+        text = raw.decode("utf-8").removesuffix("\r\n").removesuffix("\n")
+    except ValueError:
+        raise ToolError(f"Line {line} must be UTF-8 text.") from None
+    text = text.replace("\t", " ")
+    if not text.isprintable():
+        raise ToolError(f"Line {line} contains an invalid separator.")
+    if "," not in text:
+        return text.split()
+    fields = [field.strip(" ") for field in text.split(",")]
+    if "" in fields:
+        raise ToolError(f"A value is missing on line {line}.")
+    return fields
+
+
 def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
     low, high = memory.waveform_codes
     minimum, maximum = memory.waveform_length
@@ -46,12 +64,7 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
     line = 0
     data = _read(path).removeprefix(BOM_UTF8)
     for line, raw in enumerate(BytesIO(data), 1):
-        try:
-            if b"\x00" in raw:
-                raise ValueError
-            fields = raw.decode("utf-8").replace(",", " ").split()
-        except ValueError:
-            raise ToolError(f"Line {line} must be UTF-8 text.") from None
+        fields = _fields(raw, line)
         if not fields:
             continue
         if first:

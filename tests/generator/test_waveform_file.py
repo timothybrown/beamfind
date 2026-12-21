@@ -33,7 +33,7 @@ async def test_utf8_bom_preserves_first_sample(tmp_path):
 
 async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
     path = tmp_path / "cycle.csv"
-    data = b" \t\r\nprivate,header\r\n0, 0007\r\n\r\n35\t42  16382\r\n"
+    data = b" \t\r\nprivate,header\r\n 0\t, \t0007 \r\n\r\n35\t42  16382\r\n"
     path.write_bytes(data.ljust(4 * 1024**2))
     async with generator_rig(ADAPTER, tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
@@ -50,9 +50,35 @@ async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
 
 
 @pytest.mark.parametrize(
+    "row", ["0,,16382", "0, \t,16382", ",0,16382", "0,16382,", ","]
+)
+async def test_empty_csv_field_refuses_the_line(tmp_path, row):
+    path = tmp_path / "cycle.csv"
+    path.write_bytes(f"\r\n{row}\r\n8844,9273\r\n".encode())
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        with pytest.raises(ToolError) as error:
+            await r.tool("arb_load", file=str(path))
+        assert str(error.value) == "A value is missing on line 2."
+        assert not r.tap.received
+
+
+@pytest.mark.parametrize(
+    "separator", ["\v", "\f", "\r", "\x1c", "\u00a0", "\u2028", "\ufeff"]
+)
+async def test_invalid_separator_cannot_turn_data_into_a_header(tmp_path, separator):
+    path = tmp_path / "cycle.txt"
+    path.write_bytes(f"\n8844{separator}9273\n12 34\n".encode())
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        with pytest.raises(ToolError) as error:
+            await r.tool("arb_load", file=str(path))
+        assert str(error.value) == "Line 2 contains an invalid separator."
+        assert not r.tap.received
+
+
+@pytest.mark.parametrize(
     "bad",
-    ["private", "-57", "123.5", "16383", "1_000", "9" * 5000],
-    ids=["word", "negative", "fraction", "high", "underscore", "long"],
+    ["private", "-57", "123.5", "16383", "1_000", "9" * 5000, "42 57"],
+    ids=["word", "negative", "fraction", "high", "underscore", "long", "two-in-one"],
 )
 async def test_bad_point_names_only_the_line_and_rule(tmp_path, bad):
     path = tmp_path / "cycle.csv"
