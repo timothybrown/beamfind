@@ -216,6 +216,22 @@ def test_writes_are_paced():
     assert script.sent_at[:3] == pytest.approx([0, 0.250, 0.500])
     assert script.sent_at[3] == pytest.approx(received + 0.020)
 
+    # The load can have received the whole line before the write fails.
+    write = port.write
+
+    def interrupted(data):
+        write(data)
+        raise TimeoutError("write timed out")
+
+    port.write = interrupted
+    with pytest.raises(AmbiguousIO):
+        link.send("SYST:REM", deadline=10)
+    assert link.poisoned
+    link.clear(deadline=10)
+    port.write = write
+    assert query(link) == b"OFF"
+    assert script.sent_at[-1] >= script.sent_at[-2] + 0.250
+
 
 def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
     link, port, script, clock = opened({b"INP?\n": b"OF"})

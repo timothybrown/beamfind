@@ -162,12 +162,16 @@ class OwonOELTransport(Transport):
                     continue
                 if self._clock() >= deadline:
                     break
-                written = port.write(line)
+                try:
+                    written = port.write(line)
+                finally:
+                    # Even a failed write may have reached the load. Keep its
+                    # gap across a clear unless a reply sets the shorter one.
+                    self._next_send = self._clock() + WRITE_GAP_S
                 if written != len(line):
                     raise AmbiguousIO(
                         "write", command, f"short write: {written} of {len(line)} bytes"
                     )
-                self._next_send = self._clock() + WRITE_GAP_S
                 self.poisoned = False
                 return
         except _PORT_ERRORS as error:
