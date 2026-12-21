@@ -20,6 +20,7 @@ from tests.test_server import running, settle, text
 from tests.test_setup_tools import (
     REASON,
     bench_edits,
+    drop_in_meter,
     edit,
     edited,
     scan,
@@ -89,10 +90,14 @@ def test_usb_port_is_refused_for_a_driver_that_did_not_opt_in(tmp_path):
             f'[units.device]\ndriver = "{driver}"\n'
             'instrument_serial = "1234567"\nwiring_date = 2026-12-21\n'
         )
+        path = write_bench(tmp_path, entry)
         with pytest.raises(
             ConfigError, match=r"units\.device\.usb_serial: Field required"
         ):
-            load_bench(write_bench(tmp_path, entry))
+            load_bench(path)
+        with pytest.raises(ConfigError) as missing:
+            daemon.check_bench(path, drivers_dir=None)
+        assert str(missing.value) == f"{path}: units.device.usb_serial: Field required"
         for serial in ("", 'usb_serial = "1234567"\n'):
             path = write_bench(tmp_path, entry + serial + f'usb_port = "{PORT}"\n')
             with pytest.raises(
@@ -119,6 +124,56 @@ def test_both_keys_together_are_refused(unit_config):
         config = unit_config(**{**SERIAL_UNIT, "usb_serial": serial, "usb_port": PORT})
         with pytest.raises(ConfigError, match="usb_serial.*usb_port"):
             PortMeter(config)
+
+
+def install_port_driver(path):
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "serialmeter.py").write_text(
+        "from tests.test_setup_by_port import PortMeter\n\n"
+        "class DropIn(PortMeter):\n"
+        '    model = "serialmeter"\n'
+    )
+    return folder
+
+
+def test_a_missing_cable_identifier_names_the_drivers_options(tmp_path):
+    entry = SERIAL_UNIT_TABLE.replace(
+        f'usb_serial = "{SERIAL_UNIT["usb_serial"]}"\n', ""
+    )
+    path = write_bench(tmp_path, entry)
+    folder = install_port_driver(path)
+    with pytest.raises(ConfigError, match="meter.*usb_serial or usb_port"):
+        daemon.check_bench(path, drivers_dir=folder)
+    drop_in_meter(path)
+    with pytest.raises(ConfigError) as refused:
+        daemon.check_bench(path, drivers_dir=folder)
+    assert str(refused.value) == f"{path}: units.meter.usb_serial: Field required"
+
+
+def test_missing_usb_serial_keeps_its_place_among_other_errors(tmp_path):
+    path = write_bench(
+        tmp_path,
+        '[units.first]\ndriver = "fluke45"\nusb_serial = "1234567"\n'
+        '[units.second]\ndriver = "tek_afg"\n'
+        '[units.third]\ndriver = "keithley2230"\n',
+    )
+    expected = (
+        f"{path}: units.first.instrument_serial: Field required; "
+        "units.first.wiring_date: Field required; "
+        "units.second.usb_serial: Field required; "
+        "units.second.instrument_serial: Field required; "
+        "units.second.wiring_date: Field required; "
+        "units.third.usb_serial: Field required; "
+        "units.third.instrument_serial: Field required; "
+        "units.third.wiring_date: Field required"
+    )
+    with pytest.raises(ConfigError) as refused:
+        load_bench(path)
+    assert str(refused.value) == expected
+    with pytest.raises(ConfigError) as refused:
+        daemon.check_bench(path, drivers_dir=None)
+    assert str(refused.value) == expected
 
 
 def test_a_driver_that_clears_on_open_cannot_opt_in_to_a_port(tmp_path):
@@ -171,13 +226,7 @@ async def test_the_meter_still_takes_no_proposed_limits(tmp_path):
 @pytest.mark.anyio
 async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
     path = write_bench(tmp_path)
-    folder = path.parent / daemon.DRIVERS_FOLDER
-    folder.mkdir()
-    (folder / "serialmeter.py").write_text(
-        "from tests.test_setup_by_port import PortMeter\n\n"
-        "class DropIn(PortMeter):\n"
-        '    model = "serialmeter"\n'
-    )
+    install_port_driver(path)
     async with served(path) as (app, client):
         app.scan_root = cable.root
         [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]

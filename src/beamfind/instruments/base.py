@@ -1445,6 +1445,8 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             f"{where}: the {unit.driver} driver needs usb_serial and doesn't accept"
             " usb_port"
         )
+    elif "usb_serial" not in unit.model_fields_set:
+        raise ConfigError(f"units.{unit.name}.usb_serial: Field required")
     given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
     if cls.transport_kind == "serial":
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]

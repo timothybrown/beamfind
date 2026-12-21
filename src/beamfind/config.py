@@ -142,6 +142,15 @@ class UnitConfig(_Model):
     # unit whose driver doesn't use it.
     current_jack: StrictStr | None = None
 
+    @field_validator("usb_serial", mode="before")
+    @classmethod
+    def _required_serial(cls, value: object) -> object:
+        # TOML has no null. The file reader uses None for a missing identifier
+        # so this diagnostic keeps its place among the other field errors.
+        if value is None:
+            raise ValueError("Field required")
+        return value
+
     @field_validator("name")
     @classmethod
     def _check_name(cls, name: str) -> str:
@@ -185,13 +194,20 @@ class BenchConfig(_Model):
 
 
 def load_bench(path: Path) -> BenchConfig:
-    """Read and check the bench file. A unit's name is its table key under [units]."""
-    return load_bench_bytes(path)[0]
+    """Check the file without loading drivers. Require a cable identifier here."""
+    return _read_bench(path, defer_identifier=False)[0]
 
 
 def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
-    """``load_bench``, also returning the bytes it parsed, from its one read: the
-    hash the service records is of exactly what it loaded."""
+    """Read the service configuration and its exact bytes for the driver checks.
+
+    The service checks each entry against its driver before it can be used.
+    Only the driver knows which cable identifiers it can accept.
+    """
+    return _read_bench(path, defer_identifier=True)
+
+
+def _read_bench(path: Path, *, defer_identifier: bool) -> tuple[BenchConfig, bytes]:
     try:
         raw = path.read_bytes()
     except OSError as e:
@@ -204,7 +220,7 @@ def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
     except tomllib.TOMLDecodeError as e:
         raise ConfigError(f"{path}, line {e.lineno}, column {e.colno}: {e.msg}") from e
 
-    missing_serials = []
+    missing_identifiers = []
     units = data.get("units")
     if isinstance(units, dict):
         for name, table in units.items():
@@ -214,18 +230,23 @@ def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
                         f"{path}: units.{name}.name: not allowed; an instrument's name is its table key"
                     )
                 if "usb_serial" not in table and "usb_port" not in table:
-                    missing_serials.append(f"units.{name}.usb_serial: Field required")
+                    missing_identifiers.append(table)
                 table["name"] = name
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")
 
+    # Let the driver explain a single missing identifier. If there are other
+    # errors, report them all in schema order before trying to load drivers.
+    if defer_identifier and len(missing_identifiers) == 1:
+        try:
+            return BenchConfig.model_validate(data), raw
+        except ValidationError:
+            pass
+    for table in missing_identifiers:
+        table["usb_serial"] = None
     try:
-        config = BenchConfig.model_validate(data)
+        return BenchConfig.model_validate(data), raw
     except ValidationError as e:
-        problems = "; ".join([*missing_serials, _describe(e)])
-        raise ConfigError(f"{path}: {problems}") from e
-    if missing_serials:
-        raise ConfigError(f"{path}: {'; '.join(missing_serials)}")
-    return config, raw
+        raise ConfigError(f"{path}: {_describe(e)}") from e
 
 
 def _describe(error: ValidationError) -> str:
