@@ -31,6 +31,15 @@ async def test_utf8_bom_preserves_first_sample(tmp_path):
         assert r.sim.edit == (100, 200, 300)
 
 
+async def test_long_zero_padding_preserves_sample_values(tmp_path):
+    path = tmp_path / "cycle.csv"
+    zeros = "0" * 5000
+    path.write_text(f"{zeros}7,{zeros},+{zeros}16382\n")
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        await r.tool("arb_load", file=str(path))
+        assert r.sim.edit == (7, 0, 16382)
+
+
 async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
     path = tmp_path / "cycle.csv"
     data = b" \t\r\nprivate,header\r\n 0\t, \t0007 \r\n\r\n35\t42  16382\r\n"

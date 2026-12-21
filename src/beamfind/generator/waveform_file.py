@@ -11,7 +11,7 @@ from beamfind.generator.hooks import WaveformHooks
 from beamfind.instruments.base import ToolError
 
 _MAX_BYTES = 4 * 1024**2
-_INTEGER = re.compile(r"[+-]?[0-9]+")
+_INTEGER = re.compile(r"([+-]?)([0-9]+)")
 
 
 def _read(path: str) -> bytes:
@@ -57,6 +57,7 @@ def _fields(raw: bytes, line: int) -> list[str]:
 
 def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
     low, high = memory.waveform_codes
+    max_digits = len(str(max(abs(low), abs(high))))
     minimum, maximum = memory.waveform_length
     points = []
     first = True
@@ -73,9 +74,14 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
                 continue
         for field in fields:
             try:
-                if not _INTEGER.fullmatch(field):
+                match = _INTEGER.fullmatch(field)
+                if not match:
                     raise ValueError
-                code = int(field)
+                sign, digits = match.groups()
+                digits = digits.lstrip("0") or "0"
+                if len(digits) > max_digits:
+                    raise ValueError
+                code = int(sign + digits)
                 if not low <= code <= high:
                     raise ValueError
             except ValueError:
