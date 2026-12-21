@@ -336,6 +336,28 @@ async def test_an_unexplained_move_of_the_other_end_stops_an_endpoint_write(
 
 
 @pytest.mark.anyio
+async def test_leaving_dc_with_both_ends_at_the_cover_completes(tmp_path):
+    # DC at 0.3 V with 0.8 Vpp stored: sine first would reach 0.7 V. High goes
+    # first, then the shape, then low lands on the cover.
+    policy = {**HALF_VOLT, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=0.8, offset=0.3)
+        live._ok(await live._call(r, "wave_configure", {"shape": "dc"}))
+        await live._turn_on(r, envelope={"CH1": HALF_VOLT})
+        mark = len(r.tap.received)
+        done = live._ok(
+            await live._call(
+                r, "wave_configure", {"shape": "sine", "high": 0.3, "low": -0.5}
+            )
+        )
+        assert done["after"]["settings"]["shape"] == "sine"
+        assert done["after"]["nominal_peaks"] == {"low": -0.5, "high": 0.3}
+        assert len(live._writes(r, mark)) == 3
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["output"] == "on" and status["cover"] == HALF_VOLT
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["unknown", "on", "stale", None])
 async def test_output_on_checks_the_second_output_after_display_repair(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:
