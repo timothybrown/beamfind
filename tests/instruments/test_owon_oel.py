@@ -9,7 +9,7 @@ from tests.load.conformance import CHECKS, Adapter, run_conformance
 # The adapter's bench file entry.
 LOAD = """[units.load]
 driver = "owon_oel"
-usb_port = "1-6.6"
+usb_port = "1-2"
 usb_vid = "1a86"
 usb_pid = "7523"
 instrument_serial = "1234567"
@@ -57,8 +57,16 @@ ADAPTER = Adapter(
     restart=lambda sim: sim.power_cycle(),
     lose_reply=lambda sim: sim.lose_next_reply(),
     is_remote=lambda sim: sim.remote,
+    panel_stop=(
+        "If the lock icon shows, press SHIFT, then On/Off. Then press On/Off once if"
+        " the screen shows ON. If unsure, disconnect the source."
+    ),
     other_model=lambda sim: setattr(sim, "model", "OEL8512"),
-    other_stop="LOCK",
+    other_stop=(
+        "Hold LOCK until the panel unlocks. Then press On/Off once if the screen shows"
+        " ON. If unsure, disconnect the source."
+    ),
+    clear="a wait for quiet on the load's serial port",
 )
 
 

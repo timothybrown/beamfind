@@ -9,7 +9,7 @@ from beamfind.server import RESTARTING
 from beamfind.workers import Health
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import load_rig
-from tests.test_server import text
+from tests.test_server import connected, text
 
 
 @pytest.fixture
@@ -42,7 +42,7 @@ async def test_input_off_sends_inp_0_while_the_service_drains(load):
     load.tap.answers["INP?"] = [b""]
     failed = await load.tool("load_input_off")
     assert failed.is_error and "bench_safe" in text(failed)
-    assert load.driver.panel_stop() in text(failed)
+    assert ADAPTER.panel_stop in text(failed)
 
 
 @pytest.mark.anyio
@@ -60,7 +60,7 @@ async def test_a_refused_input_off_points_to_bench_safe(load):
     load.mark()
     refused = await load.tool("load_input_off", load.other)
     assert refused.is_error and "bench_safe" in text(refused)
-    assert load.driver.panel_stop() in text(refused)
+    assert ADAPTER.panel_stop in text(refused)
     assert load.sent == [] and load.state.health is Health.QUARANTINED
 
     safe = await load.tool("bench_safe")
@@ -92,13 +92,30 @@ async def test_the_bench_tools_ask_the_driver_not_its_class(load, monkeypatch):
     assert "INPUT up to 30 V, 2.000001 A and 30 W" in text(read)
 
     # A load bench_safe couldn't reach is reported with its own panel stop, and
-    # with whatever its driver says no turn-off reaches.
+    # with whatever its driver says no turn-off reaches. The driver's own note about
+    # the lost link is left out here, so only the hook can give that stop.
     monkeypatch.setattr(
         type(load.driver), "fixed_outputs", lambda driver: {"AUX": "AUX stays live."}
     )
+    monkeypatch.setattr(type(load.driver), "on_link_failure", lambda driver, ctx: None)
     load.sim.gone = True
     safe = (await load.tool("bench_safe")).structured_content
     report = safe["units"]["load"]
     assert not safe["all_off"] and report["outputs"] == {"INPUT": "unknown"}
     assert report["cannot_switch"] == ["AUX stays live."]
-    assert any(load.driver.panel_stop() in note for note in report["notes"])
+    [stop] = [note for note in report["notes"] if ADAPTER.panel_stop in note]
+    assert stop.startswith("If load's output may be on")
+
+
+@pytest.mark.anyio
+async def test_the_server_marks_only_the_loads_energizing_tools(load):
+    async with connected(load.app, "legacy", load.session) as client:
+        tools = {
+            tool.name: tool.meta or {} for tool in (await client.list_tools()).tools
+        }
+    asks = "anthropic/requiresUserInteraction"
+    mine = {name: meta for name, meta in tools.items() if name.startswith("load_")}
+    assert len(mine) == 7
+    for name, meta in mine.items():
+        energizes = name in ("load_input_on", "load_limits_raise")
+        assert meta.get(asks) is (True if energizes else None), name

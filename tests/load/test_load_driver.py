@@ -182,12 +182,13 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
         given = {name: value for name, value in LIMITS.items() if name != missing}
         with pytest.raises(ConfigError, match=f"{missing}: field required"):
             ExampleFamily(load_unit(limits={"INPUT": given}))
-    for value in (0, 0.0, -1):
-        with pytest.raises(ConfigError, match="0 as no protection"):
-            ExampleFamily(load_unit(limits={"INPUT": LIMITS | {"amps": value}}))
-    for value in ("max", True):
-        with pytest.raises(ConfigError, match="amps: expected"):
-            ExampleFamily(load_unit(limits={"INPUT": LIMITS | {"amps": value}}))
+    for name in LIMITS:
+        for value in (0, 0.0, -1):
+            with pytest.raises(ConfigError, match=f"{name} must be above 0"):
+                ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
+        for value in ("max", True):
+            with pytest.raises(ConfigError, match=f"{name}: expected"):
+                ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
     for channels in ({}, {"CH1": LIMITS}, {"INPUT": LIMITS, "CH1": LIMITS}):
         with pytest.raises(ConfigError, match="one limits table, INPUT"):
             ExampleFamily(load_unit(limits=channels))

@@ -50,8 +50,10 @@ class Adapter:
     restart: Callable
     lose_reply: Callable
     is_remote: Callable
+    panel_stop: str  # what people are told to do at the panel, in full
     other_model: Callable  # makes the simulator a model with another panel stop
-    other_stop: str  # words only in that model's panel stop
+    other_stop: str
+    clear: str  # how the audit log names a clear of the link
 
 
 class Tap:
@@ -273,7 +275,7 @@ async def connect_identifies_before_any_write(r):
 async def a_model_or_serial_mismatch_writes_nothing(r):
     a = r.adapter
     found = r.sim.serial, r.sim.model
-    for wrong in ({"serial": "wrong"}, {"model": "WRONG1"}):
+    for wrong in ({"serial": "7654321"}, {"model": "WRONG1"}):
         r.sim.gone = True
         with pytest.raises(TransportError):
             await r.read()
@@ -465,8 +467,7 @@ async def off_is_only_a_read_of_off(r):
         assert safe.structured_content["all_off"] == (live == "off")
         assert safe.structured_content["units"]["load"]["outputs"] == {"INPUT": live}
         if live != "off":
-            assert r.driver.panel_stop() in text(result)
-            assert r.driver.panel_stop() in text(safe)
+            assert a.panel_stop in text(result) and a.panel_stop in text(safe)
         return live
 
     assert await stop() == "off"
@@ -506,10 +507,14 @@ async def off_is_only_a_read_of_off(r):
     assert result.structured_content["outputs"] == {"INPUT": "off"}
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
 
-    # A link that fails clears the reading.
+    # A link that fails clears the reading, whatever was being asked.
     r.tap.answers.clear()
     assert await stop() == "off"
-    await r.quarantine()
+    r.mark()
+    a.lose_reply(r.sim)
+    lost = await r.tool("command_query", instrument="load", command=a.query)
+    assert lost.is_error and r.sent == [a.query]
+    assert r.state.health is Health.QUARANTINED
     assert r.live == "unknown" and not r.state.off_verified
 
     # Neither does a load that is in local again after a second turn-off.
@@ -522,7 +527,7 @@ async def off_is_only_a_read_of_off(r):
     assert r.worker.takeovers() == 2  # one for each of the two stops
 
 
-async def input_off_works_while_the_owner_has_the_panel_and_hands_it_back(r):
+async def input_off_works_while_the_user_has_the_panel_and_hands_it_back(r):
     a = r.adapter
     await r.hold()
     a.take_panel(r.sim)
@@ -647,6 +652,10 @@ async def bench_safe_turns_off_past_leases_and_quarantine(r):
     assert safe.structured_content["all_off"] and not r.sim.input_on
     assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
     assert r.state.health is Health.OK
+    # The clear before them sends nothing, so only the audit log shows it.
+    records = r.app.journal.recent_audit(50)
+    audited = [record["command"] for record in records if "command" in record]
+    assert audited[-1 - len(r.sent) :] == [a.clear, *r.sent]
 
     # A fault message in front of the identity's reply doesn't hold the stop up.
     a.on_off(r.sim)
@@ -679,22 +688,21 @@ async def a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way(r):
     r.mark()
     result = await r.tool("load_input_off")
     assert result.is_error and a.off in r.sent
-    assert "bench_safe" in text(result) and r.driver.panel_stop() in text(result)
+    assert "bench_safe" in text(result) and a.panel_stop in text(result)
     assert r.live == "unknown" and not r.state.off_verified
-    assert any(r.driver.panel_stop() in n for n in r.state.notices)
+    assert any(a.panel_stop in n for n in r.state.notices)
     safe = (await r.tool("bench_safe")).structured_content
     assert not safe["all_off"]
     assert safe["units"]["load"]["outputs"] == {"INPUT": "unknown"}
-    assert any(r.driver.panel_stop() in n for n in safe["units"]["load"]["notes"])
+    assert any(a.panel_stop in n for n in safe["units"]["load"]["notes"])
 
     # Once a stop is confirmed, the standing notice goes.
     r.tap.answers.clear()
     assert (await r.tool("bench_safe")).structured_content["all_off"]
-    assert not any(r.driver.panel_stop() in n for n in r.state.notices)
+    assert not any(a.panel_stop in n for n in r.state.notices)
 
     # Another model of the family may have another panel. None of its reads is
     # verified, but a stop still goes out.
-    compact = r.driver.panel_stop()
     r.sim.gone = True
     with pytest.raises(TransportError):
         await r.read()
@@ -704,7 +712,7 @@ async def a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way(r):
     result = await r.tool("load_input_off")
     assert result.structured_content["outputs"] == {"INPUT": "unknown"}
     assert r.sent == [a.identify, a.remote, a.off, a.local]
-    assert a.other_stop in text(result) and compact not in text(result)
+    assert a.other_stop in text(result) and a.panel_stop not in text(result)
 
 
 async def busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs(r):
@@ -773,6 +781,19 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     assert safe.structured_content["all_off"] and r.state.health is Health.OK
     assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
 
+    # The same on a connection that this very stop opened, which it can't replace.
+    # It says so, with the panel's way, and the next stop finishes.
+    await r.quarantine()
+    r.tap.after[a.off] = a.restart
+    r.mark()
+    safe = (await r.tool("bench_safe")).structured_content
+    assert r.sent == [a.identify, a.remote, a.off]
+    assert not safe["all_off"] and r.live == "unknown"
+    report = safe["units"]["load"]
+    assert report["outputs"] == {"INPUT": "unknown"}
+    assert any(a.panel_stop in note for note in report["notes"])
+    assert (await r.tool("bench_safe")).structured_content["all_off"]
+
     # A read the restart cuts short gives no reading, though the input is off.
     r.tap.after[a.input] = a.restart
     with pytest.raises(DeviceGone):
@@ -802,7 +823,7 @@ CHECKS = {
         a_write_while_the_input_is_on_or_unknown_is_refused_naming_the_way,
         input_off_takes_remote_sends_off_then_verifies,
         off_is_only_a_read_of_off,
-        input_off_works_while_the_owner_has_the_panel_and_hands_it_back,
+        input_off_works_while_the_user_has_the_panel_and_hands_it_back,
         bench_safe_turns_off_past_leases_and_quarantine,
         a_stop_that_finds_a_takeover_reports_it_and_still_turns_off,
         a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again,
