@@ -139,7 +139,9 @@ side at its own load. The class implements two hooks for the rest of the service
 - `limit_lines()` shows current limits. Pass `policies=` for proposed limits or `ranges=`
   for grant ranges at the current load. Setup uses these lines for `shown`.
 - `grant_notes(ranges)` adds the instrument name, fixed outputs and timer warning. Both
-  previews return these lines as `grant_notes` for `bench_arm` to check against `notes`.
+  previews return these lines as `grant_notes` only when the caller supplies `grant`.
+  Without that argument, `grant_notes` is `None` even under an active grant. When
+  the preview supplies lines, copy them into `notes` for `bench_arm` to check.
 
 The class passes the entire approved envelope per channel to `ctx.commit`. An armed call
 must fit the grant and the limits, including each intermediate state it leaves. Its timer
@@ -151,10 +153,12 @@ Changing the load requires a prompted raise with all channels verified off.
 **Conformance.** Follow `tests/instruments/test_tek_afg.py`. Build an `Adapter` from
 `tests/generator/conformance.py` with the family, simulator, transport, panel actions, wire
 spellings, link fault controls and waveform helpers. Parametrize over `CHECKS` and await
-`run_conformance(ADAPTER, tmp_path=tmp_path, only=check)`. The suite starts with the first
-channel off at High Z. It exercises real workers, including stops on a stuck link, waveform
-guards, limits, grants and live changes. Keep tests of literal replies and transport recovery
-in the family's own suite.
+`run_conformance(ADAPTER, tmp_path=tmp_path, only=check)`. The first channel starts off.
+The fixture declares High Z while the AFG2021 simulator's panel starts at 50 Ω. This
+deliberate mismatch tests how status rescales peaks and how configure restores the display.
+The suite exercises real workers, including stops on a stuck link, waveform guards, limits,
+grants and live changes. Keep tests of literal replies and transport recovery in the
+family's own suite.
 
 ### Fill the model table
 
