@@ -42,12 +42,10 @@ from beamfind.generator.live import (
     approval_notes,
     clock_text,
     describe,
-    final_settings,
     hull,
     intersect,
     level_order,
     predict,
-    predicted_peaks,
     proposed_envelope,
 )
 from beamfind.generator.timer import TimerBook
@@ -1835,7 +1833,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         order. None if no order of the level writes works."""
         row = self._configured_row(self.unit)
         levels = {n: v for n, v in changes.items() if n in LEVEL_SETTINGS}
-        order = level_order(row, current.settings, levels, current.declared_load, bound)
+        order = level_order(row, current, levels, bound)
         if order is None:
             return None
         rest = {n: v for n, v in changes.items() if n not in LEVEL_SETTINGS}
@@ -1866,7 +1864,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
         goes out."""
         row = self._configured_row(self.unit)
         unit = self.unit.name
-        load = current.declared_load
         side_effects: set[str] = set()
         unexpected: set[str] = set()
         shown = self._show(channel, bound)
@@ -1878,17 +1875,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     unit=unit,
                     next_step=f"Check {unit}_status.",
                 )
-            if name in LEVEL_SETTINGS:
-                state = predict(current.settings, name, value)
-                if not contains(
-                    row, bound, predicted_peaks(row, state, load), resolved=True
-                ):
-                    raise ToolError(
-                        f"From {channel}'s latest reading, {name} would leave {shown},"
-                        " so it wasn't sent.",
-                        unit=unit,
-                        next_step=f"Check {unit}_status.",
-                    )
+            if not predict(row, current, {name: value}).within(row, bound):
+                raise ToolError(
+                    f"From {channel}'s latest reading, {name} would leave {shown},"
+                    " so it wasn't sent.",
+                    unit=unit,
+                    next_step=f"Check {unit}_status.",
+                )
             if value is True:
                 self.require_internal(current, name)
             ctx.check_cancelled()
@@ -2042,7 +2035,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
         row = self._configured_row(self.unit)
         unit = self.unit.name
         limits = self.signed_limits(channel).limits
-        load = current.declared_load
         if not contains(row, limits, envelope, resolved=True):
             raise ToolError(
                 f"The new envelope {self._show(channel, envelope)} isn't within the"
@@ -2050,8 +2042,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=unit,
                 next_step=f"{unit}_preview_set_live proposes one.",
             )
-        new = predicted_peaks(row, final_settings(current.settings, change), load)
-        if not contains(row, envelope, new, resolved=True):
+        predicted = predict(row, current, change)
+        if not predicted.within(row, envelope):
+            new = predicted.judged_peaks(row)
             shown = "unknown" if new is None else self._show(channel, new)
             raise ToolError(
                 f"The new peaks, {shown}, aren't inside the new envelope"
@@ -2184,6 +2177,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     status = "failed"
                     ctx.set_outcome("failed", {"reason": str(error)})
                     return FailedRaise(error)
+                if not after.within(row, envelope):
+                    # The hull can include a starting peak outside the new
+                    # envelope. Keep the earlier cover and timer on a miss.
+                    reason = (
+                        f"{channel}'s final peaks are outside the new envelope"
+                        f" {self._show(channel, envelope)} after sending {', '.join(sent)}."
+                        " The result is uncertain."
+                    )
+                    ctx.set_outcome("unknown", {"reason": reason, "sent": sent})
+                    return FailedRaise(
+                        ToolError(reason, unit=unit, next_step=f"Check {unit}_status.")
+                    )
                 status = "done"
                 ctx.set_outcome("done", {"sent": sent})
                 self._covers()[channel] = Cover(
@@ -2285,7 +2290,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             assert current.nominal_peaks is not None
             load = current.declared_load
             limits = self.signed_limits(channel).limits
-            new = predicted_peaks(row, final_settings(current.settings, change), load)
+            new = predict(row, current, change).judged_peaks(row)
             if args.envelope is not None:
                 envelope = Levels(args.envelope.low, args.envelope.high)
             elif new is None:

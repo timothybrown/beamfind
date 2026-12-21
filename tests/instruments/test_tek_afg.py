@@ -77,6 +77,102 @@ async def test_conformance(check, tmp_path):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "armed", "preview"])
+@pytest.mark.parametrize(
+    "limit,initial,change,peak,allowed",
+    [
+        (0.5, 0.799, {"offset": 0.1005}, 0.5005, False),
+        (0.5, 0.799, {"offset": -0.1005}, 0.5005, False),
+        (0.5, 0.799, {"offset": 0.1004}, 0.4995, True),
+        (0.25, 0.2, {"shape": "dc", "offset": 0.2504}, 0.25, True),
+        (0.25, 0.2, {"shape": "dc", "offset": -0.2504}, 0.25, True),
+        (0.1236, 0.2, {"amplitude": 0.24722}, 0.1236, True),
+        (0.1236, 0.2, {"amplitude": 0.2478}, 0.1239, False),
+        (5, 1, {"amplitude": 10}, 5.003, False),
+        (5.003, 1, {"amplitude": 10}, 5.003, True),
+    ],
+)
+async def test_live_peaks_follow_the_display(
+    tmp_path, route, limit, initial, change, peak, allowed
+):
+    bounds = {"low": -limit, "high": limit}
+    policy = {**bounds, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=initial)
+        await live._arm(r, {"CH1": bounds})
+        on = await live._preview(r, envelope={"CH1": bounds})
+        live._armed_ok(await live._armed(r, "output_on", on))
+        mark = len(r.tap.received)
+        if route == "preview":
+            preview = live._ok(
+                await live._call(
+                    r, "wave_preview_set_live", {"change": change, "envelope": bounds}
+                )
+            )
+            assert max(map(abs, preview["peaks"].values())) == peak
+            assert bool(preview["arguments"]) is allowed
+            assert bool(preview["blocked"]) is not allowed
+            assert not live._writes(r, mark)
+        else:
+            if route == "armed":
+                # Exercise the gate even if the preview refuses the change.
+                args = await live._live_preview(r, {"offset": 0}, envelope=bounds)
+                result = await live._armed(r, "set_live", args | {"change": change})
+            else:
+                result = await live._call(r, "wave_configure", change)
+            if allowed:
+                after = (live._armed_ok if route == "armed" else live._ok)(result)[
+                    "after"
+                ]
+                assert max(map(abs, after["nominal_peaks"].values())) <= limit
+                assert live._writes(r, mark)
+            else:
+                live._refused(result)
+                assert not live._writes(r, mark)
+        # The same settings configured while off give the same verdict.
+        live._ok(await live._call(r, "wave_output_off"))
+        live._ok(await live._call(r, "wave_configure", change))
+        preview = live._ok(await live._call(r, "wave_preview_output_on"))
+        assert bool(preview["arguments"]) is allowed
+
+
+@pytest.mark.anyio
+async def test_set_live_refuses_an_inward_change_that_rounds_outward(tmp_path):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r, amplitude=0.799, offset=0.2)
+        await live._turn_on(r)
+        args = await live._live_preview(
+            r, {"offset": 0.1}, envelope={"low": -0.5, "high": 0.5}, timer_s="none"
+        )
+        mark = len(r.tap.received)
+        result = await live._call(
+            r, "wave_set_live", args | {"change": {"offset": 0.1005}}
+        )
+        live._refused(result, "envelope")
+        assert not live._writes(r, mark)
+        assert len(live._ops(r)) == 1
+
+
+@pytest.mark.anyio
+async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        # The offset reads 0.2. The hidden digit in the retained low end
+        # makes the new midpoint round up, leaving a high peak of 0.5005 V.
+        await live._ready(r, amplitude=0.7982, offset=0.2001)
+        first, on = await live._turn_on(r, timer_s=60)
+        args = await live._live_preview(
+            r, {"high": 0.5}, envelope={"low": -0.5, "high": 0.5}, timer_s="none"
+        )
+        result = await live._call(r, "wave_set_live", args)
+        live._refused(result, "uncertain", "envelope", "high")
+        assert live._ops(r)[-1]["status"] == "unknown"
+        assert [o.op_id for o in r.driver.timer.obligations("CH1")] == [first["op_id"]]
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["nominal_peaks"]["high"] == 0.5005
+        assert status["cover"] == on["envelope"]["CH1"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("high", [0.01999, 0.020])
 async def test_live_order_checks_the_minimum_before_display_rounding(tmp_path, high):
     async with live._live_rig(ADAPTER, tmp_path) as r:

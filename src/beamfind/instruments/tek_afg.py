@@ -46,6 +46,25 @@ class _AFGRow(GeneratorModelRow):
         # Run 1 saw a minimum swing of 10 mVpp into 50 ohms.
         return at_load(self, 0.020, "high_z", load)
 
+    def displayed_levels(self, settings: Settings) -> Settings:
+        # Run 1 showed the endpoints derived from the displayed pair.
+        # As in the simulator, assume half-up ties in engineering notation.
+        def shown(value: float | Decimal, places: int) -> Decimal:
+            if abs(value) < 1e-12:
+                return Decimal(0)
+            exact = Decimal(f"{float(value):.12g}")
+            scale = Decimal(1).scaleb(3 * (exact.adjusted() // 3))
+            return exact.quantize(min(scale, _step(exact, 4, places)), ROUND_HALF_UP)
+
+        amplitude = shown(settings["amplitude"], 4)
+        offset = shown(settings["offset"], 3)
+        return settings | {
+            "amplitude": float(amplitude),
+            "offset": float(offset),
+            "high": float(shown(offset + amplitude / 2, 3)),
+            "low": float(shown(offset - amplitude / 2, 3)),
+        }
+
     def load_problem(self, load: float) -> str | None:
         # Programmer p. 2-33. Assume the coarser of whole ohms and three
         # significant digits. Only 50 Ω, 1 kΩ and High Z were kept on the bench.

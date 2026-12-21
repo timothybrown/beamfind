@@ -60,6 +60,10 @@ class GeneratorModelRow(ModelRow):
         """The smallest programmable swing in Vpp at the display load."""
         return 0.0
 
+    def displayed_levels(self, settings: Settings) -> Settings:
+        """Apply the family's display rounding to the projected level settings."""
+        return settings
+
     def readback_errors(
         self,
         signal: Mapping[str, Setting | None],

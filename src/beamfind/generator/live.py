@@ -33,10 +33,10 @@ from beamfind.generator.levels import (
     Load,
     Setting,
     Settings,
-    contains,
     format_range,
     peaks,
 )
+from beamfind.generator.types import ChannelStatus
 
 # The settings whose writes can move a channel's peaks. Every other setting a
 # generator takes leaves the settled peaks where they are.
@@ -88,7 +88,7 @@ def intersect(*bounds: Levels) -> Levels | None:
     return Levels(low, high) if low <= high else None
 
 
-def predict(settings: Settings, name: str, value: Setting) -> Settings:
+def _apply(settings: Settings, name: str, value: Setting) -> Settings:
     """The settings after one write, as the class expects them: an endpoint keeps
     the other end, and amplitude, offset, high and low follow one another."""
     after = dict(settings)
@@ -117,23 +117,39 @@ def predict(settings: Settings, name: str, value: Setting) -> Settings:
     return after
 
 
-def predicted_peaks(
-    row: GeneratorModelRow, settings: Settings, load: Load
-) -> Levels | None:
-    """The nominal peaks, or None for a swing the family can't set."""
-    amplitude = settings.get("amplitude")
-    if not isinstance(amplitude, int | float) or amplitude < row.minimum_amplitude(
-        load
-    ):
-        return None
-    return peaks(row, settings, load, readback=False)
+def predict(
+    row: GeneratorModelRow, current: ChannelStatus, changes: Mapping[str, Setting]
+) -> ChannelStatus:
+    """Project the display after these writes from a verified reading.
+
+    Apply the settings before rounding. An endpoint setter retains the other
+    end, including any extra digits from an earlier write in this order.
+    """
+    settings = current.settings
+    for name, value in changes.items():
+        settings = _apply(settings, name, value)
+    load = current.declared_load
+    possible = not {"amplitude", "high", "low"}.intersection(changes) or (
+        settings["amplitude"] >= row.minimum_amplitude(load)
+    )
+    displayed = row.displayed_levels(settings)
+    limits = {key: current.instrument_limits.get(key) for key in ("high", "low")}
+    signal = peaks(row, displayed, load, instrument_limits=limits) if possible else None
+    return current.model_copy(
+        update={
+            "settings": displayed,
+            "peaks": signal,
+            "nominal_peaks": peaks(row, displayed, load, readback=False)
+            if signal
+            else None,
+        }
+    )
 
 
 def level_order(
     row: GeneratorModelRow,
-    settings: Settings,
+    current: ChannelStatus,
     changes: Mapping[str, Setting],
-    load: Load,
     bound: Levels,
 ) -> list[str] | None:
     """An order of the level writes in ``changes`` that keeps the peaks after
@@ -141,23 +157,14 @@ def level_order(
     low never come with amplitude and offset."""
     names = [name for name in changes if name in LEVEL_SETTINGS]
     for order in permutations(names):
-        state = settings
+        written = {}
         for name in order:
-            state = predict(state, name, changes[name])
-            if not contains(
-                row, bound, predicted_peaks(row, state, load), resolved=True
-            ):
+            written[name] = changes[name]
+            if not predict(row, current, written).within(row, bound):
                 break
         else:
             return list(order)
     return None
-
-
-def final_settings(settings: Settings, changes: Mapping[str, Setting]) -> Settings:
-    state = settings
-    for name, value in changes.items():
-        state = predict(state, name, value)
-    return state
 
 
 def _decimal(value: float) -> Decimal:

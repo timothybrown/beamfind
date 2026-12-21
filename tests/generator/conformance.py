@@ -1183,9 +1183,9 @@ AFTER_WRITE_S = 200
 
 
 @asynccontextmanager
-async def _live_rig(adapter, tmp_path):
+async def _live_rig(adapter, tmp_path, *, policy=LIVE_LIMITS):
     row = adapter.family.models[0]
-    limits = {ch: dict(LIVE_LIMITS) for ch in row.channels}
+    limits = {ch: dict(policy) for ch in row.channels}
     unit = make_unit_config(
         name="wave", driver=adapter.family.model, limits=limits, wiring=adapter.wiring
     )
