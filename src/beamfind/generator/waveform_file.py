@@ -15,14 +15,18 @@ _INTEGER = re.compile(r"([+-]?)([0-9]+)")
 _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?")
 
 
+def _open_nonblocking(path: str, _flags: int) -> int:
+    return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+
+
 def _read(path: str) -> bytes:
     if not os.path.isabs(path):
         raise ToolError("Give an absolute path on the machine where Beamfind runs.")
     try:
-        info = os.stat(path)
-        if not stat.S_ISREG(info.st_mode):
-            raise OSError
-        with open(path, "rb") as source:
+        with open(path, "rb", opener=_open_nonblocking) as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise OSError
             # Keep only the prefix needed to locate the limit, even if the file grows.
             data = source.read(_MAX_BYTES)
             if info.st_size > _MAX_BYTES or source.read(1):

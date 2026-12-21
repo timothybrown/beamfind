@@ -1,8 +1,11 @@
 """Load one cycle from a file through the generator's waveform tool."""
 
+import os
 import socket
 import threading
+from contextlib import asynccontextmanager
 
+import anyio.to_thread
 import pytest
 
 from beamfind.instruments.base import ToolError
@@ -12,11 +15,18 @@ from tests.instruments.test_tek_afg import ADAPTER
 pytestmark = pytest.mark.anyio
 
 
+@asynccontextmanager
+async def waveform_rig(tmp_path):
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        r.call.app.disk_read_limiter = anyio.CapacityLimiter(1)
+        yield r
+
+
 async def test_load_full_waveform(tmp_path):
     path = tmp_path / "cycle.txt"
     points = tuple(i % 16383 for i in range(131072))
     path.write_text("\n".join(map(str, points)))
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
         assert loaded.points == len(points)
         assert r.sim.edit == points
@@ -25,7 +35,7 @@ async def test_load_full_waveform(tmp_path):
 async def test_utf8_bom_preserves_first_sample(tmp_path):
     path = tmp_path / "cycle.txt"
     path.write_text("100\n200\n300\n", encoding="utf-8-sig")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
         assert loaded.points == 3
         assert r.sim.edit == (100, 200, 300)
@@ -35,7 +45,7 @@ async def test_long_zero_padding_preserves_sample_values(tmp_path):
     path = tmp_path / "cycle.csv"
     zeros = "0" * 5000
     path.write_text(f"{zeros}7\n{zeros}\n+{zeros}16382\n")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         await r.tool("arb_load", file=str(path))
         assert r.sim.edit == (7, 0, 16382)
 
@@ -47,7 +57,7 @@ async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
         b"2\t35\r\n3  42\r\n4,16382\r\n"
     )
     path.write_bytes(data.ljust(4 * 1024**2))
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
         assert r.sim.edit == (0, 7, 35, 42, 16382)
         assert "private" not in str(loaded)
@@ -67,7 +77,7 @@ async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
 async def test_empty_csv_field_refuses_the_line(tmp_path, row):
     path = tmp_path / "cycle.csv"
     path.write_bytes(f"\r\n{row}\r\n8844,9273\r\n".encode())
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         assert str(error.value) == "A value is missing on line 2."
@@ -80,7 +90,7 @@ async def test_empty_csv_field_refuses_the_line(tmp_path, row):
 async def test_invalid_separator_cannot_turn_data_into_a_header(tmp_path, separator):
     path = tmp_path / "cycle.txt"
     path.write_bytes(f"\n8844{separator}9273\n12 34\n".encode())
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         assert str(error.value) == "Line 2 contains an invalid separator."
@@ -95,7 +105,7 @@ async def test_invalid_separator_cannot_turn_data_into_a_header(tmp_path, separa
 async def test_bad_point_names_only_the_line_and_rule(tmp_path, bad):
     path = tmp_path / "cycle.csv"
     path.write_text(f"\nprivate,header\n0,8844\n\n9273,{bad}\n")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         assert (
@@ -111,7 +121,7 @@ async def test_bad_point_names_only_the_line_and_rule(tmp_path, bad):
 async def test_index_and_header_are_not_samples(tmp_path, header):
     path = tmp_path / "cycle.csv"
     path.write_text(f"\n{header}0,8191\n1,8200\n2,8300\n")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
         assert loaded.points == 3
         assert r.sim.edit == (8191, 8200, 8300)
@@ -121,7 +131,7 @@ async def test_index_and_header_are_not_samples(tmp_path, header):
 async def test_decimal_times_are_not_samples(tmp_path, header):
     path = tmp_path / "cycle.csv"
     path.write_text(f"{header}-0.25,17\n1.5e-06,18\n+2E3,19\n")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         loaded = await r.tool("arb_load", file=str(path))
         assert loaded.points == 3
         assert r.sim.edit == (17, 18, 19)
@@ -130,7 +140,7 @@ async def test_decimal_times_are_not_samples(tmp_path, header):
 async def test_one_column_ramp_keeps_every_sample(tmp_path):
     path = tmp_path / "cycle.txt"
     path.write_text("0\n1\n2\n3\n4\n")
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         await r.tool("arb_load", file=str(path))
         assert r.sim.edit == (0, 1, 2, 3, 4)
 
@@ -161,7 +171,7 @@ async def test_one_column_ramp_keeps_every_sample(tmp_path):
 async def test_bad_waveform_columns_refuse_before_io(tmp_path, data, reason):
     path = tmp_path / "cycle.csv"
     path.write_text(data)
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         assert str(error.value) == reason
@@ -190,7 +200,7 @@ async def test_bad_waveform_columns_refuse_before_io(tmp_path, data, reason):
 async def test_file_limits_and_encoding(tmp_path, data, reason):
     path = tmp_path / "cycle.txt"
     path.write_bytes(data)
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         assert str(error.value) == reason
@@ -198,7 +208,7 @@ async def test_file_limits_and_encoding(tmp_path, data, reason):
 
 
 async def test_choose_one_source_and_use_an_absolute_path(tmp_path):
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         for points in ([], [1, 2]):
             with pytest.raises(ToolError, match="Give either file or points"):
                 await r.tool("arb_load", file=str(tmp_path / "missing"), points=points)
@@ -210,7 +220,7 @@ async def test_choose_one_source_and_use_an_absolute_path(tmp_path):
 
 
 async def test_unreadable_file_names_host_and_explains_copy(tmp_path):
-    async with generator_rig(ADAPTER, tmp_path) as r:
+    async with waveform_rig(tmp_path) as r:
         for path in (tmp_path / "missing.csv", tmp_path):
             with pytest.raises(ToolError) as error:
                 await r.tool("arb_load", file=str(path))
@@ -223,9 +233,9 @@ async def test_unreadable_file_names_host_and_explains_copy(tmp_path):
 
 async def test_permission_failure_off_the_event_loop(tmp_path, monkeypatch):
     path = tmp_path / "cycle.txt"
-    path.write_text("8844 9273")
+    path.write_text("8844\n9273")
     loop_thread = threading.current_thread()
-    original = open
+    original = os.open
 
     def denied(name, *args, **kwargs):
         if name == str(path):
@@ -233,12 +243,55 @@ async def test_permission_failure_off_the_event_loop(tmp_path, monkeypatch):
             raise PermissionError
         return original(name, *args, **kwargs)
 
-    async with generator_rig(ADAPTER, tmp_path) as r:
-        monkeypatch.setattr("builtins.open", denied)
+    async with waveform_rig(tmp_path) as r:
+        monkeypatch.setattr(os, "open", denied)
         monkeypatch.setattr(socket, "gethostname", lambda: "example.invalid")
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
         message = str(error.value)
         assert "example.invalid" in message and str(path) in message
+        assert "copy the file" in message and "scp" in message
+        assert not r.tap.received
+
+
+async def test_waveform_read_uses_the_disk_limiter_and_allows_cancellation(
+    tmp_path, monkeypatch
+):
+    path = tmp_path / "cycle.txt"
+    path.write_text("8844\n9273")
+    original = anyio.to_thread.run_sync
+    reads = []
+
+    async def observe(fn, *args, **kwargs):
+        if args and args[0] == str(path):
+            reads.append((kwargs.get("limiter"), kwargs.get("abandon_on_cancel")))
+        return await original(fn, *args, **kwargs)
+
+    async with waveform_rig(tmp_path) as r:
+        monkeypatch.setattr(anyio.to_thread, "run_sync", observe)
+        await r.tool("arb_load", file=str(path))
+        assert reads == [(r.call.app.disk_read_limiter, True)]
+        assert r.sim.edit == (8844, 9273)
+
+
+async def test_fifo_is_opened_without_blocking_and_refused(tmp_path, monkeypatch):
+    path = tmp_path / "cycle.pipe"
+    os.mkfifo(path)
+    original = os.open
+    opened = []
+
+    def checked(name, flags, *args, **kwargs):
+        if name == str(path):
+            assert flags & os.O_NONBLOCK
+            opened.append(name)
+        return original(name, flags, *args, **kwargs)
+
+    async with waveform_rig(tmp_path) as r:
+        monkeypatch.setattr(os, "open", checked)
+        with pytest.raises(ToolError) as error:
+            await r.tool("arb_load", file=str(path))
+        assert opened == [str(path)]
+        message = str(error.value)
+        assert socket.gethostname() in message and str(path) in message
         assert "copy the file" in message and "scp" in message
         assert not r.tap.received

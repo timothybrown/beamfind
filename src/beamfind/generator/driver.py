@@ -1,6 +1,5 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
-import asyncio
 import inspect
 import json
 import math
@@ -9,6 +8,8 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
 from typing import ClassVar, NoReturn
+
+import anyio.to_thread
 
 from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
@@ -1319,7 +1320,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if args.file is not None:
             if "points" in args.model_fields_set:
                 raise ToolError("Give either file or points, not both.")
-            points = await asyncio.to_thread(read_waveform, args.file, memory)
+            points = await anyio.to_thread.run_sync(
+                read_waveform,
+                args.file,
+                memory,
+                limiter=call.app.disk_read_limiter,
+                abandon_on_cancel=True,
+            )
         count = len(points)
         data = memory.encode_waveform(points)
 
