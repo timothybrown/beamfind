@@ -2797,7 +2797,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         status = "unknown"
         try:
             ctx.check_cancelled()
-            result = pending.publish(ctx, call, op_id, outcome, revoke="limits lowered")
+            result = pending.publish(
+                ctx,
+                call,
+                op_id,
+                outcome,
+                revoke="limits lowered",
+                result=LimitsResult,
+            )
             status = "done"
             return result
         except (Cancelled, ToolError) as e:
@@ -2890,6 +2897,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 op_id,
                 outcome,
                 revoke="load changed" if load_changed else None,
+                result=LimitsResult,
             )
         except ToolError as e:
             outcome["reason"] = str(e)

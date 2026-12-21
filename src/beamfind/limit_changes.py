@@ -1,6 +1,7 @@
 """The limits frame: read a lower and a raise into checked policies, then prepare
 and publish the bench file's change on the instrument's worker."""
 
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
 
 from beamfind.benchfile import (
@@ -11,11 +12,15 @@ from beamfind.benchfile import (
     set_limits,
 )
 from beamfind.config import BenchConfig
-from beamfind.generator.types import LimitsResult, LimitTables
 from beamfind.instruments.base import CallContext, Driver, ToolError
 from beamfind.journal import JournalError
-from beamfind.limits import LimitsError, classify
+from beamfind.limits import LimitsError, PolicyValue, classify
 from beamfind.workers import SequenceContext
+
+# The tables a lower or a raise names, a channel's fields each, as the call gave
+# them; and the policies read from them, one plain dict a channel.
+type Tables = Mapping[str, Mapping[str, object]]
+type Policies = dict[str, dict[str, PolicyValue]]
 
 
 def yield_to_turn_off(ctx: SequenceContext) -> None:
@@ -39,8 +44,8 @@ class FailedRaise:
 
 @dataclass(frozen=True)
 class LimitsChange:
-    before: LimitTables
-    after: LimitTables
+    before: Policies
+    after: Policies
     change: str
     candidate: Candidate
 
@@ -59,7 +64,7 @@ class LimitsChange:
             **self.detail(),
         }
 
-    def publish(
+    def publish[Result](
         self,
         ctx: SequenceContext,
         call: CallContext,
@@ -67,7 +72,12 @@ class LimitsChange:
         outcome: dict,
         *,
         revoke: str | None,
-    ) -> LimitsResult:
+        result: Callable[..., Result],
+    ) -> Result:
+        """Write the change and publish it, ending the instrument's grants with the
+        reason ``revoke`` (None ends none), then audit it. ``result`` is the
+        class's own result, built from ``op_id``, ``change``, ``before`` and
+        ``after``."""
         app, unit = call.app, ctx.unit.name
         candidate = replace(self.candidate, check_cancelled=ctx.check_cancelled)
         revision = app.limits_revision[unit]
@@ -94,7 +104,7 @@ class LimitsChange:
             )
         except JournalError as e:
             ctx.note(f"Could not audit the limits change. {e}")
-        return LimitsResult(
+        return result(
             op_id=op_id, change=self.change, before=self.before, after=self.after
         )
 
@@ -103,8 +113,8 @@ def prepare_limits(
     call: CallContext,
     unit: str,
     kind: str,
-    before: LimitTables,
-    after: LimitTables,
+    before: Policies,
+    after: Policies,
     change: str,
 ) -> LimitsChange:
     """Write only the changed fields and check the entire resulting bench."""
@@ -135,9 +145,7 @@ def prepare_limits(
     return LimitsChange(before, after, change, candidate)
 
 
-def lower_policies(
-    driver: Driver, limits: LimitTables
-) -> tuple[LimitTables, LimitTables]:
+def lower_policies(driver: Driver, limits: Tables) -> tuple[Policies, Policies]:
     """``driver``'s policies in force on the channels ``limits`` names, and those
     policies with ``limits`` merged in, refused unless every field given tightens
     and each merged policy is one ``driver`` accepts (``check_policy``)."""
@@ -175,7 +183,7 @@ def lower_policies(
     return before, after
 
 
-def complete_policies(driver: Driver, tables: LimitTables) -> LimitTables:
+def complete_policies(driver: Driver, tables: Tables) -> Policies:
     """A raise's ``before`` or ``after``: a whole policy for every channel of
     ``driver`` and no other, each read by its ``limits_model``."""
     if tables.keys() != driver.unit.limits.keys():
