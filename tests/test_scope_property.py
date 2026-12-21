@@ -979,7 +979,7 @@ class ScopeBench(RuleBasedStateMachine):
     )
     @rule(command=st.sampled_from(DIRECT))
     def command_set(self, command):
-        self._call("command_set", unit="scope", command=command)
+        self._call("command_set", instrument="scope", command=command)
 
     @rule(volts=st.integers(1, 5), parallel=st.booleans())
     def supply_configure(self, volts, parallel):
@@ -1172,7 +1172,7 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _meter_direct(self, data):
         command = data.draw(st.sampled_from(METER_DIRECT))
-        self._meter_call("command_set", unit="meter", command=command)
+        self._meter_call("command_set", instrument="meter", command=command)
 
     def _meter_panel(self, data):
         setting, value = data.draw(st.sampled_from(METER_PANEL))
@@ -1250,7 +1250,7 @@ class ScopeBench(RuleBasedStateMachine):
             queries[query] = original
 
     def _meter_reclaim(self, data):
-        self._meter_call("bench_reclaim", units=["meter"])
+        self._meter_call("bench_reclaim", instruments=["meter"])
 
     # The generator: one rule too, a short episode of its actions picked at
     # random, each call through the server (a marked one as approved in its
@@ -1415,7 +1415,7 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _afg_direct(self, data):
         command = data.draw(st.sampled_from(AFG_DIRECT))
-        self._afg_call("command_set", unit="afg", command=command)
+        self._afg_call("command_set", instrument="afg", command=command)
 
 
 class ScopeNoTrouble(ScopeBench):

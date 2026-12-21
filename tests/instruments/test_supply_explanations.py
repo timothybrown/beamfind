@@ -37,7 +37,7 @@ def layout(request):
 
 async def query(client, command):
     result = await client.call_tool(
-        "command_query", {"unit": "supply", "command": command}
+        "command_query", {"instrument": "supply", "command": command}
     )
     assert not result.is_error, text(result)
     return float(result.structured_content["reply"])
@@ -94,7 +94,7 @@ async def test_kept_at_each_snapshot(bench, source, order):
                     sim.gone = True
                     sim.gone = False
                     result = await client.call_tool(
-                        "command_query", {"unit": "supply", "command": "*IDN?"}
+                        "command_query", {"instrument": "supply", "command": "*IDN?"}
                     )
                 elif source == "lower":
                     result = await lower(client, {CH: {"amps": 0.5}})
@@ -557,7 +557,7 @@ async def test_unread_setpoint(bench, direct):
         sim.garble_next("CURRENT?")
         if direct:
             result = await client.call_tool(
-                "command_query", {"unit": "supply", "command": "CURRENT?"}
+                "command_query", {"instrument": "supply", "command": "CURRENT?"}
             )
             assert result.structured_content["reply"].strip() == "?#!"
         else:
@@ -610,7 +610,7 @@ async def test_no_invented_skip(bench, source):
         sim.garble_next(VALUE)
         if source == "direct":
             result = await client.call_tool(
-                "command_query", {"unit": "supply", "command": VALUE}
+                "command_query", {"instrument": "supply", "command": VALUE}
             )
             assert result.structured_content["reply"].strip() == "?#!"
         else:
@@ -665,7 +665,7 @@ async def test_connect_wording(bench, monkeypatch):
 
         monkeypatch.setattr(driver, "_channel_live", garble)
         result = await client.call_tool(
-            "command_query", {"unit": "supply", "command": "*IDN?"}
+            "command_query", {"instrument": "supply", "command": "*IDN?"}
         )
         assert not result.is_error and sim.channels[CH].vlimit == 6
         lines = await supply_notices(client)
@@ -720,7 +720,7 @@ async def test_lost(bench, session, command):
         sim.panel_set_vlimit(CH, 6, False)
         sim.ignore_next(command)
         result = await client.call_tool(
-            "command_query", {"unit": "supply", "command": command}
+            "command_query", {"instrument": "supply", "command": command}
         )
         assert result.is_error
         lines = await supply_notices(client)
@@ -909,7 +909,7 @@ async def test_unread_after_setting_written(bench, monkeypatch, tool):
         elif tool == "supply_configure":
             args = {"channels": {CH: {"amps": 0.5}}}
         else:
-            args = {"unit": "supply", "command": "CURRENT 0.5"}
+            args = {"instrument": "supply", "command": "CURRENT 0.5"}
         result = await client.call_tool(tool, args)
         assert not result.is_error, text(result)
         assert sim.channels[CH].amps == 0.5
@@ -927,7 +927,9 @@ async def test_lost_before_recovery_pair(bench, session):
         sim.ignore_next(VALUE)
         release = sim.hold_next("*IDN?")
         task = asyncio.create_task(
-            client.call_tool("command_query", {"unit": "supply", "command": VALUE})
+            client.call_tool(
+                "command_query", {"instrument": "supply", "command": VALUE}
+            )
         )
         try:
             await wait_for(lambda: "*IDN?" in sim.received[mark:])

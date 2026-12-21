@@ -37,7 +37,7 @@ def targets(lines, channel="CH1"):
 
 
 async def reclaim(client):
-    result = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+    result = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
     assert not result.is_error, text(result)
     assert result.structured_content["reclaimed"] == ["supply"]
 

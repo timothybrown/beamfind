@@ -80,7 +80,7 @@ ON = {
     "timer_s": 600,
 }
 RESERVE = {
-    "units": ["supply"],
+    "instruments": ["supply"],
     "minutes": 60,
     "purpose": "a sweep",
     "label": "the bridge's sweep",
@@ -1659,7 +1659,7 @@ SUPPLY2 = {
     "limits": LIMITS_2220,
     "wiring": WIRING_2220,
 }
-ADD_SUPPLY2 = {"unit": "supply2", "after": SUPPLY2, "reason": "a second supply"}
+ADD_SUPPLY2 = {"instrument": "supply2", "after": SUPPLY2, "reason": "a second supply"}
 
 
 def audit_events(state_dir: Path, kind: str) -> list[dict]:

@@ -284,7 +284,7 @@ async def search(catalog, query):
         drivers={"gen": driver},
         disk_read_limiter=None,
     )
-    args = SearchArgs(unit="gen", query=query)
+    args = SearchArgs(instrument="gen", query=query)
     return await _command_search(SimpleNamespace(app=app), args)
 
 

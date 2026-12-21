@@ -574,7 +574,7 @@ class CurrentFields(UnitFields):
 
 
 class EditArgs(ToolInput):
-    unit: str = Field(description="The instrument's name under [units]")
+    instrument: str = Field(description="The instrument's name under [units]")
     before: CurrentFields | None = Field(
         None,
         description=(
@@ -602,7 +602,7 @@ class EditArgs(ToolInput):
         AfterValidator(_one_line),
     ]
 
-    @field_validator("unit")
+    @field_validator("instrument")
     @classmethod
     def _unit_name(cls, unit: str) -> str:
         if not UNIT_NAME.fullmatch(unit) or unit in RESERVED_UNIT_NAMES:
@@ -681,7 +681,7 @@ def _action(args: EditArgs) -> Literal["add", "change", "remove"]:
 
 def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     """Step 3, the checks of the fields each action names. Reads no bench file."""
-    unit = args.unit
+    unit = args.instrument
     before, after = _named(args.before), _named(args.after)
     tables = _as_json(args.before), _as_json(args.after)
     if action == "add":
@@ -1157,8 +1157,8 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
     if call.authority.route != "prompt":
         raise ToolError(PROMPT_ONLY)
     action = _action(args)
-    worker = app.workers.get(args.unit)
-    driver = app.drivers.get(args.unit)
+    worker = app.workers.get(args.instrument)
+    driver = app.drivers.get(args.instrument)
     if (
         action == "remove"
         and worker is not None
@@ -1169,10 +1169,10 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         if type(driver).outputs_not_off is Driver.outputs_not_off:
             raise ToolError(
                 f"The {driver.model} driver can't confirm that every switchable output on"
-                f" {args.unit} is off, so bench_file_edit can't remove it.",
+                f" {args.instrument} is off, so bench_file_edit can't remove it.",
                 next_step=(
-                    f"Ask the user to stop the switchable outputs with {args.unit}_output_off"
-                    f" or bench_safe, verify they're off, remove {args.unit}'s entry"
+                    f"Ask the user to stop the switchable outputs with {args.instrument}_output_off"
+                    f" or bench_safe, verify they're off, remove {args.instrument}'s entry"
                     " from the bench file by hand and run `beamfind restart`."
                 ),
             )

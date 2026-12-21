@@ -170,7 +170,7 @@ class Rig:
 
     async def direct(self, command):
         fn = _command_query if "?" in command else _command_set
-        return await fn(self.call, CommandArgs(unit="wave", command=command))
+        return await fn(self.call, CommandArgs(instrument="wave", command=command))
 
     async def bench_safe(self):
         authority = Authority("other", "another session", "safe")
@@ -1808,7 +1808,7 @@ async def a_failed_output_read_ends_the_cover_on_the_direct_and_waveform_routes(
             return lambda _: b"x" * 256 + b"\n"
         return None
 
-    query = {"unit": "wave", "command": r.adapter.output}
+    query = {"instrument": "wave", "command": r.adapter.output}
     for route in ("direct", "waveform"):
         await _turn_on(r)
         # A read of on keeps the cover, on either route.

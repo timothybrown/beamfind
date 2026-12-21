@@ -656,7 +656,7 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
         "wiring_date": "2026-12-20",
         "wiring": AFG_WIRING,
     }
-    args = {"unit": "afg", "after": after, "reason": "add a generator"}
+    args = {"instrument": "afg", "after": after, "reason": "add a generator"}
     setup = daemon.build_app(
         path,
         drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
@@ -699,7 +699,11 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
         ]
         before = await table(client, "afg")
         assert before["limits"] == candidate
-        remove = {"unit": "afg", "before": before, "reason": "remove the generator"}
+        remove = {
+            "instrument": "afg",
+            "before": before,
+            "reason": "remove the generator",
+        }
         refused = await client.call_tool("bench_file_edit", {**remove, "shown": [line]})
         assert refused.is_error and "shown" in text(refused)
         removed = await client.call_tool("bench_file_edit", remove)

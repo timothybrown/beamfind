@@ -41,7 +41,7 @@ async def test_bench_file_edit_adds_a_generator_with_its_first_limits(tmp_path):
         assert unshown.is_error and line in text(unshown)
         assert "afg" not in load_bench(path).units
         arguments = {
-            "unit": "afg",
+            "instrument": "afg",
             "reason": REASON,
             "after": after | {"limits": limits},
             "shown": [line],

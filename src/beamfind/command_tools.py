@@ -342,7 +342,7 @@ UNIT_DESCRIPTION = "The instrument, as bench_status names it"
 
 
 class SearchArgs(ToolInput):
-    unit: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
+    instrument: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
     query: str = Field(
         min_length=1,
         max_length=QUERY_MAX,
@@ -363,7 +363,7 @@ class SearchArgs(ToolInput):
 
 
 class CommandArgs(ToolInput):
-    unit: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
+    instrument: str = Field(pattern=UNIT_PATTERN, description=UNIT_DESCRIPTION)
     command: str = Field(
         max_length=COMMAND_MAX,
         description=(
@@ -630,7 +630,7 @@ def _hit(
 
 async def _command_search(call: CallContext, args: SearchArgs) -> SearchResult:
     app = call.app
-    unit = _unit(app, args.unit)
+    unit = _unit(app, args.instrument)
     catalog = app.catalogs[unit]
     path = app.drivers[unit].index_path()
     try:
@@ -801,7 +801,7 @@ def _set_sequence(
 
 async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
     app = call.app
-    unit = _unit(app, args.unit)
+    unit = _unit(app, args.instrument)
     parsed, sent = _prepared(
         "command_query",
         app.catalogs[unit],
@@ -821,7 +821,7 @@ async def _command_query(call: CallContext, args: CommandArgs) -> QueryResult:
 
 async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
     app = call.app
-    unit = _unit(app, args.unit)
+    unit = _unit(app, args.instrument)
     parsed, sent = _prepared(
         "command_set",
         app.catalogs[unit],
@@ -841,7 +841,7 @@ async def _command_set(call: CallContext, args: CommandArgs) -> SetResult:
 
 async def _command_live(call: CallContext, args: CommandArgs) -> LiveResult:
     app = call.app
-    unit = _unit(app, args.unit)
+    unit = _unit(app, args.instrument)
     parsed, sent = _prepared(
         "command_live",
         app.catalogs[unit],
@@ -871,7 +871,7 @@ def _nothing(args: BaseModel) -> list[str]:
 def _named_unit(args: BaseModel) -> list[str]:
     """The unit a writing direct command names, for the server's lease check; the
     server names only configured units in what it reports (ruling R44)."""
-    unit = getattr(args, "unit", None)
+    unit = getattr(args, "instrument", None)
     return [unit] if isinstance(unit, str) else []
 
 

@@ -1327,7 +1327,7 @@ async def test_armed_call_refuses_command_live_and_destructive_tools(
             refused = {
                 tool: await c.call_tool("bench_armed_call", armed(tool, arguments))
                 for tool, arguments in (
-                    ("command_live", {"unit": "supply", "command": "OUTP ON"}),
+                    ("command_live", {"instrument": "supply", "command": "OUTP ON"}),
                     ("bench_arm", {"envelope": CH1_GRANT, "minutes": 60, "label": "x"}),
                     ("supply_setup_save", {"slot": 1}),
                     ("supply_configure", {"channels": {"CH1": {"volts": 1.0}}}),
@@ -1452,7 +1452,7 @@ async def test_other_sessions_write_refused_during_lease(mode, app, session):
             ca,
             "bench_reserve",
             {
-                "units": ["supply"],
+                "instruments": ["supply"],
                 "minutes": 30,
                 "purpose": "a sweep",
                 "label": "session A",
@@ -1506,7 +1506,7 @@ async def test_two_unlabelled_sessions_are_distinct(mode, app, session):
         connected(app, mode, second) as c2,
     ):
         reserve = {
-            "units": ["supply"],
+            "instruments": ["supply"],
             "minutes": 10,
             "purpose": "mine",
             "label": "unlabelled",
@@ -1536,15 +1536,15 @@ async def test_bench_reserve_and_release(app, session):
         reserved = await c.call_tool(
             "bench_reserve",
             {
-                "units": ["supply"],
+                "instruments": ["supply"],
                 "minutes": 30,
                 "purpose": "a sweep",
                 "label": "board bring-up",
             },
         )
         status = await c.call_tool("bench_status")
-        released = await c.call_tool("bench_release", {"units": ["supply"]})
-        again = await c.call_tool("bench_release", {"units": ["supply"]})
+        released = await c.call_tool("bench_release", {"instruments": ["supply"]})
+        again = await c.call_tool("bench_release", {"instruments": ["supply"]})
         after = await c.call_tool("bench_status")
     assert not reserved.is_error, text(reserved)
     [lease] = reserved.structured_content["leases"]
@@ -1563,13 +1563,13 @@ async def test_bench_reserve_and_release(app, session):
     [
         (
             "bench_reserve",
-            {"units": ["psb"], "minutes": 10, "purpose": "p", "label": "l"},
+            {"instruments": ["psb"], "minutes": 10, "purpose": "p", "label": "l"},
             "'psb' isn't in the bench file",
         ),
         (
             "bench_reserve",
             {
-                "units": ["supply", "supply"],
+                "instruments": ["supply", "supply"],
                 "minutes": 10,
                 "purpose": "p",
                 "label": "l",
@@ -1578,26 +1578,26 @@ async def test_bench_reserve_and_release(app, session):
         ),
         (
             "bench_reserve",
-            {"units": [], "minutes": 10, "purpose": "p", "label": "l"},
-            "units",
+            {"instruments": [], "minutes": 10, "purpose": "p", "label": "l"},
+            "instruments",
         ),
         (
             "bench_reserve",
-            {"units": ["supply"], "minutes": 0.5, "purpose": "p", "label": "l"},
+            {"instruments": ["supply"], "minutes": 0.5, "purpose": "p", "label": "l"},
             "minutes",
         ),
         (
             "bench_reserve",
-            {"units": ["supply"], "minutes": 241, "purpose": "p", "label": "l"},
+            {"instruments": ["supply"], "minutes": 241, "purpose": "p", "label": "l"},
             "minutes",
         ),
         (
             "bench_reserve",
-            {"units": ["supply"], "minutes": 10, "purpose": "p", "label": "a\nb"},
+            {"instruments": ["supply"], "minutes": 10, "purpose": "p", "label": "a\nb"},
             "label",
         ),
-        ("bench_release", {"units": ["psb"]}, "'psb' isn't in the bench file"),
-        ("bench_release", {"units": []}, "units"),
+        ("bench_release", {"instruments": ["psb"]}, "'psb' isn't in the bench file"),
+        ("bench_release", {"instruments": []}, "instruments"),
     ],
 )
 async def test_bench_reserve_and_release_check_their_arguments(
@@ -1619,7 +1619,7 @@ async def test_bench_reserve_held_by_another_session_is_refused(app, session):
     async with Client(server=build_server(app), mode="legacy") as c:
         result = await c.call_tool(
             "bench_reserve",
-            {"units": ["supply"], "minutes": 10, "purpose": "mine", "label": "A"},
+            {"instruments": ["supply"], "minutes": 10, "purpose": "mine", "label": "A"},
         )
     assert result.is_error
     assert f"held by session B ({other.public_id})" in text(result)
@@ -2119,7 +2119,12 @@ async def test_a_first_bench_status_on_two_untested_supplies_keeps_what_matters(
             # bench_reserve isn't a unit's result, so it takes no connection notes.
             reserved = await c.call_tool(
                 "bench_reserve",
-                {"units": ["psa"], "minutes": 10, "purpose": "test", "label": "A"},
+                {
+                    "instruments": ["psa"],
+                    "minutes": 10,
+                    "purpose": "test",
+                    "label": "A",
+                },
             )
             assert not reserved.is_error, text(reserved)
             # The grant is made directly: bench_arm's result would carry psa's.
@@ -2296,7 +2301,7 @@ async def test_the_output_recall_note_comes_once_per_connection(
             refused = await c.call_tool("supply_configure", CONFIGURE_CH1)
             assert refused.is_error and text(refused).startswith(TAKEN_BACK)
             assert RECALL_NOTE not in text(refused)
-            reclaimed = await c.call_tool("bench_reclaim", {"units": ["supply"]})
+            reclaimed = await c.call_tool("bench_reclaim", {"instruments": ["supply"]})
             assert not reclaimed.is_error, text(reclaimed)
             for tool in ("supply_configure", "supply_status", "bench_status"):
                 result = await c.call_tool(tool, FIRST_CALLS[tool])
@@ -2830,13 +2835,15 @@ async def test_status_shows_no_tokens(mode, app, session):
         )
         results["reserve"] = await c.call_tool(
             "bench_reserve",
-            {"units": ["supply"], "minutes": 10, "purpose": "p", "label": "l"},
+            {"instruments": ["supply"], "minutes": 10, "purpose": "p", "label": "l"},
         )
         results["status"] = await c.call_tool("bench_status")
         results["log"] = await c.call_tool("bench_log", {"limit": 500})
         results["safe"] = await c.call_tool("bench_safe")
         check_stop(app.sims["supply"], results["safe"], "bench_safe")
-        results["release"] = await c.call_tool("bench_release", {"units": ["supply"]})
+        results["release"] = await c.call_tool(
+            "bench_release", {"instruments": ["supply"]}
+        )
     for name, result in results.items():
         assert not result.is_error, (name, text(result))
         shown = json.dumps(result.model_dump(mode="json"))

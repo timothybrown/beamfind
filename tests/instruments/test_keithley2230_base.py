@@ -714,7 +714,7 @@ async def test_found_cap_is_reported_and_binds(make_rig, unit_config, layout):
         )
         return await _command_set(
             CallContext(None, app, READER, _no_progress),
-            CommandArgs(unit="supply", command=f"VOLTage {volts}"),
+            CommandArgs(instrument="supply", command=f"VOLTage {volts}"),
         )
 
     async def turn_on(volts):
@@ -3974,7 +3974,7 @@ async def test_a_setpoint_refused_with_120_is_reported_as_a_refusal(make_rig, ro
         rig.sim.panel_select("CH2")
         call = _command_set(
             CallContext(None, app, READER, _no_progress),
-            CommandArgs(unit="supply", command="VOLTage 3"),
+            CommandArgs(instrument="supply", command="VOLTage 3"),
         )
     task = asyncio.create_task(call)
     await wait_until(lambda: rig.sim.received[-1:] == ["VOLTAGE 3"])

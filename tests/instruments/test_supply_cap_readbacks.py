@@ -476,7 +476,7 @@ async def test_failed_direct_cap_read(
             monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
         mark = len(sim.received)
         result = await client.call_tool(
-            "command_query", {"unit": "supply", "command": command}
+            "command_query", {"instrument": "supply", "command": command}
         )
         sim.gone = False
         lines = await supply_notices(client)
@@ -528,7 +528,7 @@ async def test_failed_cap_read_with_uncertain_selection(
 
             monkeypatch.setattr(sim, "next_transfer", overlong)
         result = await client.call_tool(
-            "command_query", {"unit": "supply", "command": command}
+            "command_query", {"instrument": "supply", "command": command}
         )
         if fault == "overlong":
             assert result.is_error and "over its 256-byte cap" in text(result)

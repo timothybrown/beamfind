@@ -118,7 +118,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
 6. For later changes, start with a fresh `bench_file_read`.
    - If the meter doesn't answer, check its power, cable, menu and RS-232
      settings with the user. Correct a wrong line setting with an approved
-     `bench_file_edit`. Give the meter's name in `unit` and a short `reason`.
+     `bench_file_edit`. Give the meter's name in `instrument` and a short `reason`.
      Copy only the fields to fix from `bench_file_read` into `before` and
      give matching keys in `after`, for example `{"baud": 4800}` in `before`
      and `{"baud": 9600}` in `after` if the meter is set to 9600. Restart as

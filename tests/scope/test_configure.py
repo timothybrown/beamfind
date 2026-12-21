@@ -583,7 +583,7 @@ async def test_direct_impossible_setting_after_replug(bench, command):
     async with bench() as (client, sim, tap, app, _):
         await replug(client, sim, tap, app)
         result = await client.call_tool(
-            "command_set", {"unit": "scope", "command": command}
+            "command_set", {"instrument": "scope", "command": command}
         )
         assert result.is_error, srv.text(result)
         assert tap.received == []
@@ -1077,7 +1077,7 @@ async def test_direct_offset_uses_read_gain_and_scale(bench, wire):
         ch.gain, ch.scale = 0.09090909, 2.2
         tap.rewrite = lambda w: (lambda _: b"garbled\n") if w == wire else None
         result = await client.call_tool(
-            "command_set", {"unit": "scope", "command": "CH1:OFFS 22"}
+            "command_set", {"instrument": "scope", "command": "CH1:OFFS 22"}
         )
         if wire:
             assert result.is_error and "offset" in srv.text(result)
@@ -1090,7 +1090,7 @@ async def test_direct_offset_uses_read_gain_and_scale(bench, wire):
             assert ch.offset == 0
         tap.rewrite = None
         result = await client.call_tool(
-            "command_set", {"unit": "scope", "command": "CH1:OFFS 10"}
+            "command_set", {"instrument": "scope", "command": "CH1:OFFS 10"}
         )
         assert not result.is_error and ch.offset == 10
 
@@ -1301,7 +1301,7 @@ async def test_inclusive_offset_limits(
         tap.received.clear()
         if path == "direct":
             result = await client.call_tool(
-                "command_set", {"unit": "scope", "command": f"CH1:OFFSet {volts}"}
+                "command_set", {"instrument": "scope", "command": f"CH1:OFFSet {volts}"}
             )
             assert not result.is_error, srv.text(result)
             assert not result.structured_content["errors"]
@@ -1343,7 +1343,7 @@ async def test_certain_excess_names_the_tip_limit_before_save(
         tap.received.clear()
         if direct:
             result = await client.call_tool(
-                "command_set", {"unit": "scope", "command": f"CH1:OFFSet {volts}"}
+                "command_set", {"instrument": "scope", "command": f"CH1:OFFSet {volts}"}
             )
             assert result.is_error
             text = srv.text(result)

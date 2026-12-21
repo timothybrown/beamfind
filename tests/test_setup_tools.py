@@ -74,7 +74,7 @@ ARM = {
     "label": "a grant for the tests",
 }
 RESERVE = {
-    "units": ["supply"],
+    "instruments": ["supply"],
     "minutes": 60,
     "purpose": "a sweep",
     "label": "the tests' sweep",
@@ -90,7 +90,7 @@ async def served(path):
 
 
 async def edit(client, unit, *, before=None, after=None, reason=REASON):
-    arguments = {"unit": unit, "reason": reason}
+    arguments = {"instrument": unit, "reason": reason}
     if before is not None:
         arguments["before"] = before
     if after is not None:
@@ -320,7 +320,7 @@ async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
         preview = await client.call_tool("bench_file_read", {"proposed": supply})
         assert not preview.is_error, text(preview)
         assert preview.structured_content == read.structured_content
-        args = {"unit": "supply2", "after": SUPPLY2, "reason": REASON}
+        args = {"instrument": "supply2", "after": SUPPLY2, "reason": REASON}
         refused = await client.call_tool(
             "bench_file_edit", {**args, "shown": ["CH1 −1 V to +1 V at High Z"]}
         )
@@ -533,7 +533,7 @@ async def test_edit_needs_the_prompt_route(tmp_path):
 
     path = example_path(tmp_path)
     original = path.read_bytes()
-    arguments = {"unit": "supply2", "after": SUPPLY2, "reason": REASON}
+    arguments = {"instrument": "supply2", "after": SUPPLY2, "reason": REASON}
     app = from_file(path)
     session = new_session()
 
@@ -941,7 +941,7 @@ async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
             " try bench_restart again." in text(refused)
         )
         stays_up(app, stop)
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         restarted = await client.call_tool("bench_restart")

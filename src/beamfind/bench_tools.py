@@ -503,7 +503,7 @@ class LogResult(ToolResult):
 
 
 class ReserveArgs(ToolInput):
-    units: list[str] = Field(
+    instruments: list[str] = Field(
         min_length=1, description="The instruments to hold, each once"
     )
     minutes: float = Field(
@@ -518,7 +518,7 @@ class ReserveArgs(ToolInput):
     purpose: Purpose
     label: Label
 
-    @field_validator("units")
+    @field_validator("instruments")
     @classmethod
     def _each_once(cls, units: list[str]) -> list[str]:
         return _unique(units)
@@ -530,9 +530,11 @@ class ReserveResult(ToolResult):
 
 
 class ReleaseArgs(ToolInput):
-    units: list[str] = Field(min_length=1, description="The instruments to release")
+    instruments: list[str] = Field(
+        min_length=1, description="The instruments to release"
+    )
 
-    @field_validator("units")
+    @field_validator("instruments")
     @classmethod
     def _each_once(cls, units: list[str]) -> list[str]:
         return _unique(units)
@@ -546,12 +548,12 @@ class ReleaseResult(ToolResult):
 
 
 class ReclaimArgs(ToolInput):
-    units: list[str] = Field(
+    instruments: list[str] = Field(
         min_length=1,
         description="The instruments whose panels the user took back, each once",
     )
 
-    @field_validator("units")
+    @field_validator("instruments")
     @classmethod
     def _each_once(cls, units: list[str]) -> list[str]:
         return _unique(units)
@@ -1026,7 +1028,7 @@ def _known(app: App, units: list[str]) -> None:
 async def _bench_reserve(call: CallContext, args: ReserveArgs) -> ReserveResult:
     app = call.app
     assert app.leases is not None
-    units = list(args.units)
+    units = list(args.instruments)
     _known(app, units)
     try:
         await app.lease_call(
@@ -1053,7 +1055,7 @@ async def _bench_reserve(call: CallContext, args: ReserveArgs) -> ReserveResult:
 async def _bench_release(call: CallContext, args: ReleaseArgs) -> ReleaseResult:
     app = call.app
     assert app.leases is not None
-    units = list(args.units)
+    units = list(args.instruments)
     _known(app, units)
     me = call.session.public_id
 
@@ -1138,7 +1140,7 @@ def _ended_by_the_save(app: App, worker: InstrumentWorker, unit: str) -> bool:
 async def _bench_reclaim(call: CallContext, args: ReclaimArgs) -> ReclaimResult:
     app = call.app
     assert app.leases is not None
-    units = list(args.units)
+    units = list(args.instruments)
     _known(app, units)
     leases = app.leases
     # When each takeover began, for the audit event: read before the reclaim, which

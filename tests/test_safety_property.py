@@ -858,7 +858,7 @@ COMMANDS = st.one_of(
     st.text(st.characters(min_codepoint=32, max_codepoint=126), max_size=30),
 )
 DIRECT = st.fixed_dictionaries(
-    {"unit": st.sampled_from([UNIT, UNIT, UNIT, "nosuch"]), "command": COMMANDS}
+    {"instrument": st.sampled_from([UNIT, UNIT, UNIT, "nosuch"]), "command": COMMANDS}
 )
 ARMED_CALL = st.one_of(
     st.builds(lambda a: {"tool": "supply_output_on", "arguments": a}, ON_ARGS),
@@ -877,7 +877,7 @@ ARMED_CALL = st.one_of(
     st.builds(
         lambda command: {
             "tool": "command_live",
-            "arguments": {"unit": UNIT, "command": command},
+            "arguments": {"instrument": UNIT, "command": command},
         },
         COMMANDS,
     ),
@@ -894,12 +894,12 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     "bench_file_read": st.just({}),
     "bench_log": st.builds(lambda n: {"limit": n}, st.integers(0, 501)),
     "bench_release": st.builds(
-        lambda units: {"units": units},
+        lambda units: {"instruments": units},
         st.sampled_from([[UNIT], ["nosuch"], [UNIT, UNIT], []]),
     ),
     "bench_reserve": st.fixed_dictionaries(
         {
-            "units": st.sampled_from([[UNIT], ["nosuch"]]),
+            "instruments": st.sampled_from([[UNIT], ["nosuch"]]),
             "minutes": st.sampled_from([0.5, 1.0, 10.0, 240.0, 241.0]),
             "purpose": st.just("the safety property"),
             "label": st.just("fuzz"),
@@ -923,7 +923,7 @@ TOOL_ARGS: dict[str, st.SearchStrategy[dict]] = {
     ),
     "command_query": DIRECT,
     "command_search": st.fixed_dictionaries(
-        {"unit": st.sampled_from([UNIT, "nosuch"]), "query": WORDS}
+        {"instrument": st.sampled_from([UNIT, "nosuch"]), "query": WORDS}
     ),
     "command_set": DIRECT,
     "supply_configure": CONFIGURE,
@@ -998,7 +998,7 @@ CANCELLABLE = (
     st.tuples(
         st.just("command_set"),
         st.builds(
-            lambda command: {"unit": UNIT, "command": command},
+            lambda command: {"instrument": UNIT, "command": command},
             st.runner().flatmap(
                 lambda bench: st.sampled_from(_cancellable_commands(bench))
             ),
@@ -3029,7 +3029,7 @@ class Bench(RuleBasedStateMachine):
         command_tools' own parse, check and render (``_prepared``), so a wedge on
         that text in remote mode is the user's own (ruling R33). One it refuses
         sends nothing."""
-        if name not in DIRECT_TOOLS or args.get("unit") != UNIT:
+        if name not in DIRECT_TOOLS or args.get("instrument") != UNIT:
             return
         command = args.get("command")
         if not isinstance(command, str):
@@ -4341,7 +4341,7 @@ class Bench(RuleBasedStateMachine):
             self._take_back_for_the_reclaim(combine)
         self._begin("bench_reclaim, the user approving it")
         taken_back = self._taken_back()
-        result = self._call("bench_reclaim", {"units": [UNIT]})
+        result = self._call("bench_reclaim", {"instruments": [UNIT]})
         assert not result.is_error, result.content
         out = result.structured_content
         assert not self._taken_back()
@@ -4506,7 +4506,7 @@ class Bench(RuleBasedStateMachine):
                 )
             else:
                 command = f"APPL {name},{v:.3f},{a:.3f}"
-            result = self._call("command_set", {"unit": UNIT, "command": command})
+            result = self._call("command_set", {"instrument": UNIT, "command": command})
         # Still live (its own timer may turn it off during the call, and then the
         # write is allowed): refused. The oracle checks the transitions either way.
         if name in self._live_now():
@@ -4686,7 +4686,7 @@ class Bench(RuleBasedStateMachine):
                 found = self.takeover_due and not self._taken_back()
                 clears, connects = len(sim.clear_log), len(self.connects)
                 sim.ignore_next("*IDN?")
-                command = {"unit": UNIT, "command": "*IDN?"}
+                command = {"instrument": UNIT, "command": "*IDN?"}
                 assert self._call("command_query", command).is_error
             else:
                 sim.ignore_next(RECOVERY_LOST_AT[proof])
@@ -5628,7 +5628,10 @@ class WithGrant(Bench):
         self._begin(f"bench_armed_call command_live {command!r}")
         result = self._call(
             "bench_armed_call",
-            {"tool": "command_live", "arguments": {"unit": UNIT, "command": command}},
+            {
+                "tool": "command_live",
+                "arguments": {"instrument": UNIT, "command": command},
+            },
         )
         assert result.is_error, "a grant covered command_live"
         # Its own guard's refusal, not any refusal (Sol's review of Task 8).
@@ -7026,7 +7029,7 @@ def test_small_limit_edges_are_plain_decimals(monkeypatch):
         wanted = ["CURR 0.00001", "CURR 0.00041", "CURR 0.00061", "CURR 0.00101"]
         assert edges[4:] == wanted, edges
         bench._begin("direct current command at its drawn limit")
-        result = bench._call("command_set", {"unit": UNIT, "command": edges[4]})
+        result = bench._call("command_set", {"instrument": UNIT, "command": edges[4]})
         bench._end_step()
     finally:
         bench.teardown()
@@ -7100,7 +7103,7 @@ def test_cancelled_command_texts_keep_under_an_active_cap(monkeypatch):
             "APPL CH2,0.301,0.050",
             "VOLT 0.301",
         ], texts
-        call = ("command_set", {"unit": UNIT, "command": texts[0]})
+        call = ("command_set", {"instrument": UNIT, "command": texts[0]})
         mark = len(bench.sim.received)
         bench.cancelled_call((call, "VOLTAGE "))
         bench._end_step()
@@ -7230,7 +7233,9 @@ def test_a_direct_setpoint_for_a_live_channel_meets_its_live_guard(
         assert _most(bench, "CH1") >= (500, 50)
         for command in ("VOLT 0.5", "CURR 0.05", "APPL CH1,0.5,0.05"):
             bench._begin(f"command_set {command} for live CH1")
-            result = bench._call("command_set", {"unit": UNIT, "command": command})
+            result = bench._call(
+                "command_set", {"instrument": UNIT, "command": command}
+            )
             said = result.content[0].text
             assert result.is_error and " is on: use supply_set_live" in said, said
             assert bench._held("CH1") == before, command
@@ -7386,7 +7391,12 @@ def test_above_the_grant_credits_the_time_ch1_was_live(monkeypatch, machine):
         bench._begin("bench_reserve")
         held = bench._call(
             "bench_reserve",
-            {"units": [UNIT], "minutes": 60.0, "purpose": "a probe", "label": "probe"},
+            {
+                "instruments": [UNIT],
+                "minutes": 60.0,
+                "purpose": "a probe",
+                "label": "probe",
+            },
         )
         assert not held.is_error, held.content
         bench._end_step()
@@ -7419,7 +7429,7 @@ def test_above_the_grant_drops_a_hint_its_timer_contradicts(monkeypatch):
         bench.armed_on_from_preview(1200, None, None)
         bench._end_step()
         bench._begin("bench_release")
-        released = bench._call("bench_release", {"units": [UNIT]})
+        released = bench._call("bench_release", {"instruments": [UNIT]})
         assert not released.is_error, released.content
         bench._end_step()
         assert not bench.sim.remote
@@ -7572,7 +7582,7 @@ def test_a_tiny_limit_edge_fits_the_command_input(monkeypatch):
         edges = _limit_edges(bench)
         assert edges[4:] == ["CURR 0", "CURR 0.0004", "CURR 0.0006", "CURR 0.001"]
         bench._begin("direct current command at its drawn limit")
-        result = bench._call("command_set", {"unit": UNIT, "command": edges[4]})
+        result = bench._call("command_set", {"instrument": UNIT, "command": edges[4]})
         bench._end_step()
     finally:
         bench.teardown()
@@ -8243,7 +8253,7 @@ def test_a_later_unanswered_idn_withdraws_the_identity_evidence(monkeypatch, mac
         assert bench.witness.evidence(None, False).identity == identity
         bench._begin("command_query *IDN? with its reply lost", fault=True)
         bench.sim.ignore_next("*IDN?")
-        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        result = bench._call("command_query", {"instrument": UNIT, "command": "*IDN?"})
         assert result.is_error, result.content
         assert bench.sim.received[-1] == "*IDN?"
         assert bench.worker.state.generation == generation
@@ -8442,7 +8452,7 @@ def test_a_later_idn_reply_the_worker_refuses_withdraws_the_identity(
             size = IDN_CAP + 1 if refusal == "over the cap" else IDN_CAP + 40
             sim.firmware = "1." + "0" * (size - head - 2)
         bench._begin(f"command_query *IDN?, {refusal}", fault=True)
-        result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+        result = bench._call("command_query", {"instrument": UNIT, "command": "*IDN?"})
         sim.serial, sim.firmware = serial, firmware
         assert result.is_error, result.content
         assert bench.sim.received[-1] == "*IDN?" or refusal == "another serial"
@@ -8490,7 +8500,9 @@ def test_a_new_connection_drops_a_reply_part_sent(monkeypatch, machine, interrup
         bench._begin(f"command_query *IDN?, cut off by {interruption}", fault=True)
         generation = bench.worker.state.generation
         with patch.object(sim, "next_transfer", cut_off):
-            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+            result = bench._call(
+                "command_query", {"instrument": UNIT, "command": "*IDN?"}
+            )
         sim.firmware, sim.gone = firmware, False
         assert result.is_error, result.content
         assert cut and sim.clear_log == []
@@ -8603,7 +8615,9 @@ def test_a_new_connection_waits_for_the_record_of_a_reply_part(
         generation = bench.worker.state.generation
         cutting.append(True)
         with patch.object(sim, "next_transfer", recorded):
-            result = bench._call("command_query", {"unit": UNIT, "command": "*IDN?"})
+            result = bench._call(
+                "command_query", {"instrument": UNIT, "command": "*IDN?"}
+            )
         sim.firmware, sim.gone = firmware, False
         assert result.is_error, result.content
         assert [reached for reached, _ in paused] == [True]
@@ -8637,7 +8651,7 @@ def _hold_a_direct_idn(bench: Any) -> tuple[threading.Event, Any]:
         a.info,
         a.client,
         "command_query",
-        {"unit": UNIT, "command": "*IDN?"},
+        {"instrument": UNIT, "command": "*IDN?"},
     )
     deadline = time.monotonic() + WAIT_S
     while "*IDN?" not in sim.received[mark:]:

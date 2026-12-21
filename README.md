@@ -655,7 +655,7 @@ The panel stays live. The fixed PROBE COMP signal stays on even after `bench_saf
 You ask for 5 V with a 200 mA limit on CH1 for ten minutes. Start with the master off and the other channels disabled. These settings fit the example bench even after the [lower](#changing-limits-through-beamfind).
 
 ```text
-bench_reserve(units=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
+bench_reserve(instruments=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
 supply_configure(channels={"CH1": {"volts": 5.0, "amps": 0.2, "enabled": true}})
 supply_preview_output_on(channels=["CH1"])
 supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, timer_s=600)
@@ -668,7 +668,7 @@ Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code 
 - **The master switch turns on every enabled channel.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values. For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If the delay could already have elapsed given the master command time or an earlier sighting, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep the count between calls, reserve the supply before turning the channel on. It then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
-- **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(units=["supply"])`.
+- **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(instruments=["supply"])`.
 
 ### Series and parallel
 
@@ -699,7 +699,7 @@ At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high
 With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, within the limits set by the earlier lower.
 
 ```text
-bench_reserve(units=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
+bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
 bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes=30, label="load sweep")
 supply_configure(channels={"CH1": {"volts": 3.3, "amps": 0.2, "enabled": true}})
 supply_preview_output_on(channels=["CH1"])

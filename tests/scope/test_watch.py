@@ -690,7 +690,7 @@ async def test_lease_epoch_change_disarms(bench):
         reserved = await r.client.call_tool(
             "bench_reserve",
             {
-                "units": ["scope"],
+                "instruments": ["scope"],
                 "minutes": 10.0,
                 "purpose": "a new lease",
                 "label": "session A",
@@ -711,7 +711,7 @@ async def test_bench_release_while_armed_ends_the_arm(bench):
     async with bench() as r:
         await armed(r)
         await poll(r, 2)
-        released = await r.client.call_tool("bench_release", {"units": ["scope"]})
+        released = await r.client.call_tool("bench_release", {"instruments": ["scope"]})
         assert not released.is_error, srv.text(released)
         attribute(r, "watch")
         await poll(r, kind="lease_end", restore_trigger_mode="auto")

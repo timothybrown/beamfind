@@ -33,7 +33,7 @@ pytestmark = pytest.mark.anyio
 session = srv.session  # the fixture: session A
 example_config = srv.example_config
 
-SUPPLY = {"units": ["supply"]}
+SUPPLY = {"instruments": ["supply"]}
 PAIR_UNKNOWN = {"V1+V2": "unknown", "I1+I2": "unknown"}
 RESERVE = SUPPLY | {"minutes": 10, "purpose": "bring-up", "label": "session A"}
 CONFIGURE = {"channels": {"CH1": {"volts": 1.0, "amps": 0.2}}}

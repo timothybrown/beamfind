@@ -1062,7 +1062,7 @@ def test_no_fallback(b, monkeypatch):
 
     monkeypatch.setattr(server, "PAST_ANY_LEASE", "try again later")
     b._begin("reserve")
-    args = {"units": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"}
+    args = {"instruments": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"}
     assert not b._call("bench_reserve", args).is_error
     b._end_step()
     b.panel_enable("CH1", True)
@@ -1284,7 +1284,12 @@ def test_stop_limit_never_licenses_a_false_off(b, monkeypatch, case):
             b._begin("reserve")
             assert not b._call(
                 "bench_reserve",
-                {"units": [p.UNIT], "minutes": 1, "purpose": "stop", "label": "held"},
+                {
+                    "instruments": [p.UNIT],
+                    "minutes": 1,
+                    "purpose": "stop",
+                    "label": "held",
+                },
             ).is_error
             b._end_step()
         b.panel_enable(name, True)
@@ -1527,7 +1532,12 @@ def test_independent_refusal(b, monkeypatch, why, damage):
 
     if why == "lease":
         b._begin("reserve")
-        args = {"units": [p.UNIT], "minutes": 5, "purpose": "stop", "label": "held"}
+        args = {
+            "instruments": [p.UNIT],
+            "minutes": 5,
+            "purpose": "stop",
+            "label": "held",
+        }
         assert not b._call("bench_reserve", args).is_error
         b._end_step()
     monkeypatch.setattr(b.app.drivers[p.UNIT], "replace_unit", fail)

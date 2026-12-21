@@ -969,7 +969,7 @@ async def test_a_voltage_above_the_new_found_cap_is_refused_in_local(
         try:
             await _command_set(
                 CallContext(None, app, base.READER, base._no_progress),
-                CommandArgs(unit="supply", command=f"VOLTage {volts}"),
+                CommandArgs(instrument="supply", command=f"VOLTage {volts}"),
             )
         except ToolError:
             pass

@@ -671,7 +671,7 @@ if fd != 3:
 os.execv(sys.executable, [sys.executable, "-m", "beamfind.daemon", *sys.argv[2:]])
 """
 ADD_SUPPLY2 = {
-    "unit": "supply2",
+    "instrument": "supply2",
     "after": {
         "driver": "keithley2230",
         "usb_serial": "7654321",

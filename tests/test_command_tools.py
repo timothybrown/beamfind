@@ -84,7 +84,7 @@ LOCAL_READINGS = ("MEASURE:VOLTAGE? ", "MEASURE:CURRENT? ", "FETCH:POWER? ")
 
 
 def query(unit: str, command: str) -> dict:
-    return {"unit": unit, "command": command}
+    return {"instrument": unit, "command": command}
 
 
 def panel_on(sim: Sim2230, *channels: str) -> None:
@@ -381,7 +381,7 @@ async def test_the_tools_and_their_marks(app):
     ):
         spec = specs[name]
         args = spec.input_model.model_validate(
-            {"unit": "supply", "query": "volt"}
+            {"instrument": "supply", "query": "volt"}
             if name == "command_search"
             else query("supply", "VOLT 1")
         )
@@ -416,9 +416,9 @@ async def test_commands_are_parsed_with_the_workers_own_catalog(app):
 async def test_inputs_refuse_unknown_keys(app):
     """A tool input model subclasses ToolInput: extra keys are refused."""
     for name, arguments in (
-        ("command_search", {"unit": "supply", "query": "volt", "extra": 1}),
-        ("command_query", {"unit": "supply", "command": "*IDN?", "extra": 1}),
-        ("command_set", {"unit": "supply", "command": "VOLT 1", "extra": 1}),
+        ("command_search", {"instrument": "supply", "query": "volt", "extra": 1}),
+        ("command_query", {"instrument": "supply", "command": "*IDN?", "extra": 1}),
+        ("command_set", {"instrument": "supply", "command": "VOLT 1", "extra": 1}),
     ):
         result = await call(app, name, arguments)
         assert result.is_error and "invalid arguments" in text(result), name
@@ -428,7 +428,7 @@ async def test_unknown_unit_refused(app):
     sim = app.sims["supply"]
     mark = len(sim.received)
     for name, arguments in (
-        ("command_search", {"unit": "nosuch", "query": "volt"}),
+        ("command_search", {"instrument": "nosuch", "query": "volt"}),
         ("command_query", query("nosuch", "*IDN?")),
         ("command_set", query("nosuch", "VOLT 1")),
     ):
@@ -441,12 +441,12 @@ async def test_unknown_unit_refused(app):
 
 @pytest.mark.parametrize("unit", ["Supply", "s", "supply!", "a" * 17, "1supply", ""])
 async def test_unit_names_are_checked_before_anything_else(app, unit):
-    """Task 20's review: ``unit`` takes only a unit name (Global Constraints'
-    pattern), so a bad one is an input error before the server's lease check."""
+    """Check the instrument name against the required pattern before the
+    server checks the lease."""
     sim = app.sims["supply"]
     mark = len(sim.received)
     for name, arguments in (
-        ("command_search", {"unit": unit, "query": "volt"}),
+        ("command_search", {"instrument": unit, "query": "volt"}),
         ("command_query", query(unit, "*IDN?")),
         ("command_set", query(unit, "VOLT 1")),
         ("command_live", query(unit, "VOLT 1")),
@@ -463,7 +463,9 @@ async def test_unit_names_are_checked_before_anything_else(app, unit):
 async def test_command_search_shows_status_without_parsing(app):
     sim = app.sims["supply"]
     mark = len(sim.received)
-    trigger = await call(app, "command_search", {"unit": "supply", "query": "trigger"})
+    trigger = await call(
+        app, "command_search", {"instrument": "supply", "query": "trigger"}
+    )
     assert not trigger.is_error, text(trigger)
     hits = {hit["header"]: hit for hit in trigger.structured_content["hits"]}
     [trg] = hits["*TRG"]["forms"]
@@ -473,7 +475,9 @@ async def test_command_search_shows_status_without_parsing(app):
     assert "triggered levels aren't available" in trg["reason"]
     assert trg["tool"] is None
     # A command's text is only words to it: nothing is parsed.
-    words = await call(app, "command_search", {"unit": "supply", "query": "OUTP ON;"})
+    words = await call(
+        app, "command_search", {"instrument": "supply", "query": "OUTP ON;"}
+    )
     assert not words.is_error, text(words)
     assert words.structured_content["words"] == ["outp", "on"]
     headers = [hit["header"] for hit in words.structured_content["hits"]]
@@ -488,7 +492,7 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
     result = await call(
         fake_app,
         "command_search",
-        {"unit": "fake", "query": "boost version frequency"},
+        {"instrument": "fake", "query": "boost version frequency"},
     )
     assert not result.is_error, text(result)
     hits = {hit["header"]: hit for hit in result.structured_content["hits"]}
@@ -517,7 +521,7 @@ async def test_command_search_reads_the_index_beside_the_catalog(fake_app):
     everything = await call(
         fake_app,
         "command_search",
-        {"unit": "fake", "query": "output voltage key", "limit": 10},
+        {"instrument": "fake", "query": "output voltage key", "limit": 10},
     )
     statuses = {
         form["status"]
@@ -551,7 +555,7 @@ async def test_command_search_shows_the_catalogs_notes_once(app, words, header, 
     for before a direct command, gives the unit's catalog's notes, once for the
     result: on the 2230, how its framing treats every direct command."""
     assert app.catalogs["supply"].notes == FRAMING_NOTES
-    result = await call(app, "command_search", {"unit": "supply", "query": words})
+    result = await call(app, "command_search", {"instrument": "supply", "query": words})
     assert not result.is_error, text(result)
     content = result.structured_content
     hit = next(h for h in content["hits"] if h["header"] == header)
@@ -568,12 +572,12 @@ async def test_command_search_shows_no_notes_without_a_catalog_hit(app, fake_app
     catalog, which has no form for them to cover."""
     assert fake_app.catalogs["fake"].notes is None
     result = await call(
-        fake_app, "command_search", {"unit": "fake", "query": "boost version"}
+        fake_app, "command_search", {"instrument": "fake", "query": "boost version"}
     )
     assert not result.is_error, text(result)
     assert result.structured_content["catalog_notes"] is None
     nothing = await call(
-        app, "command_search", {"unit": "supply", "query": "xyzzy plugh"}
+        app, "command_search", {"instrument": "supply", "query": "xyzzy plugh"}
     )
     assert not nothing.is_error, text(nothing)
     assert nothing.structured_content["hits"] == []
@@ -605,7 +609,9 @@ async def test_reasons_name_the_units_own_tools(psu_app):
     assert {"psu_set_live", "psu_output_on", "psu_setup_save"} <= set(tools)
     hits = {}
     for words in ("APPLy", "output state", "*SAV"):
-        found = await call(psu_app, "command_search", {"unit": "psu", "query": words})
+        found = await call(
+            psu_app, "command_search", {"instrument": "psu", "query": words}
+        )
         assert not found.is_error, text(found)
         hits |= {hit["header"]: hit for hit in found.structured_content["hits"]}
     shown = json.dumps(hits)
@@ -688,7 +694,9 @@ async def test_refused_reasons_name_the_units_own_tools(psu_with_refusals, level
 
             tools = {tool.name for tool in (await c.list_tools()).tools}
             assert {"psu_status", "psu_configure", "psu_preview_output_on"} <= tools
-            found = await run("command_search", {"unit": "psu", "query": "SYST:VERS"})
+            found = await run(
+                "command_search", {"instrument": "psu", "query": "SYST:VERS"}
+            )
             hit = next(
                 h
                 for h in found.structured_content["hits"]
@@ -759,7 +767,7 @@ async def test_command_search_finds_a_word_only_in_a_catalog_description(app):
         w for w in query_words(description) if not any(w in name for name in names)
     )
     found = await call(
-        app, "command_search", {"unit": "supply", "query": word, "limit": 10}
+        app, "command_search", {"instrument": "supply", "query": word, "limit": 10}
     )
     assert not found.is_error, text(found)
     hits = {hit["header"]: hit for hit in found.structured_content["hits"]}
@@ -769,7 +777,9 @@ async def test_command_search_finds_a_word_only_in_a_catalog_description(app):
 async def test_command_search_keeps_non_ascii_letters(fake_app):
     """Ledger carry from Task 7: "μV" was split into "v", which matches nearly every
     entry. Words keep their non-ASCII letters."""
-    micro = await call(fake_app, "command_search", {"unit": "fake", "query": "μV"})
+    micro = await call(
+        fake_app, "command_search", {"instrument": "fake", "query": "μV"}
+    )
     assert micro.structured_content["words"] == ["μv"]
     # Only the entry whose catalog description says "μV".
     assert [h["header"] for h in micro.structured_content["hits"]] == ["[SOURce:]BOOSt"]
@@ -778,19 +788,23 @@ async def test_command_search_keeps_non_ascii_letters(fake_app):
 async def test_command_search_ignores_short_words(app):
     """Ledger carry from Task 7: any one-letter word matched nearly every entry.
     Words shorter than 2 characters are left out."""
-    short = await call(app, "command_search", {"unit": "supply", "query": "v a"})
+    short = await call(app, "command_search", {"instrument": "supply", "query": "v a"})
     assert short.structured_content["words"] == []
     assert short.structured_content["hits"] == []
     assert any("2 letters or digits" in n for n in short.structured_content["notes"])
-    plain = await call(app, "command_search", {"unit": "supply", "query": "limit"})
-    padded = await call(app, "command_search", {"unit": "supply", "query": "a limit"})
+    plain = await call(
+        app, "command_search", {"instrument": "supply", "query": "limit"}
+    )
+    padded = await call(
+        app, "command_search", {"instrument": "supply", "query": "a limit"}
+    )
     assert padded.structured_content["hits"] == plain.structured_content["hits"]
 
 
 async def test_command_search_finds_the_micro_sign_as_mu(fake_app):
     """Task 20's review: keyboards type U+00B5 MICRO SIGN (macOS Option-M), and the
     catalog has U+03BC GREEK SMALL LETTER MU; case folding makes them one."""
-    query = {"unit": "fake", "query": "μV"}
+    query = {"instrument": "fake", "query": "μV"}
     greek = await call(fake_app, "command_search", query)
     micro = await call(fake_app, "command_search", query | {"query": "µV"})
     assert micro.structured_content["words"] == ["μv"]
@@ -804,7 +818,7 @@ async def test_command_search_lists_the_2230s_arguments_as_before(app):
     SUMMARY_MAX, to the compact form, which leaves the arguments out. Two hits, since
     Task 13b's fix round added the catalog's notes to every result with a hit."""
     result = await call(
-        app, "command_search", {"unit": "supply", "query": "parallel", "limit": 2}
+        app, "command_search", {"instrument": "supply", "query": "parallel", "limit": 2}
     )
     assert not result.is_error, text(result)
     summary = json.loads(text(result))
@@ -817,12 +831,14 @@ async def test_command_search_lists_the_2230s_arguments_as_before(app):
 
 async def test_command_search_limit(app):
     result = await call(
-        app, "command_search", {"unit": "supply", "query": "voltage", "limit": 3}
+        app, "command_search", {"instrument": "supply", "query": "voltage", "limit": 3}
     )
     assert len(result.structured_content["hits"]) == 3
     for limit in (0, 11):
         refused = await call(
-            app, "command_search", {"unit": "supply", "query": "volt", "limit": limit}
+            app,
+            "command_search",
+            {"instrument": "supply", "query": "volt", "limit": limit},
         )
         assert refused.is_error and "invalid arguments" in text(refused)
 
@@ -1068,7 +1084,7 @@ async def test_command_set_refuses_instrument_select(app):
     assert sim.received[mark:] == []
     assert sim.selected == "CH1"
     found = await call(
-        app, "command_search", {"unit": "supply", "query": "instrument select"}
+        app, "command_search", {"instrument": "supply", "query": "instrument select"}
     )
     hits = {hit["header"]: hit for hit in found.structured_content["hits"]}
     forms = {form["kind"]: form for form in hits["INSTrument:SELect"]["forms"]}
@@ -1242,7 +1258,7 @@ async def test_direct_commands_ask_nothing_outside_the_local_list_in_local_mode(
     assert refused.is_error
     # The session's writes hold the 2230 in remote (Task 31): released, the worker
     # hands it back.
-    released = await call(mode_app, "bench_release", {"units": ["supply"]})
+    released = await call(mode_app, "bench_release", {"instruments": ["supply"]})
     assert not released.is_error, text(released)
     await settle(mode_app)
     local = [m for m, remote in sim.modes[mark:] if not remote and "?" in m]
@@ -1353,7 +1369,7 @@ async def test_command_set_uses_the_selection_at_send_time(app):
     assert sim.channels["CH1"].volts == 2.0
     # The write holds the 2230 in remote, where the real panel's keys do nothing but
     # Menu (Task 31): released and handed back, the user selects CH2.
-    released = await call(app, "bench_release", {"units": ["supply"]})
+    released = await call(app, "bench_release", {"instruments": ["supply"]})
     assert not released.is_error, text(released)
     await settle(app)
     assert sim.remote is False
