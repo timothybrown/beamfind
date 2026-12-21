@@ -1,0 +1,631 @@
+"""The load class: its tools, its limits, remote control and everything that turns
+its input off. Families translate commands and replies (``hooks``)."""
+
+import inspect
+import time
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from typing import ClassVar, Literal, NoReturn
+
+from beamfind.arming import LevelRange
+from beamfind.catalog.scpi import ParsedCommand
+from beamfind.config import ChannelLimit, ConfigError, UnitConfig
+from beamfind.effects import Effect
+from beamfind.instruments.base import (
+    CallContext,
+    Driver,
+    Identity,
+    OutputState,
+    SafeReport,
+    ToolError,
+    ToolResult,
+    equipment_class,
+    tool,
+    tool_effects,
+)
+from beamfind.limits import ChannelPolicy, LimitsError
+from beamfind.load.hooks import LoadHooks
+from beamfind.load.limits import (
+    INPUT,
+    LOAD_LIMITS,
+    LoadModelRow,
+    bound,
+    limit_line,
+)
+from beamfind.load.types import InputOffArgs, NoArgs
+from beamfind.transports.base import DeviceGone, Transport, TransportError
+from beamfind.workers import (
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
+    Priority,
+    SequenceContext,
+    UnitState,
+)
+
+# A restarted load's wait, the identity check, the stop and its reads, with room to
+# spare.
+TURN_OFF_S = 30.0
+
+PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
+
+# What a sequence is for, which decides how it takes and leaves remote control.
+type Purpose = Literal["stop", "write", "read", "query"]
+
+
+def _described(error: BaseException) -> str:
+    return f"{type(error).__name__}: {error}"
+
+
+@equipment_class
+class LoadDriver(LoadHooks, Driver):
+    """An electronic load with one input, ``INPUT``. While it is on, the load draws
+    power from the source, whatever happens to Beamfind or the link.
+
+    A load answers in remote only, and remote locks its panel. So Beamfind keeps
+    remote only while a session holds the load, and hands the panel back after
+    everything else (``begin_write``)."""
+
+    models: ClassVar[tuple[LoadModelRow, ...]]
+    instrument_label = "load"
+    output_bearing = True
+    quarantine_exit = "safe"
+    limits_model = LOAD_LIMITS
+
+    # The model identified last. It outlives the connection: the limits and the
+    # panel's own stop depend on it while the load can't be reached.
+    row: LoadModelRow | None = None
+    # The connection identified last (``identify``).
+    _link: Transport | None = None
+    # The purpose the class gave the sequence about to begin (``_sequence``).
+    _named: tuple[SequenceContext, Purpose] | None = None
+    # The open sequence, its purpose, whether it took remote, and what the takeover
+    # check read in it.
+    _framing: SequenceContext | None = None
+    _purpose: Purpose = "query"
+    _entered = False
+    _checked: OutputState | None = None
+
+    @classmethod
+    def check_class(cls) -> None:
+        if hasattr(LoadDriver, "model"):
+            raise TypeError("only a family may declare a load model")
+        if not cls.output_bearing or cls.quarantine_exit != "safe":
+            raise TypeError(
+                "a load has an input to turn off and leaves quarantine through"
+                " bench_safe"
+            )
+        if cls.limits_model is not LOAD_LIMITS:
+            raise TypeError("loads share the limits_model of volts, amps and watts")
+        if cls.local_key is None:
+            raise TypeError("a load's panel can take control back: set local_key")
+        if not all(isinstance(row, LoadModelRow) for row in cls.models):
+            raise TypeError("models must contain LoadModelRow entries")
+        for name in LoadHooks.__abstractmethods__:
+            method = inspect.getattr_static(cls, name)
+            if (
+                not inspect.isfunction(method)
+                or getattr(method, "__isabstractmethod__", False)
+                or inspect.iscoroutinefunction(method)
+                or inspect.isgeneratorfunction(method)
+                or inspect.isasyncgenfunction(method)
+            ):
+                raise TypeError(
+                    f"{cls.__name__} must implement {name} as a synchronous method"
+                )
+            count = len(inspect.signature(getattr(LoadHooks, name)).parameters)
+            try:
+                inspect.signature(method).bind(*([None] * count))
+            except TypeError as e:
+                raise TypeError(f"{cls.__name__}.{name} has the wrong signature") from e
+        for name, method in vars(LoadDriver).items():
+            if (
+                inspect.isfunction(method)
+                and inspect.getattr_static(cls, name) is not method
+            ):
+                raise TypeError(f"{name} belongs to the load class")
+        if tool_effects(cls) != tool_effects(LoadDriver):
+            raise TypeError("the load class declares all load tools")
+
+    # Limits. A turn-off never reads them.
+
+    def validate_unit(self, unit: UnitConfig) -> None:
+        if unit.limits.keys() != {INPUT}:
+            given = ", ".join(unit.limits) or "none"
+            raise ConfigError(
+                f"Load {unit.name} has one input, so it needs one limits table,"
+                f" {INPUT}. You supplied {given}."
+            )
+        try:
+            self._read_policy(unit, INPUT)
+        except LimitsError as e:
+            raise ConfigError(f"units.{unit.name}.limits: {e}") from None
+        problem = self.unit_problem(unit)
+        if problem is not None:
+            raise ConfigError(f"Load {unit.name}: {problem}")
+
+    def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
+        if channel != INPUT:
+            return f"{self.unit.name} has no input {channel}, only {INPUT}"
+        return None
+
+    def _rated(self) -> LoadModelRow:
+        """The row a "none" takes its number from."""
+        if self.row is None:
+            unit = self.unit.name
+            raise ToolError(
+                f"Beamfind hasn't identified {unit} yet, so it doesn't know the"
+                " model's rating.",
+                unit=unit,
+                next_step=f"call {unit}_status, which identifies it",
+            )
+        return self.row
+
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+        """Volts and amps only, the kind a commit and a grant carry
+        (``resolve_watts`` has the third)."""
+        row = self._rated()
+        return ChannelLimit(
+            volts=bound(policy, "volts", row), amps=bound(policy, "amps", row)
+        )
+
+    def resolve_watts(self, policy: ChannelPolicy) -> float:
+        return bound(policy, "watts", self._rated())
+
+    def limit_lines(
+        self,
+        *,
+        policies: Mapping[str, ChannelPolicy] | None = None,
+        ranges: Mapping[str, LevelRange] | None = None,
+    ) -> list[str]:
+        if ranges is not None:  # a generator's kind of grant, never a load's
+            return []
+        if policies is None:
+            policies = {INPUT: self.policy(INPUT)}
+        return [limit_line(policy, self.row) for policy in policies.values()]
+
+    # What is known of the input
+
+    def _record(self, ctx: SequenceContext, live: OutputState) -> None:
+        """Store the input's latest reading, or "unknown" before each new one. The
+        snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
+        another thread never sees half a change."""
+        observed = time.time()
+        ctx.unit.snapshot = {
+            "observed_at": observed,
+            "channels": {INPUT: {"live": live, "timer_on": None}},
+        }
+        ctx.unit.snapshot_at = observed
+        if live == "off":
+            ctx.unit.turned_on_by = {}
+
+    def _ask(self, ctx: SequenceContext) -> tuple[OutputState, bool]:
+        """Read the input afresh: its state, and whether the load answered as it
+        does in local. ``observe_reply`` stores a reading that comes."""
+        self._record(ctx, "unknown")
+        reply = self.read_input(ctx)
+        if reply is None:
+            return "unknown", False
+        return self.input_state(reply), self.found_local(reply)
+
+    def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        # A direct reading replaces the input's, even if it fails.
+        if self.reads_input(parsed.entry.id):
+            self._record(ctx, "unknown")
+
+    def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        # Every reading of the input, the class's own and direct ones, is the latest.
+        if self.reads_input(entry_id):
+            self._record(ctx, self.input_state(reply))
+
+    def identify(self, ctx: SequenceContext) -> Identity:
+        # Until this identity is accepted, nothing known before it stands.
+        self._framing = None
+        self._record(ctx, "unknown")
+        identity = super().identify(ctx)
+        self.row = identity.row
+        if ctx.transport is not self._link:
+            links = self._link, ctx.transport
+            self._link = ctx.transport
+            if any(link is not None and self.restarted(link) for link in links):
+                # It powers up in local, so finding it there is no takeover.
+                ctx.record_remote("local")
+        self._withdraw_panel_notice(ctx)
+        return identity
+
+    def snapshot(self, ctx: SequenceContext) -> dict:
+        self._read_now(ctx)
+        return ctx.unit.snapshot
+
+    def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
+        live = self._read_now(ctx)
+        if live == "off":
+            return []
+        return [f"{INPUT} reads {live}" + ("" if live == "on" else " (not read off)")]
+
+    def busy_reasons(self, state: UnitState) -> list[str]:
+        unit = self.unit.name
+        snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
+        entry = (snapshot.get("channels") or {}).get(INPUT)
+        live = entry.get("live") if isinstance(entry, dict) else None
+        reasons = super().busy_reasons(state)
+        if live == "on":
+            reasons.append(
+                f"{unit} {INPUT} last read on: {unit}_status reads it again, and"
+                f" {unit}_input_off turns it off"
+            )
+        elif live != "off":
+            reasons.append(
+                f"{unit} {INPUT} last read unknown: {unit}_status reads it again, and"
+                f" {unit}_input_off turns it off"
+            )
+        return reasons
+
+    def collect_errors(self, ctx: SequenceContext) -> list[str]:
+        return self.read_messages(ctx)
+
+    # A link that failed
+
+    def _panel_notice(self) -> str:
+        return (
+            f"Beamfind can't reach {self.unit.name} to send or verify a turn-off."
+            f" {INPUT} stays unknown until read. {self.panel_stop()}"
+        )
+
+    def on_link_failure(self, ctx: SequenceContext) -> None:
+        """The worker couldn't establish or recover the connection."""
+        self._record(ctx, "unknown")
+        ctx.unit.off_verified = False
+        text = self._panel_notice()
+        ctx.edit_notices(
+            lambda notices: notices if text in notices else [*notices, text]
+        )
+        ctx.note(text)
+
+    def _withdraw_panel_notice(self, ctx: SequenceContext) -> None:
+        # The stop it gave may have been for another model than this one's.
+        start = self._panel_notice().removesuffix(self.panel_stop())
+        ctx.edit_notices(
+            lambda notices: [n for n in notices if not n.startswith(start)]
+        )
+
+    # Remote control
+
+    @contextmanager
+    def _sequence(self, ctx: SequenceContext, purpose: Purpose) -> Iterator[None]:
+        """A write sequence with its purpose named. ``turning_off`` can't name one:
+        a direct query's sequence sets it too."""
+        self._named = ctx, purpose
+        try:
+            with self.write_sequence(ctx, turning_off=purpose != "write"):
+                yield
+        finally:
+            self._named = self._framing = None
+
+    def begin_write(
+        self, ctx: SequenceContext, *, turning_off: bool = False
+    ) -> list[str]:
+        """Put the load where the sequence's commands work.
+
+        - A **stop** takes remote at once. It checks for no takeover, asks for no
+          lease and waits for no lock.
+        - Every other sequence first checks that a load Beamfind left in remote is
+          still there (``_still_remote``). If not, nothing takes it back.
+        - A **write** then needs remote and an input that reads off.
+        - A **read** needs remote too, except where the user has the panel.
+        - A direct **query** never takes remote.
+
+        Only the class names a stop or a read. Any other sequence is a query with
+        ``turning_off`` and a write without it."""
+        if self._framing is ctx:
+            raise RuntimeError("write sequences don't nest")
+        named, self._named = self._named, None
+        if named is not None and named[0] is ctx:
+            purpose = named[1]
+        else:
+            purpose = "query" if turning_off else "write"
+        self._framing, self._purpose = ctx, purpose
+        self._entered = False
+        self._checked = None
+        if purpose == "stop":
+            self._enter(ctx)
+            return []
+        if purpose == "write" and ctx.remote_hold() == "taken_back":
+            self._refuse_taken_back(ctx)
+        held = ctx.unit.remote == "held"
+        if held and not self._still_remote(ctx):
+            if purpose == "read":
+                return []
+            self._refuse_taken_back(ctx)
+        if not held and purpose != "query":
+            self._enter(ctx)
+        if purpose == "write":
+            self._require_off(self._ask(ctx)[0] if not held else self._checked)
+        return []
+
+    def end_write(self, ctx: SequenceContext) -> None:
+        """Keep remote after a write while a session holds the load. Otherwise a
+        sequence that took remote hands the panel back. A stop always does: it can't
+        know whether the user had the panel before it."""
+        entered, self._entered = self._entered, False
+        self._framing = None
+        if not entered:
+            return
+        if self._purpose == "write" and ctx.remote_hold() == "held":
+            ctx.record_remote("held")
+        else:
+            self._leave(ctx)
+
+    def hand_back(self, ctx: SequenceContext) -> None:
+        """The worker's hand-back, once nobody holds the load."""
+        if ctx.unit.remote == "held" and not self._still_remote(ctx):
+            return  # the panel has control already
+        self._leave(ctx)
+
+    def _enter(self, ctx: SequenceContext) -> None:
+        self._entered = True
+        ctx.record_remote("unknown")
+        self.enter_remote(ctx)
+
+    def _leave(self, ctx: SequenceContext) -> None:
+        # This also takes off a lock the user set at the panel, which is the same
+        # remote state and can't be told apart from Beamfind's.
+        ctx.record_remote("unknown")
+        self.leave_remote(ctx)
+        ctx.record_remote("local")
+
+    def _still_remote(self, ctx: SequenceContext) -> bool:
+        """The takeover check, by reading the input: a load answers that in remote
+        only. A load found in local was power-cycled or its panel was taken back,
+        and either way it is the user's until they approve bench_reclaim.
+
+        An answer doesn't prove that nobody touched the panel. Its own lock is the
+        same remote state, so a user who unlocks it, changes something and locks it
+        again goes unseen. That is why everything that energizes reads again what it
+        depends on."""
+        self._checked, local = self._ask(ctx)
+        if not local:
+            return True
+        ctx.report_takeover("a read was answered as in local")
+        worker_says = f", with its {self.local_key} key or its power switch."
+        found = (
+            ". The load was found in local: it was power-cycled, or its panel was"
+            " taken back."
+        )
+        ctx.edit_notices(
+            lambda notices: [
+                n.replace(worker_says, found, 1) if n.startswith(TAKEN_BACK) else n
+                for n in notices
+            ]
+        )
+        return False
+
+    def _refuse_taken_back(self, ctx: SequenceContext) -> NoReturn:
+        unit = self.unit.name
+        why = ctx.takeover_why
+        raise ToolError(
+            f"{TAKEN_BACK}: {unit} was found in local (it was power-cycled, or its"
+            " panel was taken back), so nothing more was sent"
+            if why is None
+            else f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was sent",
+            unit=unit,
+            next_step=(
+                "writes are refused until the user approves bench_reclaim; turning"
+                f" off still works ({unit}_input_off, bench_safe)"
+            ),
+        )
+
+    def _require_off(self, live: OutputState | None) -> None:
+        """Refuse a write unless its own sequence read the input off."""
+        unit = self.unit.name
+        if live == "on":
+            raise ToolError(
+                f"{unit} {INPUT} is on, so nothing was changed.",
+                unit=unit,
+                next_step=f"turn it off with {unit}_input_off first",
+            )
+        if live != "off":
+            raise ToolError(
+                f"{unit} {INPUT} is unknown: it didn't read on or off, so nothing was"
+                " changed.",
+                unit=unit,
+                next_step=(
+                    f"{unit}_status reads it again, and {unit}_input_off turns it off"
+                ),
+            )
+
+    def _read_now(self, ctx: SequenceContext) -> OutputState:
+        """The input now, taking remote for the read where that is allowed. While
+        the user has the panel it is unknown."""
+        self._record(ctx, "unknown")
+        if ctx.remote_hold() == "taken_back":
+            return "unknown"
+        with self._sequence(ctx, "read"):
+            if self._checked is not None:  # the takeover check read it just now
+                return self._checked
+            return self._ask(ctx)[0]
+
+    # Turning off
+
+    def _turn_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
+        """Every Beamfind turn-off. Once it runs, no lease, drain, quarantine,
+        limit or reading stops it, and nothing here waits on the disk or a lock.
+
+        A poisoned link, or any with ``emergency``, is cleared and its identity
+        checked before any write. The input is off only if this connection's own
+        read after the turn-off says so."""
+        unit = self.unit.name
+        transport = ctx.transport
+        if transport is None:
+            raise ToolError("Beamfind is not connected to the load.", unit=unit)
+        if emergency or transport.poisoned:
+            self._clear_link(ctx)
+            self.identify(ctx)
+        self._record(ctx, "unknown")
+        with self._sequence(ctx, "stop"):
+            self.send_off(ctx)
+            live, _ = self._ask(ctx)
+            readings = self.read_measurements(ctx)
+        if live == "off":
+            ctx.unit.off_verified = True
+            detail = "off, read after the turn-off"
+        elif live == "on":
+            detail = "on, read after the turn-off"
+        else:
+            detail = "unknown: the input couldn't be read after the turn-off"
+        detail += f". It measures {readings}." if readings else ". No measurements."
+        if live != "off":
+            ctx.note(
+                f"{unit} {INPUT} reads {live} after this turn-off. {self.panel_stop()}"
+            )
+        return SafeReport(unit=unit, outputs={INPUT: live}, details={INPUT: detail})
+
+    def _clear_link(self, ctx: SequenceContext) -> None:
+        try:
+            ctx.clear()
+        except DeviceGone:
+            raise
+        except Exception as e:
+            self._record(ctx, "unknown")
+            unit = self.unit.name
+            raise ToolError(
+                f"{unit}'s link couldn't be cleared: {_described(e)}",
+                unit=unit,
+                next_step=self.panel_stop(),
+            ) from e
+
+    def make_safe(self, ctx: SequenceContext) -> SafeReport:
+        return self._turn_off(ctx, emergency=False)
+
+    def emergency_off(self, ctx: SequenceContext) -> SafeReport:
+        return self._turn_off(ctx, emergency=True)
+
+    def _past_everything(self) -> str:
+        return f"{PAST_EVERYTHING} If it can't confirm off: {self.panel_stop()}"
+
+    @tool(
+        name="input_off",
+        title="Turn off the load's input",
+        effect=Effect.CONFIGURE,
+        on_invalid=lambda driver, _: driver._past_everything(),
+    )
+    async def input_off(self, call: CallContext, args: InputOffArgs) -> SafeReport:
+        """Turn the load's input off and check that it stopped drawing.
+        This jumps the queue without asking. It works while the user has the panel,
+        then hands the panel back. That returns the panel to its home screen and
+        cancels an edit there. Check the reading for off, on or unknown."""
+        unit = self.unit.name
+        route = call.authority.route
+
+        def turn_off(ctx: SequenceContext) -> SafeReport:
+            report = self._turn_off(ctx, emergency=ctx.identity_delegated)
+            if report.outputs[INPUT] != "off":
+                ctx.note(PAST_EVERYTHING)
+            return report
+
+        async def submit() -> SafeReport:
+            return await call.app.workers[unit].submit(
+                turn_off,
+                label=f"{unit}_input_off",
+                authority=call.authority,
+                writes=True,
+                deadline_s=TURN_OFF_S,
+                priority=Priority.SAFE,
+                allow_unhealthy=route == "safe",
+            )
+
+        try:
+            try:
+                return await submit()
+            except DeviceGone:
+                # A load that restarts in the middle of a stop, or a cable plugged
+                # back in, takes a new connection. The worker opens one, and checks
+                # the identity again, only for a new call. Turning off twice is safe.
+                return await submit()
+        except Exception as error:
+            raised = self._failed_stop(error)
+            if raised is error:
+                raise
+            raise raised from error
+
+    def _failed_stop(self, error: Exception) -> Exception:
+        """What a failed turn-off raises: it always names bench_safe, which goes
+        past a lease and a quarantine, and the panel."""
+        raised = error
+        if isinstance(error, TransportError):
+            unit = self.unit.name
+            raised = ToolError(
+                f"{unit}'s link failed during the turn-off ({_described(error)})."
+                f" {INPUT} is unknown.",
+                unit=unit,
+            )
+            for note in getattr(error, "__notes__", ()):
+                raised.add_note(note)
+        shown = "\n".join([str(raised), *getattr(raised, "__notes__", ())])
+        if "bench_safe" not in shown or self.panel_stop() not in shown:
+            raised.add_note(self._past_everything())
+        return raised
+
+    # The other tools
+
+    def _not_yet(self, name: str) -> NoReturn:
+        unit = self.unit.name
+        raise ToolError(
+            f"{unit}_{name} isn't available yet, so nothing was sent.",
+            unit=unit,
+            next_step=f"{unit}_input_off and bench_safe work",
+        )
+
+    @tool(name="status", title="Load status", effect=Effect.PASSIVE)
+    async def status(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Read the load's input, mode, setpoint, readings, protection levels and timer.
+        Not available yet. Reading returns the panel to its home screen and cancels
+        an edit there."""
+        self._not_yet("status")
+
+    @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
+    async def configure(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Change the load's mode or setpoint.
+        Not available yet. It returns the panel to its home screen and cancels an
+        edit there."""
+        self._not_yet("configure")
+
+    @tool(
+        name="preview_input_on",
+        title="Preview turning on the load's input",
+        effect=Effect.PASSIVE,
+    )
+    async def preview_input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Prepare the exact arguments for turning the load's input on.
+        Not available yet. Reading returns the panel to its home screen and cancels
+        an edit there."""
+        self._not_yet("preview_input_on")
+
+    @tool(name="input_on", title="Turn on the load's input", effect=Effect.ENERGIZE)
+    async def input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Turn on the load's input so it draws power from the source, within limits you approve.
+        Not available yet. It returns the panel to its home screen and cancels an
+        edit there."""
+        # Nothing here turns the input on. The one method that will must check,
+        # right before its send, that ctx.commit has run in the same sequence
+        # (ctx.op_id is set): ctx.send doesn't refuse an energizing command that
+        # was never committed.
+        self._not_yet("input_on")
+
+    @tool(name="limits_lower", title="Lower the load's limits", effect=Effect.CONFIGURE)
+    async def limits_lower(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Tighten the load's voltage, current and power limits.
+        Not available yet. It returns the panel to its home screen and cancels an
+        edit there."""
+        self._not_yet("limits_lower")
+
+    @tool(
+        name="limits_raise",
+        title="Raise the load's limits",
+        effect=Effect.ENERGIZE,
+        armable=False,
+    )
+    async def limits_raise(self, call: CallContext, args: NoArgs) -> ToolResult:
+        """Loosen the load's voltage, current and power limits.
+        Not available yet. It returns the panel to its home screen and cancels an
+        edit there."""
+        self._not_yet("limits_raise")

@@ -1,0 +1,207 @@
+"""The load class owns the tool surface, the limits and the sequences."""
+
+import pytest
+
+from beamfind.config import ConfigError
+from beamfind.effects import Effect
+from beamfind.instruments.base import ToolError, check_driver, tool_effects
+from beamfind.load.driver import LoadDriver
+from beamfind.load.limits import LoadModelRow
+from beamfind.transports.serial import LineFraming
+
+ROW = LoadModelRow(
+    "ACME",
+    "L1",
+    None,
+    False,
+    frozenset(),
+    volts=150,
+    amps=20,
+    watts=300,
+    profile="acme",
+)
+LIMITS = {"volts": 30, "amps": 2, "watts": "none"}
+
+
+class ExampleFamily(LoadDriver):
+    """A concrete family for checks that must work without a connection."""
+
+    model = "example_load"
+    models = (ROW,)
+    vid = None
+    catalog_file = "example_load.json"
+    family_label = "Example"
+    checked_text = None
+    untested_sentence = "Watch the input."
+    local_key = "Local"
+    transport_kind = "serial"
+    line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
+
+    @classmethod
+    def open_transport(cls, unit):
+        raise AssertionError("the example load is never opened")
+
+    def _no_io(self, *args, **kwargs):
+        raise AssertionError("unexpected instrument access")
+
+    def read_input(self, ctx):
+        self._no_io()
+
+    read_measurements = read_messages = send_off = read_input
+    enter_remote = leave_remote = restarted = read_input
+    reads_input = input_state = found_local = read_input
+
+    def panel_stop(self):
+        return "Press its Off key."
+
+
+@pytest.fixture
+def load_unit(unit_config):
+    def build(**overrides):
+        return unit_config(
+            **{
+                "name": "load",
+                "driver": ExampleFamily.model,
+                "usb_vid": "1a86",
+                "usb_pid": "7523",
+                "baud": 115200,
+                "data_bits": 8,
+                "parity": "none",
+                "stop_bits": 1,
+                "flow_control": "none",
+                "limits": {"INPUT": LIMITS},
+                "wiring": {"INPUT": "supply CH1"},
+            }
+            | overrides
+        )
+
+    return build
+
+
+def test_check_class_refuses_a_concrete_model(monkeypatch):
+    assert not hasattr(LoadDriver, "model")
+    check_driver(ExampleFamily)
+
+    def replaced(self, *args, **kwargs):
+        return None
+
+    # The sequences and the refusals stay the class's, and so does the tool list.
+    for name in ("begin_write", "make_safe", "input_off", "validate_unit"):
+        changed = type("Changed", (ExampleFamily,), {name: replaced})
+        with pytest.raises(TypeError, match=name):
+            check_driver(changed)
+
+    for name, value in (
+        ("local_key", None),
+        ("output_bearing", False),
+        ("send_off", LoadDriver.send_off),
+        ("send_off", lambda self: None),
+    ):
+        changed = type("Changed", (ExampleFamily,), {name: value})
+        with pytest.raises(TypeError):
+            check_driver(changed)
+
+    monkeypatch.setattr(LoadDriver, "model", "concrete", raising=False)
+    with pytest.raises(TypeError, match="model"):
+        check_driver(ExampleFamily)
+
+
+def test_tools_and_effects_are_declared_once(load_unit):
+    # Each tool's effect, whether a grant can run it, and its opening sentence.
+    expected = {
+        "status": (
+            Effect.PASSIVE,
+            False,
+            (
+                "Read the load's input, mode, setpoint, readings, protection levels"
+                " and timer."
+            ),
+        ),
+        "configure": (
+            Effect.CONFIGURE,
+            False,
+            "Change the load's mode or setpoint.",
+        ),
+        "preview_input_on": (
+            Effect.PASSIVE,
+            False,
+            "Prepare the exact arguments for turning the load's input on.",
+        ),
+        "input_on": (
+            Effect.ENERGIZE,
+            True,
+            (
+                "Turn on the load's input so it draws power from the source, within"
+                " limits you approve."
+            ),
+        ),
+        "input_off": (
+            Effect.CONFIGURE,
+            False,
+            "Turn the load's input off and check that it stopped drawing.",
+        ),
+        "limits_lower": (
+            Effect.CONFIGURE,
+            False,
+            "Tighten the load's voltage, current and power limits.",
+        ),
+        "limits_raise": (
+            Effect.ENERGIZE,
+            False,
+            "Loosen the load's voltage, current and power limits.",
+        ),
+    }
+    effects = {name: effect for name, (effect, _, _) in expected.items()}
+    assert tool_effects(LoadDriver) == tool_effects(ExampleFamily) == effects
+    tools = {
+        spec.name.removeprefix("load_"): spec
+        for spec in ExampleFamily(load_unit()).tool_specs("load")
+    }
+    assert tools.keys() == expected.keys()
+    for name, (effect, armable, sentence) in expected.items():
+        spec = tools[name]
+        assert spec.marked == (effect is Effect.ENERGIZE), name
+        assert spec.armable == armable, name
+        assert spec.description.startswith(sentence + "\n"), name
+        # Taking remote disturbs whoever is at the panel, so each tool that does
+        # says so.
+        assert "home screen" in spec.description, name
+
+
+def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
+    for missing in LIMITS:
+        given = {name: value for name, value in LIMITS.items() if name != missing}
+        with pytest.raises(ConfigError, match=f"{missing}: field required"):
+            ExampleFamily(load_unit(limits={"INPUT": given}))
+    for value in (0, 0.0, -1):
+        with pytest.raises(ConfigError, match="0 as no protection"):
+            ExampleFamily(load_unit(limits={"INPUT": LIMITS | {"amps": value}}))
+    for value in ("max", True):
+        with pytest.raises(ConfigError, match="amps: expected"):
+            ExampleFamily(load_unit(limits={"INPUT": LIMITS | {"amps": value}}))
+    for channels in ({}, {"CH1": LIMITS}, {"INPUT": LIMITS, "CH1": LIMITS}):
+        with pytest.raises(ConfigError, match="one limits table, INPUT"):
+            ExampleFamily(load_unit(limits=channels))
+
+    # A "none" has no number until the load is identified, even beside numbers.
+    driver = ExampleFamily(load_unit())
+    policy = driver.policy("INPUT")
+    assert driver.check_policy("INPUT", policy) is None
+    assert driver.check_policy("CH1", policy)
+    assert driver.limit_lines() == [
+        "INPUT up to 30 V, 2 A and the model's rating in watts"
+    ]
+    for read in (
+        lambda: driver.ceilings("INPUT"),
+        lambda: driver.resolve_watts(policy),
+    ):
+        with pytest.raises(ToolError, match="load_status"):
+            read()
+
+    driver.row = ROW
+    limit = driver.ceilings("INPUT")
+    assert (limit.volts, limit.amps, driver.resolve_watts(policy)) == (30, 2, 300)
+    assert driver.limit_lines() == ["INPUT up to 30 V, 2 A and 300 W (the L1's rating)"]
+    unlimited = dict.fromkeys(LIMITS, "none")
+    limit = driver.resolve("INPUT", unlimited)
+    assert (limit.volts, limit.amps, driver.resolve_watts(unlimited)) == (150, 20, 300)
