@@ -57,8 +57,8 @@ including the one inside the identity reply. Keep reports made with `--keep-seri
 
 ## 3. Split the code by equipment class, family and model
 
-Start in `src/beamfind/instruments/base.py`. A unit is one instrument named in a bench file.
-Write one `Driver` subclass per family. It can serve many units and models.
+Start in `src/beamfind/instruments/base.py`. Write one `Driver` subclass per family.
+It can serve many instruments and models.
 
 ### Reuse the equipment class
 
@@ -91,6 +91,71 @@ from step 10 even if no model has been checked yet.
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`.
 
+### Generator families
+
+Subclass `GeneratorDriver` from `src/beamfind/generator/driver.py`. The class owns all twelve
+tools, their effects and sequences, including the approval checks, live write order, turn-offs,
+service timer and recovery. `GeneratorDriver.check_class` checks the family hooks, rejects
+overrides of shared methods such as `make_safe` and requires `output_bearing=True`,
+`quarantine_exit="safe"` and `GENERATOR_LIMITS`.
+
+Follow `TekAFGFamily` in `src/beamfind/instruments/tek_afg.py`. Supply the catalog, identity
+fields, `parse_firmware`, `open_transport`, `simulator` and `instructions_paragraph`. Use
+`GeneratorModelRow` in `generator/levels.py` for each model. Give the channel names,
+source resistance, open-circuit peak, load range and voltage resolution.
+The configured channels select the first matching row even before identification.
+The class checks the identified row against that selection.
+Specialize `load_problem`, `minimum_amplitude`, `displayed_levels`
+and `readback_errors` for the model's display and rounding. Verify that the settled peaks of
+every supported mode fit the class's [peak calculation](README.md#using-the-generator).
+
+Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
+reply formats and recovery procedures in the family and its transport. For example,
+`TekAFGTransport` resynchronizes the link on open and clear. Set `sim_transport` to exercise
+that transport in simulation too. The AFG panel stays local during USB control.
+`enter_write` and `leave_write` both record that state.
+
+| What the class needs | What the family supplies |
+|---|---|
+| Fresh state | `read_settings` returns normalized values and `None` for unread fields. `external_inputs` identifies external or unknown sources. `read_limits` reports the instrument's own limits. |
+| Display and settings | `set_load` and `set_vpp` restore the display. `check_setting` validates and normalizes a value. `setting_order` orders coupled controls while preserving independent level writes. `write_setting` sends one setting and names others it may move. `setting_matches` checks the rounded result. |
+| Output state and switching | `read_output` returns on, off or unknown. `output_entry` and `output_state` identify and decode output queries. `send_on` requires a commit. `send_off` only sends the stop. The class verifies it. Override `send_trigger` for a manual trigger. |
+| Panel and connection | `panel_locked`, `release_panel` and `power_on` handle the lock and read the startup setting. `enter_write` and `leave_write` handle remote mode. `read_errors` drains and classifies errors. `cannot_clear` recognizes failed recovery and `panel_stop` gives the physical stop action. |
+| Fixed outputs | `fixed_outputs` describes signals Beamfind cannot switch, including their wiring. Override `always_live` for shorter approval notes. Keep these signals out of the switchable channel list. |
+| Direct commands | Implement `check_parsed`, `check_wire`, `live_predicates` and `check_limits`. Require all switchable outputs to read off before a direct setting. Enforce restrictions on argument values at the send point too. |
+
+For writable waveform memory, inherit `WaveformHooks` alongside `GeneratorDriver`.
+`selected_waveforms` includes active modulators and returns `None` for uncertain selection.
+Validate the whole cycle in `encode_waveform` before `prepare_waveform` and `upload_waveform`.
+Use `ctx.send_block` for an internal binary setter. Check protection with `slot_locked` and
+copy with `save_waveform` only after the class commits the overwrite.
+
+**Signed limits and grants.** The class resolves `low` and `high` at the declared `load` to
+a `LevelRange`. Each `"none"` uses the corresponding rated endpoint rounded inward to the
+model's resolution. `format_range` in `generator/levels.py` writes the same signed voltages
+and load everywhere, for example `CH1 −1 V to +1 V at High Z`. `format_change` shows each
+side at its own load. The class implements two hooks for the rest of the service.
+
+- `limit_lines()` shows current limits. Pass `policies=` for proposed limits or `ranges=`
+  for grant ranges at the current load. Setup uses these lines for `shown`.
+- `grant_notes(ranges)` adds the instrument name, fixed outputs and timer warning. Both
+  previews return these lines as `grant_notes` for `bench_arm` to check against `notes`.
+
+The class passes the entire approved envelope per channel to `ctx.commit`. An armed call
+must fit the grant and the limits, including each intermediate state it leaves. Its timer
+must fit the grant's remaining time. The session's permission to make live changes
+within that envelope (its cover) ends no later than the grant. Tightening limits or changing
+the load revokes grants covering the generator.
+Changing the load requires a prompted raise with all channels verified off.
+
+**Conformance.** Follow `tests/instruments/test_tek_afg.py`. Build an `Adapter` from
+`tests/generator/conformance.py` with the family, simulator, transport, panel actions, wire
+spellings, link fault controls and waveform helpers. Parametrize over `CHECKS` and await
+`run_conformance(ADAPTER, tmp_path=tmp_path, only=check)`. The suite starts with the first
+channel off at High Z. It exercises real workers, including stops on a stuck link, waveform
+guards, limits, grants and live changes. Keep tests of literal replies and transport recovery
+in the family's own suite.
+
 ### Fill the model table
 
 Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `KEITHLEY_ROWS` and
@@ -103,7 +168,7 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   The default `open_transport` finds a USBTMC device by vendor, one of the table's product IDs and
   the configured USB serial. `bench_scan` uses the IDs to list possible models without sending
   anything to the instrument. Only the identity check can confirm the model.
-- Set `name_seen` only for a name reported by a real unit. Start `bench_checked` at `frozenset()`
+- Set `name_seen` only for a name reported by a real instrument. Start `bench_checked` at `frozenset()`
   until you have evidence for that model.
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
@@ -126,8 +191,8 @@ Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`ScopeDriver.check_class` refuses an override. Implement the rest. Submit each instrument sequence to the unit's worker with the caller's
-authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
+`ScopeDriver.check_class` refuses an override. Implement the rest. Submit each sequence to the instrument's worker
+with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
 waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
 
 1. Check the configuration in `validate_unit(unit)`. Before writes on a new connection,
@@ -161,8 +226,8 @@ Set `output_bearing=True` if the instrument has outputs to switch off. In
 `src/beamfind/bench_tools.py`, `bench_safe` asks only these drivers to turn everything off. It
 bypasses leases, drain and quarantine. Keep identity checks in place.
 
-- Implement `make_safe(ctx)` for a healthy unit and `emergency_off(ctx)` for a quarantined or
-  wedged unit. The Keithley emergency path clears the transport, verifies identity itself and
+- Implement `make_safe(ctx)` for a healthy instrument and `emergency_off(ctx)` for a quarantined or
+  wedged instrument. The Keithley emergency path clears the transport, verifies identity itself and
   turns the master off without running connection setup first. Use `turning_off=True` for stop
   sequences.
 - Both hooks return a `SafeReport`. Include `on`, `off` or `unknown` in `outputs` for each output
@@ -197,8 +262,8 @@ Choose the effect once, from what the operation can do. Never change it at run t
 | Effect | Use it for |
 |---|---|
 | PASSIVE | Read state or data. Connection setup may still install requested caps. |
-| CONFIGURE | Change settings without energizing, or turn outputs off. |
-| ENERGIZE | Turn on, change a live output or loosen protection. |
+| CONFIGURE | Change settings, including live generator changes within the session's cover, or turn outputs off. |
+| ENERGIZE | Turn on, change a live supply output, approve a generator envelope or loosen protection. |
 | DESTRUCTIVE | Overwrite saved settings, as with a supply setup save. |
 | FORBIDDEN | Never send this form or offer a tool for it, for example panel lockout. |
 
@@ -212,21 +277,22 @@ async def status(self, call: CallContext, args: StatusArgs) -> SupplyStatus:
 ```
 
 Use `ToolInput` for the arguments and nested input models to reject unknown keys. Return a
-`ToolResult` subclass. The docstring describes the tool. Beamfind adds the unit name, so `status`
+`ToolResult` subclass. The docstring describes the tool. Beamfind adds the instrument name, so `status`
 can become `supply_status`.
 
 Only ENERGIZE and DESTRUCTIVE tools get `_meta["anthropic/requiresUserInteraction"]` set to
 `true`. Claude Code prompts for each marked call. Only PASSIVE tools get `readOnlyHint` set
 to true. A PASSIVE tool that writes Beamfind's own store declares `read_only=False`, as the
-scope setup snapshot does. On an output-bearing unit, `bench_armed_call` can run a driver's
+scope setup snapshot does. On an output-bearing instrument, `bench_armed_call` can run a driver's
 ENERGIZE tool under a matching grant by default. Set `armable=False` for prompt-only actions
 such as raising limits.
 
 Before an energizing or destructive write, re-read the facts it depends on in the same sequence.
 Refuse a mismatch. Call `ctx.commit(effect, detail, values, timer_s=...)` before the write so the
-worker checks approval and syncs the intent. `values` maps each affected output to a
-`ChannelLimit`; for each quantity, use the larger of the requested value and what the instrument
-will hold. See step 9 for the limits gate.
+worker checks approval and syncs the intent. For a generator, `values` maps each channel to
+its envelope as a `LevelRange`. For a supply, map each affected output to a `ChannelLimit`.
+For each quantity use the larger of the requested value and what the supply will hold.
+See step 9 for the limits gate.
 
 For a supply turn-on, check every output that will go live. Verify requested caps and read back
 the timer setting before switching on the master. Only a prompt can authorize disabling the timer.
@@ -307,14 +373,14 @@ DMM4020 *Users Manual* (pp. 4-16 to 4-26) and `DIODE2` from the Fluke 45 *Users 
 - Optional catalog `notes` cover all direct commands on the model. Keep them within 300
   characters. `command_search` shows them once when a hit has a catalog form.
 - Write `<unit>_set_live` in descriptions, reasons and notes. The tools substitute the configured
-  unit name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
+  instrument name. `tests/catalog/test_model.py` rejects hard-coded `supply_`, `scope_`, `meter_` and
   `generator_` tool names.
 
 ## 6. Build the simulator
 
 For USBTMC, implement `SimDevice` from `src/beamfind/sim/kernel.py`. Set the driver's `simulator` to a factory
 taking `(unit, state_file, kill_after, stall_after)`. The app uses it for `--simulate`. Give tests
-the same device and make its identity match the test unit. See `src/beamfind/sim/keithley2230.py`
+the same device and make its identity match the test instrument. See `src/beamfind/sim/keithley2230.py`
 and `src/beamfind/sim/tek_mso2000.py`.
 
 For serial, implement `SimLineDevice` from `src/beamfind/sim/serial_port.py`. See
@@ -414,12 +480,15 @@ registry, without opening a device (`src/beamfind/daemon.py`).
 
 ## 9. Handle limits for families that have them
 
+For the signed range and load rules, see [Generator families](#generator-families). The
+examples below use supply limits.
+
 ### Declaring a class's limits
 
 1. Set `limits_model` to a `LimitsModel` from `src/beamfind/limits.py`. Give each `LimitField` a
    kind. A smaller ceiling or larger floor tightens protection. For either, `"none"` is loosest.
-   Enabling a cap tightens protection. A fixed field cannot change through the tools. Use
-   `needs_numeric` for cap dependencies and `cross_check` across fields.
+   Enabling a cap tightens protection. A fixed field stays fixed unless it opts into
+   `change_is_raise=True`, as the generator's load does. Use `needs_numeric` for cap dependencies and `cross_check` across fields.
 2. List only supported cap names in `caps`. Keithley restricts `SUPPLY_LIMITS` to
    `supply_volts_cap` and rejects `supply_amps_cap` even when false. An omitted supported cap
    defaults to false in the file. A true voltage cap needs numeric volts. Every row needs `volts`
@@ -439,7 +508,7 @@ registry, without opening a device (`src/beamfind/daemon.py`).
    cap flags and `high_voltage_v`. Compare loaded values. Refuse mixed directions and unchanged
    requests.
 
-Run both tools on the unit's worker. Follow `_limits_sequence` for write framing. Changes to a
+Run both tools on the instrument's worker. Follow `_limits_sequence` for write framing. Changes to a
 physical channel's volts, amps or cap use a write sequence. A physical row's high-voltage line
 alone needs no setpoint check. For a changed combined row in use, check the state and setpoints on
 the channel controlling the pair. Defer member cap work while paired.
@@ -490,11 +559,11 @@ worker's commit barrier so turn-offs can proceed.
 For each accepted identity, the `untested(identity)` classmethod checks the parsed firmware
 against that row's `bench_checked`. For an unchecked pair it builds a notice from `family_label`,
 `checked_text` and `untested_sentence`. Check that the notice appears on the first delivered
-result and stays visible in `bench_status` and the unit's status on that connection. See
+result and stays visible in `bench_status` and the instrument's status on that connection. See
 `test_notice_in_three_places_only` in `tests/scope/test_status.py` for an example, and
 `tests/instruments/test_tek_mso2000_base.py` for a family's own notice tests. The instance hook
 `connection_notes(identity)` adds first-result notes on each connection, such as Keithley's Output
-Recall warning, even on checked units.
+Recall warning, even on checked instruments.
 
 When a report arrives, compare its serial-blanked `*IDN?` and probe results with the maker, model
 and layout in the table. Add or correct rows for different names or product IDs. Update
