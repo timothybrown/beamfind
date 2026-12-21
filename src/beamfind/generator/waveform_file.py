@@ -4,6 +4,7 @@ import os
 import re
 import socket
 import stat
+from codecs import BOM_UTF8
 from io import BytesIO
 
 from beamfind.generator.hooks import WaveformHooks
@@ -43,7 +44,8 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
     first = True
     count = 0
     line = 0
-    for line, raw in enumerate(BytesIO(_read(path)), 1):
+    data = _read(path).removeprefix(BOM_UTF8)
+    for line, raw in enumerate(BytesIO(data), 1):
         try:
             if b"\x00" in raw:
                 raise ValueError

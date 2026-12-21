@@ -22,6 +22,15 @@ async def test_load_full_waveform(tmp_path):
         assert r.sim.edit == points
 
 
+async def test_utf8_bom_preserves_first_sample(tmp_path):
+    path = tmp_path / "cycle.txt"
+    path.write_text("100\n200\n300\n", encoding="utf-8-sig")
+    async with generator_rig(ADAPTER, tmp_path) as r:
+        loaded = await r.tool("arb_load", file=str(path))
+        assert loaded.points == 3
+        assert r.sim.edit == (100, 200, 300)
+
+
 async def test_load_header_blank_lines_and_mixed_separators(tmp_path):
     path = tmp_path / "cycle.csv"
     data = b" \t\r\nprivate,header\r\n0, 0007\r\n\r\n35\t42  16382\r\n"
