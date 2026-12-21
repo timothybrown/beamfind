@@ -1,5 +1,28 @@
-"""The limits frame: read a lower and a raise into checked policies, then prepare
-and publish the bench file's change on the instrument's worker."""
+"""The limits frame: how an instrument's limits tools change its limits in the
+bench file, on the instrument's worker.
+
+**Reading** (``lower_policies``, ``complete_policies``). A lower names only the
+fields it changes. Every one must tighten (a number in place of "none" does),
+and each channel's merged policy must be one the driver accepts. A raise gives
+whole tables for exactly the instrument's channels. The refusals are in the
+class's words (``LimitsWords``).
+
+**Preparing** (``prepare_limits``) writes only the fields that change and checks
+the whole resulting bench file against the configuration in force. It writes
+nothing to disk.
+
+**Publishing** (``LimitsChange.publish``) writes the file and puts the change in
+force, ends the instrument's grants when the caller gives a reason to, and
+audits the change. Its result is the class's own.
+
+A waiting turn-off always goes first (``yield_to_turn_off``). A raise that fails
+after its commit returns ``FailedRaise``, so that the worker journals the
+outcome the sequence set.
+
+What stays the class's: its change line, its checks of the instrument, the gate
+the change passes (``record_change`` for a lower, ``commit_limits`` with its
+recheck for a raise), the outcome it records, and which grants a change ends.
+"""
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -21,6 +44,27 @@ from beamfind.workers import SequenceContext
 # them; and the policies read from them, one plain dict a channel.
 type Tables = Mapping[str, Mapping[str, object]]
 type Policies = dict[str, dict[str, PolicyValue]]
+
+
+@dataclass(frozen=True)
+class LimitsWords:
+    """The class's words for refusing a lower's or a raise's tables. Each is a
+    template that may name the instrument as ``{name}``."""
+
+    # A lower names channels the instrument lacks, listed as ``{channels}``.
+    unknown_channels: str
+    # A lower's fields can't be read or compared, for the reason ``{error}``,
+    # such as a change that tightens one field and loosens another.
+    unreadable: str
+    # A lower would loosen a field, or change one that only a raise changes.
+    loosens: str
+    # A lower changes nothing.
+    unchanged: str
+    # A lower gives no field for the channel ``{channel}``, or gives one as it is.
+    channel_unchanged: str
+    # A raise's tables don't name exactly the instrument's channels, listed in
+    # the bench file's order as ``{channels}``.
+    incomplete: str
 
 
 def yield_to_turn_off(ctx: SequenceContext) -> None:
@@ -145,13 +189,18 @@ def prepare_limits(
     return LimitsChange(before, after, change, candidate)
 
 
-def lower_policies(driver: Driver, limits: Tables) -> tuple[Policies, Policies]:
+def lower_policies(
+    driver: Driver, limits: Tables, words: LimitsWords
+) -> tuple[Policies, Policies]:
     """``driver``'s policies in force on the channels ``limits`` names, and those
-    policies with ``limits`` merged in, refused unless every field given tightens
-    and each merged policy is one ``driver`` accepts (``check_policy``)."""
+    policies with ``limits`` merged in, refused in ``words`` unless every field
+    given tightens and each merged policy is one ``driver`` accepts
+    (``check_policy``)."""
     model = driver.limits_model
+    name = driver.unit.name
     if unknown := limits.keys() - driver.unit.limits.keys():
-        raise ToolError(f"Unknown generator channels: {', '.join(sorted(unknown))}")
+        channels = ", ".join(sorted(unknown))
+        raise ToolError(words.unknown_channels.format(channels=channels, name=name))
     before = {ch: dict(driver.policy(ch)) for ch in limits}
     try:
         partial = {ch: model.parse_partial(ch, t) for ch, t in limits.items()}
@@ -160,19 +209,15 @@ def lower_policies(driver: Driver, limits: Tables) -> tuple[Policies, Policies]:
         # must point to the marked tool for the fields that loosen.
         direction = classify(model, before, proposed)
     except LimitsError as e:
-        raise ToolError(f"{e}. Use {driver.unit.name}_limits_raise for a raise.") from e
+        raise ToolError(words.unreadable.format(error=e, name=name)) from e
     if direction == "raise":
-        raise ToolError(
-            f"To loosen a bound or change the load, use {driver.unit.name}_limits_raise."
-        )
+        raise ToolError(words.loosens.format(name=name))
     if direction != "lower":
-        raise ToolError("Reduce high or increase low. Leave unchanged values out.")
+        raise ToolError(words.unchanged.format(name=name))
     after = {}
     for ch, fields in partial.items():
         if not fields or any(before[ch][k] == v for k, v in fields.items()):
-            raise ToolError(
-                f"For {ch}, reduce high or increase low. Leave unchanged values out."
-            )
+            raise ToolError(words.channel_unchanged.format(channel=ch, name=name))
         try:
             policy = model.merge(ch, before[ch], fields)
         except LimitsError as e:
@@ -183,12 +228,14 @@ def lower_policies(driver: Driver, limits: Tables) -> tuple[Policies, Policies]:
     return before, after
 
 
-def complete_policies(driver: Driver, tables: Tables) -> Policies:
+def complete_policies(driver: Driver, tables: Tables, words: LimitsWords) -> Policies:
     """A raise's ``before`` or ``after``: a whole policy for every channel of
-    ``driver`` and no other, each read by its ``limits_model``."""
+    ``driver`` and no other, each read by its ``limits_model``, refused in
+    ``words`` otherwise."""
     if tables.keys() != driver.unit.limits.keys():
+        channels = ", ".join(driver.unit.limits)
         raise ToolError(
-            f"Give high, low and load for exactly {', '.join(driver.unit.limits)}."
+            words.incomplete.format(channels=channels, name=driver.unit.name)
         )
     try:
         return {

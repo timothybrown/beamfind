@@ -35,6 +35,7 @@ from beamfind.generator.levels import (
     peaks,
     resolve_limits,
 )
+from beamfind.generator.limit_changes import LIMITS_WORDS
 from beamfind.generator.live import (
     COVER_REASONS,
     DEFAULT_TIMER_S,
@@ -406,7 +407,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         }
 
     def _complete_policies(self, tables: LimitTables) -> LimitTables:
-        return complete_policies(self, tables)
+        return complete_policies(self, tables, LIMITS_WORDS)
 
     def _proposed_change(self, after: LimitTables) -> str:
         before = {ch: self.policy(ch) for ch in self.unit.limits}
@@ -2758,7 +2759,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise self._link_error(error, "the trigger") from error
 
     def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
-        return lower_policies(self, limits)
+        return lower_policies(self, limits, LIMITS_WORDS)
 
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
