@@ -2,7 +2,7 @@
 
 Beamfind drives instruments by class, then by model family. Each family below has one driver, named by the `driver` key in the bench file.
 
-- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. Every other listed combination is accepted, but each connection's first result, `bench_status` and the unit's status show an untested notice until someone reports it working.
+- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
 - **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
 - **To add a family,** see [DRIVERS.md](DRIVERS.md).
@@ -26,9 +26,7 @@ The Keithley 2220/2230 driver uses USBTMC (USB Test and Measurement Class). Linu
 
 Beamfind accepts any firmware version on a listed model. It sends only queries whose exact text was verified on the bench-checked 2230-30-1. A supply that doesn't answer a query may lock up its USB interface until cleared.
 
-Every model and firmware combination outside the one checked on the bench gets the untested notice. For example:
-
-> Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model 2230G-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs you turn on. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
+Every other model and firmware combination gets the untested notice. For example, a 2230G-30-1 on firmware 1.16-1.04 gets a warning to watch the first outputs you turn on.
 
 If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#trying-a-change-on-the-bench) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
 
@@ -64,9 +62,7 @@ The `tek_mso2000` driver uses USBTMC. The [scope tools](README.md#using-the-scop
 | `MSO2014` | 4 | 100 MHz | — |
 | `MSO2024` | 4 | 200 MHz | — |
 
-Beamfind accepts other firmware on these models. For any combination outside the one checked on the bench, `scope_status`, `bench_status` and the first tool result on each scope connection carry a notice like this one.
-
-> Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been checked only with an MSO2024B on firmware v1.56; this unit is model DPO2002B on firmware v1.56. The family shares one command set, so it should work; if the scope doesn't answer a query, Beamfind quarantines it and tries to recover it. If it works, or if you hit a bug, please say so at github.com/timothybrown/beamfind/issues.
+Beamfind accepts other firmware on these models. For any combination outside the one checked on the bench, `scope_status`, `bench_status` and the first tool result on each scope connection carry a notice. For example, a DPO2002B on firmware v1.56 gets a warning that Beamfind quarantines an unresponsive scope and tries to recover it.
 
 On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried.
 
@@ -92,8 +88,15 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 - Only `dmm4020` offers wire selection for resistance. Status reports the wire mode last sent, and the secondary range is available only on this profile. `DIODE2` is specific to `fluke45` (p. 5-22).
 - Set trigger types 1 to 3 only. Types 4 and 5 allow `latest` reads only. Disable print-only mode at the panel before use. No tool saves or recalls a meter setup, resets the meter or runs its self-test.
 
-## Planned
+## Function generators
 
-No dates; see the [roadmap](README.md#tested-setup-and-roadmap).
+### Tektronix AFG2021 (`tek_afg` driver)
 
-- **Function generators:** the Tektronix AFG2021.
+| Model | Switchable output | Fixed output | Bench-checked firmware |
+|---|---|---|---|
+| AFG2021 | CH1 | Trigger Out | `1.1.9` |
+
+The [generator tools](README.md#using-the-generator) use USBTMC. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](README.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
+
+- **CH1** has a [service timer](README.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](README.md#read-this-first).
+- **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
