@@ -50,3 +50,4 @@ def test_review_distinguishes_bare_and_qualified_waveform_queries():
     review = json.loads((CATALOGS / "tek_afg.index-review.json").read_text())
     assert "TRACe:DATA?" in review["unverified_queries"]
     assert "TRACe:DATA? EMEMORY" in review["unverified_renderings"]
+    assert "TRACe:DATA EMEMory,<binary_block_data>" not in review["deferred_sets"]
