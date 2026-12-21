@@ -124,8 +124,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " digits the AFG shows, and an endpoint write keeps the other end as"
         " held, not as shown. By design a peak is judged at the AFG's displayed"
         " resolution: since a reading rounds such digits away, a displayed peak"
-        " up to half a display step past a limit counts as at the limit, though"
-        " the true peak could lie past it by up to the readings' rounding. A"
+        " up to half a display step past a limit counts as at the limit. The"
+        " true peak can then lie past the limit by that half step plus the"
+        " readings' own rounding, about one display step in all: a shown peak"
+        " of 0.5005 V under 0.5 V can mean a true peak near 0.501 V. A"
         " prediction of a write's result gets no such allowance. Not yet"
         " settled on the bench."
     ),
