@@ -153,6 +153,15 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     load.clock.sleep(0.099)
     assert load.exchange("N?") == IDN
 
+    load.send("INP 0", "CURR 1")
+    load.port.write(b"*ID")
+    load.clock.sleep(0.100)
+    assert load.exchange("CURR 0.05", 0.010) == b""
+    assert load.exchange("INP 1", 0.240) == b""
+    load.send("INP 1")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("CURR?") == b"1.000\n"
+
     # Even a pair that started in CC with the input off can end up live.
     load.send("INP 0")
     assert load.exchange("CURR 0.1", 0.100) == b""

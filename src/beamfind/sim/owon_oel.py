@@ -147,7 +147,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Drop the second write under 20 ms for the two tested pairs and under 250"
         " ms otherwise, even INP 0 after SYST:REM. Count dropped and refused writes"
-        " for pacing. A panel action between writes ends the 20 ms exception." + _OPEN
+        " for pacing, including a write discarded after a partial line. A panel"
+        " action between writes ends the 20 ms exception." + _OPEN
     ),
     (
         "Join fragments below 100 ms. Discard through the next terminator on"
@@ -581,6 +582,8 @@ class SimOwonOEL:
                 text = self._partial.decode("ascii", "replace")
                 self._partial.clear()
                 if self._discard:
+                    if text and not text.endswith("?"):
+                        self._start_write(now)
                     self._log.append(SimEvent(now, "server", "dropped", text))
                     self._discard = False
                 elif text:
@@ -636,12 +639,15 @@ class SimOwonOEL:
             return format(self.settings[header], ".2f" if header == "RES" else ".3f")
         return "ERR"
 
+    def _start_write(self, now: float) -> None:
+        self._last_write = now
+        self._fast_pair = False
+
     def _write(self, command: str, now: float) -> str:
         header, _, value = command.partition(" ")
         fast = self._fast_pair and header in ("CURR", "CURR:PROT")
         too_soon = now < self._last_write + (0.020 if fast else 0.250)
-        self._last_write = now
-        self._fast_pair = False
+        self._start_write(now)
         if too_soon:
             return "dropped"
         if command in ("SYST:REM", "SYSTEM:REMOTE"):
