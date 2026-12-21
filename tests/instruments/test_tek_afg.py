@@ -173,6 +173,40 @@ async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path)
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["unknown", "on", "stale", None])
+async def test_output_on_checks_the_second_output_after_display_repair(tmp_path, fault):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        on = await live._preview(r)
+        if fault == "stale":
+            assert r.sim.panel_set_amplitude(0.8)
+        assert r.sim.panel_set_unit("VRMS")
+        mark = len(r.tap.received)
+
+        def second_output(message):
+            if message == ADAPTER.output and r.tap.received[mark:].count(message) == 2:
+                if fault == "unknown":
+                    return lambda _: b"unreadable\n"
+                if fault == "on":
+                    return lambda _: b"1\n"
+            return None
+
+        r.tap.rewrite = second_output
+        result = await live._call(r, "wave_output_on", on)
+        sent = r.tap.received[mark:]
+        repair = sent.index("SOURce1:VOLTage:UNIT VPP")
+        assert sent[:repair].count(ADAPTER.output) == 1
+        assert ADAPTER.output in sent[repair:]
+        if fault is None:
+            live._ok(result)
+            assert sent.index(ADAPTER.output, repair) < sent.index(ADAPTER.on)
+        else:
+            assert ADAPTER.on not in sent and not live._ops(r)
+            way = {"unknown": "wave_status", "on": "wave_set_live", "stale": "expect"}
+            live._refused(result, way[fault])
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["deadline", "grant", "unknown", "off", None])
 async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:

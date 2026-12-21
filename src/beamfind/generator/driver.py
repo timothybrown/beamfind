@@ -1677,6 +1677,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     current = self._channel(ctx, channel)
                     self.require_off(channel, current.output)
                     current = self.display_basis(ctx, channel, current)
+                    self.require_off(channel, current.output)
                     self.require_basis(current)
                     self._require_no_external(channel, current)
                     currents[channel] = current
