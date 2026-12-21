@@ -717,6 +717,8 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     generator = TekAFGFamily.instructions_paragraph.strip()
     assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
     assert "output_off" in generator and "Trigger Out" in generator
+    for cue in ("preview_output_on", "envelope", "set_live", "timer", "USB"):
+        assert cue in generator
     assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096
 
