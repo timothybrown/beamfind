@@ -27,8 +27,8 @@ suspend. It waits less if ``wait_s()`` gives a shorter delay. The book calls
 when a commit, a settled outcome, a released claim, a new connection or a
 restore could bring a turn-off forward.
 A loop that exits unexpectedly (``stopped``) is not restarted: until the
-service restarts, ``plan`` refuses every new timer, ``"none"`` too, so nothing
-is turned on or changed live, and every turn-off route still works.
+service restarts, ``plan`` refuses every new timer, ``"none"`` too, so no
+turn-on and no set_live runs, and every turn-off route still works.
 
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and

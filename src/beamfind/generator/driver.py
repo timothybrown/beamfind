@@ -1380,12 +1380,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         return "".join(f" {line}." for line in self.always_live())
 
     def _book(self) -> TimerBook:
-        """The service timer every turn-on and live change arms. Without it,
-        nothing is turned on or changed live."""
+        """The service timer every turn-on and live change arms. Without it, no
+        turn-on and no set_live runs."""
         if self.timer is None:
             raise ToolError(
-                "The service timer isn't running for this generator, so nothing is"
-                " turned on or changed live.",
+                "The service timer isn't running for this generator, so no turn-on"
+                " and no set_live runs.",
                 unit=self.unit.name,
                 next_step="Restart the Beamfind service.",
             )
@@ -1395,15 +1395,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _timer_stopped(self) -> ToolError:
         """The refusal while the timer loop is stopped: with nothing to send a
-        timed OFF, nothing is turned on or changed live, whatever the timer."""
+        timed OFF, no turn-on and no set_live runs, whatever the timer. Turning
+        off comes first, since bench_restart is refused while an output is on or
+        a timer stands."""
         unit = self.unit.name
         return ToolError(
-            f"{unit}'s service timer has stopped, so nothing is turned on or"
-            " changed live until the service restarts.",
+            f"{unit}'s service timer has stopped, so no turn-on and no set_live"
+            " runs until the service restarts.",
             unit=unit,
             next_step=(
-                f"Restart the service with bench_restart. Use {unit}_output_off or"
-                " bench_safe to turn off what is on, and check the result."
+                f"First turn the outputs off with {unit}_output_off or bench_safe"
+                " and check the result. Then restart the service with bench_restart,"
+                " which is refused while an output is on or a timer stands."
             ),
         )
 
@@ -2077,10 +2080,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
         for name in order:
             value = changes[name]
             if why := stop():
+                stopped = self.timer is not None and self.timer.is_stopped()
                 raise ToolError(
                     f"{why}, so {name} wasn't sent.",
                     unit=unit,
-                    next_step=f"Check {unit}_status.",
+                    next_step=self._timer_stopped().next_step
+                    if stopped
+                    else f"Check {unit}_status.",
                 )
             if not predict(row, current, {name: value}).within(row, bound):
                 raise ToolError(

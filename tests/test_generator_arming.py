@@ -310,7 +310,12 @@ def _writes(sim, monkeypatch) -> list[bytes]:
 
 
 def _names_the_way_out(said: str) -> bool:
-    return all(w in said for w in ("bench_restart", "afg_output_off", "bench_safe"))
+    """The way out, in order: turn off with either route, then bench_restart,
+    which is refused while an output is on."""
+    if not all(w in said for w in ("bench_restart", "afg_output_off", "bench_safe")):
+        return False
+    restart = said.index("bench_restart")
+    return said.index("afg_output_off") < restart and said.index("bench_safe") < restart
 
 
 @pytest.mark.parametrize("timer_s", [60, "none"])
@@ -394,8 +399,7 @@ async def test_a_timer_loop_that_stops_after_the_commit_stops_the_call(
     refused = await call(app, session, f"afg_{tool}", args)
     said = text(refused)
     assert refused.is_error and "service timer" in said, said
-    if tool == "output_on":
-        assert _names_the_way_out(said), said
+    assert _names_the_way_out(said), said
     op = app.journal.operations(unit="afg")[-1]
     assert op["status"] == "failed", op
     assert sim.output_on == (tool == "set_live")
