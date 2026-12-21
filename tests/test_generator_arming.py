@@ -402,3 +402,17 @@ async def test_a_timer_loop_that_stops_after_the_commit_stops_the_call(
     assert not any(b"OUTP" in m.upper() and b"ON" in m.upper() for m in sent)
     if tool == "set_live":
         assert not any(b"OFFS" in m.upper() for m in sent), sent
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+async def test_a_preview_refuses_an_empty_grant_as_bench_arm_does(bench, tool):
+    app, session, sim = bench
+    inputs: dict = {"grant": {}}
+    if tool == "set_live":
+        sim.panel_channel_on_off()
+        inputs["change"] = {"offset": 0.1}
+    preview = await call(app, session, f"afg_preview_{tool}", inputs)
+    said = text(preview)
+    assert preview.is_error and "at least one channel" in said, said
+    armed = await call(app, session, "bench_arm", arm_args({"afg": {}}, []))
+    assert armed.is_error and "at least one channel" in text(armed), text(armed)

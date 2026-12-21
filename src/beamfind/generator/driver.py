@@ -1576,6 +1576,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if grant is None:
             return None
         unit = self.unit.name
+        if not grant:
+            raise ToolError(
+                f"bench_arm would refuse this grant: name at least one channel of"
+                f" {unit}.",
+                next_step=f"Give a range for {_listed(self.unit.limits)}.",
+            )
         for channel, bounds in grant.items():
             if channel not in self.unit.limits:
                 raise ToolError(
