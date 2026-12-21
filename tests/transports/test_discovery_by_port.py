@@ -4,6 +4,7 @@ import shutil
 
 import pytest
 
+from beamfind.transports import discovery
 from beamfind.transports.discovery import DeviceNode, DiscoveryError, find_serial
 from tests.transports.test_discovery import FakeTtys
 
@@ -28,6 +29,26 @@ def test_a_node_is_found_by_port_and_ids(ttys):
     (ttys._usb_dir("1-6.5") / "idProduct").unlink()
     (ttys._usb_dir("1-6.5") / "idProduct").mkdir()
     assert find(ttys) == DeviceNode(ttys.dev / "ttyUSB1", PORT, "1A86", "7523", "")
+
+
+def test_only_the_serial_is_optional_when_reading_a_port(ttys, monkeypatch):
+    ttys.add_cable("ttyUSB0", PORT, "1a86", "7523", serial="1234567")
+    assert find(ttys).usb_serial == "1234567"
+    read = discovery._read_attribute
+
+    def denied(path):
+        if path.name == unreadable:
+            raise PermissionError(path)
+        return read(path)
+
+    unreadable = "serial"
+    monkeypatch.setattr(discovery, "_read_attribute", denied)
+    assert find(ttys) == DeviceNode(ttys.dev / "ttyUSB0", PORT, "1a86", "7523", "")
+    with pytest.raises(PermissionError):
+        ttys.find_cable("1a86", "7523", "1234567")
+    for unreadable in ("idVendor", "idProduct"):
+        with pytest.raises(DiscoveryError, match="not plugged in"):
+            find(ttys)
 
 
 def test_wrong_ids_at_the_port_read_as_not_plugged_in(ttys):

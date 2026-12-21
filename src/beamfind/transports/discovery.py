@@ -747,12 +747,17 @@ def _serial_at_port(
             raise DiscoveryError(
                 f"{absent} Found {found_vid}:{found_pid} with {found}."
             )
-        serial = _read_attribute(device / "serial") or ""
-        return DeviceNode(nodes[0], port, found_vid, found_pid, serial)
     except (OSError, UnicodeError) as error:
         raise DiscoveryError(
             f"{absent} Couldn't read the USB details. {error}"
         ) from error
+
+    # The port and IDs already identify the cable. Its serial is for display.
+    try:
+        serial = _read_attribute(device / "serial") or ""
+    except OSError, UnicodeError:
+        serial = ""
+    return DeviceNode(nodes[0], port, found_vid, found_pid, serial)
 
 
 def _usb_device_above(device: Path) -> Path | None:
