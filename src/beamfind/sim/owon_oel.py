@@ -104,7 +104,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
         " menus and edits. Panel levels work like serial levels and a local"
-        " On/Off turn-on can draw current but leaves the trip latched." + _OPEN
+        " On/Off turn-on can draw current but leaves the trip latched. A second"
+        " trip adds its flag without erasing the first." + _OPEN
     ),
     (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
@@ -348,6 +349,7 @@ class SimOwonOEL:
         self._lose_reply = False
         self.source = _Source()
         self._trip: str | None = None
+        self._flags: set[str] = set()
         self.fault_position: Literal["before", "after"] = "after"
         self._tail: tuple[float, bytes] | None = None
         self._faults: deque[tuple[float, str]] = deque()
@@ -398,6 +400,7 @@ class SimOwonOEL:
             self._log.append(SimEvent(now, "power", "input", "OFF"))
         self.powered = self._input_on = self.remote = self.menu_open = False
         self.editing = self._trip = self._over = None
+        self._flags.clear()
         self._ready_at = self._sample_at = math.inf
         self._last_write = -math.inf
         self._fast_pair = False
@@ -500,6 +503,7 @@ class SimOwonOEL:
     def _input(self, on: bool, now: float, origin: str) -> None:
         if on and origin == "server":
             self._trip = None
+            self._flags.clear()
         if self._input_on != on:
             self._over = None
             self._input_on = on
@@ -578,6 +582,7 @@ class SimOwonOEL:
                     self._wake_samples(at)
                     return
                 self._trip = name
+                self._flags.add(name)
                 self._log.append(SimEvent(at, "load", "trip", name))
                 self._input(False, at, "load")
                 self._faults.append((at, f"CH1 Output_Fault_Code {_CODES[name]}"))
@@ -713,7 +718,7 @@ class SimOwonOEL:
             readings = self._measurements()
             if command == "MEAS:ALL:INFO?":
                 values = [f"{readings[name]:.3f}" for name in _CODES]
-                flags = [_switch(self._trip == name) for name in _CODES]
+                flags = [_switch(name in self._flags) for name in _CODES]
                 return ",".join(values + flags)
             if command[5:-1] in readings:
                 return f"{readings[command[5:-1]]:.3f}"

@@ -346,6 +346,19 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
 
+    # A second trip after a local turn-on must not erase the first.
+    assert load.read(1) == b"CH1 Output_Fault_Code 2"
+    load.send("SYST:LOC")
+    load.sim.panel_set_level("VOLT", 6)
+    load.sim.panel_set_level("CURR", 0.05)
+    load.sim.panel_on_off()
+    load.clock.sleep(0.500)
+    load.sim.panel_shift_on_off()
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,ON,OFF\n")
+    assert load.read(1) == b"CH1 Output_Fault_Code 8"
+    load.send("CURR:PROT 1", "INP 1")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+
 
 def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_reply():
     load = Load()
