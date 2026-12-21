@@ -30,8 +30,7 @@ def _check_descriptions(tool: Tool):
     descriptions = [tool.title, tool.description]
     if tool.annotations is not None:
         descriptions.append(tool.annotations.title)
-    for schema in (tool.input_schema, tool.output_schema):
-        descriptions.extend(obj.get("description") for obj in _objects(schema))
+    descriptions.extend(obj.get("description") for obj in _objects(tool.input_schema))
     for description in descriptions:
         if isinstance(description, str):
             prose = re.sub(r"\[units[.\]]", " ", description)
@@ -78,6 +77,11 @@ async def test_instrument_wording(tmp_path):
     planted = tools["bench_arm"].model_copy(update={"title": "Arm this unit"})
     with pytest.raises(AssertionError, match="Arm this unit"):
         _check_descriptions(planted)
+
+    planted = tools["bench_arm"].model_copy(
+        update={"output_schema": {"type": "object", "description": "Measurement unit."}}
+    )
+    _check_descriptions(planted)
 
     for name, tool in tools.items():
         for obj in _objects(tool.input_schema):
