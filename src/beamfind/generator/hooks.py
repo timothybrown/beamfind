@@ -1,6 +1,7 @@
 """The normalized operations a family supplies to the generator sequences."""
 
 from abc import ABC, abstractmethod
+from decimal import Decimal
 
 from beamfind.catalog.model import Catalog
 from beamfind.generator.levels import Load, Setting, Settings
@@ -52,6 +53,12 @@ class GeneratorHooks(ABC):
     @abstractmethod
     def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
         """Does the fresh readback agree with the value sent, allowing for rounding?"""
+
+    def display_step(self, name: str, value: Setting) -> Decimal | None:
+        """The step in which the generator shows ``name`` at the reading
+        ``value``, or None if the family gives none. After an endpoint write the
+        other end may move by this much and no more."""
+        return None
 
     @abstractmethod
     def write_setting(

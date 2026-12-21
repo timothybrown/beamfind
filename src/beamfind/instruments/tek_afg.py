@@ -346,7 +346,7 @@ _FIXED_PLACES = {
 # The bench saw a shape change reduce the frequency or drop a mode,
 # and enabling a mode drop the previous one, all without an error. An
 # endpoint write keeps the other end, but that end is shown again from the
-# new rounded pair, so it can read a millivolt away.
+# new rounded pair, so it can read a display step away (display_step).
 _MOVES = {
     "shape": {"frequency", "unit", *_MODES},
     **{name: _MODES - {name} for name in _MODES},
@@ -843,6 +843,12 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
                 step, ROUND_HALF_UP
             )
         return False
+
+    def display_step(self, name: str, value: Setting) -> Decimal | None:
+        # Run 1 showed high and low to four significant digits, down to 1 mV.
+        if name in ("high", "low") and type(value) in (int, float):
+            return _step(value, 4, 3)
+        return None
 
     def write_setting(
         self,

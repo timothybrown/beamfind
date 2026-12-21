@@ -19,6 +19,7 @@ from beamfind.generator.levels import (
     GeneratorModelRow,
     Levels,
     Setting,
+    Settings,
     SignedLimits,
     checked_text_problem,
     contains,
@@ -1968,6 +1969,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 for key, old in previous.settings.items()
                 if key != name and current.settings.get(key) != old
             }
+            # An endpoint write keeps the other end, which the generator shows
+            # again from its new rounded pair: a move of one display step is
+            # that rounding, and anything more is unexplained.
+            other = {"high": "low", "low": "high"}.get(name)
+            if other is not None:
+                expected = expected - {other}
+                if self._ticked(other, previous.settings, current.settings):
+                    expected.add(other)
             side_effects |= moved & expected
             unexpected = moved - expected
             problem = None
@@ -1980,6 +1989,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     f"{name} did not read back as requested: sent {value!r}, read"
                     f" {current.settings[name]!r}"
                 )
+            elif other is not None and current.settings.get(other) is None:
+                problem = f"{channel}'s {other} end read unknown after {name}"
             elif not current.within(row, bound):
                 judged = current.judged_peaks(row)
                 read = "unknown" if judged is None else self._show(channel, judged)
@@ -1997,6 +2008,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     next_step=f"Check {unit}_status.",
                 )
         return current, side_effects
+
+    def _ticked(self, name: str, before: Settings, after: Settings) -> bool:
+        """Whether ``name`` read after a write differs from its earlier reading
+        by at most the generator's display step at either reading."""
+        old, new = before.get(name), after.get(name)
+        if not isinstance(old, int | float) or not isinstance(new, int | float):
+            return False
+        steps = [self.display_step(name, old), self.display_step(name, new)]
+        if None in steps:
+            return False
+        return abs(Decimal(str(new)) - Decimal(str(old))) <= max(steps)
 
     def _live_start(
         self, ctx: SequenceContext, channel: str, before: ChannelStatus

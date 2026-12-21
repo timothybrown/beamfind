@@ -269,6 +269,72 @@ async def test_a_reading_more_than_half_a_step_past_the_bound_stops(tmp_path, ro
             assert live._ops(r)[-1]["status"] == "unknown"
 
 
+async def _endpoint_then_frequency(r, route, change):
+    mark = len(r.tap.received)
+    if route == "set_live":
+        args = await live._live_preview(r, change)
+        mark = len(r.tap.received)
+        result = await live._call(r, "wave_set_live", args)
+    else:
+        result = await live._call(r, "wave_configure", change)
+    writes = live._writes(r, mark)
+    assert len(writes) == 1 and writes[0].startswith("SOURce1:VOLTage:HIGH ")
+    if route == "set_live":
+        assert live._ops(r)[-1]["status"] == "unknown"
+    return result
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+async def test_an_unreadable_other_end_stops_an_endpoint_write(tmp_path, route):
+    policy = {"low": -1, "high": 1, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=0.8, offset=-0.1)
+        await live._turn_on(r)
+        written = []
+
+        def garble(m):
+            if m.startswith("SOURce1:VOLTage:HIGH "):
+                written.append(m)
+            if m == "SOURce1:VOLTage:LOW?" and len(written) == 1:
+                written.append(m)
+                return lambda _: b"unreadable\n"
+            return None
+
+        r.tap.rewrite = garble
+        result = await _endpoint_then_frequency(
+            r, route, {"high": 0.3, "frequency": 2000}
+        )
+        r.tap.rewrite = None
+        live._refused(result, "low", "unknown", "Nothing more was sent")
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+async def test_an_unexplained_move_of_the_other_end_stops_an_endpoint_write(
+    tmp_path, route
+):
+    policy = {"low": -1, "high": 1, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await live._ready(r, amplitude=0.8, offset=-0.1)
+        await live._turn_on(r)
+
+        def move_low(m):
+            # The high end goes where it was sent, but the low end moves from
+            # −0.5 V to −0.4 V, far more than the display's 1 mV step.
+            if m.startswith("SOURce1:VOLTage:HIGH "):
+                r.sim.setup.amplitude, r.sim.setup.offset = 0.72, -0.04
+
+        r.tap.after = move_low
+        result = await _endpoint_then_frequency(
+            r, route, {"high": 0.32, "frequency": 2000}
+        )
+        r.tap.after = None
+        live._refused(result, "low moved unexpectedly after high")
+        status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
+        assert status["settings"]["low"] == -0.4
+
+
 @pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["unknown", "on", "stale", None])
 async def test_output_on_checks_the_second_output_after_display_repair(tmp_path, fault):
