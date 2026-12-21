@@ -534,7 +534,7 @@ _HELD_TAKEOVER = (
 # in the scope machine, or by a deterministic test.
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
-_GEN_TIMER = "src/beamfind/generator/timer.py"
+_GEN_TIMER = "src/beamfind/service_timer.py"
 _TEK_AFG = "src/beamfind/instruments/tek_afg.py"
 _TEK_AFG_TRANSPORT = "src/beamfind/transports/tek_afg.py"
 _ARMING = "src/beamfind/arming.py"

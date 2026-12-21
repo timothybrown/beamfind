@@ -50,7 +50,7 @@ from beamfind.generator.live import (
     predict,
     proposed_envelope,
 )
-from beamfind.generator.timer import TimerBook, TimerPlan, TimerStopped
+from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -93,6 +93,7 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.service_timer import TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import (
     Cancelled,
