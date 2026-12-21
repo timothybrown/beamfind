@@ -700,10 +700,10 @@ class _Checker:
         envelope = call.intent["detail"]["envelope"].get(channel)
         found = self._peaks(channel, state)
         if envelope is None or not found.inside(_range(envelope)):
+            shown = "none" if envelope is None else str(_range(envelope))
             self.find(
                 "G1",
-                f"{channel} turned on with peaks {found} outside its envelope"
-                f" {envelope}",
+                f"{channel} turned on with peaks {found} outside its envelope {shown}",
             )
         if not found.inside(self._in_force(channel)):
             self.find(
