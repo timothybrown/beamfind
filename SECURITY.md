@@ -14,9 +14,9 @@ Safety bugs come first. Report anything that could:
 
 - **energize without an approval:** turn an output on, or change what a live output delivers, without the user approving that call in Claude Code's prompt or inside an arming grant they approved;
 - **exceed the bench file's limits,** or loosen a protection Beamfind installed on an instrument, such as a voltage cap or an output timer;
-- **leave an output on that should be off:** a turn-off that reports success while an output is still on, or anything that blocks or delays turning outputs off with `bench_safe` or `beamfind safe` (or `<unit>_output_off`, beyond its refusal while another session holds the unit, which the README describes);
+- **leave an output on that should be off:** a turn-off that reports success while an output is still on, or anything that blocks or delays turning outputs off with `bench_safe` or `beamfind safe` (or `<unit>_output_off`, beyond its refusal while another session holds the instrument, which the README describes);
 - **report unknown as off:** any result, status or log that shows an output as off without a reading that says so;
-- **let one session change a unit another holds,** or take a unit back from the user after they pressed its local key, without their approval of `bench_reclaim`.
+- **let one session change an instrument another holds,** or take an instrument back from the user after they pressed its local key, without their approval of `bench_reclaim`.
 
 Also in scope:
 - a tool that can energize or overwrite something but isn't marked `_meta["anthropic/requiresUserInteraction"]`, or a marked tool whose prompt doesn't show what it will do;
