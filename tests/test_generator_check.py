@@ -170,6 +170,92 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
     assert story.findings() == [found]
 
 
+def covered_at_two_tenths() -> Story:
+    """On under a cover of -0.2 V to +0.2 V, showing 0.4 Vpp at 0 V."""
+    story = Story()
+    story.connect()
+    story.call("afg_configure")
+    story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.4", amplitude="0.4")
+    story.end()
+    story.turn_on("op-1", high=0.2, low=-0.2)
+    return story
+
+
+# High 0.2 V and low -0.197 V: the generator shows 0.397 Vpp at 0.002 V (its
+# offset of 0.0015 V rounded), so a high peak of +0.2005 V, half its 1 mV step
+# past the cover.
+HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
+
+
+def test_g2_a_peak_half_a_step_past_the_cover_counts_as_at_it():
+    story = covered_at_two_tenths()
+    story.call("afg_configure")
+    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
+    story.end()
+    assert story.findings() == []
+
+
+def test_g2_a_peak_just_beyond_half_a_step_past_the_cover():
+    story = covered_at_two_tenths()
+    # 0.3971 Vpp at 0.002 V: +0.20055 V, the finest the display shows past half
+    # a step.
+    story.call("afg_configure")
+    story.set(HALF_PAST, amplitude="0.3971", offset="0.002")
+    story.end()
+    found = (
+        f"G2: {HALF_PAST!r} left CH1's peaks -0.1966 V to +0.2006 V outside"
+        " -0.2 V to +0.2 V"
+    )
+    assert story.findings() == [found]
+
+
+def test_g2_half_a_step_is_never_added_to_a_reading_already_past():
+    story = covered_at_two_tenths()
+    story.call("afg_configure")
+    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
+    story.end()
+    # A set_live from +0.2005 V keeps the cover. Its states may reach the peaks
+    # it started from or half a step past its envelope, never half a step past
+    # that reading: +0.201 V is found.
+    story.call("afg_set_live")
+    story.see(
+        "intent",
+        op_id="op-2",
+        effect="ENERGIZE",
+        detail={"envelope": {"CH1": {"high": 0.2, "low": -0.2}}},
+    )
+    story.set("SOURce1:FREQuency:FIXed 2000")
+    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.398"
+    story.set(unit, amplitude="0.398", offset="0.002")
+    story.end()
+    found = (
+        f"G2: {unit!r} left CH1's peaks -0.197 V to +0.201 V outside"
+        " -0.2 V to +0.2005 V"
+    )
+    assert story.findings() == [found]
+
+
+def test_g2_no_allowance_where_the_display_is_coarse():
+    story = Story()
+    story.connect()
+    story.call("afg_configure")
+    story.set("OUTPut1:IMPedance 50", load=50.0, amplitude="0.199", offset="0.0")
+    story.end()
+    # Shown at 50 ohms and declared at High Z, every level doubles, so a 1 mV
+    # offset step is 2 mV: the peaks already widen by both readings' rounding,
+    # to +/-0.20005 V here, and get no half step on top.
+    story.turn_on("op-1", high=0.21, low=-0.21)
+    story.call("afg_configure")
+    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.2093"
+    story.set(unit, amplitude="0.2093")
+    story.end()
+    found = (
+        f"G2: {unit!r} left CH1's peaks -0.2104 V to +0.2104 V outside"
+        " -0.21 V to +0.21 V"
+    )
+    assert story.findings() == [found]
+
+
 def test_g2_an_edit_memory_upload_while_a_sine_plays():
     story = Story()
     story.connect()

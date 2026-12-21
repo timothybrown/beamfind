@@ -33,6 +33,14 @@ the declared load. Where either shown value's step is coarser than 1 mV at the
 declared load (half a step of the amplitude, or of the offset, either way), the
 peaks widen by both readings' rounding, as far as the generator's window allows.
 
+The AFG can hold digits its display rounds away, and the service judges peaks at
+the displayed resolution, so G2 counts a peak up to half a display step past a
+bound as at it (the simulator's "Hidden digits" assumption). That half step is the
+coarser shown value's step at the declared load, halved, and applies only where the
+peaks are the shown ones: coarser readings' peaks already hold their rounding. It
+widens a cover, an envelope, the limits or a grant, once, and never a reading a
+``set_live`` starts from.
+
 The rules:
 
 - **G1** A channel goes from off to on through a server ``ON`` only in an
@@ -53,7 +61,8 @@ The rules:
   restart, ``bench_safe``, its deadline, or the end of the grant it was armed
   under. Every state a covered write leaves lies inside the cover and the limits;
   every state a ``set_live`` leaves lies inside the hull of the peaks it started
-  from and its new envelope (and, armed, inside the limits and the grant).
+  from and its new envelope (and, armed, inside the limits and the grant). Each
+  is judged with the half step above.
 - **G3** A turn-on's or ``set_live``'s channel reads off, after an ``OFF``, by its
   deadline plus ``SLACK_S``, while the service runs and the generator can be
   reached. A commit that ends done replaces the channel's earlier obligations; one
@@ -278,22 +287,41 @@ class Levels:
         return f"{float(self.low):+.4g} V to {float(self.high):+.4g} V"
 
 
+def _steps(state: Mapping[str, Any]) -> tuple[Fraction, Fraction, bool]:
+    """The shown amplitude's and offset's steps, and whether the shape is DC."""
+    step_a = _step(state["amplitude"], *AMPLITUDE_DIGITS)
+    step_o = _step(state["offset"], *OFFSET_DIGITS)
+    return step_a, step_o, str(state["shape"]).upper() == "DC"
+
+
+def _display_step(state: Mapping[str, Any], declared: Any) -> Fraction:
+    """The coarser shown value's step (the offset's alone in DC), at ``declared``."""
+    step_a, step_o, dc = _steps(state)
+    coarse = step_o if dc else max(step_a, step_o)
+    return coarse * _scale(declared) / _scale(state["load"])
+
+
 def peaks(state: Mapping[str, Any], declared: Any) -> Levels:
     """The peaks the generator displays (module docstring), at ``declared``."""
-    amplitude, offset = state["amplitude"], state["offset"]
     shown = _scale(state["load"])
     ratio = _scale(declared) / shown
-    a, o = _decimal(amplitude), _decimal(offset)
-    step_a, step_o = _step(amplitude, *AMPLITUDE_DIGITS), _step(offset, *OFFSET_DIGITS)
-    dc = str(state["shape"]).upper() == "DC"
+    a, o = _decimal(state["amplitude"]), _decimal(state["offset"])
+    step_a, step_o, dc = _steps(state)
     half = Fraction(0) if dc else a / 2
-    coarse = step_o if dc else max(step_a, step_o)
-    if coarse * ratio <= RESOLUTION:
+    if _display_step(state, declared) <= RESOLUTION:
         return Levels((o - half) * ratio, (o + half) * ratio)
     margin = step_o / 2 + (0 if dc else step_a / 4)
     rating = PEAK_OC * shown
     low, high = max(o - half - margin, -rating), min(o + half + margin, rating)
     return Levels(low * ratio, high * ratio)
+
+
+def allowance(state: Mapping[str, Any], declared: Any) -> Fraction:
+    """How far past a bound G2 lets the peaks of ``state`` lie: half a display
+    step at ``declared`` where ``peaks`` gives the nominal peaks, and nothing
+    where the display is coarse, whose peaks already hold its rounding."""
+    step = _display_step(state, declared)
+    return step / 2 if step <= RESOLUTION else Fraction(0)
 
 
 def _limit(policy: Mapping[str, Any]) -> Levels:
@@ -312,6 +340,34 @@ def _range(found: Mapping[str, Any]) -> Levels:
 
 def _intersect(*bounds: Levels) -> Levels:
     return Levels(max(b.low for b in bounds), min(b.high for b in bounds))
+
+
+def _widen(bound: Levels, by: Fraction) -> Levels:
+    return Levels(bound.low - by, bound.high + by)
+
+
+@dataclass(frozen=True)
+class _Bound:
+    """What G2 holds a live write's states to: the hull of a reading (``start``,
+    if any) and ``envelope``, within each of ``clips``. The half-step allowance
+    widens the envelope and the clips, never the reading, so it counts once."""
+
+    envelope: Levels
+    clips: tuple[Levels, ...] = ()
+    start: Levels | None = None
+
+    def _hull(self, envelope: Levels) -> Levels:
+        start = self.start
+        if start is None:
+            return envelope
+        return Levels(min(start.low, envelope.low), max(start.high, envelope.high))
+
+    def allowing(self, half: Fraction) -> Levels:
+        widened = (_widen(clip, half) for clip in self.clips)
+        return _intersect(self._hull(_widen(self.envelope, half)), *widened)
+
+    def __str__(self) -> str:
+        return str(_intersect(self._hull(self.envelope), *self.clips))
 
 
 # The checker
@@ -334,7 +390,7 @@ class _Call:
     grant_id: str | None
     intent: dict | None = None  # its energizing intent, once synced
     on_sent: set[str] = field(default_factory=set)
-    live_bound: dict[str, Levels] = field(default_factory=dict)
+    live_bound: dict[str, _Bound] = field(default_factory=dict)
 
 
 @dataclass
@@ -440,11 +496,13 @@ class _Checker:
             if call.label == f"{self.unit}_set_live" and self._approved(call):
                 envelope = detail["detail"].get("envelope", {})
                 for channel, found in envelope.items():
-                    bound = self._hull(channel, _range(found))
+                    clips: tuple[Levels, ...] = ()
                     if call.route == "arming":
                         grant = self.grants[call.grant_id]["ranges"][channel]
-                        bound = _intersect(bound, self._in_force(channel), grant)
-                    call.live_bound[channel] = bound
+                        clips = (self._in_force(channel), grant)
+                    call.live_bound[channel] = _Bound(
+                        _range(found), clips, self._start(channel)
+                    )
         timer = (detail.get("detail") or {}).get(TIMER_DETAIL)
         if isinstance(timer, Mapping) and timer.get("deadline_wall") is not None:
             for channel in timer.get("channels", []):
@@ -452,11 +510,8 @@ class _Checker:
                     _Obligation(op_id, float(timer["deadline_wall"]), self.now)
                 )
 
-    def _hull(self, channel: str, envelope: Levels) -> Levels:
-        if self.state is None:
-            return envelope
-        start = self._peaks(channel, self.state)
-        return Levels(min(start.low, envelope.low), max(start.high, envelope.high))
+    def _start(self, channel: str) -> Levels | None:
+        return None if self.state is None else self._peaks(channel, self.state)
 
     def on_outcome(self, detail: dict) -> None:
         op_id, status = detail["op_id"], detail["status"]
@@ -749,10 +804,17 @@ class _Checker:
                 self.find("G2", f"{unit!r} reached live {channel} in {label} uncovered")
                 return
             assert cover is not None
-            bound = _intersect(cover.envelope, self._in_force(channel))
+            bound = _Bound(cover.envelope, (self._in_force(channel),))
         if state["on"]:
             found = self._peaks(channel, state)
-            if not found.inside(bound):
+            # The AFG can hold digits its display rounds away, and the service
+            # judges peaks at the displayed resolution, so a peak up to half a
+            # display step past a bound counts as at it (the simulator's "Hidden
+            # digits" assumption). Only the cover, envelope, limits and grant
+            # get that half step, once: a reading a set_live starts from bounds
+            # it as it is.
+            half = allowance(state, self._declared(channel))
+            if not found.inside(bound.allowing(half)):
                 self.find(
                     "G2", f"{unit!r} left {channel}'s peaks {found} outside {bound}"
                 )
