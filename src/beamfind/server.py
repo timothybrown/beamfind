@@ -128,7 +128,7 @@ REPORTED = (
 
 INSTRUCTIONS = """\
 Beamfind drives the bench instruments on the lab machine. See bench_status. \
-Instrument tools use <instrument>_<tool>.
+Each has tools <instrument>_<tool>.
 
 - Claude Code asks the user before every call of a marked tool (may energize or \
 overwrite). The only other approval is an arming grant. bench_arm, itself \

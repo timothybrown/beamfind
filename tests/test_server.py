@@ -850,7 +850,7 @@ def test_instructions_cover_the_working_rules():
     # Every rule that binds every call is in the neutral text (Task 13b).
     flat = " ".join(INSTRUCTIONS.split())
     for words in (
-        "Instrument tools use <instrument>_<tool>.",
+        "Each has tools <instrument>_<tool>.",
         # Approval: only the prompt for a marked tool, or a grant approved in it.
         "Claude Code asks the user before every call of a marked tool",
         "The only other approval is an arming grant",
