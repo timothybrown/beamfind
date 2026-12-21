@@ -31,6 +31,9 @@ async def test_arb_load_describes_the_waveform_it_replaces(tmp_path):
         assert "points inline or use a file on the Beamfind host" in description
         assert "one sample code per line" in description
         assert "index or time column" in description
+        assert "A header must contain a word. Numbers alone are data." in description
+        assert "pandas labels an unnamed column 0" in description
+        assert "name the column or pass header=False" in description
         assert (
             "turn off any channel that may play the waveform in the editing area"
             in description

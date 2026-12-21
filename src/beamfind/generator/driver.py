@@ -1314,8 +1314,10 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Replace the waveform in the generator's editing area with one cycle of sample codes.
         Before loading, turn off any channel that may play the waveform in the
         editing area. Give points inline or use a file on the Beamfind host.
-        The file has one sample code per line, optionally after an index or
-        time column, with an optional header. Use UTF-8 text or CSV up to 4 MiB."""
+        Use UTF-8 text or CSV up to 4 MiB with one sample code per line,
+        optionally after an index or time column. A header must contain a word.
+        Numbers alone are data. Since pandas labels an unnamed column 0,
+        name the column or pass header=False."""
         memory = self._waveforms()
         points = args.points
         if args.file is not None:
