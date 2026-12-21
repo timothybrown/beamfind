@@ -152,18 +152,21 @@ class SerialPort(Protocol):
     def close(self) -> None: ...
 
 
-def open_serial_port(node: DeviceNode, settings: LineSettings) -> SerialPort:
-    """Open the cable's tty at the unit's line settings, under an exclusive lock.
+def open_serial_port(
+    node: DeviceNode, settings: LineSettings, *, lower_dtr_rts: bool = False
+) -> SerialPort:
+    """Open the cable's tty at the instrument's line settings under an exclusive lock.
 
     ``exclusive=True`` takes an advisory ``flock``, so a second program that also
-    takes it is refused. pyserial is imported here and nowhere else.
+    takes it is refused. With ``lower_dtr_rts``, open with both control lines low
+    and disable hang-up on close. pyserial is imported here and nowhere else.
     """
     import serial  # pyserial
 
     flow = settings.flow_control
     try:
-        return serial.Serial(
-            port=str(node.path),
+        port = serial.Serial(
+            port=None if lower_dtr_rts else str(node.path),
             baudrate=settings.baud,
             bytesize=settings.data_bits,
             parity=_PARITY[settings.parity],
@@ -175,6 +178,23 @@ def open_serial_port(node: DeviceNode, settings: LineSettings) -> SerialPort:
             write_timeout=0,
             exclusive=True,
         )
+        if lower_dtr_rts:
+            # Set the initial states before open so pyserial lowers both lines
+            # as soon as it configures the tty. Check the ioctls again because
+            # pyserial can ignore a failed line change during open.
+            port.port = str(node.path)
+            port.dtr = port.rts = False
+            try:
+                port.open()
+                port.dtr = port.rts = False
+                fd = port.fileno()
+                attrs = termios.tcgetattr(fd)
+                attrs[2] &= ~termios.HUPCL
+                termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            except _PORT_ERRORS as error:
+                port.close()
+                raise _open_failure(node.path, _as_oserror(error)) from error
+        return port
     except OSError as error:  # pyserial's SerialException is an OSError
         raise _open_failure(node.path, error) from error
 
