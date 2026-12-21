@@ -56,7 +56,7 @@ class DeviceNode:
 
 
 class DiscoveryError(Exception):
-    """More than one device matches, so which instrument is meant is unknown; or a
+    """A device couldn't be identified unambiguously in sysfs, or a
     USB device couldn't be re-authorized, or authorized again. ``deauthorized``
     says the device may be left deauthorized: a write of 1 to it failed."""
 
@@ -654,12 +654,13 @@ def _read_decimal(path: Path) -> int:
 def find_serial(
     vid: str,
     pid: str,
-    usb_serial: str,
+    usb_serial: str | None = None,
     *,
+    usb_port: str | None = None,
     sysfs_root: Path = Path("/sys"),
     dev_root: Path = Path("/dev"),
 ) -> DeviceNode | None:
-    """The tty node of the one USB-serial cable with these USB IDs and serial.
+    """The tty node of a cable with these USB IDs and either a serial or a port.
 
     The IDs and serial are the cable's, not the instrument's on its far end. Only
     ``ttyUSB*`` and ``ttyACM*`` nodes are looked at. A tty's ``device`` sits below
@@ -667,24 +668,23 @@ def find_serial(
     ``3-2.1/3-2.1:1.0`` for cdc_acm), so the nearest directory above it with an
     ``idVendor`` is the cable. IDs compare case-insensitively, the serial exactly.
 
-    A blank serial is refused: without one, the only other way to tell cables apart
-    is the USB port, which changes when the cable is moved. Returns None if nothing
-    matches; raises DiscoveryError if more does, as a two-port cable does, with one
-    serial for both of its nodes.
+    A serial search returns None if nothing matches. A port search requires exactly
+    one node at that port and reports what was there on failure. Neither search
+    accepts multiple nodes, even on the same cable.
     """
-    wanted_serial = usb_serial.strip()
+    if usb_port is not None:
+        if usb_serial:
+            raise DiscoveryError("give exactly one of usb_serial and usb_port")
+        return _serial_at_port(vid, pid, usb_port, sysfs_root, dev_root)
+    wanted_serial = (usb_serial or "").strip()
     if not wanted_serial:
         raise DiscoveryError(
             "the cable reports no USB serial number; use one that does, "
             "such as an FTDI cable"
         )
     wanted_vid, wanted_pid = vid.strip().lower(), pid.strip().lower()
-    ttys = sysfs_root / "class" / "tty"
     matches = []
-    for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
-        usb_device = _usb_device_above(entry / "device")
-        if usb_device is None:
-            continue
+    for entry, usb_device in _serial_devices(sysfs_root):
         found_vid = _read_attribute(usb_device / "idVendor")
         found_pid = _read_attribute(usb_device / "idProduct")
         if found_vid is None or found_vid.lower() != wanted_vid:
@@ -709,6 +709,50 @@ def find_serial(
             f"{found}"
         )
     return matches[0] if matches else None
+
+
+def _serial_devices(sysfs_root: Path) -> Iterator[tuple[Path, Path]]:
+    ttys = sysfs_root / "class" / "tty"
+    for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
+        device = _usb_device_above(entry / "device")
+        if device is not None:
+            yield entry, device
+
+
+def _serial_at_port(
+    vid: str, pid: str, port: str, sysfs_root: Path, dev_root: Path
+) -> DeviceNode:
+    absent = f"USB-serial cable {vid}:{pid} is not plugged in at {port}."
+    try:
+        nodes = []
+        device = None
+        for entry, parent in _serial_devices(sysfs_root):
+            if parent.name == port:
+                device = parent
+                nodes.append(dev_root / entry.name)
+        if device is None:
+            # A device without a tty may still have USB IDs to report.
+            bus = sysfs_root / "bus" / "usb" / "devices"
+            device = next((d for d in bus.glob("*") if d.name == port), None)
+            if device is None:
+                raise DiscoveryError(f"{absent} No USB device was found there.")
+        found_vid = _read_attribute(device / "idVendor") or "unknown"
+        found_pid = _read_attribute(device / "idProduct") or "unknown"
+        if (
+            found_vid.lower() != vid.strip().lower()
+            or found_pid.lower() != pid.strip().lower()
+            or len(nodes) != 1
+        ):
+            found = ", ".join(map(str, nodes)) or "no serial nodes"
+            raise DiscoveryError(
+                f"{absent} Found {found_vid}:{found_pid} with {found}."
+            )
+        serial = _read_attribute(device / "serial") or ""
+        return DeviceNode(nodes[0], port, found_vid, found_pid, serial)
+    except (OSError, UnicodeError) as error:
+        raise DiscoveryError(
+            f"{absent} Couldn't read the USB details. {error}"
+        ) from error
 
 
 def _usb_device_above(device: Path) -> Path | None:
