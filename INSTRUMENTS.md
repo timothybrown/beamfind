@@ -70,7 +70,7 @@ On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose)
 
 ### Fluke 45 family (`fluke45` driver)
 
-All three use RS-232 over a USB-serial cable. Put `driver = "fluke45"` in the bench file for any of them. Beamfind selects the command profile from the meter's `*IDN?` reply.
+All three use RS-232 over a USB-serial cable. Set `driver` to `"dmm4020"`, `"fluke8808a"` or `"fluke45"` in the bench file. All three names load the same driver. Beamfind selects the command profile from the meter's `*IDN?` reply.
 
 | Meter | Profile | Bench-checked firmware |
 |---|---|---|
