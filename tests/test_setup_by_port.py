@@ -71,8 +71,9 @@ class PortMeter(SerialMeter):
 
 def test_a_blank_usb_serial_is_still_refused_without_usb_port(unit_config):
     for blank in ("", " "):
-        with pytest.raises(ConfigError, match="usb_serial.*usb_port"):
+        with pytest.raises(ConfigError, match="usb_serial.*usb_port") as blank_serial:
             PortMeter(unit_config(**{**SERIAL_UNIT, "usb_serial": blank}))
+        assert "never both" not in str(blank_serial.value)
         with pytest.raises(ConfigError, match="usb_serial"):
             Keithley2230(unit_config(usb_serial=blank))
     meter = PortMeter(unit_config(**{**SERIAL_UNIT, "usb_serial": "1234567"}))
@@ -124,7 +125,7 @@ def test_usb_port_is_refused_for_a_driver_that_did_not_opt_in(tmp_path):
 def test_both_keys_together_are_refused(unit_config):
     for serial in ("1234567", "", " "):
         config = unit_config(**{**SERIAL_UNIT, "usb_serial": serial, "usb_port": PORT})
-        with pytest.raises(ConfigError, match="usb_serial.*usb_port"):
+        with pytest.raises(ConfigError, match="usb_serial.*usb_port, never both"):
             PortMeter(config)
 
 
@@ -145,8 +146,9 @@ def test_a_missing_cable_identifier_names_the_drivers_options(tmp_path):
     )
     path = write_bench(tmp_path, entry)
     folder = install_port_driver(path)
-    with pytest.raises(ConfigError, match="meter.*usb_serial or usb_port"):
+    with pytest.raises(ConfigError, match="meter.*usb_serial or usb_port") as missing:
         daemon.check_bench(path, drivers_dir=folder)
+    assert str(missing.value).endswith("give usb_serial or usb_port")
     drop_in_meter(path)
     with pytest.raises(ConfigError) as refused:
         daemon.check_bench(path, drivers_dir=folder)

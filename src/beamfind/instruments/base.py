@@ -1432,9 +1432,11 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
     the driver declares. ConfigError naming each field."""
     where = f"{cls.instrument_label} {unit.name}"
     if cls.allow_usb_port:
-        if (unit.usb_port is None and not unit.usb_serial.strip()) or (
-            unit.usb_port is not None and "usb_serial" in unit.model_fields_set
-        ):
+        if unit.usb_port is None and not unit.usb_serial.strip():
+            if "usb_serial" in unit.model_fields_set:
+                raise ConfigError(f"{where}: give a non-blank usb_serial or usb_port")
+            raise ConfigError(f"{where}: give usb_serial or usb_port")
+        if unit.usb_port is not None and "usb_serial" in unit.model_fields_set:
             raise ConfigError(
                 f"{where}: give either a non-blank usb_serial or usb_port, never both"
             )
