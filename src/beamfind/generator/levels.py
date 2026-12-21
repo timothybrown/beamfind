@@ -154,27 +154,6 @@ def peaks(
     return Levels(float(low * scale), float(high * scale))
 
 
-def requested_peaks(
-    row: GeneratorModelRow,
-    current: Settings,
-    changes: Mapping[str, Setting],
-    load: Load,
-) -> Levels | None:
-    """Project the rendered settings from a verified display basis."""
-    signal = current | changes
-    if "low" in changes or "high" in changes:
-        # An endpoint setter preserves the opposite end. In DC only the
-        # resulting midpoint matters, even if the offset reply loses digits.
-        center = Fraction(str(current["offset"]))
-        half = Fraction(str(current["amplitude"])) / 2
-        low = Fraction(str(changes["low"])) if "low" in changes else center - half
-        high = Fraction(str(changes["high"])) if "high" in changes else center + half
-        if signal["shape"] == "dc":
-            low = high = (low + high) / 2
-        return Levels(float(low), float(high))
-    return peaks(row, signal, load, readback=False)
-
-
 def level(row: GeneratorModelRow, volts: float) -> Decimal:
     """One grid for signal comparisons, including decimal ties."""
     step = Decimal(str(row.resolution_v))
