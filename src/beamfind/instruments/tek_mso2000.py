@@ -1769,15 +1769,36 @@ class TekMSO2000Family(ScopeDriver):
         self._direct_channels(ctx, parsed)
 
     def _direct_channels(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """Refuse (ToolError, nothing sent) a direct command that names a channel
-        this model lacks: by a ``CH{x}`` infix in its header, or by an argument
-        such as ``CH3``. The catalog lists CH1 to CH4 for every model."""
+        """Check the model's inputs before a direct query or a set's snapshot."""
+        if parsed.entry.id in {"horizontal.digital_record", "horizontal.digital_rate"}:
+            row = self._row(ctx)
+            if not row.digital_channels:
+                raise ToolError(
+                    f"{self.unit.name} ({row.idn_model}) has no digital lines",
+                    unit=self.unit.name,
+                )
         for name in WIRE_INFIX.findall(parsed.form.wire):
             if f"CH{{{name}}}" in parsed.form.wire and name in parsed.args:
                 self._channel(ctx, f"CH{parsed.args[name]}")
-        for value in parsed.args.values():
-            if isinstance(value, str) and re.fullmatch(r"CH\d", value.upper()):
-                self._channel(ctx, value.upper())
+            elif f"D{{{name}}}" in parsed.form.wire:
+                self._direct_line(ctx, f"D{parsed.args[name]}")
+        for arg in parsed.form.args:
+            # Only enumerated arguments name inputs. A label can say "CH4".
+            if not arg.values or arg.name not in parsed.args:
+                continue
+            value = parsed.args[arg.name].upper()
+            if re.fullmatch(r"CH\d", value):
+                self._channel(ctx, value)
+            elif re.fullmatch(r"D\d+", value):
+                self._direct_line(ctx, value)
+
+    def _direct_line(self, ctx: SequenceContext, line: str) -> None:
+        row = self._row(ctx)
+        if not 0 <= int(line[1:]) < row.digital_channels:
+            raise ToolError(
+                f"{self.unit.name} ({row.idn_model}) has no digital line {line}",
+                unit=self.unit.name,
+            )
 
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
         """The one setting a direct set names, through its own query, if the bench
