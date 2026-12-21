@@ -289,15 +289,23 @@ async def test_waveform_read_uses_the_disk_limiter_and_allows_cancellation(
         assert r.sim.edit == (8844, 9273)
 
 
-async def test_fifo_is_opened_without_blocking_and_refused(tmp_path, monkeypatch):
+@pytest.mark.parametrize("swap", [False, True])
+async def test_fifo_is_refused_before_open_or_after_a_swap(tmp_path, monkeypatch, swap):
     path = tmp_path / "cycle.pipe"
-    os.mkfifo(path)
+    if swap:
+        path.write_text("8844\n9273")
+    else:
+        os.mkfifo(path)
     original = os.open
     opened = []
 
     def checked(name, flags, *args, **kwargs):
         if name == str(path):
+            assert swap, "a known FIFO must never be opened"
             assert flags & os.O_NONBLOCK
+            assert flags & os.O_NOCTTY
+            path.unlink()
+            os.mkfifo(path)
             opened.append(name)
         return original(name, flags, *args, **kwargs)
 
@@ -305,7 +313,7 @@ async def test_fifo_is_opened_without_blocking_and_refused(tmp_path, monkeypatch
         monkeypatch.setattr(os, "open", checked)
         with pytest.raises(ToolError) as error:
             await r.tool("arb_load", file=str(path))
-        assert opened == [str(path)]
+        assert opened == ([str(path)] if swap else [])
         message = str(error.value)
         assert socket.gethostname() in message and str(path) in message
         assert "copy the file" in message and "scp" in message

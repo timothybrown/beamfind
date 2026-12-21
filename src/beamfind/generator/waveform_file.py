@@ -16,13 +16,17 @@ _NUMBER = re.compile(r"[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?
 
 
 def _open_nonblocking(path: str, _flags: int) -> int:
-    return os.open(path, os.O_RDONLY | os.O_NONBLOCK)
+    return os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOCTTY)
 
 
 def _read(path: str) -> bytes:
     if not os.path.isabs(path):
         raise ToolError("Give an absolute path on the machine where Beamfind runs.")
     try:
+        # Opening a serial device can change its control lines. Check before
+        # opening, then check the descriptor in case the path changed.
+        if not stat.S_ISREG(os.stat(path).st_mode):
+            raise OSError
         with open(path, "rb", opener=_open_nonblocking) as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode):
