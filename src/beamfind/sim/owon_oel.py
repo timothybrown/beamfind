@@ -106,7 +106,7 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
-        " available current with the input on." + _OPEN
+        " available current with the input on. No protection acts during short." + _OPEN
     ),
     (
         "Ignore commands and keys until 250 ms past the last startup line."
@@ -123,7 +123,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " ramp is unknown." + _OPEN
     ),
     (
-        "Trip only while on, strictly above a nonzero displayed level, including at"
+        "Outside short, trip only while on and strictly above a nonzero level, even at"
         " turn-on. Zero gives no protection. Check voltage first, then current and"
         " power. Require one high voltage sample or two high current or power"
         " samples." + _OPEN
@@ -529,7 +529,8 @@ class SimOwonOEL:
         reading = next(self._samples, None)
         self._reading = self._target if reading is None else reading
         self._sample_at = math.inf if reading is None else at + 0.100
-        if not self._input_on:
+        if not self._input_on or self.short:
+            self._over = None
             return
         for name, value in self._measurements().items():
             if 0 < self.settings[name + ":PROT"] < value:

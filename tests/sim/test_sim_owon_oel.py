@@ -321,12 +321,13 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
     assert load.exchange("FUNC?") == b"current\n"
     assert load.exchange("CURR?") == b"0.100\n"
     load.sim.set_source(5, 0.2)
-    load.send("INP 1")
+    load.send("CURR:PROT 0.1", "INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("MEAS:CURR?") == b"0.200\n"
+    assert load.exchange("INP?") == b"ON\n"
     load.send("INP 0", "SYST:LOC")
     load.sim.panel_short()
-    load.send("SYST:REM", "FUNC RES", "RES 100", "INP 1")
+    load.send("SYST:REM", "CURR:PROT 1", "FUNC RES", "RES 100", "INP 1")
     assert load.exchange("FUNC?") == b"resistance\n"
     load.send("FUNC POW")
     assert load.exchange("FUNC?") == b"power\n"
