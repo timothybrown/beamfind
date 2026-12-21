@@ -1352,7 +1352,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.DESTRUCTIVE,
     )
     async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
-        """Replace the selected saved waveform with the one in the generator's editing area.
+        """Overwrite a user slot with the waveform in the generator's editing area.
         Choose an unlocked slot that no channel or modulator has selected."""
         memory = self._waveforms()
         if not args.slot:
@@ -2917,7 +2917,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Widen the generator's allowed voltage range or change the load Beamfind assumes.
+        """Allow a wider voltage range for the generator or change its declared load.
         Changes apply at once. A load change ends all temporary approvals
         from bench_arm that cover this generator.
         Beamfind saves the changes in the bench file and updates the running

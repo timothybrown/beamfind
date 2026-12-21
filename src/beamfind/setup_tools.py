@@ -1196,9 +1196,9 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
                 "Beamfind can't confirm that all switchable outputs on"
                 f" {args.instrument} are off. Without that check, it can't remove the entry.",
                 next_step=(
-                    f"Ask the user to turn them off with `{args.instrument}_output_off`"
-                    " or use `bench_safe` to request a stop on all switchable outputs"
-                    " on the bench. Ask them to verify the outputs are off, remove"
+                    f"Claude Code can call `{args.instrument}_output_off` for this"
+                    " instrument or `bench_safe` to request a stop on all switchable"
+                    " outputs on the bench. Ask the user to verify the outputs are off, remove"
                     f" {args.instrument}'s entry from the bench file by hand and run"
                     " `beamfind restart`."
                 ),
