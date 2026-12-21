@@ -27,7 +27,7 @@ from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
 from itertools import permutations
 
-from beamfind.cover import Cover  # noqa: F401 - the shared record, by its old path
+from beamfind.cover import Cover, CoverReasons  # noqa: F401 - Cover by its old path
 from beamfind.generator.levels import (
     GeneratorModelRow,
     Levels,
@@ -52,6 +52,15 @@ DEFAULT_TIMER_S = 600
 # What a preview leaves between an armed call's timer and its grant's end, for
 # the calls in between. The generator's own, at least a second.
 GRANT_SLACK_S = 30
+# Why a session can't use a cover on a channel, in the generator's words.
+COVER_REASONS = CoverReasons(
+    missing="this session has no current approval to change {channel} while it is on",
+    other_session="the approval for {channel} belongs to another session",
+    reconnected="{name} reconnected since the range for {channel} was approved",
+    bench_safe="bench_safe ran since the range for {channel} was approved",
+    deadline="{channel}'s timer deadline has passed",
+    grant_ended="the grant that authorized changes to {channel} has ended",
+)
 # The run modes a description names when they read on.
 _MODES = (
     ("am", "AM"),

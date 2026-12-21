@@ -41,6 +41,7 @@ from beamfind.generator.limit_changes import (
     yield_to_turn_off,
 )
 from beamfind.generator.live import (
+    COVER_REASONS,
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
     approval_notes,
@@ -1517,7 +1518,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         Each envelope is a signed range of levels."""
         book = self.__dict__.get("_book_of_covers")
         if book is None:
-            book = self.__dict__["_book_of_covers"] = CoverBook[Levels]()
+            book = self.__dict__["_book_of_covers"] = CoverBook[Levels](COVER_REASONS)
         return book
 
     def _covers(self) -> dict[str, Cover[Levels]]:

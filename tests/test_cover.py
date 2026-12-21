@@ -1,10 +1,13 @@
-"""The cover a turn-on or a live change leaves its session: the generator's
-refusals read as they did before the cover became shared code."""
+"""The cover a turn-on or a live change leaves its session (``beamfind.cover``):
+the shared book judges it in its class's words, and the generator's refusals
+read as they did before the cover became shared code."""
 
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
 
+from beamfind.cover import CoverBook, CoverReasons
 from beamfind.generator.levels import Levels
 from beamfind.generator.live import Cover
 from beamfind.instruments.base import ToolError
@@ -41,6 +44,149 @@ def _context(session="token", *, generation=1, safe_epoch=0, grant_id=None):
 def _arming(grant_id):
     grant = None if grant_id is None else SimpleNamespace(id=grant_id)
     return SimpleNamespace(active=lambda session: grant)
+
+
+# The shared book, in words and with an envelope that are the tests' own: it
+# takes both from the instrument's class.
+@dataclass(frozen=True)
+class Bounds:
+    volts: float
+    amps: float
+
+
+BOUNDS = Bounds(volts=6.0, amps=0.25)
+REASONS = CoverReasons(
+    missing="{channel} has no cover",
+    other_session="{channel}'s cover is another session's",
+    reconnected="{name} reconnected since {channel}'s cover",
+    bench_safe="bench_safe ran since {channel}'s cover",
+    deadline="{channel}'s deadline passed",
+    grant_ended="{channel}'s grant ended",
+)
+
+
+def _at(now):
+    return lambda: now
+
+
+def _unread():
+    raise AssertionError("the clock is read only to judge a deadline")
+
+
+def test_a_cover_is_usable_only_by_its_session_on_its_connection():
+    book = CoverBook[Bounds](REASONS)
+    cover = book.covers["CH1"] = _cover(envelope=BOUNDS)
+
+    def usable(ctx, channel="CH1"):
+        return book.usable(ctx, channel, None, name="sink", clock=_unread)
+
+    # Its session's token, whichever of that session's connections it calls on.
+    assert usable(_context()) == (cover, "")
+    assert usable(_context()) == (cover, "")
+    assert usable(_context(), "CH2") == (None, "CH2 has no cover")
+    # Another session may not use it, even on a new connection to the
+    # instrument: the cover stands for its own session until judged for it.
+    for ctx in (_context("other"), _context("other", generation=2)):
+        assert usable(ctx) == (None, "CH1's cover is another session's")
+        assert book.covers == {"CH1": cover}
+    assert usable(_context()) == (cover, "")
+    # A new connection to the instrument ends it, for every session.
+    assert usable(_context(generation=2)) == (
+        None,
+        "sink reconnected since CH1's cover",
+    )
+    assert book.covers == {}
+    assert usable(_context()) == (None, "CH1 has no cover")
+
+
+# Each condition that ends a cover: what the cover holds, the caller's context
+# (None when the class ends the cover itself, as a reading that isn't on or a
+# turn-off does), the clock (None for none), the grant active for the session,
+# and the reason. Where several hold, the first in the book's order gives it.
+ENDINGS = {
+    "ended by the class": ({}, None, _unread, None, "CH1 has no cover"),
+    "reconnect": (
+        {},
+        {"generation": 2},
+        _unread,
+        None,
+        "sink reconnected since CH1's cover",
+    ),
+    "bench_safe": (
+        {},
+        {"safe_epoch": 1},
+        _unread,
+        None,
+        "bench_safe ran since CH1's cover",
+    ),
+    "deadline": ({"deadline": 100.0}, {}, _at(100.0), None, "CH1's deadline passed"),
+    "no clock": ({"deadline": 100.0}, {}, None, None, "CH1's deadline passed"),
+    "grant ended": (
+        {"grant_id": "g1"},
+        {"grant_id": "g1"},
+        _unread,
+        None,
+        "CH1's grant ended",
+    ),
+    "grant replaced": (
+        {"grant_id": "g1"},
+        {"grant_id": "g1"},
+        _unread,
+        "g2",
+        "CH1's grant ended",
+    ),
+    "reconnect before bench_safe": (
+        {},
+        {"generation": 2, "safe_epoch": 1},
+        _unread,
+        None,
+        "sink reconnected since CH1's cover",
+    ),
+    "bench_safe before the deadline": (
+        {"deadline": 100.0},
+        {"safe_epoch": 1},
+        _unread,
+        None,
+        "bench_safe ran since CH1's cover",
+    ),
+    "the deadline before the grant": (
+        {"deadline": 100.0, "grant_id": "g1"},
+        {"grant_id": "g1"},
+        _at(100.0),
+        None,
+        "CH1's deadline passed",
+    ),
+}
+
+
+@pytest.mark.parametrize(
+    ("held", "context", "clock", "grant", "reason"),
+    ENDINGS.values(),
+    ids=ENDINGS.keys(),
+)
+def test_each_ending_condition_ends_it_with_its_reason(
+    held, context, clock, grant, reason
+):
+    book = CoverBook[Bounds](REASONS)
+    book.covers["CH1"] = _cover(envelope=BOUNDS, **held)
+    other = book.covers["CH2"] = _cover(channel="CH2", envelope=BOUNDS)
+    if context is None:
+        book.end(["CH1"])
+        context = {}
+    ctx, arming = _context(**context), _arming(grant)
+    assert book.usable(ctx, "CH1", arming, name="sink", clock=clock) == (None, reason)
+    # Ended for every session; the other channel's cover stands.
+    assert book.covers == {"CH2": other}
+    assert book.usable(_context(), "CH1", arming, name="sink", clock=_at(0.0)) == (
+        None,
+        "CH1 has no cover",
+    )
+    assert book.usable(_context(), "CH2", None, name="sink", clock=_unread) == (
+        other,
+        "",
+    )
+    book.end()
+    assert book.covers == {}
 
 
 # Each way the generator's cover can't be used: the cover it holds (None for
