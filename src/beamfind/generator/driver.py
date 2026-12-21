@@ -1504,18 +1504,24 @@ class GeneratorDriver(GeneratorHooks, Driver):
         grant: tuple[dict[str, Levels], float] | None,
         notes: list[str],
         blocked: list[str],
+        tool: str,
     ) -> float | str:
         """The timer a preview proposes: the one asked for, or the default; under
-        this session's grant, no longer than its seconds left less a slack."""
+        this session's grant, no longer than its seconds left less a slack, and
+        none when the slack leaves no whole second."""
         proposed: float | str = DEFAULT_TIMER_S if timer_s is None else timer_s
         if grant is None:
             return proposed
         left = grant[1]
         cap = math.floor(left - GRANT_SLACK_S)
         if cap < 1:
+            unit = self.unit.name
             blocked.append(
-                f"this session's grant has {left:.0f} s left, too little for an armed"
-                " call's timer: bench_arm asks for a new one"
+                f"this session's grant has {math.floor(left)} s left, no more than"
+                f" the {GRANT_SLACK_S} s an armed call's timer must leave before the"
+                " grant ends, so no timer fits. Arm a new grant with bench_arm, or"
+                f" call {unit}_{tool} directly once this grant has ended: it then"
+                " goes through Claude Code's prompt"
             )
             return proposed
         if proposed == "none" or proposed > cap:
@@ -1545,7 +1551,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             grant = None
         else:
             clips = grant[0]
-        return clips, self._proposed_timer(args.timer_s, grant, notes, blocked)
+        tool = "output_on" if isinstance(args, PreviewOnArgs) else "set_live"
+        return clips, self._proposed_timer(args.timer_s, grant, notes, blocked, tool)
 
     def _preview_envelope(
         self,

@@ -2,6 +2,7 @@
 
 import errno
 import math
+import re
 
 import pytest
 from pydantic import ValidationError
@@ -389,6 +390,27 @@ async def test_a_live_preview_past_the_limits_names_the_way_for_a_live_change(
         [why] = preview["blocked"]
         assert "new peaks" in why and "limits" in why
         assert "while off" not in why and "wave_limits_raise" in why
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+async def test_a_preview_proposes_no_timer_from_a_grant_inside_its_slack(
+    tmp_path, tool
+):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        if tool == "set_live":
+            await live._turn_on(r)
+        await live._arm(r, {"CH1": live.PROPOSED}, minutes=1)
+        r.clock.sleep(40)
+        arguments = {"change": {"amplitude": 0.9}} if tool == "set_live" else {}
+        preview = live._ok(await live._call(r, f"wave_preview_{tool}", arguments))
+        assert preview["arguments"] is None
+        [why] = preview["blocked"]
+        left = re.search(r"grant has (\d+) s left", why)
+        assert left and int(left[1]) <= 20 and "30 s" in why, why
+        assert "bench_arm" in why and f"wave_{tool}" in why
+        assert "Claude Code's prompt" in why
 
 
 @pytest.mark.anyio
