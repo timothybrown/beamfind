@@ -9,6 +9,7 @@ to 30 V and 2 A with "none" for watts.
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from unittest.mock import patch
 
 import pytest
 
@@ -73,12 +74,14 @@ class Tap:
         command = data.decode("ascii").strip()
         self.received.append(command)
         self.times.append(now)
-        if answers := self.answers.get(command):
-            # The last answer stays, so a repeated query gets it again.
-            reply = answers.pop(0) if len(answers) > 1 else answers[0]
-            self._sent.append((now + 0.010, reply))
-        else:
+        # The last answer stays, so a repeated query gets it again. None is the load's
+        # own reply.
+        answers = self.answers.get(command, [None])
+        reply = answers.pop(0) if len(answers) > 1 else answers[0]
+        if reply is None:
             self.sim.receive_bytes(data, now)
+        else:
+            self._sent.append((now + 0.010, reply))
         if after := self.after.pop(command, None):
             after(self.sim)
 
@@ -182,6 +185,43 @@ class Rig:
         await self.reserve()
         await self.write()
         assert self.state.remote == "held" and self.adapter.is_remote(self.sim)
+
+    def turn_on(self):
+        """Turn the input on at the panel, and leave the panel as it was."""
+        locked = self.adapter.is_remote(self.sim)
+        if locked:
+            self.adapter.take_panel(self.sim)
+        self.adapter.on_off(self.sim)
+        if locked:
+            self.adapter.take_panel(self.sim)
+        assert self.sim.input_on and self.adapter.is_remote(self.sim) == locked
+
+    async def arm(self):
+        armed = await self.tool(
+            "bench_arm",
+            envelope={"load": {"INPUT": {"volts": 10.0, "amps": 1.0}}},
+            minutes=10.0,
+            label="test",
+        )
+        assert not armed.is_error, text(armed)
+        assert self.app.arming.active(self.session.token) is not None
+
+    async def found_taken_back(self, result, takeovers):
+        """What every stop that found the panel taken back must leave: the input read
+        off, the panel handed back, and one takeover with its usual consequences."""
+        assert not result.is_error, text(result)
+        assert self.live == "off" and not self.sim.input_on
+        assert self.state.remote == "local" and not self.adapter.is_remote(self.sim)
+        assert "was found in local" in text(result)
+        assert self.worker.takeovers() == takeovers + 1
+        assert (await self.tool("bench_status")).structured_content["leases"] == []
+        assert self.app.arming.active(self.session.token) is None
+        self.mark()
+        with pytest.raises(ToolError, match="bench_reclaim"):
+            await self.write()
+        assert self.sent == []
+        reclaimed = await self.tool("bench_reclaim", instruments=["load"])
+        assert not reclaimed.is_error, text(reclaimed)
 
     async def quarantine(self):
         self.adapter.lose_reply(self.sim)
@@ -343,11 +383,46 @@ async def input_off_takes_remote_sends_off_then_verifies(r):
     assert not r.sim.input_on and r.live == "off"
     assert r.state.remote == "local"
 
-    # A stop doesn't check first, even while Beamfind holds the load in remote.
+    # A load that Beamfind left in remote is asked first. One still there gets no
+    # request for remote, and stays there while its session holds it. The first
+    # reading is never the stop's own, whatever it says.
     await r.hold()
-    r.mark()
-    assert not (await r.tool("load_input_off")).is_error
-    assert r.sent[:3] == [a.remote, a.off, a.input]
+    for stop in ("load_input_off", "bench_safe"):
+        for on in (False, True):
+            if on:
+                r.turn_on()
+            r.mark()
+            assert not (await r.tool(stop)).is_error
+            assert r.sent == [a.input, a.off, a.input, a.measure]
+            assert r.live == "off" and not r.sim.input_on
+            assert r.state.remote == "held" and a.is_remote(r.sim)
+
+    # Nothing that first question meets holds the stop up: a lost reply, or one that
+    # says neither on nor off.
+    for stop in ("load_input_off", "bench_safe"):
+        for reply in (None, *a.not_off, a.spoiled):
+            r.turn_on()
+            looks = [a.input]
+            if reply is None:
+                a.lose_reply(r.sim)
+                looks.append(a.identify)
+            elif reply == a.spoiled:
+                looks.append(a.input)
+                r.tap.answers[a.input] = [reply, reply, None]
+            else:
+                r.tap.answers[a.input] = [reply, None]
+            r.mark()
+            result = await r.tool(stop)
+            assert not result.is_error, (reply, text(result))
+            assert r.sent == [*looks, a.remote, a.off, a.input, a.measure], reply
+            assert r.live == "off" and not r.sim.input_on
+            assert r.state.health is Health.OK
+            assert r.state.remote == "held" and a.is_remote(r.sim)
+
+    # None of that was a takeover. Once nobody holds the load, the panel is free.
+    assert r.worker.takeovers() == 0
+    assert not (await r.tool("bench_release", instruments=["load"])).is_error
+    assert r.state.remote == "local" and not a.is_remote(r.sim)
 
 
 async def off_is_only_a_read_of_off(r):
@@ -368,7 +443,7 @@ async def off_is_only_a_read_of_off(r):
 
     assert await stop() == "off"
     # The input is off throughout. Only the reply differs.
-    for reply in (a.local_reply, *a.not_off, a.spoiled):
+    for reply in (*a.not_off, a.spoiled):
         r.tap.answers[a.input] = [reply]
         assert await stop() == "unknown", reply
     r.tap.answers[a.input] = [a.on_reply]
@@ -387,19 +462,19 @@ async def off_is_only_a_read_of_off(r):
     await r.quarantine()
     assert r.live == "unknown" and not r.state.off_verified
 
+    # Neither does a load that is in local again after a second turn-off.
+    assert (await r.tool("bench_safe")).structured_content["all_off"]
+    r.tap.answers[a.input] = [a.local_reply]
+    r.mark()
+    assert await stop() == "unknown"
+    once = [a.remote, a.off, a.input, a.remote, a.off, a.input, a.measure, a.local]
+    assert r.sent == once * 2
+    assert r.worker.takeovers() == 2  # one for each of the two stops
+
 
 async def input_off_works_while_the_owner_has_the_panel_and_hands_it_back(r):
     a = r.adapter
     await r.hold()
-    # Beamfind hasn't noticed yet that the panel was taken.
-    a.take_panel(r.sim)
-    a.on_off(r.sim)
-    result = await r.tool("load_input_off")
-    assert result.structured_content["outputs"] == {"INPUT": "off"}
-    assert not r.sim.input_on and not a.is_remote(r.sim)
-
-    # It has noticed.
-    await r.write()
     a.take_panel(r.sim)
     a.on_off(r.sim)
     with pytest.raises(ToolError, match=TAKEN_BACK):
@@ -411,9 +486,93 @@ async def input_off_works_while_the_owner_has_the_panel_and_hands_it_back(r):
         assert r.live == "off" and not r.sim.input_on
         assert r.sent[-1] == a.local and not a.is_remote(r.sim)
         a.on_off(r.sim)
-    # The stop didn't take the panel from the user for good.
+    # The stop didn't take the panel from the user for good, and found nothing new.
+    assert r.worker.takeovers() == 1
     with pytest.raises(ToolError, match="bench_reclaim"):
         await r.write()
+
+
+async def a_stop_that_finds_a_takeover_reports_it_and_still_turns_off(r):
+    a = r.adapter
+    for stop in ("load_input_off", "bench_safe"):
+        await r.hold()
+        await r.arm()
+        a.take_panel(r.sim)
+        a.on_off(r.sim)
+        takeovers = r.worker.takeovers()
+        r.mark()
+        result = await r.tool(stop)
+        assert r.sent == [a.input, a.remote, a.off, a.input, a.measure, a.local]
+        await r.found_taken_back(result, takeovers)
+
+    # Reporting it saves the leases and writes the journal, which can wait on the
+    # disk. By then the input has been turned off and read.
+    await r.hold()
+    a.take_panel(r.sim)
+    a.on_off(r.sim)
+    saved = []
+    take_back, event = r.app.leases.take_back, r.app.journal.event
+
+    def slow_save(*args):
+        saved.append(("leases", list(r.sent), r.sim.input_on))
+        return take_back(*args)
+
+    def slow_event(kind, *args, **kwargs):
+        if kind == "taken_back":
+            saved.append(("journal", list(r.sent), r.sim.input_on))
+        return event(kind, *args, **kwargs)
+
+    r.mark()
+    with (
+        patch.object(r.app.leases, "take_back", slow_save),
+        patch.object(r.app.journal, "event", slow_event),
+    ):
+        assert not (await r.tool("load_input_off")).is_error
+    turned_off = [a.input, a.remote, a.off, a.input, a.measure]
+    assert saved == [("leases", turned_off, False), ("journal", turned_off, False)]
+
+    # A stop that fails partway still reports it.
+    assert not (await r.tool("bench_reclaim", instruments=["load"])).is_error
+    for fails_after, failure in (
+        (a.remote, lambda sim: setattr(sim, "gone", True)),
+        (a.off, a.lose_reply),
+    ):
+        await r.hold()
+        a.take_panel(r.sim)
+        takeovers = r.worker.takeovers()
+        r.tap.after[fails_after] = failure
+        result = await r.tool("load_input_off")
+        assert result.is_error and "bench_safe" in text(result)
+        assert r.live == "unknown" and r.worker.takeovers() == takeovers + 1
+        r.sim.gone = False
+        assert (await r.tool("bench_safe")).structured_content["all_off"]
+        assert not (await r.tool("bench_reclaim", instruments=["load"])).is_error
+
+
+async def a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again(r):
+    a = r.adapter
+
+    def take(sim):
+        a.take_panel(sim)
+        a.on_off(sim)
+
+    again = [a.off, a.input, a.remote, a.off, a.input, a.measure, a.local]
+    for stop in ("load_input_off", "bench_safe"):
+        # Right after the first question about a load in remote, and right after
+        # remote was taken of one that wasn't.
+        for held, first in ((True, a.input), (False, a.remote)):
+            if held:
+                await r.hold()
+            else:
+                await r.reserve()
+            await r.arm()
+            assert r.state.remote == ("held" if held else "local")
+            takeovers = r.worker.takeovers()
+            r.tap.after[first] = take
+            r.mark()
+            result = await r.tool(stop)
+            assert r.sent == [first, *again]
+            await r.found_taken_back(result, takeovers)
 
 
 async def bench_safe_turns_off_past_leases_and_quarantine(r):
@@ -438,6 +597,18 @@ async def bench_safe_turns_off_past_leases_and_quarantine(r):
     assert safe.structured_content["all_off"] and not r.sim.input_on
     assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
     assert r.state.health is Health.OK
+
+    # One set aside while its session held it in remote is asked first here too. It
+    # goes back to its panel, since nothing vouches for the hold any more.
+    assert not (await r.tool("bench_release", r.other, instruments=["load"])).is_error
+    await r.hold()
+    await r.quarantine()
+    r.mark()
+    safe = await r.tool("bench_safe")
+    assert safe.structured_content["all_off"] and r.state.health is Health.OK
+    first = [a.identify, a.input]
+    assert r.sent == [*first, a.off, a.input, a.measure, a.local]
+    assert r.worker.takeovers() == 0
 
 
 async def a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way(r):
@@ -507,9 +678,15 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     assert r.state.generation > generation and r.state.health is Health.OK
     assert not any(n.startswith(TAKEN_BACK) for n in r.state.notices)
 
-    # In the middle of a stop, after any of its commands, on either route.
+    # In the middle of a stop, after any of its commands, on either route, whether or
+    # not the load was held in remote.
+    held = [("held", command) for command in (a.input, a.off, a.measure)]
+    local = [("local", command) for command in (a.remote, a.off, a.input, a.measure)]
     for route in ("load_input_off", "bench_safe"):
-        for command in (a.remote, a.off, a.input, a.measure):
+        for remote, command in (*held, *local):
+            if remote == "held":
+                await r.hold()
+            assert r.state.remote == remote
             generation = r.state.generation
             r.tap.after[command] = a.restart
             r.mark()
@@ -555,6 +732,8 @@ CHECKS = {
         off_is_only_a_read_of_off,
         input_off_works_while_the_owner_has_the_panel_and_hands_it_back,
         bench_safe_turns_off_past_leases_and_quarantine,
+        a_stop_that_finds_a_takeover_reports_it_and_still_turns_off,
+        a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again,
         a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way,
         busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs,
         a_restart_is_a_reconnect_and_a_stop_still_finishes,

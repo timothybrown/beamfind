@@ -84,6 +84,10 @@ class LoadDriver(LoadHooks, Driver):
     _purpose: Purpose = "query"
     _entered = False
     _checked: OutputState | None = None
+    # The stop under way (``_turn_off``): whether it may leave the load in remote, and
+    # whether it found a takeover that it hasn't reported yet.
+    _keep_remote = False
+    _unreported = False
 
     @classmethod
     def check_class(cls) -> None:
@@ -306,8 +310,8 @@ class LoadDriver(LoadHooks, Driver):
     ) -> list[str]:
         """Put the load where the sequence's commands work.
 
-        - A **stop** takes remote at once. It checks for no takeover, asks for no
-          lease and waits for no lock.
+        - A **stop** takes remote unless its own first look has just found the load
+          still there (``_look_first``). Nothing refuses it.
         - Every other sequence first checks that a load Beamfind left in remote is
           still there (``_still_remote``). If not, nothing takes it back.
         - A **write** then needs remote and an input that reads off.
@@ -327,7 +331,8 @@ class LoadDriver(LoadHooks, Driver):
         self._entered = False
         self._checked = None
         if purpose == "stop":
-            self._enter(ctx)
+            if ctx.unit.remote != "held":
+                self._enter(ctx)
             return []
         if purpose == "write" and ctx.remote_hold() == "taken_back":
             self._refuse_taken_back(ctx)
@@ -343,14 +348,16 @@ class LoadDriver(LoadHooks, Driver):
         return []
 
     def end_write(self, ctx: SequenceContext) -> None:
-        """Keep remote after a write while a session holds the load. Otherwise a
-        sequence that took remote hands the panel back. A stop always does: it can't
-        know whether the user had the panel before it."""
+        """Keep remote while a session holds the load, after a write, and after a stop
+        of a load that was in remote before it with no takeover found. Otherwise a
+        stop, or any sequence that took remote, hands the panel back."""
         entered, self._entered = self._entered, False
         self._framing = None
-        if not entered:
+        stop = self._purpose == "stop"
+        if not (entered or stop):
             return
-        if self._purpose == "write" and ctx.remote_hold() == "held":
+        may_keep = self._keep_remote if stop else self._purpose == "write"
+        if may_keep and ctx.remote_hold() == "held":
             ctx.record_remote("held")
         else:
             self._leave(ctx)
@@ -383,9 +390,16 @@ class LoadDriver(LoadHooks, Driver):
         again goes unseen. That is why everything that energizes reads again what it
         depends on."""
         self._checked, local = self._ask(ctx)
-        if not local:
-            return True
-        ctx.report_takeover("a read was answered as in local")
+        if local:
+            self._report_local(ctx)
+        return not local
+
+    def _report_local(
+        self, ctx: SequenceContext, *, remote: Literal["local", "unknown"] = "local"
+    ) -> None:
+        """Report a takeover, which ends the leases and grants on the load. It can
+        wait on the disk."""
+        ctx.report_takeover("a read was answered as in local", remote=remote)
         worker_says = f", with its {self.local_key} key or its power switch."
         found = (
             ". The load was found in local: it was power-cycled, or its panel was"
@@ -397,7 +411,6 @@ class LoadDriver(LoadHooks, Driver):
                 for n in notices
             ]
         )
-        return False
 
     def _refuse_taken_back(self, ctx: SequenceContext) -> NoReturn:
         unit = self.unit.name
@@ -447,12 +460,21 @@ class LoadDriver(LoadHooks, Driver):
     # Turning off
 
     def _turn_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
-        """Every Beamfind turn-off. Once it runs, no lease, drain, quarantine,
-        limit or reading stops it, and nothing here waits on the disk or a lock.
+        """Every Beamfind turn-off. Once it runs, no lease, drain, quarantine, limit
+        or reading stops it.
 
-        A poisoned link, or any with ``emergency``, is cleared and its identity
-        checked before any write. The input is off only if this connection's own
-        read after the turn-off says so."""
+        1. A poisoned link, or any with ``emergency``, is cleared and its identity
+           checked before any write.
+        2. A load Beamfind left in remote is asked whether it is still there
+           (``_look_first``), since a stop that took remote unasked would hide that
+           its panel was taken back. Whatever the answer, the turn-off goes out.
+        3. The input is off only if this connection's own read after the turn-off
+           says so. If that read is answered as in local, the panel was unlocked in
+           between and the turn-off may not have counted: it goes out once more.
+
+        A takeover is only remembered until the turn-off has been read back. Reporting
+        it saves the leases and writes the journal, and the turn-off waits for
+        neither. It is reported once, even by a stop that fails partway."""
         unit = self.unit.name
         transport = ctx.transport
         if transport is None:
@@ -460,11 +482,25 @@ class LoadDriver(LoadHooks, Driver):
         if emergency or transport.poisoned:
             self._clear_link(ctx)
             self.identify(ctx)
-        self._record(ctx, "unknown")
-        with self._sequence(ctx, "stop"):
-            self.send_off(ctx)
-            live, _ = self._ask(ctx)
-            readings = self.read_measurements(ctx)
+        held = ctx.unit.remote == "held"
+        self._unreported = False
+        try:
+            if held:
+                self._look_first(ctx)
+            self._keep_remote = held and not self._unreported
+            self._record(ctx, "unknown")
+            with self._sequence(ctx, "stop"):
+                self.send_off(ctx)
+                live, local = self._ask(ctx)
+                if local:
+                    self._unreported, self._keep_remote = True, False
+                    self._enter(ctx)
+                    self.send_off(ctx)
+                    live, _ = self._ask(ctx)
+                readings = self.read_measurements(ctx)
+                self._report_found(ctx)
+        finally:
+            self._report_found(ctx)
         if live == "off":
             ctx.unit.off_verified = True
             detail = "off, read after the turn-off"
@@ -478,6 +514,40 @@ class LoadDriver(LoadHooks, Driver):
                 f"{unit} {INPUT} reads {live} after this turn-off. {self.panel_stop()}"
             )
         return SafeReport(unit=unit, outputs={INPUT: live}, details={INPUT: detail})
+
+    def _look_first(self, ctx: SequenceContext) -> None:
+        """Remember a takeover if a load Beamfind left in remote answers as in local.
+
+        No failure here ends the stop but a lost connection, which it can't go on
+        without: it starts again on a new one. Unless the load says that its input is
+        on or off, the stop takes remote, which it may no longer have."""
+        live, local = "unknown", False
+        try:
+            live, local = self._ask(ctx)
+        except DeviceGone:
+            raise
+        except Exception as e:  # noqa: BLE001 - noted, and the turn-off goes on
+            ctx.note(
+                f"The check for a takeover failed ({_described(e)}). The turn-off went"
+                " on without it."
+            )
+        self._unreported = local
+        if live == "unknown":
+            ctx.record_remote("local" if local else "unknown")
+        if ctx.transport is not None and ctx.transport.poisoned:
+            self._clear_link(ctx)
+            self.identify(ctx)
+
+    def _report_found(self, ctx: SequenceContext) -> None:
+        """Report the takeover this stop found, unless it has done so already."""
+        if not self._unreported:
+            return
+        self._unreported = False
+        self._report_local(ctx, remote="unknown")
+        ctx.note(
+            f"{self.unit.name} was found in local: it was power-cycled, or its panel was"
+            " taken back. Writes are refused until the user approves bench_reclaim."
+        )
 
     def _clear_link(self, ctx: SequenceContext) -> None:
         try:
