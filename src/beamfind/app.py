@@ -139,7 +139,7 @@ import threading
 import time
 from annotationlib import Format
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -992,7 +992,13 @@ class App:
         all together. A committed sequence or bench_safe still running, or a
         generator turn-off queued or running, prevents a clean stop. The service
         log and ``unfinished`` name each affected instrument and say what could be
-        checked and journaled, including any failure to stop its worker."""
+        checked and journaled, including any failure to stop its worker.
+
+        A generator with a service timer gets its stop marker only once every
+        other worker has stopped, in the time left, so a timer that falls due
+        while another instrument drains still finds its worker taking turn-offs.
+        A timer due by the time its loop is cancelled that hasn't read off, for
+        whatever reason, also prevents a clean stop."""
         if (
             not isinstance(drain_s, (int, float))
             or isinstance(drain_s, bool)
@@ -1008,8 +1014,14 @@ class App:
         for worker in workers:  # every unit refuses new calls before any waiting
             worker.drain()
         finished: dict[str, bool] = {}
+        began = self.monotonic()
+        timed = self._timed_units()
+        # Only a running timer can still submit: its generator stops last.
+        last = timed if self._timer_supervisor is not None else {}
+        others = [w for w in workers if w.unit.name not in last]
+        generators = [w for w in workers if w.unit.name in last]
 
-        async def stop_one(worker: InstrumentWorker) -> None:
+        async def stop_one(worker: InstrumentWorker, drain_s: float) -> None:
             name = worker.unit.name
             try:
                 finished[name] = await worker.stop(drain_s)
@@ -1022,8 +1034,15 @@ class App:
 
         try:
             async with anyio.create_task_group() as tg:
-                for worker in workers:
-                    tg.start_soon(stop_one, worker)
+                for worker in others:
+                    tg.start_soon(stop_one, worker, drain_s)
+            if generators:
+                # Each generator's worker kept taking turn-offs meanwhile, its
+                # timer still running: now it stops too, within the same bound.
+                left = max(0.0, drain_s - (self.monotonic() - began))
+                async with anyio.create_task_group() as tg:
+                    for worker in generators:
+                        tg.start_soon(stop_one, worker, left)
         finally:
             # Keep taking due stops through the drain. A stop already queued
             # outlives this wait if the drain time ran out.
@@ -1050,7 +1069,29 @@ class App:
                     drain_s,
                     why,
                 )
+        # A timer due by now that hasn't read off: its worker may have exited
+        # before the loop could submit it, or its OFF may have failed.
+        for name, book in timed.items():
+            late = _overdue(book, self.drivers[name].unit.limits)
+            if not late:
+                continue
+            message = (
+                f"The service timer didn't turn {late} off before the service"
+                " stopped. Outputs are unknown. Call bench_safe once the service"
+                " is back."
+            )
+            why = self.unfinished.get(name)
+            self.unfinished[name] = message if why is None else f"{why} {message}"
+            log.error("%s: %s", name, message)
         return not self.unfinished
+
+    def _timed_units(self) -> dict[str, TimerBook]:
+        """Each generator with a service timer, by unit name."""
+        return {
+            name: driver.timer
+            for name, driver in self.drivers.items()
+            if isinstance(driver, GeneratorDriver) and driver.timer is not None
+        }
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
@@ -1605,6 +1646,17 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
+    """Each of ``channels`` whose service timer is due and hasn't read off, with
+    its deadline, such as "CH1 (due at 12:00:05)"; empty with none."""
+    late = []
+    for channel in sorted(channels):
+        view = book.view(channel)
+        if view is not None and view["overdue"]:
+            late.append(f"{channel} (due at {view['deadline']})")
+    return " and ".join(late)
 
 
 def _sleep_clock() -> Callable[[], float] | None:

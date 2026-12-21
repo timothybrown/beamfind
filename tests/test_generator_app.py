@@ -3,7 +3,9 @@
 import asyncio
 import json
 import threading
+from contextlib import asynccontextmanager
 
+import anyio
 import pytest
 
 from beamfind.app import App
@@ -17,7 +19,16 @@ from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Authority, Health, Priority
 from tests.generator.test_timer import journal_op, turn_on
 from tests.test_generator_grants import SleepingClock
-from tests.test_server import connected, new_session, running, settle, text, wait_for
+from tests.test_server import (
+    DRAIN_S,
+    WAIT_S,
+    connected,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 pytestmark = pytest.mark.anyio
 
@@ -254,6 +265,21 @@ async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch
         assert "SET_TIMEOUT failed" in text(result)
         assert "link unavailable" in text(result)
         assert "bench_safe" in text(result)
+
+
+@asynccontextmanager
+async def stopping_unfinished(app):
+    """Like ``running``, but the stop must report CH1's due timer unfinished."""
+    await app.start()
+    try:
+        yield app
+    finally:
+        with anyio.move_on_after(WAIT_S):
+            await settle(app)
+        stopped = await app.stop(DRAIN_S)
+    assert stopped is False
+    why = app.unfinished["afg"]
+    assert "CH1" in why and "service timer" in why and "bench_safe" in why
 
 
 def due(app, clock):
@@ -522,7 +548,8 @@ async def test_a_timer_stamps_only_a_possible_write(
 ):
     app = bench()
     sim = app.sims["afg"]
-    async with running(app):
+    # The OFF never read off, so the shutdown reports the timer unfinished.
+    async with stopping_unfinished(app):
         await settle(app)
         sim.panel_channel_on_off()
         worker = app.workers["afg"]
@@ -730,6 +757,86 @@ async def test_shutdown_runs_an_off_queued_just_before_the_drain(
             resume.set()
         if call is not None:
             assert not (await call).is_error
+
+
+async def test_a_timer_due_while_another_instrument_drains_still_turns_off(
+    bench, clock, monkeypatch
+):
+    app = bench(sims={"scope": SimMSO2000(clock=clock.monotonic, serial="1234567")})
+    session = new_session()
+    sim = app.sims["afg"]
+    async with running(app, session):
+        await settle(app)
+        afg, scope = app.workers["afg"], app.workers["scope"]
+        book = app.drivers["afg"].timer
+        sim.panel_channel_on_off()
+        turn_on(book, "start", 10)
+        held, resume, polling = threading.Event(), threading.Event(), threading.Event()
+
+        def hold(ctx):
+            held.set()
+            assert resume.wait(10)
+
+        def poll(seconds):
+            # The scope's drain waits on its held item until the test lets it go.
+            polling.set()
+            assert resume.wait(10)
+            if not scope._exited.wait(seconds):
+                clock.sleep(seconds)
+
+        reading = asyncio.create_task(
+            scope.submit(
+                hold,
+                label="scope reading",
+                authority=Authority(session.token, session.label, "none"),
+                writes=False,
+                deadline_s=30,
+            )
+        )
+        await wait_for(held.is_set)
+        monkeypatch.setattr(scope, "_sleep", poll)
+        allow_drain(afg, clock, monkeypatch)
+        stopping = asyncio.create_task(app.stop(60))
+        try:
+            await wait_for(polling.is_set)
+            # Time for an idle generator worker to take a stop marker, if it had one.
+            await asyncio.sleep(0.2)
+            clock.sleep(10)  # the deadline falls inside the scope's drain
+            with anyio.move_on_after(3):
+                await wait_for(lambda: not sim.output_on, timeout=3)
+        finally:
+            resume.set()
+        assert await stopping is True, app.unfinished
+        await reading
+        # The generator's worker was still taking turn-offs: the OFF ran.
+        assert not sim.output_on and book.pending_op("CH1") is None
+        assert afg._exited.is_set()
+
+
+async def test_shutdown_reports_a_due_timer_that_never_read_off(
+    bench, clock, monkeypatch
+):
+    app = bench()
+    sim = app.sims["afg"]
+    async with stopping_unfinished(app):
+        await settle(app)
+        book = app.drivers["afg"].timer
+        sim.panel_channel_on_off()
+        handle = sim.handle
+
+        def receive(message):
+            if message != b"OUTPut1 OFF\n":  # the OFF never takes effect
+                handle(message)
+
+        monkeypatch.setattr(sim, "handle", receive)
+        due(app, clock)
+        await wait_for(lambda: book._channels["CH1"].retry is not None)
+        await settle(app)
+        assert sim.output_on
+        assert await app.stop(5) is False
+        why = app.unfinished["afg"]
+        assert "CH1" in why and "service timer" in why and "bench_safe" in why
+        assert "due at" in why and sim.output_on
 
 
 async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
