@@ -389,10 +389,10 @@ def test_turn_on_and_set_live_are_marked_and_armable(unit_config):
         spec = tools[name]
         assert not spec.marked and not spec.armable
     assert tools["wave_output_on"].description.startswith(
-        "Ask the generator to turn on CH1 and have Beamfind set or remove its shutoff timer."
+        "Beamfind can turn on one or more generator outputs and set or remove the automatic shutoff timer."
     )
     assert tools["wave_set_live"].description.startswith(
-        "Request a change to the generator's live CH1 level or other settings and set or remove its timer."
+        "Beamfind can change the generator's live output level and set or remove the automatic shutoff timer."
     )
     for name in ("output_on", "set_live", "preview_output_on", "preview_set_live"):
         assert "unit" not in tools[f"wave_{name}"].description

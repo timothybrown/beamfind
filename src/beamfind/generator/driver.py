@@ -1170,13 +1170,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="output_off",
-        title="Ask the generator to turn off CH1",
+        title="Turn off generator outputs",
         effect=Effect.CONFIGURE,
         on_invalid=lambda driver, _: driver._still_off(),
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Ask the generator to turn off CH1 and check whether it reads off.
-        Fixed outputs such as Trigger Out stay live. Omit channels to request a
+        """Ask the generator to turn off one or more outputs and check whether each reads off.
+        Fixed outputs stay live. Omit channels to request a
         stop on all switchable outputs. This jumps the queue without asking.
         Check each reading for off, on or unknown. See cannot_switch for fixed outputs."""
         unit = self.unit.name
@@ -1343,7 +1343,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.DESTRUCTIVE,
     )
     async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
-        """Overwrite the selected slot on the generator with the waveform in edit memory.
+        """Overwrite the chosen user slot on the generator with the waveform in edit memory.
         Choose an unlocked slot that no channel or modulator has selected."""
         memory = self._waveforms()
         if not args.slot:
@@ -1823,13 +1823,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="preview_output_on",
-        title="Preview turning on the generator's CH1 output",
+        title="Preview turning on generator outputs",
         effect=Effect.PASSIVE,
     )
     async def preview_output_on(
         self, call: CallContext, args: PreviewOnArgs
     ) -> PreviewOnResult:
-        """Preview turning on the generator's CH1 without changing the signal or switching it on.
+        """Preview turning on generator outputs without changing signals or switching any output on.
         Beamfind may release a panel lock when connecting. Copy arguments exactly
         to output_on. Check blocked if no arguments are returned. By default the
         preview adds a margin to the peaks within the bench limits and any
@@ -2034,11 +2034,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="output_on",
-        title="Turn on the generator's CH1 output",
+        title="Turn on generator outputs",
         effect=Effect.ENERGIZE,
     )
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Ask the generator to turn on CH1 and have Beamfind set or remove its shutoff timer.
+        """Beamfind can turn on one or more generator outputs and set or remove the automatic shutoff timer.
         This session can then change the signal within the approved voltage range without asking.
         Pass preview_output_on's arguments exactly. The envelope must contain the
         peaks and lie within the limits. Each channel must read off. Beamfind
@@ -2539,11 +2539,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="set_live",
-        title="Change the generator's live CH1 signal",
+        title="Change the generator's live signal",
         effect=Effect.ENERGIZE,
     )
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Request a change to the generator's live CH1 level or other settings and set or remove its timer.
+        """Beamfind can change the generator's live output level and set or remove the automatic shutoff timer.
         This session can then use the new approved voltage range without asking again.
         Copy preview_set_live's arguments exactly. The channel must read on.
         Each step must fit both the bench limits and the range spanning the
@@ -2653,13 +2653,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="preview_set_live",
-        title="Preview a change to the generator's live CH1 signal",
+        title="Preview a change to the generator's live signal",
         effect=Effect.PASSIVE,
     )
     async def preview_set_live(
         self, call: CallContext, args: PreviewSetLiveArgs
     ) -> PreviewSetLiveResult:
-        """Preview new settings for the generator's live CH1 without changing the signal or turning CH1 on.
+        """Preview a live generator change without changing the signal or turning the output on.
         Beamfind may release a panel lock when connecting. Copy arguments exactly
         to set_live. Check blocked if no arguments are returned. Supply grant to
         get the notes for bench_arm."""
@@ -2808,7 +2808,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         name="limits_lower", title="Tighten generator limits", effect=Effect.CONFIGURE
     )
     async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
-        """Tighten the generator's CH1 voltage limits and end grants covering it.
+        """Tighten the generator's voltage limits and end grants covering it.
         This updates the bench file and running service on the lab machine.
         Give only the changed bounds per channel. Decrease high or increase low
         in volts at the declared load. Unless the output reads off, its peaks
@@ -2906,7 +2906,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Widen the allowed voltage range for the generator's CH1 or change its declared load.
+        """Loosen the generator's voltage limits in the bench file, or change the load Beamfind assumes.
         This updates the bench file and running service on the lab machine.
         Give high, low and load for each channel in before and after. Copy change
         exactly from status with the proposed after. A load change requires every
