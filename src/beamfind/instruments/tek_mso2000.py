@@ -701,7 +701,7 @@ class TekMSO2000Family(ScopeDriver):
         file's own model refuses one for any unit."""
         if unit.limits:
             raise ConfigError(
-                f"unit {unit.name}: a scope has no outputs, so it takes no limits;"
+                f"scope {unit.name}: a scope has no outputs, so it takes no limits;"
                 f" remove its limits for {', '.join(sorted(unit.limits))}"
             )
 

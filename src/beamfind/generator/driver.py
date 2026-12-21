@@ -190,7 +190,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             wanted = " or ".join(", ".join(r.channels) for r in self.models)
             given = ", ".join(unit.limits) or "no channels"
             raise ConfigError(
-                f"unit {unit.name} needs limits for {wanted}, got {given}"
+                f"Generator {unit.name} needs limits for {wanted}. You supplied {given}."
             )
         return rows[0]
 
@@ -2477,7 +2477,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 try:
                     self._set_live_plan(channel, change, current, envelope, clip)
                 except ToolError as error:
-                    blocked.append(str(error))
+                    blocked.append(
+                        "\n".join(error.lines(instrument=self.instrument_label))
+                    )
             if self.timer is None:
                 blocked.append("the service timer isn't running: restart Beamfind")
             if not blocked and envelope is not None:

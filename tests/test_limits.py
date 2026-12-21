@@ -265,7 +265,7 @@ def test_fixed_field_words():
     assert TOY_GENERATOR.direction("load", fifty["load"], "high_z") == "changed"
     with pytest.raises(
         LimitsError,
-        match=r"^CH1\.load: a fixed field changes only by adding the unit again or by a hand edit",
+        match=r"^CH1\.load: a fixed field changes only by adding the instrument again or by a hand edit",
     ):
         classify(TOY_GENERATOR, {"CH1": fifty}, {"CH1": high_z})
 

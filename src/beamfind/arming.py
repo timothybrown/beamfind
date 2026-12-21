@@ -278,7 +278,7 @@ def _checked_envelope(envelope: object) -> dict[str, dict[str, Bound]]:
     if not isinstance(envelope, dict):
         raise TypeError(f"a grant's envelope is a dict, not {_show(envelope)}")
     if not envelope:
-        raise ValueError("a grant's envelope must name at least one unit")
+        raise ValueError("a grant's envelope must name at least one instrument")
     copy: dict[str, dict[str, Bound]] = {}
     for unit, channels in envelope.items():
         if not isinstance(unit, str) or not isinstance(channels, dict):
@@ -526,7 +526,7 @@ class Arming:
             )
             if not still():
                 raise ValueError(
-                    "the unit's limits changed while the grant was checked: arm again"
+                    "the instrument's limits changed while the grant was checked: arm again"
                 )
             self._grants[grant_id] = grant
             self._by_session[session] = grant_id

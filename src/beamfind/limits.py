@@ -290,7 +290,7 @@ def classify(
                 direction = "looser"
             elif direction == "changed":
                 raise LimitsError(
-                    f"{path}: a fixed field changes only by adding the unit again or by a hand edit"
+                    f"{path}: a fixed field changes only by adding the instrument again or by a hand edit"
                 )
             if direction == "tighter":
                 tighter.append(path)

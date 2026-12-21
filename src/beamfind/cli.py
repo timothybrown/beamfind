@@ -311,7 +311,7 @@ def _parser() -> argparse.ArgumentParser:
         "status",
         parents=[common],
         help="print the bench's status",
-        description="Print bench_status: each unit, its outputs as last read, leases,"
+        description="Print bench_status: each instrument, its outputs as last read, leases,"
         " arming grants and unfinished operations. With --idle, say whether the"
         " bench is idle instead, changing nothing: 0 idle, 3 busy, 4 no answer.",
     )

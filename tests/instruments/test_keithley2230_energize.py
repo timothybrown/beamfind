@@ -274,7 +274,7 @@ async def test_the_owners_model_on_other_firmware_is_untested(make_rig):
     args = {"channels": ["CH1"]}
     first = await call(rig, "preview_output_on", args)
     notice = next(note for note in first.notes if note.startswith("Not yet checked"))
-    assert "this unit is model 2230-30-1 on firmware 1.16-1.04" in notice
+    assert "this instrument is model 2230-30-1 on firmware 1.16-1.04" in notice
     assert worker_notice is notice
     assert first.notes[0] is worker_notice
     assert first.notes[1] == k2230.OUTPUT_RECALL_NOTE

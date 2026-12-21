@@ -114,9 +114,9 @@ RUNSTOP = (
 )
 ARM_NOTE = (
     "The Single waits for its trigger. Take its record with {unit}_fetch; until then"
-    " the unit's other writes are refused, but {unit}_configure with"
+    " the scope's other writes are refused, but {unit}_configure with"
     ' {{"run": false}} alone, which cancels the arm. The arm lasts only as long as'
-    " the session's lease on the unit."
+    " the session's lease on the scope."
 )
 
 

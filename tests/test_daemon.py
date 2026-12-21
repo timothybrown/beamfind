@@ -452,7 +452,7 @@ def test_start_up_errors_keep_their_order_and_context(tmp_path, capsys, monkeypa
     assert daemon.main(["--check", "--config", str(path)]) == 2
     err = capsys.readouterr().err
     ignored = err.index(f"{daemon.KILL_AFTER_ENV} is ignored without --simulate")
-    assert ignored < err.index(f"can't start with {path}: unit supply: ")
+    assert ignored < err.index(f"can't start with {path}: instrument supply: ")
 
 
 def limits_bench(tmp_path: Path, limits: dict[str, dict | None]) -> Path:
@@ -621,7 +621,7 @@ def test_a_drop_in_driver_is_loaded(tmp_path, capsys):
     drop_in(config, "bench2230.py", DROP_IN)
     checked = daemon.main(["--check", "--config", str(config)])
     assert checked == 0, capsys.readouterr().err
-    assert "1 unit(s) (supply)" in capsys.readouterr().out
+    assert "1 instrument(s) (supply)" in capsys.readouterr().out
     assert daemon.main(["--print-permissions", "--config", str(config)]) == 0
     allow = json.loads(capsys.readouterr().out)["permissions"]["allow"]
     assert "mcp__beamfind__supply_status" in allow

@@ -1312,7 +1312,7 @@ async def test_a_layout_mismatch_is_refused_with_nothing_written(
         await rig.call("status")
     text = caught.value.what
     assert implied in text
-    assert f"this unit is a {model}, which has {has}" in text
+    assert f"this supply is a {model}, which has {has}" in text
     assert caught.value.command == "*IDN?"
     assert rig.sim.received and set(rig.sim.received) == {"*IDN?"}
     assert rig.sim.remote is False
@@ -3069,7 +3069,7 @@ async def test_named_paired_stop_uses_the_master(
         and "A per-channel stop of CH1 can end combined mode" in note
         and "On the bench it took a 2230 out of SERIES" in note
         and "may leave CH2 on" not in note
-        and "turned off the whole unit" in note
+        and "turned off the whole supply" in note
         for note in report.notes
     ), report.notes
 
@@ -3086,7 +3086,7 @@ async def test_named_paired_stop_garbled_readback(make_rig, unit_config, layout,
     assert not rig.sim.live()
     assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
     assert any("could not verify" in note for note in report.notes)
-    assert not any("turned off the whole unit" in note for note in report.notes)
+    assert not any("turned off the whole supply" in note for note in report.notes)
     assert not rig.state.off_verified
     assert all(c["live"] == "unknown" for c in rig.state.snapshot["channels"].values())
     assert any("bench_safe" in note for note in report.notes)
@@ -3201,7 +3201,7 @@ async def test_unpaired_stop_keeps_the_wire_and_result(
     } | dict.fromkeys(
         PAIR_UNKNOWN, "off" if {"CH1", "CH2"} <= set(targets) else "unknown"
     )
-    assert not any("whole unit" in note for note in report.notes)
+    assert not any("whole supply" in note for note in report.notes)
 
 
 @pytest.mark.parametrize("mode", ["SERIES", "PARALLEL"])
@@ -3225,7 +3225,7 @@ async def test_paired_ch3_only_leaves_the_pair_live(make_rig, mode):
         "V1+V2 on" if mode == "SERIES" else "V1+V2 unknown",
         "I1+I2 on" if mode == "PARALLEL" else "I1+I2 unknown",
     ]
-    assert not any("whole unit" in note for note in report.notes)
+    assert not any("whole supply" in note for note in report.notes)
 
 
 def assert_mode_safe_readback(sent):
@@ -3262,7 +3262,7 @@ async def test_bad_mode(make_rig, unit_config, layout, mode, names):
         and "A per-channel stop of CH1 can end combined mode" in note
         and "On the bench it took a 2230 out of SERIES" in note
         and "master OUTPUT OFF" in note
-        and "turned off the whole unit" in note
+        and "turned off the whole supply" in note
         for note in report.notes
     ), report.notes
 
@@ -3299,7 +3299,7 @@ async def test_empty_mode_named_stop(make_rig, monkeypatch, mode):
     assert_mode_safe_readback(sent)
     assert report.outputs == ALL_OFF
     assert any(
-        "couldn't read" in note and "whole unit" in note for note in report.notes
+        "couldn't read" in note and "whole supply" in note for note in report.notes
     )
 
 
@@ -3327,7 +3327,7 @@ async def test_bad_mode_needs_master_and_own_voltage(make_rig, monkeypatch, faul
     assert report.outputs == expected
     assert {k: c["live"] for k, c in rig.state.snapshot["channels"].items()} == expected
     assert not rig.state.off_verified
-    assert not any("turned off the whole unit" in note for note in report.notes)
+    assert not any("turned off the whole supply" in note for note in report.notes)
 
 
 @pytest.mark.parametrize("bad_mode", [False, True], ids=["paired", "unreadable"])
@@ -3401,7 +3401,7 @@ async def test_stop_keeps_independent_scope(make_rig, target):
         | PAIR_UNKNOWN
     )
     assert not any(
-        "bench_safe" in note or "whole unit" in note for note in report.notes
+        "bench_safe" in note or "whole supply" in note for note in report.notes
     )
 
 
@@ -4676,7 +4676,7 @@ async def test_recover_quarantines_in_combined_mode_without_off_proof(make_rig):
     assert notice.startswith("the 2230 stopped answering (since ")
     assert "during supply_output_off) while an output was on or unknown." in notice
     assert (
-        "An automatic clear needs this unit identified on this connection and"
+        "An automatic clear needs this supply identified on this connection and"
         " independent mode read in the failing sequence." in notice
     )
     assert "firmware" not in notice and "1.15-1.03" not in notice

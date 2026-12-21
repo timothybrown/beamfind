@@ -2927,7 +2927,7 @@ def test_7_a_lower_requires_missing_protection_and_its_current_target(text):
 # oracle's or the driver's.
 RETRY = "Beamfind can retry at the next connection or output_on"
 TAKEN_BACK = (
-    "Before the first write once the unit is no longer taken back, Beamfind will"
+    "Before the first write once the supply is no longer taken back, Beamfind will"
     f" re-check the cap and install it if needed and safe. {RETRY}"
 )
 CLAIM = "CH1's cap was installed at 5 V"

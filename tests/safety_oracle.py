@@ -450,7 +450,7 @@ def _standing_target(name: str, body: str) -> bool:
     The caller binds the channel and the number with _notice_body."""
     retry = "Beamfind can retry at the next connection or output_on"
     taken_back = (
-        "Before the first write once the unit is no longer taken back, Beamfind"
+        "Before the first write once the supply is no longer taken back, Beamfind"
         f" will re-check the cap and install it if needed and safe. {retry}"
     )
     return body in (

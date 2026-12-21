@@ -217,9 +217,7 @@ def check_instructions(units: Mapping[str, type[Driver]]) -> list[str]:
     shown = []
     for driver, units_of in names.items():
         paragraph = driver.instructions_paragraph.strip()
-        where = (
-            f"{driver.model} (unit{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
-        )
+        where = f"{driver.model} (instrument{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
         if paragraph and paragraph in first:
             shown.append(f"{where} the same as {first[paragraph]}'s, counted once")
         else:

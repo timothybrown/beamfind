@@ -276,7 +276,11 @@ REPORTED = {
         lambda: ToolError(
             "CH1 is live", unit="supply", next_step="call supply_output_off first"
         ),
-        ["CH1 is live", "unit: supply", "next step: call supply_output_off first"],
+        [
+            "CH1 is live",
+            "instrument: supply",
+            "next step: call supply_output_off first",
+        ],
     ),
     "lease_held": (
         lambda: LeaseHeld("supply", "session B", "abc123abc123", "a sweep", None),
@@ -2078,7 +2082,7 @@ async def test_one_sim_per_unit_survives_reopen(mode, app, session):
         status = await c.call_tool("supply_status")
     assert not configured.is_error
     assert gone.is_error
-    assert "unit: supply" in text(gone)  # the fault report (Design 13)
+    assert "instrument: supply" in text(gone)  # the fault report (Design 13)
     assert INTERNAL not in text(gone)
     assert not status.is_error
     assert status.structured_content["channels"]["CH2"]["volts_set"] == 3.3
@@ -2424,8 +2428,8 @@ def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
     assert "4,096" in message
     assert f"the neutral text {len(INSTRUCTIONS):,}" in message, message
     paragraph = len(Keithley2230.instructions_paragraph.strip())
-    assert f"keithley2230 (unit supply) {paragraph:,}" in message, message
-    assert f"dropin2230 (unit second) {len(long):,}" in message, message
+    assert f"keithley2230 (instrument supply) {paragraph:,}" in message, message
+    assert f"dropin2230 (instrument second) {len(long):,}" in message, message
     # The same drop-in with the 2230's own paragraph adds nothing: it fits.
     (folder / "bench2230.py").write_text(DROP_IN_2230)
     App(config, drivers_dir=folder)

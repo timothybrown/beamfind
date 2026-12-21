@@ -474,7 +474,7 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Power-on output: with Output Recall off (Menu > User Settings: its factory"
-        " default, and the bench unit's setting), every output comes up off, the"
+        " default, and the bench supply's setting), every output comes up off, the"
         " master with it, whatever was on before, and with RCL0 the setpoints, caps,"
         " enables and timer arming survive (2026-12-11 16:50Z). With it on, tried by"
         " hand (2026-12-13): outputs that were on when the power went come back on,"
@@ -515,7 +515,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " channel restored live is enabled; and where the master was off 2 s before,"
         " every other channel's enable and timeout latch come back as at the first"
         " moment of those 2 s the master was on. With POSetup RST, the settings come"
-        " back at the default setup instead. A unit just powered up has saved what it"
+        " back at the default setup instead. A supply just powered up has saved what it"
         " restored, so a second power loss within 2 s brings that back. Not yet"
         " settled on the bench."
     ),

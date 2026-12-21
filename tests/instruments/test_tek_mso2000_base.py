@@ -165,7 +165,7 @@ def test_notice_text_for_an_unchecked_scope():
     row = FAMILY.row_for("TEKTRONIX", "DPO2002B")
     assert FAMILY.untested(Identity(row, SERIAL, "v1.56")) == (
         "Not yet checked on a bench: Beamfind's Tek MSO/DPO2000 driver has been"
-        " checked only with an MSO2024B on firmware v1.56; this unit is model"
+        " checked only with an MSO2024B on firmware v1.56; this instrument is model"
         " DPO2002B on firmware v1.56. The family shares one command set, so it"
         " should work; if the scope doesn't answer a query, Beamfind quarantines"
         " it and tries to recover it. If it works, or if you hit a bug, please"

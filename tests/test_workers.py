@@ -3094,7 +3094,7 @@ async def test_report_takeover_can_record_unknown(make_bench):
     assert await bench.run(take(remote="unknown"), writes=False) == ("held", "unknown")
     assert any(n.startswith(TAKEN_BACK) for n in worker.state.notices)
     assert (await bench.run(take(), writes=False))[1] == "local"
-    with pytest.raises(ValueError, match="never leaves the unit held"):
+    with pytest.raises(ValueError, match="never leaves the instrument held"):
         await bench.run(take(remote="held"), writes=False)
 
 

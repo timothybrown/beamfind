@@ -523,7 +523,7 @@ async def test_another_units_freeze_cannot_publish_an_unwritten_target(
 
 def target_text(volts, channel="CH1", *, taken_back=False):
     before = (
-        "Before the first write once the unit is no longer taken back, Beamfind"
+        "Before the first write once the supply is no longer taken back, Beamfind"
         " will re-check the cap and install it if needed and safe. "
         if taken_back
         else ""

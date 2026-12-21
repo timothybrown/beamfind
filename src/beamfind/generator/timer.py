@@ -550,7 +550,7 @@ class TimerBook:
         energizes is sent: uncertain until ``settle``."""
         if plan.serial != self.serial:
             raise ValueError(
-                f"the plan is for serial {plan.serial}, not this unit's {self.serial}"
+                f"The timer names serial {plan.serial}. This generator has serial {self.serial}."
             )
         _check_channels(plan.channels, self._channels)
         with self._lock:

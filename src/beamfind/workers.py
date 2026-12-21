@@ -529,7 +529,7 @@ class TransportFault:
     def hub(self) -> str | None:
         return None if self.usb_path is None else hub_path(self.usb_path)
 
-    def lines(self, *, instrument: str = "unit") -> list[str]:
+    def lines(self, *, instrument: str = "instrument") -> list[str]:
         where = self.usb_path or "unknown"
         if self.hub is not None:
             where += f" (hub {self.hub})"
@@ -820,7 +820,7 @@ class SequenceContext:
         has answered, still on the worker's thread and before its next item:
         bench_safe never waits on the leases (ruling R73, M1)."""
         if remote == "held":
-            raise ValueError("a takeover never leaves the unit held in remote")
+            raise ValueError("a takeover never leaves the instrument held in remote")
         self._took_back = True
         self.record_remote(remote)
         log.warning("%s: %s: %s", self.unit.name, TAKEN_BACK, detail)
@@ -2811,7 +2811,7 @@ class InstrumentWorker:
                     if current and not ready:
                         self._drop_schedule(
                             schedule,
-                            "the unit isn't open, identified, set up and OK on"
+                            "the instrument isn't open, identified, set up and OK on"
                             f" connection {schedule.generation}",
                         )
                 if not ready:
@@ -3522,7 +3522,7 @@ class InstrumentWorker:
                 from beamfind.instruments.base import ToolError
 
                 if isinstance(error, ToolError):
-                    label = getattr(self._driver, "instrument_label", "unit")
+                    label = getattr(self._driver, "instrument_label", "instrument")
                     detail = "\n".join(error.lines(instrument=label))
                     reason = f"{type(error).__name__}: {detail}"
                 else:
@@ -3552,7 +3552,7 @@ class InstrumentWorker:
             self._end_quarantine_if_verified(item)
         else:
             fault = self._fault(ctx, command, tried, where)
-            label = getattr(self._driver, "instrument_label", "unit")
+            label = getattr(self._driver, "instrument_label", "instrument")
             ctx._notes.extend(fault.lines(instrument=label))
             if error is not None:
                 _attach(error, fault)
@@ -3652,7 +3652,7 @@ class InstrumentWorker:
         if health is Health.WEDGED and self._reenumerates:
             # No reopen per call: its quarantine incident resets the link instead.
             health = Health.QUARANTINED
-            tried += "; a unit that comes back by re-enumeration is quarantined instead"
+            tried += "; an instrument that comes back by re-enumeration is quarantined instead"
         reason = f"{_describe(error)} during {item.label}"
         with self._lock:
             current = self.state.health

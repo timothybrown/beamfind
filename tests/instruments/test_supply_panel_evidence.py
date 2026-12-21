@@ -14,7 +14,7 @@ CH = e.CH
 KEPT = "CH2 cap 2.0 V on"
 # The standing target's form while the unit is taken back.
 TARGET = (
-    "CH1's cap isn't confirmed. Before the first write once the unit is no"
+    "CH1's cap isn't confirmed. Before the first write once the supply is no"
     " longer taken back, Beamfind will re-check the cap and install it if needed"
     " and safe. Beamfind can retry at the next connection or output_on. The"
     " target for CH1 is 3 V"

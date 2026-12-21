@@ -380,7 +380,7 @@ class App:
             cls = self.driver_classes.get(unit.driver)
             if cls is None:
                 raise ConfigError(
-                    f"unit {name}: there is no driver for {unit.driver!r}; the drivers"
+                    f"instrument {name}: there is no driver for {unit.driver!r}; the drivers"
                     f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
@@ -427,7 +427,7 @@ class App:
         build = type(driver).simulator
         if build is None:
             raise ConfigError(
-                f"unit {unit.name}: the {driver.model} driver has no simulator, so it"
+                f"instrument {unit.name}: the {driver.model} driver has no simulator, so it"
                 " can't run simulated"
             )
         state_file = (
@@ -577,7 +577,7 @@ class App:
             # Final review F14 (backlog 3): a takeover the file held may be lost, so
             # every unit is taken back, recorded as at a takeover.
             log.error(
-                "the lease file was set aside (%s): every unit is taken back until"
+                "the lease file was set aside (%s): every instrument is taken back until"
                 " the user approves bench_reclaim",
                 self.leases.set_aside,
             )
@@ -625,7 +625,7 @@ class App:
         else:
             if not isinstance(raw, dict):
                 self._limits_record_problem(
-                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of units"
+                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of instruments"
                 )
                 raw = None
 
@@ -936,8 +936,8 @@ class App:
         if reason is None:
             return None
         return (
-            f"{BENCH_FILE_FROZEN}. Until then each unit only reads, turns outputs"
-            f" off and hands back. What failed: {reason}"
+            f"{BENCH_FILE_FROZEN}. Until then Beamfind only reads instruments, requests"
+            f" stops and hands back control. What failed: {reason}"
         )
 
     def _freeze_targets(self, unit: str, old: UnitConfig, candidate: Candidate) -> None:
@@ -949,7 +949,7 @@ class App:
             self.drivers[unit]._check_replacement(new)
         except Exception as e:  # noqa: BLE001 - logged; the running caps stay
             log.warning(
-                "unit %s: the renamed bench file's limits can't be checked against"
+                "instrument %s: the renamed bench file's limits can't be checked against"
                 " the running driver (%s), so its running caps stay the targets"
                 " while frozen",
                 unit,
@@ -1450,7 +1450,7 @@ class App:
         if not channels or set(before) != channels or set(after) != channels:
             raise Refused(
                 f"{unit}: a raise's before and after each name every channel with"
-                f" limits in the bench file, and no other: the unit's are"
+                f" limits in the bench file, and no other: its channels are"
                 f" {', '.join(sorted(channels)) or 'none'}; before names"
                 f" {', '.join(sorted(before)) or 'none'}, after names"
                 f" {', '.join(sorted(after)) or 'none'}"

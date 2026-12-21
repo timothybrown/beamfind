@@ -434,7 +434,7 @@ async def test_unknown_unit_refused(app):
     ):
         result = await call(app, name, arguments)
         assert result.is_error, name
-        assert "isn't a unit in the bench file" in text(result), name
+        assert "isn't in the bench file" in text(result), name
         assert "supply" in text(result), name
     assert sim.received[mark:] == []
 

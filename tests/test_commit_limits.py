@@ -293,7 +293,7 @@ async def test_raise_commit_names_exactly_the_units_channels(bench, session):
     ):
         refused = await attempt(bench, session, before, after)
         assert isinstance(refused, Refused) and NOT_EVERY_CHANNEL in refused.reason
-        assert f"the unit's are {names}" in refused.reason, refused
+        assert f"its channels are {names}" in refused.reason, refused
         assert bench.journal.operations() == []
 
 

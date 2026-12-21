@@ -215,7 +215,7 @@ def _shown(value: object) -> str:
 
 def _unique(units: list[str]) -> list[str]:
     if len(set(units)) != len(units):
-        raise ValueError("name each unit once")
+        raise ValueError("name each instrument once")
     return units
 
 
@@ -332,12 +332,12 @@ class UnitStatus(BaseModel):
     name: str
     driver: str
     model: str | None = Field(
-        description="The model read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The model read when identifying the instrument"
+        " (null if the instrument isn't identified on this connection)"
     )
     firmware: str | None = Field(
-        description="The firmware read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The firmware read when identifying the instrument"
+        " (null if the instrument isn't identified on this connection)"
     )
     connected: bool
     health: Health
@@ -371,7 +371,7 @@ class UnitStatus(BaseModel):
     notices: list[str]
     limits: dict[str, dict[str, float | str | bool]] = Field(
         description=(
-            "Each channel's limits from the bench file, as the unit's driver reads"
+            "Each channel's limits from the bench file, as the instrument's driver reads"
             ' them: a number, "none" where only the rating bounds it, and the'
             " instrument's own caps asked for"
         )
@@ -503,7 +503,9 @@ class LogResult(ToolResult):
 
 
 class ReserveArgs(ToolInput):
-    units: list[str] = Field(min_length=1, description="The units to hold, each once")
+    units: list[str] = Field(
+        min_length=1, description="The instruments to hold, each once"
+    )
     minutes: float = Field(
         ge=RESERVE_MIN_MINUTES,
         le=RESERVE_MAX_MINUTES,
@@ -524,11 +526,11 @@ class ReserveArgs(ToolInput):
 
 class ReserveResult(ToolResult):
     units: list[str]
-    leases: list[LeaseInfo] = Field(description="Each unit's hold now")
+    leases: list[LeaseInfo] = Field(description="Each instrument's hold now")
 
 
 class ReleaseArgs(ToolInput):
-    units: list[str] = Field(min_length=1, description="The units to release")
+    units: list[str] = Field(min_length=1, description="The instruments to release")
 
     @field_validator("units")
     @classmethod
@@ -537,14 +539,16 @@ class ReleaseArgs(ToolInput):
 
 
 class ReleaseResult(ToolResult):
-    released: list[str] = Field(description="The units this session's lease ended on")
-    leases: list[LeaseInfo] = Field(description="Holds still on those units")
+    released: list[str] = Field(
+        description="The instruments this session's lease ended on"
+    )
+    leases: list[LeaseInfo] = Field(description="Holds still on those instruments")
 
 
 class ReclaimArgs(ToolInput):
     units: list[str] = Field(
         min_length=1,
-        description="The units whose panels the user took back, each once",
+        description="The instruments whose panels the user took back, each once",
     )
 
     @field_validator("units")
@@ -555,10 +559,10 @@ class ReclaimArgs(ToolInput):
 
 class ReclaimResult(ToolResult):
     reclaimed: list[str] = Field(
-        description="The units whose takeover ended: their next write takes remote"
+        description="The instruments Beamfind can control again after the user took them back"
     )
     not_taken_back: list[str] = Field(
-        description="The units given that weren't taken back, left as they were"
+        description="The instruments given that weren't taken back, left as they were"
     )
 
 
@@ -628,7 +632,7 @@ class ArmResult(ToolResult):
     label: str
     envelope: dict[str, dict[str, GrantBound]]
     generations: dict[str, int] = Field(
-        description="The connection generation each unit was identified on"
+        description="The connection number for each instrument when Beamfind identified it"
     )
     minutes: float
     seconds_left: float
@@ -1014,8 +1018,8 @@ def _known(app: App, units: list[str]) -> None:
     unknown = [unit for unit in units if unit not in app.config.units]
     if unknown:
         raise Refused(
-            f"{', '.join(_shown(u) for u in unknown)} isn't a unit in the bench file"
-            f" (its units are {', '.join(sorted(app.config.units)) or 'none'})"
+            f"{', '.join(_shown(u) for u in unknown)} isn't in the bench file."
+            f" The instruments are {', '.join(sorted(app.config.units)) or 'none'}"
         )
 
 
@@ -1202,7 +1206,18 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
     error, and for a transport fault its report (Design 13). ``error`` is None for an
     unexpected failure, whose text isn't shown."""
     snapshot = app.workers[name].state.snapshot
-    what = INTERNAL_ERROR if error is None else (str(error) or type(error).__name__)
+    what = (
+        INTERNAL_ERROR
+        if error is None
+        else (
+            (
+                "\n".join(error.lines(instrument=app.drivers[name].instrument_label))
+                if isinstance(error, ToolError)
+                else str(error)
+            )
+            or type(error).__name__
+        )
+    )
     first = what.splitlines()[0]
     outputs: dict[str, OutputState] = {
         channel: "unknown" for channel in output_names(app, name, snapshot)
@@ -1392,13 +1407,13 @@ def _envelope_problems(
             f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes, not {minutes!r}"
         )
     if not envelope:
-        problems.append("the envelope must name at least one unit")
+        problems.append("the envelope must name at least one instrument")
     for unit, channels in envelope.items():
         config = app.config.units.get(unit)
         if config is None:
             problems.append(
-                f"{_shown(unit)} isn't a unit in the bench file (its units are"
-                f" {', '.join(sorted(app.config.units)) or 'none'})"
+                f"{_shown(unit)} isn't in the bench file. The instruments are"
+                f" {', '.join(sorted(app.config.units)) or 'none'}"
             )
             continue
         if not app.drivers[unit].output_bearing:
@@ -1670,14 +1685,14 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
     )
     if spec is None:
         raise Refused(
-            f"there is no tool {_shown(tool)}; bench_armed_call runs only a unit's"
-            f" energizing tools: {runs}"
+            f"there is no tool {_shown(tool)}. The instrument tools that can run"
+            f" under a grant are {runs}."
         )
     if spec.effect is Effect.DESTRUCTIVE:
         raise Refused(
             f"{spec.name} is DESTRUCTIVE: an arming grant never covers it; call it"
-            " directly, and the user approves it. bench_armed_call runs only a"
-            f" unit's energizing tools: {runs}"
+            " directly for approval. The instrument tools that can run under a"
+            f" grant are {runs}."
         )
     if not _armable(app, spec):
         if (
@@ -1692,8 +1707,8 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
                 f" {runs}"
             )
         raise Refused(
-            f"{spec.name} isn't a unit's energizing tool, so a grant doesn't cover it;"
-            f" call it directly. bench_armed_call runs only {runs}"
+            f"{spec.name} cannot run under an arming grant. Call it directly."
+            f" bench_armed_call runs only {runs}."
         )
     return spec
 
@@ -1796,18 +1811,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_status",
             "Bench status",
-            "The whole bench from the service's cached state, without touching an"
-            " instrument, so it answers while a unit is busy. Each unit: connected,"
+            "Read the last reported bench state, even while instruments are busy."
+            " For each instrument, check its connection,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
             " each output on, off or unknown. When panel_handed_back_since_read is"
             " true, outputs are only the last readings at observed_at. During a"
-            " takeover every output is unknown. Use the unit's status tool for"
+            " takeover every output is unknown. Use the instrument's status tool for"
             " fresh readings. Also shows outputs last found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"
             " last left or found: local; held (left in remote while a session holds"
             " it); taken_back (the user took the panel back: writes are refused until"
-            " bench_reclaim); or unknown (after a fault). A press of the unit's local"
+            " bench_reclaim); or unknown (after a fault). A press of the instrument's local"
             " key shows at its next call. Also every lease and"
             " arming grant, unfinished operations (an intent with no outcome, also"
             f" from before a restart; nothing is replayed), the last"
@@ -1833,14 +1848,14 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_reserve",
-            "Reserve units",
-            "Hold units for this session, all or none, for 1 to 240 minutes, so no"
+            "Reserve instruments",
+            "Hold instruments for this session, all or none, for 1 to 240 minutes, so no"
             " other session can change them between your calls (reads stay open to"
             " everyone). label names you to other sessions and purpose says why."
             " Refused if another session holds any of them. Call it before"
             " multi-step work. If a Keithley 2220/2230 supply starts in local mode,"
             " a reservation and reads leave it there. The session's first write"
-            " keeps it in remote while held. bench_release gives the units back.",
+            " keeps it in remote while held. bench_release gives the instruments back.",
             _bench_reserve,
             ReserveArgs,
             ReserveResult,
@@ -1848,8 +1863,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_release",
-            "Release units",
-            "End this session's leases on units: its reservations and the automatic"
+            "Release instruments",
+            "End this session's leases on instruments: its reservations and the automatic"
             " lease after its writes. Others' leases are left alone.",
             _bench_release,
             ReleaseArgs,
@@ -1858,17 +1873,16 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_reclaim",
-            "Reclaim units taken back",
-            "After the user takes a unit's panel back (its local key while a session"
-            " held it in remote), writes to it are refused and it can't be reserved;"
-            " this ends that, for units (each once). The user approves every call in"
-            " Claude Code's prompt: call it only when the user wants Beamfind to"
-            " have the unit again, not to get around the takeover. It sends nothing"
-            " to the instrument, enters no remote mode and reserves nothing: the"
-            " unit's next write takes remote and first checks the caps, since the"
-            " panel may have changed them. Beamfind installs a cap only where the bench"
-            " file asks for one. Returns the units reclaimed and those that weren't taken"
-            " back.",
+            "Reclaim instruments taken back",
+            "Ask the user to let Beamfind control the named instruments again."
+            " A panel takeover blocks reservations and changes until the user"
+            " approves bench_reclaim in Claude Code. Name each instrument once."
+            " Call this only when the user wants to give back control. This sends"
+            " nothing to the instruments and reserves nothing. On a Keithley"
+            " supply the next write takes remote control and checks voltage caps"
+            " first. Beamfind installs a cap only where the bench file asks for"
+            " one. The result lists instruments reclaimed and those the user"
+            " hadn't taken back.",
             _bench_reclaim,
             ReclaimArgs,
             ReclaimResult,

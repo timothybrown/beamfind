@@ -151,7 +151,7 @@ class ToolError(Exception):
         self.errors: list[str] = list(errors)
         self.next_step = next_step
 
-    def lines(self, *, instrument: str = "unit") -> list[str]:
+    def lines(self, *, instrument: str = "instrument") -> list[str]:
         lines = [self.what]
         for label, value in (
             (instrument, self.unit),
@@ -280,7 +280,7 @@ def untested_notice(
     identity: Identity,
     sentence: str,
     model_name: str | None = None,
-    instrument: str = "unit",
+    instrument: str = "instrument",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -418,13 +418,13 @@ class ToolSpec:
         if self.unit is not None:
             if not isinstance(self.unit, str):
                 raise TypeError(
-                    f"{name}: unit must be a unit's name, not {self.unit!r}"
+                    f"{name}: unit must be an instrument name, not {self.unit!r}"
                 )
             if not UNIT_NAME.fullmatch(self.unit) or self.unit in RESERVED_UNIT_NAMES:
-                raise ValueError(f"{name}: {self.unit!r} isn't a unit's name")
+                raise ValueError(f"{name}: {self.unit!r} isn't an instrument name")
             if not name.startswith(f"{self.unit}_"):
                 raise ValueError(
-                    f"the tool name {name!r} doesn't start with its unit's {self.unit}_"
+                    f"the tool name {name!r} doesn't start with its instrument's {self.unit}_"
                 )
         for field in ("title", "description"):
             value = getattr(self, field)
@@ -462,8 +462,8 @@ class ToolSpec:
             )
         if self.armable and (self.effect is not Effect.ENERGIZE or self.unit is None):
             raise ValueError(
-                f"{name}: only a unit's ENERGIZE tool is armable, not a"
-                f" {self.effect.name} tool{'' if self.unit else ' with no unit'}"
+                f"{name}: only an instrument's ENERGIZE tool is armable, not a"
+                f" {self.effect.name} tool{'' if self.unit else ' with no instrument'}"
             )
         if not callable(self.handler) or not callable(self.targets):
             raise TypeError(f"{name}: handler and targets must be callable")
@@ -670,7 +670,7 @@ class Driver:
     idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
-    instrument_label: ClassVar[str] = "unit"  # in notices and error reports
+    instrument_label: ClassVar[str] = "instrument"  # in notices and error reports
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]
@@ -721,7 +721,7 @@ class Driver:
         check_driver(type(self))
         if unit.driver != self.model:
             raise ConfigError(
-                f"unit {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
+                f"instrument {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
             )
         if not callable(sleep):
             raise TypeError(f"sleep must be callable, not {sleep!r}")
@@ -793,7 +793,7 @@ class Driver:
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
         if missing:
             raise ConfigError(
-                f"unit {unit.name}: the {cls.model} driver needs the line settings"
+                f"instrument {unit.name}: the {cls.model} driver needs the line settings"
                 f" {', '.join(missing)}"
             )
         assert unit.baud is not None and unit.data_bits is not None
@@ -844,16 +844,18 @@ class Driver:
         for field in ("name", "driver", "usb_serial", "instrument_serial"):
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
-                    f"unit {old.name}: a running unit can't change {field}"
+                    f"instrument {old.name}: a running instrument can't change {field}"
                 )
         # The cable it was opened through, its line settings and its current input.
         for field in OPTIONAL_FIELDS:
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
-                    f"unit {old.name}: a running unit can't change {field}"
+                    f"instrument {old.name}: a running instrument can't change {field}"
                 )
         if unit.limits.keys() != old.limits.keys():
-            raise ConfigError(f"unit {old.name}: a running unit can't change channels")
+            raise ConfigError(
+                f"instrument {old.name}: a running instrument can't change channels"
+            )
         _check_unit(type(self), unit)
         self.validate_unit(unit)
         if self.limits_model is not None:
@@ -933,7 +935,7 @@ class Driver:
         return []
 
     def _no_limits(self) -> str:
-        return f"the {self.model} driver's units have no limits"
+        return f"the {self.model} driver's instruments have no limits"
 
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
@@ -1102,7 +1104,7 @@ class Driver:
                 " driver doesn't check against the bench file's limits",
                 unit=self.unit.name,
                 command=parsed.text,
-                next_step="use the unit's typed tools",
+                next_step="use the instrument's typed tools",
             )
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
@@ -1347,7 +1349,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     problems = []
     opener = inspect.getattr_static(cls, "open_transport")
     if opener is vars(Driver)["open_transport"]:
-        problems.append("override open_transport, to open the unit's cable")
+        problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
             "make open_transport a classmethod taking (cls, unit), as the base's is:"
@@ -1357,13 +1359,13 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append("set line_framing")
     if cls.vid is not None:
         problems.append(
-            f"have vid None, not {cls.vid!r}: the cable's IDs are the unit's"
+            f"have vid None, not {cls.vid!r}: the cable's IDs are the instrument's"
         )
     pids = [row.pid for row in cls.models if row.pid is not None]
     if pids:
         problems.append(
             f"have no row with a pid ({', '.join(pids)}): the cable's IDs are the"
-            " unit's"
+            " instrument's"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append(
@@ -1728,7 +1730,7 @@ def _check_quarantine_exit(cls: type[Driver], name: str) -> None:
         if cls.output_bearing:
             raise TypeError(
                 f"{name} is output-bearing, so its quarantine_exit must be 'safe': a"
-                " quarantine on a unit with outputs ends only when bench_safe verifies"
+                " quarantine on an instrument with outputs ends only when bench_safe verifies"
                 " them off"
             )
         return
