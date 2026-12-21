@@ -47,6 +47,7 @@ from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -492,7 +493,7 @@ class _Declaration:
     # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
     # opts out. Nothing else passes ``check_driver``.
     armable: bool | None = None
-    on_invalid: Callable[[SessionInfo], str] | None = None
+    on_invalid: Callable[[Driver, SessionInfo], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -512,7 +513,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
     always_load: bool = False,
     read_only: bool | None = None,
     armable: bool | None = None,
-    on_invalid: Callable[[SessionInfo], str] | None = None,
+    on_invalid: Callable[[Driver, SessionInfo], str] | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -535,7 +536,9 @@ def tool[F: Callable[..., Awaitable[Any]]](
     ``armable=False`` on an ENERGIZE tool (one that raises limits: the user approves
     each call in Claude Code's prompt). ``check_driver`` refuses any other.
 
-    ``on_invalid`` adds guidance to an argument refusal, as for ``ToolSpec``.
+    ``on_invalid`` adds guidance to an argument refusal, as for ``ToolSpec``. It
+    is called with the unit's driver and the caller's session, so its sentence
+    can use the unit's own settings.
     """
     if (
         not isinstance(name, str)
@@ -1256,7 +1259,9 @@ class Driver:
                     unit=unit_name,
                     targets=_writes_nothing if passive else _writes(unit_name),
                     armable=armable,
-                    on_invalid=declared.on_invalid,
+                    on_invalid=None
+                    if declared.on_invalid is None
+                    else partial(declared.on_invalid, self),
                 )
             )
         return specs

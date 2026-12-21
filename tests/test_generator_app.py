@@ -250,6 +250,7 @@ async def test_invalid_turn_off_arguments_still_name_bench_safe(bench):
             result = await client.call_tool("afg_output_off", args)
             assert result.is_error and "invalid arguments" in text(result)
             assert "bench_safe" in text(result)
+            assert "Trigger Out (to scope CH3) is always live" in text(result)
 
 
 @pytest.mark.parametrize(
@@ -280,6 +281,33 @@ async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch
         assert "SET_TIMEOUT failed" in text(result)
         assert "link unavailable" in text(result)
         assert "bench_safe" in text(result)
+        if tool == "afg_output_off":
+            assert "Trigger Out (to scope CH3) is always live" in text(result)
+
+
+async def test_a_refused_turn_off_names_the_fixed_outputs(bench, monkeypatch):
+    """A turn-off the worker refuses already names bench_safe, and still names
+    the family's fixed outputs as live."""
+    app = bench()
+    sim = app.sims["afg"]
+    session = new_session()
+    async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
+        worker = app.workers["afg"]
+
+        def jam(size):
+            raise OSError("no raw transfer")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(sim, "raw_transfer", jam)
+            worker._transport._port.fail_attributes_next = True
+            failed = await client.call_tool("afg_status")
+            assert failed.is_error
+        assert worker.state.health is Health.QUARANTINED
+        refused = await client.call_tool("afg_output_off")
+        said = text(refused)
+        assert refused.is_error and "bench_safe" in said, said
+        assert "Trigger Out (to scope CH3) is always live" in said, said
 
 
 @asynccontextmanager

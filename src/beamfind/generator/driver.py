@@ -100,10 +100,11 @@ from beamfind.workers import (
     UnitState,
 )
 
-# What a turn-off that didn't read off says (the 2230's wording).
+# What a turn-off that didn't read off says (the 2230's wording); the driver's
+# ``_still_off`` adds the family's fixed outputs.
 STILL_OFF = (
     "Try bench_safe to stop switchable outputs past any lease. If it cannot confirm"
-    " off, stop the generator at the panel. Treat its fixed outputs as live."
+    " off, stop the generator at the panel."
 )
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
@@ -1171,7 +1172,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         name="output_off",
         title="Request a generator output stop",
         effect=Effect.CONFIGURE,
-        on_invalid=lambda _: STILL_OFF,
+        on_invalid=lambda driver, _: driver._still_off(),
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Request a stop on the generator's main output and check whether it reads off.
@@ -1187,7 +1188,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=unit,
                 next_step=(
                     f"Name {_listed(self.unit.limits)} or omit channels to request a"
-                    f" stop on all switchable outputs. {STILL_OFF}"
+                    f" stop on all switchable outputs. {self._still_off()}"
                 ),
             )
 
@@ -1202,7 +1203,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             left = [ch for ch in channels if report.outputs.get(ch) != "off"]
             if left:
                 read = ", ".join(f"{ch} reads {report.outputs.get(ch)}" for ch in left)
-                ctx.note(f"{read} after this turn-off; {STILL_OFF}")
+                ctx.note(f"{read} after this turn-off; {self._still_off()}")
             return report
 
         route = call.authority.route
@@ -1228,7 +1229,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         raised = ToolError(
             f"{unit}'s link failed during {action} ({_described(error)})",
             unit=unit,
-            next_step=None if any("bench_safe" in n for n in notes) else STILL_OFF,
+            next_step=None
+            if any("bench_safe" in n for n in notes)
+            else self._still_off(),
         )
         for note in notes:
             raised.add_note(note)
@@ -1255,9 +1258,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
             getattr(raised, "next_step", None) or "",
             *getattr(raised, "__notes__", ()),
         ]
-        # The worker adds the fallback on most routes, but not on every refusal.
+        # The worker adds the fallback on most routes, but not on every refusal,
+        # and its fallback doesn't name the family's fixed outputs.
+        fixed = self._fixed_live().strip()
         if not any("bench_safe" in text for text in shown):
-            raised.add_note(STILL_OFF)
+            raised.add_note(self._still_off())
+        elif fixed and not any(fixed in text for text in shown):
+            raised.add_note(fixed)
         standing = self._panel_notice(self.unit.limits)
         uncleared = self._cannot_clear(error) or standing in (
             call.app.workers[unit].state.notices
@@ -1373,6 +1380,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     # Turning on and live changes. The envelope a person approves bounds the
     # turn-on; the cover it leaves bounds every unmarked live write after it.
+
+    def _still_off(self) -> str:
+        """What a turn-off that didn't read off says, with each fixed output
+        named live in the family's own words."""
+        return f"{STILL_OFF}{self._fixed_live()}"
 
     def _fixed_live(self) -> str:
         """Each fixed output named live, from the family's own words, each after
@@ -1995,7 +2007,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         ctx.note(f"{channel} wasn't turned on: {stop} first")
                     elif readings[channel] != "on":
                         ctx.note(
-                            f"{channel} reads {readings[channel]} after ON; {STILL_OFF}"
+                            f"{channel} reads {readings[channel]} after ON;"
+                            f" {self._still_off()}"
                         )
                 result = OutputOnResult(
                     op_id=op_id,
