@@ -532,6 +532,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
         "usb_vid",
         "usb_pid",
         "usb_serial",
+        "usb_port",
         "instrument_serial",
         "baud",
         "data_bits",

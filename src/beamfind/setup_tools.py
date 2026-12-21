@@ -82,6 +82,7 @@ from beamfind.config import (
     StopBits,
     UnitConfig,
     UsbId,
+    UsbPort,
 )
 from beamfind.effects import Effect
 from beamfind.generator.levels import checked_text_problem
@@ -149,6 +150,7 @@ _FIELDS = (
     "usb_vid",
     "usb_pid",
     "usb_serial",
+    "usb_port",
     "instrument_serial",
     "baud",
     "data_bits",
@@ -167,7 +169,7 @@ _IDENTITY = ("driver", "usb_serial", "instrument_serial")
 # A serial unit's cable, which changes only as its serials do (its usb_serial is in
 # _IDENTITY). Its line settings change by an ordinary edit, which waits for a
 # restart like any other: a running unit can't take them (Driver.replace_unit).
-_CABLE = ("usb_vid", "usb_pid")
+_CABLE = ("usb_vid", "usb_pid", "usb_port")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
@@ -276,8 +278,11 @@ SERIAL_PORT_NOTE = (
     " emulating a Fluke 45."
 )
 NO_CABLE_SERIAL = (
-    "This cable reports no USB serial number, so Beamfind can't tell it from another"
-    " cable and won't use it. Use a cable that has one, such as an FTDI cable."
+    "This cable reports no USB serial number. Ask the user which instrument the"
+    " cable goes to. If its driver supports finding it by port, copy `usb_path`"
+    " into `usb_port`, `vid` into `usb_vid` and `pid` into `usb_pid`. Keep the"
+    " cable in that port. For a Fluke 45-family meter, use a cable with a USB"
+    " serial number, such as an FTDI cable."
 )
 
 
@@ -327,14 +332,16 @@ def _scanned_serial_ports(
                 for other in units.values()
                 if other.usb_vid == vid.lower()
                 and other.usb_pid == pid.lower()
-                and serial_matches(serial or None, other.usb_serial)
+                and (
+                    other.usb_port == usb_device.name
+                    if other.usb_port is not None
+                    else serial_matches(serial or None, other.usb_serial)
+                )
             ),
             None,
         )
         group, can_open = _node_access(node)
-        notes = [SERIAL_PORT_NOTE]
-        if not serial:
-            notes.append(NO_CABLE_SERIAL)
+        notes = [SERIAL_PORT_NOTE if serial else NO_CABLE_SERIAL]
         if can_open is not True:
             notes.append(_no_access(node, group))
         ports.append(
@@ -353,7 +360,7 @@ def _scanned_serial_ports(
     # Two ports can share the same cable identifiers.
     matches = Counter(port.unit for port in ports)
     for port in ports:
-        if port.unit is not None and matches[port.unit] == 1:
+        if port.usb_serial and port.unit is not None and matches[port.unit] == 1:
             port.notes[0] = _serial_port_note(app, units[port.unit])
     return ports
 
@@ -472,14 +479,27 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
         raise ToolError(f"The {proposed.driver} driver takes no limits.")
     # Only the driver and limits determine the lines. The rest of the table
     # exists just to construct the driver and never reaches the bench file.
+    connection: dict[str, Any] = (
+        {"usb_port": "1-1"} if cls.allow_usb_port else {"usb_serial": "1234567"}
+    )
+    if cls.transport_kind == "serial":
+        connection.update(
+            usb_vid="1a86",
+            usb_pid="7523",
+            baud=115200,
+            data_bits=8,
+            parity="none",
+            stop_bits=1,
+            flow_control="none",
+        )
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,
         limits=proposed.limits,
-        usb_serial="1234567",
         instrument_serial="1234567",
         wiring_date=date.min,
         wiring={key: "" for key in cls.wiring_keys or ()},
+        **connection,
     )
     try:
         return _limit_lines(cls(config, sleep=app.sleep))
@@ -541,6 +561,13 @@ class UnitFields(ToolInput):
     )
     usb_serial: UsbSerial | None = Field(
         None, description="The USB device's serial number"
+    )
+    usb_port: UsbPort | None = Field(
+        None,
+        description=(
+            "Use the cable's usb_path from bench_scan instead of usb_serial"
+            " if the driver supports finding it by port."
+        ),
     )
     instrument_serial: str | None = Field(
         None, description="The third field of the instrument's *IDN? reply"
@@ -712,6 +739,17 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     if action == "add":
         driver = _driver_class(app, after["driver"]) if "driver" in after else None
         missing = [name for name in _TO_ADD if name not in after]
+        if driver is not None and driver.allow_usb_port:
+            if ("usb_serial" in after) == ("usb_port" in after):
+                raise ToolError(
+                    f"to add {unit}, after needs exactly one of usb_serial and usb_port"
+                )
+            if "usb_port" in after:
+                missing.remove("usb_serial")
+        elif driver is not None and "usb_port" in after:
+            raise ToolError(
+                f"The {driver.model} driver needs usb_serial and doesn't accept usb_port."
+            )
         needs_limits = driver is not None and driver.limits_model is not None
         if needs_limits and "limits" not in after:
             missing.append("limits")
@@ -973,8 +1011,8 @@ def _allowed(
 ) -> str | None:
     """Step 5's check, under the writer's lock, against the file's configuration as
     published there (``file_config``): ``before`` against its values as loaded, an
-    addition's name and USB serial against its units, and the candidate against the
-    file with exactly this edit made."""
+    addition's name and USB serial or port against the other instruments, and
+    the candidate against the file with exactly this edit made."""
     current = app.file_config
     unit = plan.unit
     old = current.units.get(unit)
@@ -982,9 +1020,15 @@ def _allowed(
     if plan.action == "add":
         if old is not None:
             return f"{unit} is already in the bench file"
-        serial = plan.after["usb_serial"].strip()
+        port = plan.after.get("usb_port")
+        serial = plan.after.get("usb_serial", "").strip()
         for name, other in current.units.items():
-            if other.usb_serial.strip() == serial:
+            if port is not None and other.usb_port == port:
+                return (
+                    f"{name} already uses USB port {port}. Each instrument"
+                    " needs its own."
+                )
+            if serial and other.usb_serial.strip() == serial:
                 return (
                     f"{name} already uses USB serial {serial}. Each instrument"
                     " needs its own."
@@ -1032,7 +1076,7 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
             for name in _FIELDS
             if name not in given
             and not (name in _TABLES and not loaded[name])
-            and loaded[name] is not None
+            and loaded.get(name) is not None
         )
     for name, value in given.items():
         if name == "wiring" and plan.action == "change":
@@ -1047,7 +1091,7 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
                 elif have is _ABSENT or not _same(text, have):
                     problems.append(_differs(f"wiring.{channel}", have, text))
         else:
-            problems.extend(_differences(name, value, loaded[name]))
+            problems.extend(_differences(name, value, loaded.get(name)))
     return problems
 
 

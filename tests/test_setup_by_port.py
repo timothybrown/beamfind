@@ -2,21 +2,49 @@
 
 import pytest
 
-from beamfind import daemon
-from beamfind.config import ConfigError, load_bench
+from beamfind import daemon, setup_tools
+from beamfind.config import ChannelLimit, ConfigError, load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.transports.serial import LineFraming
-from tests.instruments.test_base import SERIAL_UNIT, SerialMeter
-from tests.test_app_swap import write_bench
+from beamfind.workers import Health
+from tests.instruments.test_base import LIMITS_MODEL, SERIAL_UNIT, SerialMeter
+from tests.test_app_swap import from_file, write_bench
+from tests.test_server import running, settle, text
+from tests.test_setup_tools import (
+    REASON,
+    bench_edits,
+    edit,
+    edited,
+    scan,
+    served,
+    table,
+)
+from tests.transports.test_discovery import FakeTtys
 
 PORT = "1-6.6"
 
 
 class PortMeter(SerialMeter):
-    """A serial driver that can use a port."""
+    """A serial driver that can use a port and has limits to preview."""
 
     allow_usb_port = True
     line_framing = LineFraming(clear_byte=None)
+    limits_model = LIMITS_MODEL
+
+    def resolve(self, channel, policy):
+        return ChannelLimit(**policy)
+
+    def check_policy(self, channel, policy):
+        return None
+
+    def limit_lines(self, *, policies=None, ranges=None):
+        # The preview needs the same kind of connection as the addition.
+        assert self.unit.usb_port and not self.unit.usb_serial
+        assert (self.unit.usb_vid, self.unit.usb_pid) == ("1a86", "7523")
+        return [
+            f"{name} {row['volts']:g} V, {row['amps']:g} A"
+            for name, row in policies.items()
+        ]
 
 
 def test_a_blank_usb_serial_is_still_refused_without_usb_port(unit_config):
@@ -72,3 +100,115 @@ def test_both_keys_together_are_refused(unit_config):
         config = unit_config(**{**SERIAL_UNIT, "usb_serial": serial, "usb_port": PORT})
         with pytest.raises(ConfigError, match="usb_serial.*usb_port"):
             PortMeter(config)
+
+
+@pytest.fixture
+def cable(tmp_path, monkeypatch):
+    ttys = FakeTtys(tmp_path / "sys")
+    ttys.add_cable("ttyUSB0", PORT, "1a86", "7523", serial=None)
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", ttys.dev)
+    return ttys
+
+
+@pytest.mark.anyio
+async def test_bench_scan_marks_a_port_without_a_serial_and_names_usb_port(
+    tmp_path, cable
+):
+    result = await scan(write_bench(tmp_path), cable)
+    [port] = result["serial_ports"]
+    assert port["usb_path"] == PORT and port["usb_serial"] is None
+    notes = " ".join(port["notes"])
+    assert "no USB serial number" in notes
+    assert "usb_port" in notes and "usb_path" in notes
+
+
+@pytest.mark.anyio
+async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
+    path = write_bench(tmp_path)
+    folder = path.parent / daemon.DRIVERS_FOLDER
+    folder.mkdir()
+    (folder / "serialmeter.py").write_text(
+        "from tests.test_setup_by_port import PortMeter\n\n"
+        "class DropIn(PortMeter):\n"
+        '    model = "serialmeter"\n'
+    )
+    async with served(path) as (app, client):
+        app.scan_root = cable.root
+        [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        proposed = {"driver": "serialmeter", "limits": {"IN": {"volts": 5, "amps": 1}}}
+        preview = edited(
+            await client.call_tool("bench_file_read", {"proposed": proposed})
+        )
+        assert preview["shown"] == ["IN 5 V, 1 A"]
+        after = {
+            **proposed,
+            "usb_port": port["usb_path"],
+            "usb_vid": port["vid"],
+            "usb_pid": port["pid"],
+            "instrument_serial": "1234567",
+            "baud": 115200,
+            "data_bits": 8,
+            "parity": "none",
+            "stop_bits": 1,
+            "flow_control": "none",
+            "wiring_date": "2026-12-21",
+            "wiring": SERIAL_UNIT["wiring"],
+        }
+        args = {
+            "instrument": "meter",
+            "after": after,
+            "shown": preview["shown"],
+            "reason": REASON,
+        }
+        for bad in (
+            after | {"usb_serial": "1234567"},
+            {k: v for k, v in after.items() if k != "usb_port"},
+        ):
+            refused = await client.call_tool("bench_file_edit", {**args, "after": bad})
+            assert (
+                refused.is_error
+                and "usb_serial" in text(refused)
+                and "usb_port" in text(refused)
+            )
+        added = edited(await client.call_tool("bench_file_edit", args))
+        assert 'usb_port: (absent) → "1-6.6"' in added["changes"]
+        shown = await table(client, "meter")
+        assert shown["usb_port"] == PORT and "usb_serial" not in shown
+        cable.add_cable("ttyUSB1", "1-6.5", "1a86", "7523", serial=None)
+        port, other = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        assert port["unit"] == "meter" and other["unit"] is None
+
+        duplicate = await client.call_tool(
+            "bench_file_edit", {**args, "instrument": "spare"}
+        )
+        assert duplicate.is_error and "meter already uses USB port 1-6.6" in text(
+            duplicate
+        )
+        moved = await edit(
+            client, "meter", before={"usb_port": PORT}, after={"usb_port": "1-6.5"}
+        )
+        assert moved.is_error and "remove it and add it again" in text(moved)
+        incomplete = await edit(
+            client, "meter", before={k: v for k, v in shown.items() if k != "usb_port"}
+        )
+        assert incomplete.is_error and "usb_port is missing" in text(incomplete)
+        [op] = bench_edits(app)
+        assert (op["route"], op["status"]) == ("prompt", "done")
+
+    restarted = from_file(path)
+    meter = restarted.drivers["meter"]
+    assert meter.unit.usb_port == PORT
+    with pytest.raises(ConfigError, match="can't change usb_port"):
+        meter.replace_unit(meter.unit.model_copy(update={"usb_port": "1-6.5"}))
+    # A different maker and model on the same port must fail identification.
+    wrong = from_file(path)
+    wrong.sims["meter"].emulation_switch()
+    for app, expected in ((restarted, Health.OK), (wrong, Health.ABSENT)):
+        async with running(app):
+            await settle(app)
+            assert app.workers["meter"].state.health is expected
+            assert [
+                event.detail.get("text", event.kind)
+                for event in app.sims["meter"].log
+                if event.kind in ("line", "clear")
+            ] == ["*IDN?"]
