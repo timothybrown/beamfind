@@ -755,8 +755,8 @@ class PreviewOnResult(ToolResult):
     )
     timer_s: int = Field(
         description=(
-            "The proposed timer: the supply's default, capped under this session's"
-            " arming grant so an armed output_on fits it"
+            "The supply's default timer, capped under this session's arming grant."
+            " It must still fit the time left on the grant when output_on runs."
         )
     )
     will_go_live: list[ChannelName] = Field(
@@ -7173,6 +7173,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         self, call: CallContext, args: PreviewOnArgs
     ) -> PreviewOnResult:
         """Preview which supply outputs would turn on and at what settings.
+        When an armed turn-on runs, the timer must still fit the time left on the grant.
         The preview reads the settings for output_on without changing them.
         Connecting first may apply a requested voltage cap and lower an off
         channel's voltage setting.
@@ -7181,8 +7182,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
         them holds. timer_s proposes the supply's default shutoff time in seconds.
         If this session has an arming grant for the supply, the preview caps
         timer_s at the grant's remaining time minus one minute (minimum one
-        second) so an armed output_on fits. blocked lists every reason output_on
-        would refuse now (such as "the master is on"). output_on installs a cap
+        second). blocked lists every reason output_on would refuse now (such as
+        "the master is on"). output_on installs a cap
         only where the bench file asks for one.
         Then call output_on with channels = will_go_live and this expect and
         timer_s. Pass high_voltage word for word when present. Turn on every
@@ -7237,15 +7238,16 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="output_on", title="Turn supply outputs on", effect=Effect.ENERGIZE)
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Turn on the listed supply outputs, which must include every enabled channel.
+        """Turn on the supply's master switch, which turns on every enabled channel.
+        In series or parallel mode, CH1 means both CH1 and CH2.
         The user approves each call. Each output gets a shutoff timer unless
         timer_s is "none". Works only with the master output off, so turn on
         every channel you want in one call, from every output off. Call
         preview_output_on first and pass its will_go_live as channels, its expect and
-        its timer_s. The master switch turns on every enabled channel, so channels and
-        expect must name every channel that will go live, with the setpoints the
-        supply holds now; to keep a channel off, disable it first with configure
-        (enabled: false). timer_s is how long each stays on before the supply itself
+        its timer_s. Both channels and expect must name every channel that will
+        go live, with the setpoints the supply holds now. To keep a channel off,
+        disable it first with configure (enabled: false).
+        timer_s is how long each stays on before the supply itself
         turns it off, or "none" to turn their timers off, so they stay on until
         turned off: only with the user's approval, never under an arming grant
         (the preview never proposes it). Just before acting it reads everything again and
@@ -7271,7 +7273,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
 
     @tool(name="set_live", title="Change a live supply output", effect=Effect.ENERGIZE)
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Raise or lower the voltage setting, current limit or both on a live supply output.
+        """Raise or lower a live supply output's voltage, current limit or both, and set or disable its timer.
+        With timer_s="none", the supply won't turn that output off automatically.
         While combined, name the combined output (V1+V2 in series or I1+I2 in
         parallel). CH1 means that output and CH2 accepts only a turn-off.
         If the resulting voltage exceeds its line, even on an amps-only change,

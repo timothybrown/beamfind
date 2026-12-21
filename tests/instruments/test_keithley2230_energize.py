@@ -1220,7 +1220,8 @@ def test_set_live_is_enabled_and_describes_its_timer(unit_config):
     assert spec.effect is Effect.ENERGIZE
     text = " ".join(spec.description.split())
     assert text.startswith(
-        "Raise or lower the voltage setting, current limit or both on a live supply output."
+        "Raise or lower a live supply output's voltage, current limit or both,"
+        " and set or disable its timer."
     )
     assert "counts its output timer from when the channel went live" in text
     assert "may fire sooner" in text and "60000 s" in text
