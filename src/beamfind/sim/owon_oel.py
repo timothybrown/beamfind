@@ -171,13 +171,16 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "At 20 ms MEAS:CURR? worked after INP 0, INP 1, CURR and CURR:LIM."
-        " MEAS:ALL:INFO? worked after INP 1, CURR:LIM and level changes."
-        " INP? worked 50 ms after restoring a level and 250 ms after INP 0." + _SETTLED
+        " MEAS:ALL:INFO? worked after INP 1, CURR:LIM and lowering a live level."
+        " INP? worked 50 ms after restoring the level that tripped the input"
+        " and 250 ms after INP 0." + _SETTLED
     ),
     (
         "Lose and log queries before the observed first poll or 20 ms after"
         " a reply. Allow 250 ms for untested write and query pairs. A reply to"
-        " an older command cannot shorten the gap. Allow one floating-point"
+        " an older command cannot shorten the gap. Only an exact restoration of"
+        " the last live level lowered gets the fast input check after a trip."
+        " Allow one floating-point"
         " step at an absolute query deadline, capped at 1 ms." + _OPEN
     ),
     (
@@ -198,10 +201,6 @@ _FIRST_POLL = {
     "INP 1": {"MEAS:CURR?": 0.020, "MEAS:ALL:INFO?": 0.020},
     "CURR": {"MEAS:CURR?": 0.020},
     "CURR:LIM": {"MEAS:CURR?": 0.020, "MEAS:ALL:INFO?": 0.020},
-    **{
-        name + ":PROT": {"MEAS:ALL:INFO?": 0.020, "INP?": 0.050}
-        for name in ("VOLT", "CURR", "POW")
-    },
 }
 
 _INPUT = {"INP 0": False, "INP 1": True}
@@ -350,6 +349,7 @@ class SimOwonOEL:
         self._lose_reply = False
         self.source = _Source()
         self._trip: str | None = None
+        self._restore: tuple[str, float] | None = None
         self._flags: set[str] = set()
         self.fault_position: Literal["before", "after"] = "after"
         self._tail: tuple[float, bytes] | None = None
@@ -401,6 +401,7 @@ class SimOwonOEL:
             self._log.append(SimEvent(now, "power", "input", "OFF"))
         self.powered = self._input_on = self.remote = self.menu_open = False
         self.editing = self._trip = self._over = None
+        self._restore = None
         self._flags.clear()
         self._ready_at = self._sample_at = math.inf
         self._last_write = -math.inf
@@ -502,6 +503,8 @@ class SimOwonOEL:
             self._settle(now)
 
     def _input(self, on: bool, now: float, origin: str) -> None:
+        if on:
+            self._restore = None
         if on and origin == "server":
             self._trip = None
             self._flags.clear()
@@ -685,7 +688,8 @@ class SimOwonOEL:
         self._log.append(SimEvent(now, "server", kind, text))
         if kind == "write":
             key = command if command in _INPUT else command.partition(" ")[0]
-            self._first_poll = _FIRST_POLL.get(key, {})
+            if key in _FIRST_POLL:
+                self._first_poll = _FIRST_POLL[key]
             if command in _INPUT:
                 self._input(_INPUT[command], now, "server")
         if reply is not None:
@@ -763,7 +767,20 @@ class SimOwonOEL:
             low = 0.05 if header == "RES" else 0
             if not low <= number <= self._maximum[header]:
                 return "refused"
+            old = self.settings[header]
+            restore = self._restore
             self._set_number(header, number, now)
+            if header.endswith(":PROT"):
+                level = self.settings[header]
+                if self._input_on and not self.short and 0 < level < old:
+                    self._restore = header, old
+                    self._first_poll = {"MEAS:ALL:INFO?": 0.020}
+                elif (
+                    not self._input_on
+                    and self._trip == header[:-5]
+                    and restore == (header, level)
+                ):
+                    self._first_poll = {"INP?": 0.050}
             self._fast_pair = header == "CURR" and not self._input_on
         else:
             return "refused"
@@ -774,4 +791,5 @@ class SimOwonOEL:
         if self._input_on and header == self.mode:
             self._settle(now)
         elif header.endswith(":PROT"):
+            self._restore = None
             self._wake_samples(now)

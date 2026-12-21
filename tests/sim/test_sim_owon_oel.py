@@ -156,6 +156,10 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     assert load.exchange("INP?", 0.230) == b"OFF\n"
     load.send("CURR 0.05")
     assert load.exchange("CURR?") == b"0.050\n"
+    assert load.exchange("CURR:PROT 0.5", 0.050) == b""
+    assert load.exchange("INP?", 0.200) == b""
+    assert load.exchange("CURR:PROT 1", 0.020) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.230) == b""
     assert load.exchange("CURR 0.055", 0.020) == b""
     load.send("CURR 0.06")
     assert load.exchange("CURR?") == b"0.060\n"
@@ -312,7 +316,10 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 5", "INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
-    load.send("CURR:PROT 0.05")
+    assert load.exchange("CURR:PROT 1", 0.020) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.230) == b""
+    assert load.exchange("CURR:PROT 0.05", 0.020) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.230).startswith(b"5.000,0.100,")
     assert load.exchange("INP?") == b"OFF\n"
     load.clock.sleep(0.200)
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,ON,OFF\n"
