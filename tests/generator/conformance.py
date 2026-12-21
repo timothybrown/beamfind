@@ -43,7 +43,15 @@ from beamfind.workers import (
 from tests.conftest import FakeClock, make_unit_config
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
-from tests.test_server import call_as, connected, new_session, running, settle, text
+from tests.test_server import (
+    call_as,
+    connected,
+    new_session,
+    running,
+    settle,
+    text,
+    wait_for,
+)
 
 
 @dataclass(frozen=True)
@@ -1301,6 +1309,16 @@ def _ops(r):
     return r.app.journal.operations(unit="wave")
 
 
+async def _timer_turns_off(r):
+    """Once a deadline has passed on the fake clock, the service timer's loop
+    fires within a second of real time: wait until its OFF is read and no
+    channel owes a turn-off."""
+    await wait_for(
+        lambda: all(r.driver.timer.view(ch) is None for ch in r.row.channels)
+    )
+    assert not r.adapter.is_on(r.sim)
+
+
 async def _ready(r, amplitude=1, offset=0):
     """The display basis set back, and a sine whose peaks are ±amplitude/2."""
     _ok(await _call(r, "wave_configure", {"amplitude": amplitude, "offset": offset}))
@@ -1491,9 +1509,15 @@ async def an_armed_live_change_keeps_every_state_inside_the_grant_and_stops_past
     assert not any(m.startswith(r.adapter.offset[:-1]) for m in _writes(r, mark))
     assert _ops(r)[-1]["status"] == "unknown"
 
-    # Past the grant's end, its cover no longer covers a live change.
+    # Past the grant's end and every deadline, the service timer turns the
+    # output off: a live change never reaches an output still on, and no cover
+    # is left.
     r.clock.sleep(600)
-    _refused(await _call(r, "wave_configure", {"frequency": 2000}), "wave_set_live")
+    await _timer_turns_off(r)
+    status = _ok(await _call(r, "wave_status"))["channels"][ch]
+    assert status["output"] == "off" and status["cover"] is None
+    after = _ok(await _call(r, "wave_configure", {"frequency": 2000}))["after"]
+    assert after["output"] == "off"
 
 
 async def preview_refuses_until_the_display_basis_is_the_bench_files_naming_configure(

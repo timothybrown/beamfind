@@ -420,6 +420,13 @@ async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fa
         else:
             assert ADAPTER.trigger not in sent
             live._refused(result, fault)
+        # The service stops with nothing owed: the 3 s timer falls due while
+        # it drains.
+        r.tap.after = r.tap.rewrite = None
+        if fault == "deadline":
+            await live._timer_turns_off(r)
+        else:
+            live._ok(await live._call(r, "wave_output_off"))
 
 
 @pytest.mark.anyio
