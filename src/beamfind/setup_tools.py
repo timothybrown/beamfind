@@ -276,13 +276,25 @@ SERIAL_PORT_NOTE = (
     " If the meter reports `FLUKE, 45`, use `fluke45`, including when it is"
     " emulating a Fluke 45."
 )
-NO_CABLE_SERIAL = (
-    "This cable reports no USB serial number. Ask the user which instrument the"
-    " cable goes to. If its driver supports finding it by port, copy `usb_path`"
-    " into `usb_port`, `vid` into `usb_vid` and `pid` into `usb_pid`. Keep the"
-    " cable in that port. For a Fluke 45-family meter, use a cable with a USB"
-    " serial number, such as an FTDI cable."
-)
+NO_CABLE_SERIAL = "This cable reports no USB serial number."
+
+
+def _usb_port_note(app: App) -> str:
+    models = sorted(
+        {cls.model for cls in app.driver_classes.values() if cls.allow_usb_port}
+    )
+    if not models:
+        return (
+            "No loaded driver accepts `usb_port` to find a cable by its `usb_path`."
+            " Use a cable with a USB serial number."
+        )
+    names = ", ".join(f"`{model}`" for model in models)
+    return (
+        "Ask the user which instrument the cable goes to."
+        f" You can use `usb_port` with {names}."
+        " To do so, copy `usb_path` into `usb_port`, `vid` into"
+        " `usb_vid` and `pid` into `usb_pid`. Keep the cable in that port."
+    )
 
 
 def _serial_port_note(app: App, entry: UnitConfig) -> str:
@@ -340,7 +352,7 @@ def _scanned_serial_ports(
             None,
         )
         group, can_open = _node_access(node)
-        notes = [SERIAL_PORT_NOTE if serial else NO_CABLE_SERIAL]
+        notes = []
         if can_open is not True:
             notes.append(_no_access(node, group))
         ports.append(
@@ -359,8 +371,17 @@ def _scanned_serial_ports(
     # Two ports can share the same cable identifiers.
     matches = Counter(port.unit for port in ports)
     for port in ports:
-        if port.usb_serial and port.unit is not None and matches[port.unit] == 1:
-            port.notes[0] = _serial_port_note(app, units[port.unit])
+        if port.unit is not None and units[port.unit].usb_port is not None:
+            note = f"The bench file lists this USB port for {port.unit}."
+        elif not port.usb_serial:
+            note = _usb_port_note(app)
+        elif port.unit is not None and matches[port.unit] == 1:
+            note = _serial_port_note(app, units[port.unit])
+        else:
+            note = SERIAL_PORT_NOTE
+        port.notes.insert(0, note)
+        if not port.usb_serial:
+            port.notes.insert(0, NO_CABLE_SERIAL)
     return ports
 
 

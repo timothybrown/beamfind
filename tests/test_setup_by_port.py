@@ -219,6 +219,32 @@ async def test_bench_scan_marks_a_port_without_a_serial_and_names_usb_port(
 
 
 @pytest.mark.anyio
+async def test_scan_lists_only_loaded_drivers_that_accept_a_port(tmp_path, cable):
+    path = write_bench(tmp_path)
+    folder = install_port_driver(path)
+    (folder / "another.py").write_text(
+        "from tests.test_setup_by_port import PortMeter\n\n"
+        "class Another(PortMeter):\n"
+        '    model = "another"\n'
+    )
+    async with served(path) as (app, client):
+        app.scan_root = cable.root
+        [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        notes = " ".join(port["notes"])
+        assert "`another`" in notes and "`serialmeter`" in notes
+        assert "fluke" not in notes.lower()
+        assert "`usb_path`" in notes and "`usb_port`" in notes
+
+        app.driver_classes = {
+            name: cls
+            for name, cls in app.driver_classes.items()
+            if not cls.allow_usb_port
+        }
+        [port] = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        assert "No loaded driver accepts `usb_port`" in " ".join(port["notes"])
+
+
+@pytest.mark.anyio
 async def test_the_meter_still_takes_no_proposed_limits(tmp_path):
     async with served(write_bench(tmp_path)) as (_, client):
         result = await client.call_tool(
@@ -276,6 +302,15 @@ async def test_add_unit_writes_usb_port_and_the_file_reloads(tmp_path, cable):
         cable.add_cable("ttyUSB1", "1-6.5", "0403", "6001", serial=None)
         port, other = edited(await client.call_tool("bench_scan"))["serial_ports"]
         assert port["unit"] == "meter" and other["unit"] is None
+        notes = " ".join(port["notes"])
+        assert "no USB serial number" in notes and "for meter" in notes
+        assert "ask" not in notes.lower()
+        assert "ask" in " ".join(other["notes"]).lower()
+        cable.set_attribute(PORT, "serial", "1234567")
+        port, other = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        assert port["unit"] == "meter" and port["usb_serial"] == "1234567"
+        notes = " ".join(port["notes"])
+        assert "for meter" in notes and "ask" not in notes.lower()
 
         duplicate = await client.call_tool(
             "bench_file_edit", {**args, "instrument": "spare"}
