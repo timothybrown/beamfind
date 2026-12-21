@@ -44,6 +44,11 @@ ADAPTER = Adapter(
     local_reply=b"\n",
     not_off=(b"0\n", b"1\n", b"off\n", b"OFF OFF\n", b"ERR\n", b"\xff\n"),
     spoiled=b"CH1 Output_Fault_Code 8OFF\n",
+    never_replies=(
+        b"ERR\n",
+        b"CH1 Output_Fault_Code 8",
+        b"CH1 Output_Fault_Code 8\n",
+    ),
     setting=("current", {"amps": 0.5}),
     setting_wire="CURR 0.5",
     query="FUNC?",

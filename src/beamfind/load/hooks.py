@@ -45,8 +45,9 @@ class LoadHooks(ABC):
         """The volts, amps and watts now, or None as for ``read_input``."""
 
     @abstractmethod
-    def read_messages(self, ctx: SequenceContext) -> list[str]:
-        """What the load sent unasked since the last call, in words. No I/O."""
+    def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """What the load sent unasked since the last call, in words, and whether any
+        of it could be a reply. No I/O."""
 
     @abstractmethod
     def restarted(self, transport: Transport) -> bool:

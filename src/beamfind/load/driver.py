@@ -265,7 +265,8 @@ class LoadDriver(LoadHooks, Driver):
         return reasons
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
-        return self.read_messages(ctx)
+        messages, _ = self.read_messages(ctx)
+        return messages
 
     # A link that failed
 
@@ -471,6 +472,8 @@ class LoadDriver(LoadHooks, Driver):
         3. The input is off only if this connection's own read after the turn-off
            says so. If that read is answered as in local, the panel was unlocked in
            between and the turn-off may not have counted: it goes out once more.
+        4. If a line that could be a reply turns up at any point after the turn-off,
+           the input's reading may have answered something else, so it is unknown.
 
         A takeover is only remembered until the turn-off has been read back. Reporting
         it saves the leases and writes the journal, and the turn-off waits for
@@ -491,6 +494,7 @@ class LoadDriver(LoadHooks, Driver):
             self._record(ctx, "unknown")
             with self._sequence(ctx, "stop"):
                 self.send_off(ctx)
+                self._heard_reply(ctx)  # what came before the turn-off
                 live, local = self._ask(ctx)
                 if local:
                     self._unreported, self._keep_remote = True, False
@@ -501,19 +505,30 @@ class LoadDriver(LoadHooks, Driver):
                 self._report_found(ctx)
         finally:
             self._report_found(ctx)
+        if self._heard_reply(ctx):
+            live = "unknown"
+            self._record(ctx, live)
         if live == "off":
             ctx.unit.off_verified = True
             detail = "off, read after the turn-off"
         elif live == "on":
             detail = "on, read after the turn-off"
         else:
-            detail = "unknown: the input couldn't be read after the turn-off"
+            detail = "unknown: no reading after the turn-off that can be trusted"
         detail += f". It measures {readings}." if readings else ". No measurements."
         if live != "off":
             ctx.note(
                 f"{unit} {INPUT} reads {live} after this turn-off. {self.panel_stop()}"
             )
         return SafeReport(unit=unit, outputs={INPUT: live}, details={INPUT: detail})
+
+    def _heard_reply(self, ctx: SequenceContext) -> bool:
+        """Note what the load sent unasked since the last look. Return whether any of
+        it could be a reply."""
+        messages, could_be_reply = self.read_messages(ctx)
+        for message in messages:
+            ctx.note(message)
+        return could_be_reply
 
     def _look_first(self, ctx: SequenceContext) -> None:
         """Remember a takeover if a load Beamfind left in remote answers as in local.

@@ -39,6 +39,7 @@ class Adapter:
     local_reply: bytes  # the reply about the input while the panel has control
     not_off: tuple[bytes, ...]  # other replies that are neither on nor off
     spoiled: bytes  # an off reply with a fault message in front
+    never_replies: tuple[bytes, ...]  # what can follow a reply and isn't one
     setting: tuple[str, dict]  # a harmless write, as the catalog names it
     setting_wire: str
     query: str  # a direct query that isn't about the input
@@ -84,6 +85,10 @@ class Tap:
             self._sent.append((now + 0.010, reply))
         if after := self.after.pop(command, None):
             after(self.sim)
+
+    def say(self, data):
+        """Send something unasked."""
+        self._sent.append((0.0, data))
 
     def output(self, now, settings):
         due = [data for at, data in self._sent if at <= now]
@@ -455,6 +460,28 @@ async def off_is_only_a_read_of_off(r):
     result = await r.tool("load_input_off")
     assert result.structured_content["outputs"] == {"INPUT": "off"}
     assert r.sent.count(a.input) == 2 and r.sent.count(a.off) == 1
+
+    # Neither does a reading that another reply follows, however late in the stop.
+    for reply in (a.off_reply + a.on_reply, a.off_reply * 2, a.on_reply + a.off_reply):
+        r.tap.answers[a.input] = [reply]
+        assert await stop() == "unknown", reply
+    r.tap.answers.clear()
+    r.tap.answers[a.measure] = [a.off_reply + a.on_reply]
+    assert await stop() == "unknown"
+    # A message that can't be a reply casts no doubt on one, and nothing that came
+    # before the turn-off does.
+    r.tap.answers.clear()
+    for message in a.never_replies:
+        r.tap.answers[a.input] = [a.off_reply + message]
+        assert await stop() == "off", message
+    r.tap.answers.clear()
+    r.tap.say(a.on_reply)
+    assert await stop() == "off"
+    await r.hold()
+    r.tap.answers[a.input] = [a.off_reply + a.on_reply, None]
+    result = await r.tool("load_input_off")
+    assert result.structured_content["outputs"] == {"INPUT": "off"}
+    assert not (await r.tool("bench_release", instruments=["load"])).is_error
 
     # A link that fails clears the reading.
     r.tap.answers.clear()

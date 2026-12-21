@@ -215,13 +215,14 @@ class OwonOELFamily(LoadDriver):
             return None
         return Measurements(*map(float, numbers))
 
-    def read_messages(self, ctx: SequenceContext) -> list[str]:
+    def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
-        reply's own digits."""
+        reply's own digits. A whole line could be a reply, unless it is a refusal or
+        only a fault message."""
         take = getattr(ctx.transport, "take_unsolicited", None)
         messages = []
-        restarted = False
+        restarted = could_be_reply = False
         for kind, text in take() if take is not None else ():
             fault = _FAULT.fullmatch(text)
             if kind == "startup":
@@ -238,9 +239,10 @@ class OwonOELFamily(LoadDriver):
                 )
             else:
                 messages.append(f"The load sent {text!r} unasked.")
+                could_be_reply |= kind == "line" and fault is None
         if restarted:
             messages.append("The load restarted: it sent its startup lines.")
-        return messages
+        return messages, could_be_reply
 
     def restarted(self, transport: Transport) -> bool:
         return getattr(transport, "restarted", False)
