@@ -10,7 +10,13 @@ import pytest
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
-from beamfind.generator.timer import TIMER_LABEL, TimerBook, Wakeup, run_due
+from beamfind.generator.timer import (
+    TIMER_LABEL,
+    TimerBook,
+    TimerPlan,
+    Wakeup,
+    run_due,
+)
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import LINE, SimMSO2000
@@ -463,7 +469,15 @@ async def test_an_unexpected_timer_exit_leaves_a_standing_notice(
             assert "timer wait failed" in caplog.text
         sim = app.sims["afg"]
         sim.panel_channel_on_off()
-        book = due(app, clock)
+        # An obligation committed before the loop stopped: a stopped loop
+        # plans no new one.
+        book = app.drivers["afg"].timer
+        book.begin(
+            "start",
+            TimerPlan(book.serial, ("CH1",), 1.0, book.clock() + 1, book.wall() + 1),
+        )
+        book.settle("start", "done")
+        clock.sleep(1)
         book.publish()
         async with connected(app, "legacy", session) as client:
             status = await client.call_tool("bench_status")

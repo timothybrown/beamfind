@@ -48,7 +48,7 @@ from beamfind.generator.live import (
     predict,
     proposed_envelope,
 )
-from beamfind.generator.timer import TimerBook
+from beamfind.generator.timer import TimerBook, TimerPlan, TimerStopped
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -1337,7 +1337,42 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=self.unit.name,
                 next_step="Restart the Beamfind service.",
             )
+        if self.timer.is_stopped():
+            raise self._timer_stopped()
         return self.timer
+
+    def _timer_stopped(self) -> ToolError:
+        """The refusal while the timer loop is stopped: with nothing to send a
+        timed OFF, nothing is turned on or changed live, whatever the timer."""
+        unit = self.unit.name
+        return ToolError(
+            f"{unit}'s service timer has stopped, so nothing is turned on or"
+            " changed live until the service restarts.",
+            unit=unit,
+            next_step=(
+                f"Restart the service with bench_restart. Use {unit}_output_off or"
+                " bench_safe to turn off what is on, and check the result."
+            ),
+        )
+
+    def _timer_problem(self) -> str | None:
+        """Why a preview proposes no turn-on or live change: the service timer
+        isn't running, or its loop has stopped."""
+        if self.timer is None:
+            return "the service timer isn't running: restart Beamfind"
+        if self.timer.is_stopped():
+            error = self._timer_stopped()
+            return f"{error.what} {error.next_step}"
+        return None
+
+    def _plan(
+        self, book: TimerBook, channels: list[str], timer_s: float | str
+    ) -> TimerPlan:
+        """The commit's timer, refused once the timer loop has stopped."""
+        try:
+            return book.plan(channels, timer_s)
+        except TimerStopped:
+            raise self._timer_stopped() from None
 
     def _send_on(self, ctx: SequenceContext, channel: str) -> None:
         """The one way the class turns a channel on: only after this call's
@@ -1671,8 +1706,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             expect[channel] = describe(
                 row, current.settings, current.nominal_peaks, current.declared_load
             )
-        if self.timer is None:
-            blocked.append("the service timer isn't running: restart Beamfind")
+        if problem := self._timer_problem():
+            blocked.append(problem)
         arguments = None
         if not blocked:
             levels = {ch: Levels(e.low, e.high) for ch, e in envelopes.items()}
@@ -1823,7 +1858,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 assert identity is not None
                 # The one clock reading: the obligation's deadline, the cover's
                 # and the stop line before ON.
-                plan = book.plan(channels, args.timer_s)
+                plan = self._plan(book, channels, args.timer_s)
                 detail = {
                     "channels": channels,
                     "envelope": {
@@ -1847,20 +1882,29 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 # Until read on, each channel is unknown.
                 self._record(ctx, dict.fromkeys(channels, "unknown"))
                 sent = []
+                stop = ""
                 for channel in channels:
+                    # The stop line: the deadline, and a timer loop that has
+                    # stopped since the plan, checked again before each ON.
                     if book.expired(plan):
+                        stop = "the timer's deadline passed"
+                    elif book.is_stopped():
+                        stop = "the service timer stopped"
+                    if stop:
                         break
                     self._send_on(ctx, channel)
                     sent.append(channel)
                 if not sent:
                     status = "failed"
-                    reason = "the timer's deadline passed before ON was sent"
+                    reason = f"{stop} before ON was sent"
                     ctx.set_outcome("failed", {"reason": reason})
                     return FailedRaise(
                         ToolError(
                             f"{reason.capitalize()}, so nothing was turned on.",
                             unit=unit,
-                            next_step=f"{unit}_preview_output_on proposes a new call.",
+                            next_step=self._timer_stopped().next_step
+                            if book.is_stopped()
+                            else f"{unit}_preview_output_on proposes a new call.",
                         )
                     )
                 readings = {ch: self.output_now(ctx, ch) for ch in channels}
@@ -1887,10 +1931,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 }
                 for channel in channels:
                     if channel not in sent:
-                        ctx.note(
-                            f"{channel} wasn't turned on: the timer's deadline passed"
-                            " first"
-                        )
+                        ctx.note(f"{channel} wasn't turned on: {stop} first")
                     elif readings[channel] != "on":
                         ctx.note(
                             f"{channel} reads {readings[channel]} after ON; {STILL_OFF}"
@@ -2307,7 +2348,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 self._check_errors(ctx)
                 identity = ctx.unit.identity
                 assert identity is not None
-                plan = book.plan([channel], args.timer_s)
+                plan = self._plan(book, [channel], args.timer_s)
                 detail = {
                     "channels": [channel],
                     "before": text,
@@ -2329,6 +2370,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 def stop() -> str | None:
                     if book.expired(plan):
                         return "the change's timer deadline has passed"
+                    if book.is_stopped():
+                        return "the service timer has stopped"
                     return None
 
                 try:
@@ -2492,8 +2535,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     blocked.append(
                         "\n".join(error.lines(instrument=self.instrument_label))
                     )
-            if self.timer is None:
-                blocked.append("the service timer isn't running: restart Beamfind")
+            if problem := self._timer_problem():
+                blocked.append(problem)
             if not blocked and envelope is not None:
                 arguments = SetLiveArgs(
                     channel=channel,

@@ -22,6 +22,7 @@ from beamfind.generator.timer import (
     TIMER_AUTHORITY,
     TIMER_DETAIL,
     TimerBook,
+    TimerStopped,
     Wakeup,
     replay,
     run_due,
@@ -1235,3 +1236,19 @@ async def test_a_failing_stamp_never_loses_an_off_or_a_retry(tmp_path):
     turn_on(book, "op-2", 1)
     clock.sleep(1)
     assert [c.channel for c in book.claim_due()] == ["CH1"]
+
+
+@pytest.mark.parametrize("timer_s", [60, "none"])
+def test_a_stopped_loop_plans_no_new_timer(tmp_path, timer_s):
+    """Once the loop has exited nothing would send a timed OFF, so no commit
+    plans a timer, not even "none"; what stands still ends at a verified OFF."""
+    clock = FakeClock()
+    book = make_book(tmp_path, clock)
+    turn_on(book, "A", 60)
+    assert not book.is_stopped()
+    book.stopped()
+    assert book.is_stopped()
+    with pytest.raises(TimerStopped):
+        book.plan(["CH1"], timer_s)
+    mark = book.before_off("CH1")
+    assert book.verified_off("CH1", mark) and standing(book) == []

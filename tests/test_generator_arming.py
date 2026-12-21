@@ -9,7 +9,7 @@ in it, such as a µ in the wiring.
 import pytest
 from conftest import make_unit_config
 from test_generator_grants import SleepingClock, afg_transport, arm_args, call
-from test_server import new_session, running, settle, sim_on, text
+from test_server import new_session, running, settle, sim_on, text, wait_for
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
@@ -285,3 +285,120 @@ async def test_set_live_reports_the_timer_it_leaves(bench, route, timer_s):
         assert timer is not None and timer["deadline"] == result["deadline"], result
         assert timer["operation"] == result["op_id"] == stands["operation"]
         assert timer["seconds_left"] == pytest.approx(600, abs=1)
+
+
+async def _stop_the_timer_loop(app) -> None:
+    """End the service timer's loop as an unexpected exit would."""
+    [task] = app._timer_tasks
+    task.cancel()
+    await wait_for(task.done)
+    assert app.drivers["afg"].timer.is_stopped()
+
+
+def _writes(sim, monkeypatch) -> list[bytes]:
+    """Record every message the simulated generator receives that isn't a query."""
+    sent: list[bytes] = []
+    handle = sim.handle
+
+    def receive(message):
+        if b"?" not in message:
+            sent.append(message)
+        handle(message)
+
+    monkeypatch.setattr(sim, "handle", receive)
+    return sent
+
+
+def _names_the_way_out(said: str) -> bool:
+    return all(w in said for w in ("bench_restart", "afg_output_off", "bench_safe"))
+
+
+@pytest.mark.parametrize("timer_s", [60, "none"])
+async def test_a_stopped_timer_loop_refuses_a_turn_on(bench, monkeypatch, timer_s):
+    """With nothing left to send the timed OFF, no turn-on goes out, whatever its
+    timer, and the preview names the way out instead of proposing one."""
+    app, session, sim = bench
+    arguments = await _preview(app, session, timer_s=timer_s)
+    await _stop_the_timer_loop(app)
+    sent = _writes(sim, monkeypatch)
+    refused = await call(app, session, "afg_output_on", arguments)
+    assert refused.is_error and _names_the_way_out(text(refused)), text(refused)
+    assert not sim.output_on and sent == []
+    assert not app.journal.operations(unit="afg")
+    preview = await call(app, session, "afg_preview_output_on", {"timer_s": timer_s})
+    assert not preview.is_error, text(preview)
+    proposal = preview.structured_content
+    assert proposal["arguments"] is None
+    assert _names_the_way_out(" ".join(proposal["blocked"])), proposal
+
+
+@pytest.mark.parametrize("off", ["afg_output_off", "bench_safe"])
+async def test_a_stopped_timer_loop_refuses_an_armed_set_live_but_not_a_turn_off(
+    bench, monkeypatch, off
+):
+    app, session, sim = bench
+    await _armed(app, session, {"CH1": {"high": 0.9, "low": -0.5}}, minutes=20)
+    on = await _preview(app, session, timer_s=60)
+    turned_on = await call(app, session, "afg_output_on", on)
+    assert not turned_on.is_error and sim.output_on, text(turned_on)
+    preview = await call(
+        app, session, "afg_preview_set_live", {"change": {"offset": 0.1}}
+    )
+    args = preview.structured_content["arguments"]
+    assert args, preview.structured_content
+    await _stop_the_timer_loop(app)
+    operations = len(app.journal.operations(unit="afg"))
+    sent = _writes(sim, monkeypatch)
+    refused = await _run(app, session, args, "afg_set_live")
+    assert refused.is_error and _names_the_way_out(text(refused)), text(refused)
+    assert sent == [] and len(app.journal.operations(unit="afg")) == operations
+    again = await call(
+        app, session, "afg_preview_set_live", {"change": {"offset": 0.1}}
+    )
+    assert not again.is_error, text(again)
+    assert again.structured_content["arguments"] is None
+    assert _names_the_way_out(" ".join(again.structured_content["blocked"]))
+    # Every turn-off still works.
+    stopped = await call(app, session, off, {})
+    assert not stopped.is_error, text(stopped)
+    assert not sim.output_on
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+async def test_a_timer_loop_that_stops_after_the_commit_stops_the_call(
+    bench, monkeypatch, tool
+):
+    """The stop line before ON, and before each live write, checks the loop
+    again: one that stops between the plan and the send stops the call."""
+    app, session, sim = bench
+    if tool == "set_live":
+        on = await _preview(app, session, timer_s=60)
+        turned_on = await call(app, session, "afg_output_on", on)
+        assert not turned_on.is_error and sim.output_on, text(turned_on)
+        preview = await call(
+            app, session, "afg_preview_set_live", {"change": {"offset": 0.1}}
+        )
+        args = preview.structured_content["arguments"]
+    else:
+        args = await _preview(app, session, timer_s=60)
+    assert args
+    book = app.drivers["afg"].timer
+    begin = book.begin
+
+    def begin_then_stop(op_id, plan):
+        begin(op_id, plan)
+        book.stopped()
+
+    monkeypatch.setattr(book, "begin", begin_then_stop)
+    sent = _writes(sim, monkeypatch)
+    refused = await call(app, session, f"afg_{tool}", args)
+    said = text(refused)
+    assert refused.is_error and "service timer" in said, said
+    if tool == "output_on":
+        assert _names_the_way_out(said), said
+    op = app.journal.operations(unit="afg")[-1]
+    assert op["status"] == "failed", op
+    assert sim.output_on == (tool == "set_live")
+    assert not any(b"OUTP" in m.upper() and b"ON" in m.upper() for m in sent)
+    if tool == "set_live":
+        assert not any(b"OFFS" in m.upper() for m in sent), sent

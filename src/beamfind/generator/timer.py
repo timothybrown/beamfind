@@ -26,6 +26,9 @@ suspend. It waits less if ``wait_s()`` gives a shorter delay. The book calls
 ``Wakeup.set`` through ``on_change`` to end the wait immediately from any thread
 when a commit, a settled outcome, a released claim, a new connection or a
 restore could bring a turn-off forward.
+A loop that exits unexpectedly (``stopped``) is not restarted: until the
+service restarts, ``plan`` refuses every new timer, ``"none"`` too, so nothing
+is turned on or changed live, and every turn-off route still works.
 
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
@@ -459,6 +462,11 @@ class Submit(Protocol):
     ) -> list[TimerAttempt]: ...
 
 
+class TimerStopped(RuntimeError):
+    """The timer loop has exited, so no new timer is planned: nothing would
+    send its OFF (``TimerBook.plan``)."""
+
+
 class TimerBook:
     """One generator unit's obligations, for the instrument ``serial`` and its
     ``channels``. Any thread may call it: its one lock is held only in memory.
@@ -526,9 +534,12 @@ class TimerBook:
 
     def plan(self, channels: Iterable[str], timer_s: float | str) -> TimerPlan:
         """The timer of a commit about to be made on ``channels``; ValueError for a
-        timer that isn't 1 to 60,000 seconds or ``"none"``."""
+        timer that isn't 1 to 60,000 seconds or ``"none"``, and TimerStopped,
+        whatever the timer, once the loop has stopped."""
         channels = _check_channels(channels, self._channels)
         timer_s = _check_timer(timer_s)
+        if self.is_stopped():
+            raise TimerStopped(f"{self.unit}'s service timer has stopped")
         if timer_s == NO_TIMER:
             return TimerPlan(self.serial, channels, NO_TIMER, None, None)
         assert not isinstance(timer_s, str)
@@ -701,6 +712,11 @@ class TimerBook:
             )
             self._edit_notices(lambda notices: [*notices, warning])
         self.publish()
+
+    def is_stopped(self) -> bool:
+        """Whether the timer loop has exited: nothing would send a timed OFF."""
+        with self._lock:
+            return self._stopped
 
     def notices(self) -> list[str]:
         """List channels due for a stop without confirmation and channels that
