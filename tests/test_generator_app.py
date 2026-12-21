@@ -486,6 +486,8 @@ async def test_a_failing_timer_notice_never_reaches_the_other_timers(
         await wait_for(task.done)
         # A timer task that raised would cancel every other generator's timer.
         assert task.exception() is None
+        # The group finishes a loop step after its last task.
+        await wait_for(supervisor.done)
         assert not supervisor.cancelled() and supervisor.exception() is None
         assert "notice edit failed" in caplog.text
 
