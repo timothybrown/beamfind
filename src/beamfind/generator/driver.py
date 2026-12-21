@@ -1554,6 +1554,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         given: LevelRange | None,
         grant: Levels | None,
         blocked: list[str],
+        *,
+        live: bool = False,
     ) -> Levels | None:
         """Clip automatic and explicit proposals alike, before writing the notes.
         ``states`` are every reading the signal may give: the present one for a
@@ -1568,10 +1570,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
             signal = predicted_peaks(row, states)
             assert signal is not None
             if not within(limits):
+                unit = self.unit.name
+                way = (
+                    "Choose a change that keeps them inside, or raise the limits"
+                    f" with {unit}_limits_raise."
+                    if live
+                    else f"Use {unit}_configure while off."
+                )
                 blocked.append(
-                    f"{channel}'s peaks {self._show(channel, signal)} aren't inside the"
-                    f" limits {self._show(channel, limits)}. Use"
-                    f" {self.unit.name}_configure while off."
+                    f"{channel}'s {'new ' if live else ''}peaks"
+                    f" {self._show(channel, signal)} aren't inside the limits"
+                    f" {self._show(channel, limits)}. {way}"
                 )
                 return None
             envelope = proposed_envelope(row, signal, [limits])
@@ -2378,7 +2387,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 blocked.append(f"{channel}'s new peaks can't be predicted")
             else:
                 envelope = self._preview_envelope(
-                    channel, predicted, args.envelope, clip, blocked
+                    channel, predicted, args.envelope, clip, blocked, live=True
                 )
             if envelope is not None:
                 try:

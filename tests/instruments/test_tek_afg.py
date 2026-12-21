@@ -376,6 +376,22 @@ async def test_set_live_checks_the_output_again_after_display_repair(tmp_path, f
 
 
 @pytest.mark.anyio
+async def test_a_live_preview_past_the_limits_names_the_way_for_a_live_change(
+    tmp_path,
+):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        preview = live._ok(
+            await live._call(r, "wave_preview_set_live", {"change": {"amplitude": 1.2}})
+        )
+        assert preview["arguments"] is None
+        [why] = preview["blocked"]
+        assert "new peaks" in why and "limits" in why
+        assert "while off" not in why and "wave_limits_raise" in why
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["instrument", "io", None])
 async def test_trigger_reports_off_only_after_readback(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:
