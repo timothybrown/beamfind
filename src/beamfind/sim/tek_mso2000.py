@@ -326,6 +326,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " still waits at slow timebases instead of rolling. Changing to or from"
         " a digital edge source follows the level restart and count rules."
         " Sample zero is READY for a script and point zero for acquire()."
+        " For a force latched in ARMED, assume sample zero falls at fill"
+        " completion when the force triggers. The bench on 2026-12-21 did"
+        " not check digital alignment under force."
         " Centre the digital span using its own interval and the same delay or"
         " trigger position. Use the last displayed collection, also in Average,"
         " zeros if absent or interrupted, and the usual slicing and byte pacing. "
@@ -1748,6 +1751,7 @@ class SimMSO2000(SimDevice):
     def _step(self, run: _Acquiring, t: float, what: str) -> None:
         post = self._spans()[1]
         if what == "filled" and run.latched is not None:
+            run.ready_t = t
             self._trigger(run, t, run.latched)
             run.latched = None
         elif what == "filled":

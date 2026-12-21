@@ -2757,6 +2757,14 @@ def test_digital_width_refusals_and_off_source_hangs(scope):
         )
 
 
+def assert_d0_pulse_at_trigger(scope):
+    fields, data = fetch(scope, "DIG")
+    trigger = -float(fields[10]) / float(fields[9])
+    assert trigger == pytest.approx(62500, abs=1e-6)
+    words = struct.unpack_from(">17I", data, 4 * (round(trigger) - 1))
+    assert [word & 1 for word in words] == [0] + [1] * 15 + [0]
+
+
 def test_digital_sample_offers_only_singular_and_triggers_on_the_lines_edges(scope):
     setup(scope, source="D8", tdiv="200e-6")
     scope.send("SELect:D8 ON;:DATa:SOUrce DIGital")
@@ -2795,6 +2803,20 @@ def test_digital_sample_offers_only_singular_and_triggers_on_the_lines_edges(sco
     assert sim.record.trigger_t == pytest.approx(start + 1.7 + 5 * 3.2e-6, abs=1e-10)
     scope.send("D0:THRE 4")
     assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
+
+    # A force latched in ARMED fires as the fill ends. That instant is
+    # sample zero for the script, with half the record still before it.
+    setup(scope, source="D8", tdiv="200e-6")
+    scope.send("D0:THRE TTL")
+    sim.set_digital_signal("D8", ())
+    sim.set_digital_signal("D0", ((0, 3.3), (15, 0)))
+    start = run(scope)
+    assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
+    scope.send("TRIGger FORCe")
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.forced and sim.record.force_origin == "remote"
+    assert sim.record.trigger_t == pytest.approx(start + 1.501, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
 
 
 def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):
