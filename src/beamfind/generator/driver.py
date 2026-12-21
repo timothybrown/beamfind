@@ -1,5 +1,6 @@
 """Generator policies and sequences. Families translate settings and replies."""
 
+import asyncio
 import inspect
 import json
 import math
@@ -77,6 +78,7 @@ from beamfind.generator.types import (
     TriggerArgs,
     TriggerResult,
 )
+from beamfind.generator.waveform_file import read_waveform
 from beamfind.instruments.base import (
     IDN_ENTRY,
     CallContext,
@@ -1308,12 +1310,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.CONFIGURE,
     )
     async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
-        """Replace the waveform in the generator's editing area with the supplied samples.
-        Give one cycle of sample codes in order.
+        """Load one cycle from inline points or a file of whole numbers on the Beamfind host.
+        Use UTF-8 text or CSV up to 4 MiB. Separate sample codes with commas,
+        spaces or newlines. Beamfind skips the first nonblank line if it has
+        no whole numbers.
         Turn off any channel that may play it first."""
         memory = self._waveforms()
-        count = len(args.points)
-        data = memory.encode_waveform(args.points)
+        points = args.points
+        if args.file is not None:
+            if "points" in args.model_fields_set:
+                raise ToolError("Give either file or points, not both.")
+            points = await asyncio.to_thread(read_waveform, args.file, memory)
+        count = len(points)
+        data = memory.encode_waveform(points)
 
         def load(ctx: SequenceContext) -> ArbLoadResult:
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:

@@ -100,3 +100,4 @@ The [generator tools](README.md#using-the-generator) use USBTMC. The driver read
 
 - **CH1** has a [service timer](README.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](README.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
+- **Waveform files.** Give `afg_arb_load` the absolute path in `file` on the machine running Beamfind. Use UTF-8 text or CSV (up to 4 MiB) with 2 to 131,072 whole numbers from 0 to 16382, separated by commas, spaces or newlines.

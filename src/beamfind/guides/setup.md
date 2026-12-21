@@ -138,6 +138,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      Copy its `change` line into `afg_limits_raise` with the complete current
      `before` and proposed `after` tables. Check the wiring again before
      asking for approval.
+   - **From another computer**, copy the waveform file to the machine running Beamfind first, for example with `scp` over the same ssh connection. Pass its absolute path there as `file` to `afg_arb_load`.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call

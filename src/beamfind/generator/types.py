@@ -140,6 +140,9 @@ class ArbLoadArgs(ToolInput):
     points: list[StrictInt] = Field(
         default_factory=list, description="One cycle in integer sample codes"
     )
+    file: str | None = Field(
+        None, description="Absolute path on the machine where Beamfind runs"
+    )
 
 
 class ArbLoadResult(ToolResult):

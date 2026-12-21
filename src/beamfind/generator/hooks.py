@@ -136,6 +136,9 @@ class GeneratorHooks(ABC):
 class WaveformHooks(GeneratorHooks):
     """Additional operations for families with writable waveform memory."""
 
+    waveform_codes: tuple[int, int]  # Inclusive bounds for each sample.
+    waveform_length: tuple[int, int]  # Inclusive bounds for one cycle.
+
     @abstractmethod
     def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
         """Names as in configure, including active modulators, or None if unknown."""

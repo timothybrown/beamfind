@@ -406,6 +406,8 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     )
     predicates = frozenset({"output_live"})
     # Waveform slots, length and codes, Programmer pp. 2-89 to 2-92 and 4-2 to 4-4.
+    waveform_codes = (0, 16382)
+    waveform_length = (2, 131072)
     instructions_paragraph = (
         "Check generator wiring and load with the user. bench_safe lists Trigger "
         "Out in cannot_switch. It can still drive 3.5 V with CH1 off. Read "

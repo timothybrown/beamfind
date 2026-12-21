@@ -1,0 +1,80 @@
+"""Read one cycle of sample codes without quoting file contents in errors."""
+
+import os
+import re
+import socket
+import stat
+from io import BytesIO
+
+from beamfind.generator.hooks import WaveformHooks
+from beamfind.instruments.base import ToolError
+
+_MAX_BYTES = 4 * 1024**2
+_INTEGER = re.compile(r"[+-]?[0-9]+")
+
+
+def _read(path: str) -> bytes:
+    if not os.path.isabs(path):
+        raise ToolError("Give an absolute path on the machine where Beamfind runs.")
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode):
+            raise OSError
+        with open(path, "rb") as source:
+            # Keep only the prefix needed to locate the limit, even if the file grows.
+            data = source.read(_MAX_BYTES)
+            if info.st_size > _MAX_BYTES or source.read(1):
+                line = data.count(b"\n") + 1
+                raise ToolError(f"The file exceeds 4 MiB on line {line}.")
+            return data
+    except OSError, ValueError:
+        host = socket.gethostname()
+        raise ToolError(
+            f"Beamfind can't read {path} on {host}.",
+            next_step=f"If Claude Code runs on another machine, copy the file to {host}"
+            " first, for example with scp over the same ssh connection.",
+        ) from None
+
+
+def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
+    low, high = memory.waveform_codes
+    minimum, maximum = memory.waveform_length
+    points = []
+    first = True
+    count = 0
+    line = 0
+    for line, raw in enumerate(BytesIO(_read(path)), 1):
+        try:
+            if b"\x00" in raw:
+                raise ValueError
+            fields = raw.decode("utf-8").replace(",", " ").split()
+        except ValueError:
+            raise ToolError(f"Line {line} must be UTF-8 text.") from None
+        if not fields:
+            continue
+        if first:
+            first = False
+            if not any(_INTEGER.fullmatch(field) for field in fields):
+                continue
+        for field in fields:
+            try:
+                if not _INTEGER.fullmatch(field):
+                    raise ValueError
+                code = int(field)
+                if not low <= code <= high:
+                    raise ValueError
+            except ValueError:
+                raise ToolError(
+                    f"Each point on line {line} must be a whole number from {low} to {high}."
+                ) from None
+            count += 1
+            if count <= maximum:
+                points.append(code)
+
+    if not minimum <= count <= maximum:
+        noun = "point" if count == 1 else "points"
+        where = f" through line {line}" if line else ""
+        raise ToolError(
+            f"The file has {count} {noun}{where}. Give {minimum} to {maximum} points."
+        )
+    return points
