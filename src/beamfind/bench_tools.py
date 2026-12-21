@@ -1427,7 +1427,14 @@ def _envelope_problems(
             if isinstance(bench, LevelRange) or isinstance(limit, LevelRange):
                 problem = _range_entry_problem(limit, bench)
                 if problem is not None:
-                    problems.append(f"{unit} {channel}: {problem}")
+                    problems.append(
+                        f"{problem}. Requested {unit} {' '.join(driver.limit_lines(ranges={channel: limit}))}."
+                        f" Bench limits for {unit} {' '.join(driver.limit_lines(ranges={channel: bench}))}."
+                        " Choose a range inside these limits."
+                        if isinstance(limit, LevelRange)
+                        and isinstance(bench, LevelRange)
+                        else f"{unit} {channel}: {problem}"
+                    )
                 continue
             for field, symbol in _FIELDS:
                 wanted, most = getattr(limit, field), getattr(bench, field)

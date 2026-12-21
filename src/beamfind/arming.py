@@ -229,15 +229,9 @@ def outside_limits(value: object, limits: LevelRange) -> str | None:
         return f"the range {problem}"
     assert isinstance(value, LevelRange)
     if not limits.low <= value.low:
-        return (
-            f"{_number(value.low)} V is below the bench file's low limit of"
-            f" {_number(limits.low)} V"
-        )
+        return "The requested low is below the bench file's low limit"
     if not value.high <= limits.high:
-        return (
-            f"{_number(value.high)} V is above the bench file's high limit of"
-            f" {_number(limits.high)} V"
-        )
+        return "The requested high is above the bench file's high limit"
     return None
 
 
@@ -576,8 +570,8 @@ class Arming:
     ) -> str | None:
         """None if the grant covers these final values on ``unit``'s connection
         ``generation``, and the call's output timer, ``timer_s``, ends within the
-        grant: at most the seconds it has left now (ruling R76, D2(a)), so what a
-        grant lets turn on is off by the time it ends. Otherwise the reason it
+        grant. A timer that fits does not guarantee a physical stop by expiry.
+        Otherwise the reason it
         doesn't. A generation other than the one recorded ends the whole grant. A
         ``timer_s`` of None (a call that arms no timer, such as a cap write) isn't
         checked here; NO_TIMER (a call that turns its timer off) is refused.
@@ -622,12 +616,14 @@ class Arming:
                     if not limit.low <= value.low:
                         return (
                             f"{channel} {_number(value.low)} V is below the grant's"
-                            f" low of {_number(limit.low)} V"
+                            f" low of {_number(limit.low)} V. Choose a range inside"
+                            " the grant or request a new grant with bench_arm."
                         )
                     if not value.high <= limit.high:
                         return (
                             f"{channel} {_number(value.high)} V is above the grant's"
-                            f" high of {_number(limit.high)} V"
+                            f" high of {_number(limit.high)} V. Choose a range inside"
+                            " the grant or request a new grant with bench_arm."
                         )
                     continue
                 if not isinstance(value, ChannelLimit):

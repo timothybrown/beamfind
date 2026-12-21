@@ -277,8 +277,14 @@ def test_a_range_grant_covers_only_values_inside_it():
     )
     for high, low in ((1.0, -0.25), (0.5, 0.0), (1.0, 1.0), (-0.25, -0.25)):
         assert covers(grant, high, low) is None, (high, low)
-    assert covers(grant, 1.0, -0.5) == "CH1 -0.5 V is below the grant's low of -0.25 V"
-    assert covers(grant, 1.001, 0.0) == "CH1 1.001 V is above the grant's high of 1.0 V"
+    assert covers(grant, 1.0, -0.5) == (
+        "CH1 -0.5 V is below the grant's low of -0.25 V. Choose a range inside"
+        " the grant or request a new grant with bench_arm."
+    )
+    assert covers(grant, 1.001, 0.0) == (
+        "CH1 1.001 V is above the grant's high of 1.0 V. Choose a range inside"
+        " the grant or request a new grant with bench_arm."
+    )
     assert "isn't a signed range" in covers_values(
         arming, grant, ChannelLimit(volts=1, amps=0)
     )
@@ -323,13 +329,22 @@ def covers_values(arming, grant, value) -> str | None:
 async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     app, session = bench
     for envelope, said in (
-        ({"high": 1.001, "low": 0.0}, "1.001 V is above the bench file's high limit"),
-        ({"high": 0.5, "low": -0.501}, "-0.501 V is below the bench file's low limit"),
+        ({"high": 1.001, "low": 0.0}, "Requested afg CH1 +0 V to +1.001 V at High Z"),
+        (
+            {"high": 0.5, "low": -0.501},
+            "Requested afg CH1 −0.501 V to +0.5 V at High Z",
+        ),
     ):
         refused = await call(
             app, session, "bench_arm", arm_args({"afg": {"CH1": envelope}}, NOTES)
         )
         assert refused.is_error and said in text(refused), text(refused)
+        assert f"Bench limits for afg {LIMITS_LINE}" in text(refused)
+        assert (
+            "above the bench file's high limit"
+            if envelope["high"] > 1
+            else "below the bench file's low limit"
+        ) in text(refused)
     # The limits themselves are inside them, copied as shown.
     whole = {"high": 1, "low": -0.5}
     notes = [f"afg {LIMITS_LINE}", TRIGGER_NOTE, TIMER_NOTE]
@@ -346,7 +361,9 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     said = text(refused)
     assert (
         refused.is_error
-        and "0.75 V is above the bench file's high limit of 0.5 V" in said
+        and "above the bench file's high limit" in said
+        and "Requested afg CH1 −0.5 V to +0.75 V at High Z" in said
+        and "Bench limits for afg CH1 −0.5 V to +0.5 V at High Z" in said
     ), said
     lowered = await armed_range(app, session, 0.5, -0.5)
     assert not lowered.is_error, text(lowered)
@@ -366,7 +383,9 @@ async def test_a_range_grant_must_lie_within_the_signed_limits(bench):
     assert not granted.is_error, text(granted)
     refused = await armed_range(app, session, 1.0, -0.5)
     assert refused.is_error
-    assert "-0.5 V is below the grant's low of -0.25 V" in text(refused)
+    assert "below the grant's low" in text(refused)
+    assert f"Requested afg {LIMITS_LINE}" in text(refused)
+    assert f"Approved {RANGE_LINE}" in text(refused)
     # Every refusal came at the commit's first check, before any intent.
     ops = app.journal.operations()
     assert [(op["route"], op["status"]) for op in ops] == [("arming", "done")] * 2
@@ -402,9 +421,9 @@ async def test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on(bench
         {"tool": "afg_output_on", "arguments": on},
     )
     said = text(refused)
-    assert refused.is_error and "-0.5 V is below the grant's low of -0.25 V" in said, (
-        said
-    )
+    assert refused.is_error and "below the grant's low" in said, said
+    assert f"Requested afg {LIMITS_LINE}" in said
+    assert f"Approved {RANGE_LINE}" in said
     assert not sim.output_on
     assert not [e for e in sim.log[before:] if e.kind == "output"]
 
@@ -619,7 +638,8 @@ async def test_generator_limits_and_grants_are_shown_as_a_signed_range(
         app.authorize_limits(
             Authority(session.token, "l", "prompt"), "afg", 1, stale, AFG_LIMITS
         )
-    assert refused.value.reason.endswith(f" ({LIMITS_LINE})"), refused.value.reason
+    assert refused.value.reason.startswith(f"afg ({LIMITS_LINE})"), refused.value.reason
+    assert "afg_status" in refused.value.reason
     app._compare_limits({"afg": stale}, {"afg": AFG_LIMITS})
     notice = app.hand_raised["afg"][-1]
     assert notice == f"CH1 high raised by hand: 0.5 → 1.0 (now {LIMITS_LINE})"

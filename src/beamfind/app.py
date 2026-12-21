@@ -1356,7 +1356,13 @@ class App:
             if isinstance(limit, LevelRange):
                 problem = outside_limits(value, limit)
                 if problem is not None:
-                    raise Refused(f"{unit} {channel}: {problem}")
+                    raise Refused(
+                        f"{problem}. Requested {unit} {' '.join(driver.limit_lines(ranges={channel: value}))}."
+                        f" Bench limits for {unit} {' '.join(driver.limit_lines(ranges={channel: limit}))}."
+                        " Choose a range inside these limits."
+                        if isinstance(value, LevelRange)
+                        else f"{unit} {channel}: {problem}"
+                    )
                 continue
             if isinstance(value, LevelRange):
                 raise Refused(
@@ -1398,7 +1404,15 @@ class App:
                 show=lambda ranges: driver.limit_lines(ranges=ranges),
             )
             if reason is not None:
-                raise Refused(f"the arming grant doesn't cover this call: {reason}")
+                raise Refused(
+                    f"the arming grant doesn't cover this call: {reason}"
+                    + (
+                        f" Requested {unit} {' '.join(driver.limit_lines(ranges=values))}."
+                        f" Approved {' '.join(authority.grant_shown)}."
+                        if authority.grant_shown
+                        else ""
+                    )
+                )
 
     def authorize_limits(
         self,
@@ -1453,8 +1467,9 @@ class App:
             current = dict(driver.policy(channel))
             if policy != current:
                 raise Refused(
-                    f"{unit} {channel}: before isn't the limits in force, which are"
-                    f" {json.dumps(current)}{_shown_as(driver, channel, current)}"
+                    f"{unit}{_shown_as(driver, channel, current)}. For {channel},"
+                    f" before isn't the limits in force. Read {unit}_status again"
+                    f" and refresh the proposed change. Current settings: {json.dumps(current)}"
                 )
         try:
             kind = classify(model, loaded["before"], loaded["after"])

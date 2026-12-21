@@ -1501,7 +1501,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     f" {_listed(self.unit.limits)}."
                 )
             if problem := outside_limits(bounds, self.ceilings(channel)):
-                raise ToolError(f"bench_arm would refuse {unit} {channel}: {problem}.")
+                raise ToolError(
+                    f"bench_arm would refuse this grant. {problem}."
+                    f" Requested {unit} {' '.join(self.limit_lines(ranges={channel: bounds}))}."
+                    f" Bench limits for {unit} {' '.join(self.limit_lines())}.",
+                    next_step="Choose a range inside these limits.",
+                )
         return self.grant_notes(dict(grant))
 
     def _session_grant(
@@ -2187,7 +2192,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         limits = self.signed_limits(channel).limits
         if not contains(row, limits, envelope, resolved=True):
             raise ToolError(
-                f"The new envelope {self._show(channel, envelope)} isn't within the"
+                f"The new envelope for {channel} {self._show(channel, envelope)} isn't within the"
                 f" limits {self._show(channel, limits)}.",
                 unit=unit,
                 next_step=f"Omit envelope and use {unit}_preview_set_live again to check"
@@ -2198,7 +2203,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             new = predicted.judged_peaks(row)
             shown = "unknown" if new is None else self._show(channel, new)
             raise ToolError(
-                f"The new peaks, {shown}, aren't inside the new envelope"
+                f"The new peaks for {channel}, {shown}, aren't inside the new envelope"
                 f" {self._show(channel, envelope)}.",
                 unit=unit,
                 next_step=f"Omit envelope and use {unit}_preview_set_live again to check"
@@ -2708,7 +2713,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
             outputs = self._read_outputs(ctx)
             if before != {ch: self.policy(ch) for ch in self.unit.limits}:
                 return (
-                    "The limits changed while Beamfind was checking this call."
+                    f"Current limits for {unit} {' '.join(self.limit_lines())}."
+                    " The limits changed while Beamfind was checking this call."
                     f" Read {unit}_status with the proposed settings again."
                 )
             if load_changed:
