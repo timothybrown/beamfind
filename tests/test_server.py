@@ -953,6 +953,9 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
+    readme = (ROOT / "README.md").read_text()
+    marks = sum(spec.marked for spec in specs.values())
+    assert f"example bench has {len(specs)} tools and {marks} marks" in readme
 
 
 # Calls
