@@ -546,7 +546,9 @@ afg_preview_output_on(channels=["CH1"], timer_s=120)
 4. Have Claude pass the returned `arguments` unchanged to `afg_output_on`. Check the entire range in the permission prompt. Beamfind rechecks the signal and approval text before switching on. Confirm CH1 reads on before measuring.
 5. When finished, use `afg_output_off()`, verify CH1 reads off and release the reservation. If a stop fails, use `bench_safe` or [stop at the panel](#read-this-first).
 
-Beamfind calculates settled peaks from the offset plus and minus half the peak-to-peak amplitude. For DC both peaks equal the offset. These are calculated from settings, so check the actual voltage where it matters. Status shows `nominal_peaks` from the display and `peaks` including rounding uncertainty. A displayed peak exactly on the limit passes at the generator's resolution. **The envelope does not bound switching transients.**
+Beamfind calculates settled peaks from the offset plus and minus half the peak-to-peak amplitude. For DC both peaks equal the offset. Check the actual voltage where it matters. **The envelope does not bound switching transients.**
+
+Beamfind judges peaks at the generator's displayed resolution. A peak exactly on the limit passes. If the display is coarser than the setting's step, Beamfind compares the bounds that include readback rounding (`peaks` in `afg_status`) instead of the displayed values (`nominal_peaks`). For example, a 10 Vpp sine wave at High Z with zero offset has nominal peaks of ±5 V. The rounding bounds are ±5.003 V, so Beamfind refuses a turn-on with limits of ±5 V and allows it at ±5.003 V.
 
 #### Change a live signal
 
