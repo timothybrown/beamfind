@@ -207,6 +207,52 @@ async def test_output_on_checks_the_second_output_after_display_repair(tmp_path,
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["instrument", "io", None])
+async def test_trigger_reports_off_only_after_readback(tmp_path, fault):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        initial = live._ok(await live._call(r, "wave_status"))
+        assert initial["channels"][r.channel]["output"] == "off"
+        pending = []
+
+        def unreadable_output(message):
+            # Neither recovery nor a fresh status query can verify off.
+            if message == ADAPTER.output:
+                return lambda _: b"unreadable\n"
+            return None
+
+        def fail_read(_):
+            r.tap.rewrite = unreadable_output
+            raise OSError(errno.EIO, "error queue read failed")
+
+        def after(message):
+            if message != ADAPTER.trigger:
+                return
+            snapshot = r.app.workers["wave"].state.snapshot
+            pending.append(snapshot["channels"][r.channel]["live"])
+            if fault == "instrument":
+                r.sim.errors.append((-410, "Query INTERRUPTED"))
+                r.tap.rewrite = unreadable_output
+            elif fault == "io":
+                r.tap.rewrite = lambda m: fail_read if m == ADAPTER.errors else None
+
+        r.tap.after = after
+        result = await live._call(r, "wave_trigger")
+        if fault is None:
+            assert live._ok(result)["output"] == "off"
+        else:
+            reason = "-410" if fault == "instrument" else "error queue read failed"
+            live._refused(result, reason)
+
+        expected = "unknown" if fault else "off"
+        [bench] = live._ok(await live._call(r, "bench_status"))["units"]
+        assert bench["outputs"][r.channel] == expected
+        assert bench["snapshot"]["channels"][r.channel]["live"] == expected
+        status = live._ok(await live._call(r, "wave_status"))
+        assert status["channels"][r.channel]["output"] == expected
+        assert pending == ["unknown"]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["deadline", "grant", "unknown", "off", None])
 async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:

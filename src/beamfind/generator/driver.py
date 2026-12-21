@@ -2420,6 +2420,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 # or ended it with an off or unknown output reading.
                 self._require_cover(ctx, channel, current.output, arming)
             ctx.check_cancelled()
+            self._forget(ctx, channel)
             self.send_trigger(ctx, channel)
             self._check_errors(ctx)
             return TriggerResult(
