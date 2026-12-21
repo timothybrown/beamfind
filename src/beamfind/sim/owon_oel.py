@@ -119,7 +119,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " terminal volts. Omit noise." + _OPEN
     ),
     (
-        "Approximate transients with fixed sample steps. Use the observed 0.5 A/s"
+        "Sample readings and check protection on a fixed 100 ms grid starting at"
+        " power-up. Approximate transients in steps. Use the observed 0.5 A/s"
         " rise for CV increases with a 400 ms delay on turn-on. The cause of the"
         " ramp is unknown." + _OPEN
     ),
@@ -340,6 +341,7 @@ class SimOwonOEL:
         self._faults: deque[tuple[float, str]] = deque()
         self._reading = self._target = (0.0, 0.0)
         self._over: str | None = None
+        self._epoch = clock()
         self._samples: Iterator[tuple[float, float]] = iter(())
         self._sample_at = math.inf
         self._pending: deque[tuple[float, bytes]] = deque()
@@ -402,6 +404,7 @@ class SimOwonOEL:
         self.powered = True
         self._ready_at = now + _STARTUP[-1][0] + 0.250
         self._reading = self._target = self.source.volts, 0.0
+        self._epoch = now
         self._samples = iter(())
         if self.model in _RATINGS:
             self._pending.extend((now + delay, data) for delay, data in _STARTUP)
@@ -498,7 +501,13 @@ class SimOwonOEL:
         else:
             self._target = self.source.volts, 0.0
         self._samples = self._transient(starting)
-        self._sample_at = now + 0.100
+        self._wake_samples(now)
+
+    def _wake_samples(self, now: float) -> None:
+        """Skip idle ticks but keep the 100 ms grid fixed from power-up."""
+        if self._sample_at == math.inf:
+            tick = math.floor(round((now - self._epoch) * 10, 8)) + 1
+            self._sample_at = self._epoch + tick / 10
 
     def _transient(self, starting: bool) -> Iterator[tuple[float, float]]:
         """One reading per 100 ms until steady. A live change starts at the
@@ -530,7 +539,9 @@ class SimOwonOEL:
     def _sample(self, at: float) -> None:
         reading = next(self._samples, None)
         self._reading = self._target if reading is None else reading
-        self._sample_at = math.inf if reading is None else at + 0.100
+        self._sample_at = math.inf
+        if reading is not None:
+            self._wake_samples(at)
         if not self._input_on or self.short:
             self._over = None
             return
@@ -538,7 +549,7 @@ class SimOwonOEL:
             if 0 < self.settings[name + ":PROT"] < value:
                 if name != "VOLT" and self._over != name:
                     self._over = name
-                    self._sample_at = at + 0.100
+                    self._wake_samples(at)
                     return
                 self._trip = name
                 self._log.append(SimEvent(at, "load", "trip", name))
@@ -724,4 +735,4 @@ class SimOwonOEL:
         if self._input_on and header == self.mode:
             self._settle(now)
         elif header.endswith(":PROT"):
-            self._sample_at = min(self._sample_at, now + 0.100)
+            self._wake_samples(now)

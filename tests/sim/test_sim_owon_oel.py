@@ -260,6 +260,20 @@ def test_only_inp_0_or_a_trip_turns_the_input_off():
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:VOLT?") == b"5.000\n"
 
+    load.send("VOLT:PROT 6", "INP 1")
+    load.clock.sleep(0.250)
+    start = load.clock.now
+    # Keep changing the source faster than the 100 ms sampling interval.
+    for step in range(8):
+        load.sim.set_source(7 + 0.1 * (step % 2), 0.2)
+        load.clock.sleep(0.050)
+    assert float(load.exchange("MEAS:VOLT?")) > 6
+    assert load.exchange("INP?") == b"OFF\n"
+    trip = next(e for e in load.sim.log if e.kind == "trip")
+    assert 0 < trip.t - start <= 0.101
+    assert trip.t == round(trip.t, 1)
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
+
 
 def test_a_trip_latches_and_only_inp_1_clears_it():
     load = Load()
