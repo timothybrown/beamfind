@@ -49,7 +49,7 @@ class ExampleFamily(LoadDriver):
 
     read_measurements = read_messages = send_off = read_input
     enter_remote = leave_remote = restarted = read_input
-    reads_input = input_state = found_local = read_input
+    read_identity = reads_input = input_state = found_local = read_input
 
     def panel_stop(self):
         return "Press its Off key."

@@ -11,6 +11,10 @@ from beamfind.workers import SequenceContext
 
 class LoadHooks(ABC):
     @abstractmethod
+    def read_identity(self, ctx: SequenceContext) -> str:
+        """The reply to ``*IDN?``. Raise if none that counts came."""
+
+    @abstractmethod
     def read_input(self, ctx: SequenceContext) -> str | None:
         """Ask once whether the input is on. Return the reply, or None if none that
         counts came: refused, spoiled, out of time, or not verified on this model.

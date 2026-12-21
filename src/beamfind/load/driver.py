@@ -225,7 +225,7 @@ class LoadDriver(LoadHooks, Driver):
         # Until this identity is accepted, nothing known before it stands.
         self._framing = None
         self._record(ctx, "unknown")
-        identity = super().identify(ctx)
+        identity = self.check_identity(self.read_identity(ctx))
         self.row = identity.row
         if ctx.transport is not self._link:
             links = self._link, ctx.transport

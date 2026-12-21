@@ -281,6 +281,14 @@ async def a_model_or_serial_mismatch_writes_nothing(r):
         assert r.live == "unknown" and r.state.identity is None
         assert not (await r.tool("bench_safe")).structured_content["all_off"]
 
+    # Asking again after a fault message ran into the reply changes none of that, and
+    # a second spoiled reply is no identity at all.
+    for replies in ([a.spoiled, None], [a.spoiled]):
+        r.tap.answers[a.identify] = replies
+        r.mark()
+        assert not (await r.tool("bench_safe")).structured_content["all_off"]
+        assert r.sent == [a.identify] * 2 and r.state.identity is None
+
 
 async def an_ordinary_call_checks_for_a_takeover_before_taking_remote(r):
     a = r.adapter
@@ -624,6 +632,16 @@ async def bench_safe_turns_off_past_leases_and_quarantine(r):
     assert safe.structured_content["all_off"] and not r.sim.input_on
     assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
     assert r.state.health is Health.OK
+
+    # A fault message in front of the identity's reply doesn't hold the stop up.
+    a.on_off(r.sim)
+    await r.quarantine()
+    r.tap.answers[a.identify] = [a.spoiled, None]
+    r.mark()
+    safe = await r.tool("bench_safe")
+    assert safe.structured_content["all_off"] and not r.sim.input_on
+    twice = [a.identify, a.identify]
+    assert r.sent == [*twice, a.remote, a.off, a.input, a.measure, a.local]
 
     # One set aside while its session held it in remote is asked first here too. It
     # goes back to its panel, since nothing vouches for the hold any more.

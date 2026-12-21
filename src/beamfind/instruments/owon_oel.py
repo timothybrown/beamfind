@@ -29,7 +29,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.owon_oel import LINE_FRAMING, OwonOELTransport, SpoiledReply
-from beamfind.workers import Refused, SequenceContext
+from beamfind.workers import IDN_ENTRY, Refused, SequenceContext
 
 COMPACT: Final = "compact"
 OEL85: Final = "oel85"
@@ -175,20 +175,26 @@ class OwonOELFamily(LoadDriver):
         version = field.removeprefix("FV:")
         return version if version != field and version.strip() == version else None
 
-    def _ask_again(self, ctx: SequenceContext, entry: str) -> str | None:
-        """The reply, asked for again once if a fault message ran into it. None if
-        none that counts came. Only a link that failed raises."""
-        for _ in range(2):
-            try:
-                return ctx.query(entry)
-            except SpoiledReply:
-                continue
-            except ContractViolation, InstrumentRefused, DeadlineExceeded, Refused:
-                return None
-        return None
+    def _query(self, ctx: SequenceContext, entry: str) -> str:
+        """The reply, asked for again once if a fault message ran into it."""
+        try:
+            return ctx.query(entry)
+        except SpoiledReply:
+            return ctx.query(entry)
+
+    def _ask_for(self, ctx: SequenceContext, entry: str) -> str | None:
+        """``_query``, or None if no reply that counts came. Only a link that failed
+        raises."""
+        try:
+            return self._query(ctx, entry)
+        except ContractViolation, InstrumentRefused, DeadlineExceeded, Refused:
+            return None
+
+    def read_identity(self, ctx: SequenceContext) -> str:
+        return self._query(ctx, IDN_ENTRY)
 
     def read_input(self, ctx: SequenceContext) -> str | None:
-        return self._ask_again(ctx, "input")
+        return self._ask_for(ctx, "input")
 
     def reads_input(self, entry_id: str) -> bool:
         return entry_id == "input"
@@ -209,7 +215,7 @@ class OwonOELFamily(LoadDriver):
         ctx.send("input", {"state": 0})
 
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
-        reply = self._ask_again(ctx, "measure.all")
+        reply = self._ask_for(ctx, "measure.all")
         numbers = (reply or "").split(",")[:3]
         if len(numbers) < 3 or not all(map(_NUMBER.fullmatch, numbers)):
             return None
