@@ -21,11 +21,12 @@ channel reads off. Every obligation recorded before the mark ends; nothing else
 ends one. A panel change, the owner turning the channel off and on, a reconnect
 or a restart doesn't.
 
-**Waking.** The App runs ``run_timer`` per generator unit, with a ``Wakeup``
-the book is given as ``on_change``: it waits ``wait_s()`` (never more than
-``RETRY_S``), and anything that can bring a turn-off sooner (a commit, a
-settled outcome, a released claim, a new connection, a restore) ends the wait
-at once, from whatever thread makes it.
+**Waking.** The App runs ``run_timer`` for each generator. The loop rechecks
+deadlines at least every second so it catches a deadline that passed during
+suspend. It waits less if ``wait_s()`` gives a shorter delay. The book calls
+``Wakeup.set`` through ``on_change`` to end the wait immediately from any thread
+when a commit, a settled outcome, a released claim, a new connection or a
+restore could bring a turn-off forward.
 
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
@@ -877,9 +878,8 @@ class TimerBook:
         self._changed()
 
     def wait_s(self) -> float:
-        """How long the App waits before its next ``run_due``: until the next
-        turn-off comes due, never more than ``RETRY_S`` (a ``Wakeup`` ends it
-        sooner), and 0 for one already due."""
+        """Seconds until the next turn-off, capped at ``RETRY_S``, or 0 if due.
+        The App further limits each wait to one second."""
         wake = self.next_wake()
         if wake is None:
             return RETRY_S
