@@ -552,9 +552,11 @@ Beamfind judges peaks at the generator's displayed resolution. A peak exactly on
 
 #### Change a live signal
 
-After a confirmed turn-on, `afg_status` shows your session's approved range as `cover`. **Within that range, levels, frequency, shape and modulation can change without another safety prompt.** For example, use `afg_configure(frequency=2000)` or fire a burst or sweep with `afg_trigger`. The present signal and every intermediate setting must fit both the cover and the current limits. Beamfind checks the readback after each setting. Neither tool extends the timer.
+After a confirmed turn-on, `afg_status` shows your session's approved range as `cover`. **Within that range, levels, frequency, shape and modulation can change without another safety prompt.** For example, use `afg_configure(frequency=2000)` or fire a burst or sweep with `afg_trigger`. For these unmarked live changes, the starting signal, every intermediate setting and the final signal must stay inside both the approved envelope and the current limits. Beamfind checks the readback after each setting. Neither tool extends the timer.
 
-Cover ends when Beamfind reads off or unknown, attempts a turn-off, runs `bench_safe`, loses the connection, restarts or reaches the deadline. A cover obtained under a grant also ends with that grant. A pending timer can still turn CH1 off after cover ends. Panel changes can leave the signal outside the range even while cover exists.
+Cover ends when Beamfind reads CH1 as off or unknown, starts its turn-off sequence for CH1 or runs `bench_safe`. It also ends at the timer deadline, when the grant that authorized it ends, when the connection changes, when the session ends or when the service restarts. A pending timer can still turn CH1 off after cover ends.
+
+If you switch CH1 off and back on at the panel between readings, Beamfind misses the interruption and cover stays in place. A turn-off request refused before the sequence starts also leaves cover in place. Panel changes can take the signal outside the approved range even while cover exists.
 
 If CH1 is already on without cover, or you need a different range, use `afg_preview_set_live(change={"amplitude": 0.8}, timer_s=120)` with the settings you want. Check `before`, the change, envelope and notes. Copy the returned `arguments` into `afg_set_live`. This marked call never switches CH1 on. Success replaces the cover and timer. During a prompted change, intermediate levels may span the starting peaks and the new range. Under a grant, every write must also leave the signal inside the grant and bench limits. If no safe order of writes fits, turn CH1 off, configure it and preview a new turn-on.
 
