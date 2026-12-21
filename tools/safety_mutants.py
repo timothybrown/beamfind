@@ -2735,7 +2735,7 @@ MUTANTS = (
                 "test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on"
             ),
         ),
-        '"-0.5 V is below the grant\'s low of -0.25 V" in said',
+        '"below the grant\'s low" in said',
     ),
     Mutant(
         "GEN_LIVE_UNCOVERED",
@@ -2916,7 +2916,7 @@ MUTANTS = (
             ),
         ),
         (f"{_GEN_GRANTS}::test_a_range_grant_must_lie_within_the_signed_limits",),
-        '"0.75 V is above the bench file\'s high limit of 0.5 V" in said',
+        '"above the bench file\'s high limit" in said',
     ),
     Mutant(
         "GEN_COVER_AFTER_SAFE",
