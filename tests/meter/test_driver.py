@@ -107,18 +107,23 @@ TOOLS = {
         Effect.PASSIVE,
         False,
         False,
-        "Read the meter's settings and show Beamfind's last saved reading.",
+        "Read the meter's settings and show the last reading if Beamfind has one.",
     ),
-    "read": Opening(Effect.PASSIVE, False, False, "Take a reading from the meter."),
+    "read": Opening(
+        Effect.PASSIVE, False, False, "Request one or more readings from the meter."
+    ),
     "configure": Opening(
-        Effect.CONFIGURE, False, False, "Change the meter's measurement settings."
+        Effect.CONFIGURE,
+        False,
+        False,
+        "Ask the meter to change its settings, which can start or stop current measurement.",
     ),
     "current_path": Opening(
         Effect.ENERGIZE,
         True,
         False,
         "Switch the meter into or out of current measurement, which can open or close"
-        " the circuit it is wired into.",
+        " the circuit.",
     ),
 }
 # The tools still to be built, and an argument for each.

@@ -42,10 +42,11 @@ class _Record(BaseModel):
 class Reading(_Record):
     """One value from one display, with what the meter was doing when it gave it.
 
-    ``function`` is the display's function as its command mnemonic (``VDC``),
-    ``unit`` the unit the reply carried (format 2) or the function implies, and
-    ``range_code`` the display's range as the family's table numbers it; each None
-    when unknown. ``value`` is set exactly when ``validity`` is ``"ok"``. ``read_at``
+    ``function`` gives the display's function code (such as ``FREQ``). The measurement
+    label (such as ``HZ``) comes from the meter's reply in format 2 or from the
+    function in format 1. ``range_code`` gives the display's range number in the
+    family's table. Each is None when unknown.
+    ``value`` is set exactly when ``validity`` is ``"ok"``. ``read_at``
     records the wall time when Beamfind received the reply. For ``no_data``, it
     marks when the read attempt ended or Beamfind skipped the sample.
     ``measured_at`` is the wall time the meter took the measurement, where the
