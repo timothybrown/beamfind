@@ -17,10 +17,12 @@ from beamfind.daemon import build_app
 from beamfind.instruments.base import ToolError
 from beamfind.load.driver import LoadDriver
 from beamfind.transports.base import DeviceGone, TransportError
-from beamfind.workers import TAKEN_BACK, Authority, Health
+from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Authority, Health
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
+
+FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
 
 
 @dataclass(frozen=True)
@@ -217,7 +219,7 @@ class Rig:
         assert not result.is_error, text(result)
         assert self.live == "off" and not self.sim.input_on
         assert self.state.remote == "local" and not self.adapter.is_remote(self.sim)
-        assert "was found in local" in text(result)
+        assert FOUND_LOCAL in text(result) and TAKEN_BACK not in text(result)
         assert self.worker.takeovers() == takeovers + 1
         assert (await self.tool("bench_status")).structured_content["leases"] == []
         assert self.app.arming.active(self.session.token) is None
@@ -335,19 +337,24 @@ async def a_takeover_ends_the_lease_and_nothing_takes_remote_back(r):
         a.take_panel(r.sim)
         r.mark()
         if ordinary == "write":
-            with pytest.raises(ToolError, match=TAKEN_BACK):
+            with pytest.raises(ToolError, match=TREATED_AS_TAKEN_BACK) as refused:
                 await r.write()
+            why = str(refused.value)
+            assert FOUND_LOCAL in why and TAKEN_BACK not in why
         elif ordinary == "read":
             assert await r.read() == ["INPUT reads unknown (not read off)"]
         else:
             query = await r.tool("command_query", instrument="load", command=a.query)
-            assert query.is_error and TAKEN_BACK in text(query)
+            assert query.is_error and FOUND_LOCAL in text(query)
         assert r.sent == [a.input]
         status = (await r.tool("bench_status")).structured_content
         assert status["leases"] == [] and r.live == "unknown"
-        [notice] = [n for n in r.state.notices if n.startswith(TAKEN_BACK)]
-        assert "found in local: it was power-cycled, or its panel was taken" in notice
-        assert f"{r.driver.local_key} key" not in notice
+        # An empty line doesn't show who did it, or that anyone did.
+        [notice] = [n for n in r.state.notices if n.startswith(TREATED_AS_TAKEN_BACK)]
+        assert FOUND_LOCAL in notice and "bench_reclaim" in notice
+        assert "test's lease" in notice
+        assert TAKEN_BACK not in notice and f"{r.driver.local_key} key" not in notice
+        assert not any(n.startswith(TAKEN_BACK) for n in r.state.notices)
 
         # Nothing takes remote until the user approves bench_reclaim.
         r.mark()
@@ -359,7 +366,8 @@ async def a_takeover_ends_the_lease_and_nothing_takes_remote_back(r):
 
         reclaimed = await r.tool("bench_reclaim", instruments=["load"])
         assert not reclaimed.is_error, text(reclaimed)
-        assert not any(n.startswith(TAKEN_BACK) for n in r.state.notices)
+        taken = TAKEN_BACK, TREATED_AS_TAKEN_BACK
+        assert not any(n.startswith(taken) for n in r.state.notices)
         await r.write()
         assert a.is_remote(r.sim)
 
@@ -519,7 +527,7 @@ async def input_off_works_while_the_owner_has_the_panel_and_hands_it_back(r):
     await r.hold()
     a.take_panel(r.sim)
     a.on_off(r.sim)
-    with pytest.raises(ToolError, match=TAKEN_BACK):
+    with pytest.raises(ToolError, match=TREATED_AS_TAKEN_BACK):
         await r.write()
     r.mark()
     for stop in ("load_input_off", "bench_safe"):
@@ -728,7 +736,7 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     assert r.sent == [a.identify, a.remote, a.input, a.setting_wire]
     assert r.tap.times[0] - began > 1.5
     assert r.state.generation > generation and r.state.health is Health.OK
-    assert not any(n.startswith(TAKEN_BACK) for n in r.state.notices)
+    assert r.worker.takeovers() == 0
 
     # In the middle of a stop, after any of its commands, on either route, whether or
     # not the load was held in remote.

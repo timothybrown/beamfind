@@ -46,6 +46,8 @@ from beamfind.workers import (
 # spare.
 TURN_OFF_S = 30.0
 
+# All that a reply given in local shows. It names no one: a power cut does it too.
+FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
 
 # What a sequence is for, which decides how it takes and leaves remote control.
@@ -402,26 +404,24 @@ class LoadDriver(LoadHooks, Driver):
         """Report a takeover, which ends the leases and grants on the load. It can
         wait on the disk."""
         ctx.report_takeover("a read was answered as in local", remote=remote)
-        worker_says = f", with its {self.local_key} key or its power switch."
-        found = (
-            ". The load was found in local: it was power-cycled, or its panel was"
-            " taken back."
-        )
-        ctx.edit_notices(
-            lambda notices: [
-                n.replace(worker_says, found, 1) if n.startswith(TAKEN_BACK) else n
-                for n in notices
-            ]
-        )
+        # The worker's notice says that the user took the panel back, and how.
+        how = f", with its {self.local_key} key or its power switch."
+
+        def reworded(notice: str) -> str:
+            if not notice.startswith(TAKEN_BACK):
+                return notice
+            notice = notice.replace(
+                f"{TAKEN_BACK} at", f"{TREATED_AS_TAKEN_BACK} at", 1
+            )
+            return notice.replace(how, f", {FOUND_LOCAL}.", 1)
+
+        ctx.edit_notices(lambda notices: [reworded(n) for n in notices])
 
     def _refuse_taken_back(self, ctx: SequenceContext) -> NoReturn:
         unit = self.unit.name
-        why = ctx.takeover_why
         raise ToolError(
-            f"{TAKEN_BACK}: {unit} was found in local (it was power-cycled, or its"
-            " panel was taken back), so nothing more was sent"
-            if why is None
-            else f"{TREATED_AS_TAKEN_BACK} ({why}), so nothing was sent",
+            f"{TREATED_AS_TAKEN_BACK} ({ctx.takeover_why or FOUND_LOCAL}), so nothing"
+            " was changed",
             unit=unit,
             next_step=(
                 "writes are refused until the user approves bench_reclaim; turning"
@@ -561,8 +561,8 @@ class LoadDriver(LoadHooks, Driver):
         self._unreported = False
         self._report_local(ctx, remote="unknown")
         ctx.note(
-            f"{self.unit.name} was found in local: it was power-cycled, or its panel was"
-            " taken back. Writes are refused until the user approves bench_reclaim."
+            f"{self.unit.name} was {FOUND_LOCAL}. Writes are refused until the user"
+            " approves bench_reclaim."
         )
 
     def _clear_link(self, ctx: SequenceContext) -> None:
