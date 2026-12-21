@@ -177,7 +177,8 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Lose and log queries before the observed first poll or 20 ms after"
         " a reply. Allow 250 ms for untested write and query pairs. A reply to"
-        " an older command cannot shorten the gap." + _OPEN
+        " an older command cannot shorten the gap. Allow one floating-point"
+        " step at an absolute query deadline, capped at 1 ms." + _OPEN
     ),
     (
         "Losing a reply does not wedge the load. This establishes no safe recovery"
@@ -697,13 +698,13 @@ class SimOwonOEL:
                 self._pending.append((self._reply_at, (reply + "\n").encode("ascii")))
 
     def _early(self, command: str, now: float) -> bool:
-        # Compare to nanoseconds so adding two gaps on the fake clock does
-        # not turn a 20 ms interval into a slightly shorter one.
-        if round(now - self._reply_at, 9) < 0.020:
-            return True
-        return self._first_poll is not None and round(
-            now - self._last_write, 9
-        ) < self._first_poll.get(command, 0.250)
+        deadline = self._reply_at + 0.020
+        if self._first_poll is not None:
+            gap = self._first_poll.get(command, 0.250)
+            deadline = max(deadline, self._last_write + gap)
+        # Adding the same waits in different orders can move the last bit.
+        tolerance = min(0.001, math.ulp(deadline))
+        return now < deadline - tolerance
 
     def _query(self, command: str) -> str:
         if command in _FIXED:

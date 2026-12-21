@@ -123,6 +123,13 @@ def test_sets_are_silent_and_bad_values_get_err_or_zero():
 
 
 def test_a_write_too_soon_after_a_write_is_dropped():
+    # Match the transport's absolute deadlines after a write and a reply.
+    late = Load(start=100_000_000)
+    assert late.exchange("SYST:REM", 0.020) == b""
+    assert late.exchange("INP?", 0.010) == b"OFF\n"
+    late.clock.sleep(0.020)
+    assert late.exchange("MEAS:ALL:INFO?") == b"0.000,0.000,0.000,OFF,OFF,OFF\n"
+
     load = Load()
     load.port.write(b"SYST:REM\nINP?\n")
     assert load.read(0.020) == b""
