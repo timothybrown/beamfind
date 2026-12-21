@@ -120,9 +120,16 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Sample readings and check protection on a fixed 100 ms grid starting at"
-        " power-up. Approximate transients in steps. Use the observed 0.5 A/s"
-        " rise for CV increases with a 400 ms delay on turn-on. The cause of the"
-        " ramp is unknown." + _OPEN
+        " power-up. Approximate transients in steps." + _OPEN
+    ),
+    (
+        "At 4 V in CV from 5 V limited to 0.2 A, two starts showed 0.046 A at"
+        " 166 ms and 0.025 A at 204 ms. Both reached about 0.2 A by 788 ms." + _SETTLED
+    ),
+    (
+        "The cause of the CV ramp is unknown. Choose between the two observed"
+        " rises by sample phase, stop at the available current and continue"
+        " longer rises and live increases at about 0.5 A/s." + _OPEN
     ),
     (
         "Outside short, trip only while on and strictly above a nonzero level, even at"
@@ -500,8 +507,8 @@ class SimOwonOEL:
             self._target = self.source.terminal(self.mode, self.settings[self.mode])
         else:
             self._target = self.source.volts, 0.0
-        self._samples = self._transient(starting)
         self._wake_samples(now)
+        self._samples = self._transient(starting, self._sample_at - now)
 
     def _wake_samples(self, now: float) -> None:
         """Skip idle ticks but keep the 100 ms grid fixed from power-up."""
@@ -509,15 +516,26 @@ class SimOwonOEL:
             tick = math.floor(round((now - self._epoch) * 10, 8)) + 1
             self._sample_at = self._epoch + tick / 10
 
-    def _transient(self, starting: bool) -> Iterator[tuple[float, float]]:
+    def _transient(
+        self, starting: bool, first_delay: float
+    ) -> Iterator[tuple[float, float]]:
         """One reading per 100 ms until steady. A live change starts at the
         last reading, including a turn-off in the middle of a rise."""
         v, i = self._reading
         volts, amps = self._target
         if self._input_on and not self.short and self.mode == "VOLT" and amps > i:
             if starting:
-                for _ in range(4):
-                    yield v, i
+                # Use the earlier trace if the second tick is within 166 ms.
+                yield v, i
+                if first_delay <= 0.066:
+                    rise = (0.046, 0.046, 0.095, 0.145, 0.145, 0.194)
+                else:
+                    rise = (0.025, 0.080, 0.080, 0.129, 0.179, 0.179)
+                for current in rise:
+                    if current >= amps:
+                        return
+                    i = current
+                    yield self.source.volts - i * self.source.lead_ohms, i
             while i + 0.05 < amps:
                 i += 0.05
                 yield self.source.volts - i * self.source.lead_ohms, i

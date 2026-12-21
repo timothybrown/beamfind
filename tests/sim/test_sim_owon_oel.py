@@ -1,6 +1,5 @@
 """OEL1520 over front USB, as the bench showed on 2026-12-21 at V1.5.0."""
 
-import pytest
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
@@ -227,13 +226,23 @@ def test_the_source_model_in_each_mode():
     load.clock.sleep(0.250)
     assert load.exchange("MEAS:POW?") == b"0.500\n"
     assert load.exchange("MEAS:CURR?") == b"0.100\n"
-    load.send("INP 0", "FUNC VOLT", "VOLT 4", "INP 1")
-    load.clock.sleep(0.300)
-    rising = float(load.exchange("MEAS:CURR?", 0.100))
-    assert 0 < rising < 0.2
-    assert float(load.exchange("MEAS:CURR?")) == pytest.approx(rising + 0.05)
-    load.clock.sleep(0.350)
+    load.send("INP 0", "FUNC VOLT", "VOLT 4")
+    # The two CV starts on the bench reached their first nonzero readings
+    # at different times. Exercise both phases of the simulated sample clock.
+    load.clock.sleep((0.05 - load.clock.now) % 0.1)
+    assert load.exchange("INP 1", 0.166) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.220).split(b",")[1] == b"0.046"
+    assert load.exchange("MEAS:CURR?", 0.110) == b"0.095\n"
+    assert load.exchange("MEAS:CURR?", 0.183) == b"0.145\n"
+    assert load.exchange("MEAS:CURR?", 0.292) == b"0.194\n"
     assert load.exchange("MEAS:ALL:INFO?") == b"4.000,0.200,0.800,OFF,OFF,OFF\n"
+
+    load.send("INP 0")
+    load.clock.sleep((-load.clock.now) % 0.1)
+    assert load.exchange("INP 1", 0.204) == b""
+    assert load.exchange("MEAS:ALL:INFO?", 0.109).split(b",")[1] == b"0.025"
+    assert load.exchange("MEAS:CURR?", 0.585) == b"0.080\n"
+    assert load.exchange("MEAS:CURR?") == b"0.200\n"
 
 
 def test_only_inp_0_or_a_trip_turns_the_input_off():
