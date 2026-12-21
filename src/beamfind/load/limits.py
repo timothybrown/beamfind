@@ -1,6 +1,7 @@
 """A load's bench limits: the most volts, amps and watts at its one input."""
 
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Final
 
 from beamfind.instruments.base import ModelRow
@@ -52,17 +53,24 @@ def bound(policy: ChannelPolicy, name: str, row: LoadModelRow) -> float:
     return float(getattr(row, name) if value == NONE else value)
 
 
+def _exact(value: float) -> str:
+    """The number in plain digits, neither rounded nor with an exponent: people
+    approve this text."""
+    digits = format(Decimal(repr(float(value))), "f")
+    return digits.rstrip("0").rstrip(".") if "." in digits else digits
+
+
 def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
     """The limits as people see them everywhere. Until the load is identified
     (``row`` None) a "none" has no number to show."""
     shown = []
     for name, unit in _FIELDS:
         if policy[name] != NONE:
-            shown.append(f"{policy[name]:g} {unit}")
+            shown.append(f"{_exact(policy[name])} {unit}")
         elif row is None:
             shown.append(f"the model's rating in {name}")
         else:
-            rating = f"{getattr(row, name):g} {unit}"
+            rating = f"{_exact(getattr(row, name))} {unit}"
             shown.append(f"{rating} (the {row.idn_model}'s rating)")
     volts, amps, watts = shown
     return f"{INPUT} up to {volts}, {amps} and {watts}"

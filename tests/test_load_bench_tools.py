@@ -84,6 +84,13 @@ async def test_the_bench_tools_ask_the_driver_not_its_class(load, monkeypatch):
     assert shown == [status["limits"]]
     assert status["outputs"] == {"INPUT": "off"}
 
+    # A proposed limit is shown for approval exactly as it was given.
+    limits = {"INPUT": {"volts": 30, "amps": 2.000001, "watts": 30}}
+    read = await load.tool(
+        "bench_file_read", proposed={"driver": "owon_oel", "limits": limits}
+    )
+    assert "INPUT up to 30 V, 2.000001 A and 30 W" in text(read)
+
     # A load bench_safe couldn't reach is reported with its own panel stop, and
     # with whatever its driver says no turn-off reaches.
     monkeypatch.setattr(

@@ -183,6 +183,21 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
         with pytest.raises(ConfigError, match="one limits table, INPUT"):
             ExampleFamily(load_unit(limits=channels))
 
+    # People approve this text, so it shows each number exactly, in plain digits.
+    for value, shown in (
+        (2.000001, "2.000001"),
+        (0.1, "0.1"),
+        (1e-7, "0.0000001"),
+        (20.0, "20"),
+        (1234567.875, "1234567.875"),
+        (1e20, "100000000000000000000"),
+    ):
+        driver = ExampleFamily(
+            load_unit(limits={"INPUT": dict.fromkeys(LIMITS, value)})
+        )
+        line = f"INPUT up to {shown} V, {shown} A and {shown} W"
+        assert driver.limit_lines() == [line]
+
     # A "none" has no number until the load is identified, even beside numbers.
     driver = ExampleFamily(load_unit())
     policy = driver.policy("INPUT")
