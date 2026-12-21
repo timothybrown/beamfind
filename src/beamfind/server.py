@@ -304,7 +304,7 @@ def build_server(app: App) -> Server:
             and not COMBINED_OUTPUTS.isdisjoint(args.channels or ())
         )
         if app.draining and name not in RUNS_WHILE_DRAINING and not combined_stop:
-            if spec.unit is not None and name == f"{spec.unit}_output_off":
+            if _is_turn_off(spec):
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
         unattached = app.unattached(spec.unit)
@@ -350,7 +350,7 @@ def build_server(app: App) -> Server:
                 for unit in units:
                     await app.lease_call(app.leases.check_write, unit, session.token)
             except LeaseHeld as e:
-                if spec.unit is not None and spec.name == f"{spec.unit}_output_off":
+                if _is_turn_off(spec):
                     e.add_note(PAST_ANY_LEASE)  # a turn-off refused: name what works
                 raise
         authority = Authority(
@@ -395,6 +395,14 @@ class _Attempt:
     started: bool = False
     units: list[str] | None = None
     writes: bool = False
+
+
+def _is_turn_off(spec: ToolSpec) -> bool:
+    """Whether the tool is an instrument's own turn-off."""
+    return spec.unit is not None and spec.name in (
+        f"{spec.unit}_output_off",
+        f"{spec.unit}_input_off",
+    )
 
 
 def _internal(attempt: _Attempt, app: App) -> str:
