@@ -2759,6 +2759,17 @@ def test_digital_sample_offers_only_singular_and_triggers_on_the_lines_edges(sco
         )
     scope.send("D15:THREshold 4")
     assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
+    scope.send("ACQ:STATE STOP")
+
+    # At the default slow timebase assume a digital edge Single waits even
+    # in Auto. Its trigger must be a crossing, including on a default input.
+    scope.send("SEL:D0 ON;:TRIG:A:EDGE:SOU D0;SLO RIS;:TRIG:A:MOD AUTO")
+    scope.send("HOR:SCA 40e-3")
+    start = run(scope)
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.trigger_t == pytest.approx(start + 1.7 + 5 * 3.2e-6, abs=1e-10)
+    scope.send("D0:THRE 4")
+    assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
 
 
 def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):

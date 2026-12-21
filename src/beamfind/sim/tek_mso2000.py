@@ -316,7 +316,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " Leave bits 16 to 31 zero, including the unmodelled analog logic bits."
         " Use distinct 0 to 3.3 V square waves or scripted voltages. High means"
         " strictly above threshold. Assume either edge triggers at its sample,"
-        " even if hidden, with no skew. Sample zero is READY for a script."
+        " even if hidden, with no skew. Assume a digital edge Single in Auto"
+        " still waits at slow timebases instead of rolling. Changing to or from"
+        " a digital edge source follows the level restart and count rules."
+        " Sample zero is READY for a script and point zero for acquire()."
         " Centre the digital span using its own interval and the same delay or"
         " trigger position. Use the last displayed collection, also in Average,"
         " zeros if absent or interrupted, and the usual slicing and byte pacing. "
@@ -591,7 +594,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " forces at slow timebases. Not yet settled on the bench."
     ),
     (
-        "Auto and roll: an edge Single in Auto at 1 ms a division with nothing to trigger"
+        "Auto and roll: an analog Single in Auto at 1 ms/div with nothing to trigger"
         " on waited at READY; at 40 ms a division and slower the running scope"
         " rolled (AUTO), and a Single completed in about 1 s with no trigger."
         " Settled on the bench (2026-12-13 12:55Z)."
@@ -1836,6 +1839,7 @@ class SimMSO2000(SimDevice):
         restart = self._acquiring is not None
         roll = (
             self.trigger_type != "LOG"
+            and not (self.trigger_source in self.lines and self.stop_after == "SEQ")
             and self.trigger_mode == "AUTO"
             and self.acq_mode == "SAM"
             and self.time_scale >= ROLL_FROM_S * (1 - 1e-9)
@@ -2667,7 +2671,10 @@ class SimMSO2000(SimDevice):
         return self.trigger_mode
 
     def _set_trigger_source(self, call: Call) -> None:
+        previous = self.trigger_source
         self.trigger_source = call.keyword(*self.channel_names, "LINE", *self.lines)
+        if previous in self.lines or self.trigger_source in self.lines:
+            self._setting_changed()
 
     def _trigger_source(self, call: Call) -> str:
         call.none()
