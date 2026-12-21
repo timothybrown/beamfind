@@ -10,6 +10,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from functools import cache
 from pathlib import Path
+from types import SimpleNamespace
 
 import anyio
 import pytest
@@ -764,8 +765,13 @@ class ScopeBench(RuleBasedStateMachine):
             assert worker._exited.wait(srv.WAIT_S)
 
     def _settle(self):
-        self._settle_scope()
-        self._settle_afg()
+        # I/O on either worker can move the shared clock past the other's wake.
+        while True:
+            now = self.clock.monotonic()
+            self._settle_scope()
+            self._settle_afg()
+            if self.clock.monotonic() == now:
+                return
 
     def _settle_scope(self):
         worker = self.worker
@@ -802,9 +808,11 @@ class ScopeBench(RuleBasedStateMachine):
         end = time.monotonic() + srv.WAIT_S
         unclaimed = time.monotonic() + AFG_UNCLAIMED_S
         while True:
+            # A claim removes its deadline from next_wake. Check for the claim
+            # afterwards so a turn-off can't slip between the two observations.
+            wake = book.next_wake()
             with book._lock:
                 claimed = any(c.in_flight for c in book._channels.values())
-            wake = book.next_wake()
             due = wake is not None and wake <= self.clock.monotonic()
             with worker._lock:
                 idle = (
@@ -1046,38 +1054,32 @@ class ScopeBench(RuleBasedStateMachine):
                 break
             self._advance(WATCH_INTERVAL_S)
 
-    def _advance(self, seconds):
-        # Stop at each of the generator's turn-offs on the way, as the service's
-        # own timer would wake for it. With none, one sleep of exactly ``seconds``.
-        start = self.clock.monotonic()
-        end = start + seconds
-        for _ in range(20):
+    def _advance(self, seconds, *, poll_scope=False):
+        # Stop at the next watch poll or generator deadline, whichever comes
+        # first. Either worker can change the schedule while it settles.
+        end = self.clock.monotonic() + seconds
+        while True:
+            now = self.clock.monotonic()
+            due = end
+            if poll_scope and self.driver.pending_arm is not None:
+                with self.worker._lock:
+                    watch = self.worker._background.get("arm-watch:scope")
+                    if watch is not None:
+                        due = min(due, watch.next_due)
             wake = self.afg_book.next_wake()
-            if wake is None or wake >= end or wake <= self.clock.monotonic():
-                break
-            self.clock.sleep(wake - self.clock.monotonic() + 1e-6)
+            # An unclaimed deadline left to the generator check is already past.
+            if wake is not None and wake > now:
+                due = min(due, wake)
+            self.clock.sleep(max(0, due - now))
             self._settle()
-        if self.clock.monotonic() == start:
-            self.clock.sleep(seconds)
-        else:
-            self.clock.sleep(max(0.0, end - self.clock.monotonic()))
-        self._settle()
+            if self.clock.monotonic() >= end:
+                return
 
     @rule(seconds=st.sampled_from([0.1, 0.25, 1, 4, 181]))
     def advance(self, seconds):
-        # A single jump to lease expiry would skip every watch poll.
-        # Visit the worker's scheduled poll times inside the same draw.
-        if seconds == 181:
-            end = self.clock.monotonic() + seconds
-            while self.driver.pending_arm is not None:
-                with self.worker._lock:
-                    watch = self.worker._background.get("arm-watch:scope")
-                    if watch is None or watch.next_due >= end:
-                        break
-                    due = watch.next_due
-                self._advance(max(0, due - self.clock.monotonic()))
-            seconds = max(0, end - self.clock.monotonic())
-        self._advance(seconds)
+        # Short draws exercise gaps between polls. A jump to lease expiry
+        # would skip the entire watch, so visit each scheduled poll on the way.
+        self._advance(seconds, poll_scope=seconds == 181)
 
     @precondition(lambda self: self.worker.incident is None)
     @rule()
@@ -1266,7 +1268,7 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _afg_call(self, name, **args):
         # A step of fake time first, as for the meter: no two stimuli tie.
-        self._advance(0.01)
+        self._advance(0.01, poll_scope=True)
         return self._call(name, **args)
 
     def _afg_armed(self, tool, arguments):
@@ -1388,7 +1390,8 @@ class ScopeBench(RuleBasedStateMachine):
         wake = self.afg_book.next_wake()
         now = self.clock.monotonic()
         past = data.draw(st.sampled_from([1, 50]))
-        self._advance((20 if wake is None else max(0.0, wake - now)) + past)
+        wait = 20 if wake is None else max(0.0, wake - now)
+        self._advance(wait + past, poll_scope=True)
 
     def _afg_lost_reply(self, data):
         # The next output query goes unanswered: the generator never took it.
@@ -1570,6 +1573,22 @@ def test_invariant_settles_a_watch_due_on_its_tick(machine):
     assert not eligible(machine, "panel")
     machine.safety()
     assert eligible(machine, "panel")
+
+
+def test_settle_waits_for_a_poll_due_during_generator_io(machine, monkeypatch):
+    draw(machine, "scope_arm", ["CH4"])
+    draw(machine, "signal", True)
+    arm = machine.driver.pending_arm
+    due = machine.worker._background["arm-watch:scope"].next_due
+    settle = machine._settle_afg
+
+    def delayed():
+        machine.clock.sleep(max(0, due - machine.clock.monotonic()))
+        settle()
+
+    monkeypatch.setattr(machine, "_settle_afg", delayed)
+    machine._settle()
+    assert arm.watch.done_wall is not None
 
 
 def replay_while_settling(machine, name, *args):
@@ -2740,6 +2759,29 @@ def test_a_generator_turn_on_ends_by_the_service_timer(machine):
     [*_, last] = machine.observer.history.other_writes
     assert last[1:] == ("afg", machine.session.public_id, TIMER_LABEL)
     machine.safety()
+
+
+def test_watch_observes_a_completion_before_the_generator_deadline(machine):
+    machine._afg_call("afg_configure", amplitude=1, offset=0)
+    preview = machine._afg_call("afg_preview_output_on", timer_s=300)
+    assert not preview.is_error, srv.text(preview)
+    on = machine._afg_call("afg_output_on", **preview.structured_content["arguments"])
+    assert not on.is_error and machine.afg_sim.output_on, srv.text(on)
+    draw(machine, "scope_arm", ["CH4"])
+    arm = machine.driver.pending_arm
+    assert arm is not None
+    lease_end = next(
+        lease["until_epoch"]
+        for lease in machine.app.leases.snapshot()
+        if lease["unit"] == "scope"
+    )
+    draw(machine, "signal", True)
+    draw(machine, "afg", ["deadline"], SimpleNamespace(draw=lambda _: 1))
+    assert machine.driver.pending_arm is None
+    assert machine.sim.record.complete
+    assert arm.watch.done_wall is not None and arm.watch.done_wall < lease_end
+    assert machine.driver.stopped_single_generation is None
+    assert not machine.afg_sim.output_on
 
 
 def server_writes(machine, mark):
