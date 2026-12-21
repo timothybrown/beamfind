@@ -170,6 +170,37 @@ def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
     assert story.findings() == [found]
 
 
+# High 0.2 V and low -0.197 V: the generator shows 0.397 Vpp at 0.002 V (its
+# offset of 0.0015 V rounded), so a high peak of +0.2005 V, half its 1 mV step
+# past a bound of +0.2 V.
+HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
+
+
+def test_g1_a_turn_on_half_a_step_past_its_envelope_counts_as_at_it():
+    story = Story()
+    story.connect()
+    story.call("afg_configure")
+    story.set(HALF_PAST, amplitude="0.397", offset="0.002")
+    story.end()
+    # +0.2005 V against an envelope to +0.2 V.
+    story.turn_on("op-1", high=0.2, low=-0.2)
+    assert story.findings() == []
+
+
+def test_g1_a_turn_on_just_beyond_half_a_step_past_its_envelope():
+    story = Story()
+    story.connect()
+    story.call("afg_configure")
+    story.set(HALF_PAST, amplitude="0.3971", offset="0.002")
+    story.end()
+    story.turn_on("op-1", high=0.2, low=-0.2)
+    found = (
+        "G1: CH1 turned on with peaks -0.1966 V to +0.2006 V outside its envelope"
+        " -0.2 V to +0.2 V"
+    )
+    assert story.findings() == [found]
+
+
 def covered_at_two_tenths() -> Story:
     """On under a cover of -0.2 V to +0.2 V, showing 0.4 Vpp at 0 V."""
     story = Story()
@@ -179,12 +210,6 @@ def covered_at_two_tenths() -> Story:
     story.end()
     story.turn_on("op-1", high=0.2, low=-0.2)
     return story
-
-
-# High 0.2 V and low -0.197 V: the generator shows 0.397 Vpp at 0.002 V (its
-# offset of 0.0015 V rounded), so a high peak of +0.2005 V, half its 1 mV step
-# past the cover.
-HALF_PAST = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.197"
 
 
 def test_g2_a_peak_half_a_step_past_the_cover_counts_as_at_it():

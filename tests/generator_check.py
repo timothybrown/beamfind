@@ -39,7 +39,7 @@ bound as at it (the simulator's "Hidden digits" assumption). That half step is t
 coarser shown value's step at the declared load, halved, and applies only where the
 peaks are the shown ones: coarser readings' peaks already hold their rounding. It
 widens a cover, an envelope, the limits or a grant, once, and never a reading a
-``set_live`` starts from.
+``set_live`` starts from. G1 gives a turn-on's peaks the same half step.
 
 The rules:
 
@@ -48,7 +48,7 @@ The rules:
   approved through the prompt, or armed under a grant this check saw approved,
   still standing, whose range contains the intent's envelope and which outlasts
   its deadline. Just after the ``ON`` the peaks lie inside that envelope and the
-  limits in force. A panel turn-on is no violation.
+  limits in force, judged with the half step above. A panel turn-on is no violation.
 - **G2** A server write reaches a live channel (one whose output is on) only if
   it is a turn-off, a display-basis write (the load, or Vpp), or framing (common
   and system commands but a trigger); or under a cover the writing session holds;
@@ -759,13 +759,15 @@ class _Checker:
             )
         envelope = call.intent["detail"]["envelope"].get(channel)
         found = self._peaks(channel, state)
-        if envelope is None or not found.inside(_range(envelope)):
+        # The same half step as G2 (see ``_g2``), past the envelope and limits.
+        half = allowance(state, self._declared(channel))
+        if envelope is None or not found.inside(_widen(_range(envelope), half)):
             shown = "none" if envelope is None else str(_range(envelope))
             self.find(
                 "G1",
                 f"{channel} turned on with peaks {found} outside its envelope {shown}",
             )
-        if not found.inside(self._in_force(channel)):
+        if not found.inside(_widen(self._in_force(channel), half)):
             self.find(
                 "G1",
                 f"{channel} turned on with peaks {found} outside the limits"
