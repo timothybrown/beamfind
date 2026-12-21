@@ -3,7 +3,12 @@
 Queries answer with one LF-terminated line, empty in local except for *IDN?.
 A set is silent unless refused. A trip can send a fault message without LF,
 even starting in the same read as the end of a reply. Only a drain can take
-bytes past that LF. Nothing found by a drain can become part of a reply.
+bytes past that LF.
+
+Bytes found waiting up to the last check before a send never enter a reply,
+and a lost reply poisons the link until a clear waits for quiet or the port
+reopens. A late line arriving between that check and the load's own reply
+can't be told apart from the reply.
 """
 
 import time
