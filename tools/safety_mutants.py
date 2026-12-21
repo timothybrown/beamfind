@@ -2960,6 +2960,27 @@ MUTANTS = (
         (f"{_GEN_GRANTS}::test_bench_arm_needs_the_generator_notes_and_names_them",),
         "assert refused.is_error, notes",
     ),
+    # The generator check's own allowance for the AFG's hidden digits.
+    Mutant(
+        "GEN_CHECK_FULL_STEP",
+        "the generator check lets a peak a whole display step past a bound count as"
+        " at it, not half a step",
+        None,
+        (
+            (
+                "tests/generator_check.py",
+                "    return step / 2 if step <= RESOLUTION else Fraction(0)\n",
+                "    return step if step <= RESOLUTION else Fraction(0)\n",
+            ),
+        ),
+        (
+            (
+                "tests/test_generator_check.py::"
+                "test_g2_a_peak_just_beyond_half_a_step_past_the_cover"
+            ),
+        ),
+        "assert story.findings() == [found]",
+    ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 
