@@ -93,7 +93,6 @@ from beamfind.arming import (
 )
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
-from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     SUMMARY_MAX,
@@ -790,10 +789,7 @@ def _unit_status(
         # generation. Use one set of policies for every rendering of a signed range.
         limits = _limits(driver)
         notices = list(state.notices)
-        if isinstance(driver, GeneratorDriver):
-            notices.extend(driver.limit_notices(policies=limits))
-        else:
-            notices.extend(driver.limit_notices())
+        notices.extend(driver.limit_notices_for(limits))
         frozen = app.frozen_notice()
         if frozen is not None:
             notices.append(frozen)
@@ -1268,17 +1264,16 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
         errors = list(error.errors)
     cannot_switch: list[str] = []
     driver = app.drivers[name]
-    if isinstance(driver, GeneratorDriver):
-        # A generator's fixed outputs stay live however its outputs stand, and
-        # its panel is the way to stop what bench_safe couldn't reach.
-        try:
-            cannot_switch = list(driver.fixed_outputs().values())
-            stop = driver.panel_stop()
-        except Exception:
-            log.exception("%s: couldn't list its fixed outputs", name)
-        else:
-            if not any(stop in note for note in notes):
-                notes.append(f"If {name}'s output may be on: {stop}")
+    # Fixed outputs stay live however the others stand, and the panel is the way to
+    # stop what bench_safe couldn't reach.
+    try:
+        cannot_switch = list(driver.fixed_outputs().values())
+        stop = driver.panel_stop()
+    except Exception:
+        log.exception("%s: couldn't list its fixed outputs", name)
+    else:
+        if stop and not any(stop in note for note in notes):
+            notes.append(f"If {name}'s output may be on: {stop}")
     return SafeReport(
         unit=name,
         outputs=outputs,

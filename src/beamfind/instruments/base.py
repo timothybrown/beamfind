@@ -947,6 +947,25 @@ class Driver:
         connected, such as a quantity only its rating bounds. The base has none."""
         return []
 
+    def limit_notices_for(self, policies: Mapping[str, ChannelPolicy]) -> list[str]:
+        """``limit_notices`` on these policies, for a status that shows one reading
+        of the limits everywhere. A driver whose ``limit_notices`` doesn't take
+        ``policies`` reads its own."""
+        if "policies" in inspect.signature(type(self).limit_notices).parameters:
+            return self.limit_notices(policies=policies)
+        return self.limit_notices()
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        """The outputs no turn-off reaches, each with the line that says so, which
+        bench_safe lists even for an instrument it couldn't reach. The base has
+        none."""
+        return {}
+
+    def panel_stop(self) -> str:
+        """How to stop the instrument without Beamfind, which bench_safe says when it
+        couldn't reach it. Empty where the driver has no words for it (the base)."""
+        return ""
+
     def _no_limits(self) -> str:
         return f"the {self.model} driver's instruments have no limits"
 
@@ -1866,6 +1885,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "ceilings": (("channel",), ()),
     "check_policy": (("channel", "policy"), ()),
     "limit_notices": ((), ()),
+    "fixed_outputs": ((), ()),
+    "panel_stop": ((), ()),
     "limit_lines": ((), ("policies", "ranges")),
     "grant_notes": (("ranges",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
