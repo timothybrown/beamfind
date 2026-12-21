@@ -153,6 +153,16 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     load.clock.sleep(0.099)
     assert load.exchange("N?") == IDN
 
+    # Even a pair that started in CC with the input off can end up live.
+    load.send("INP 0")
+    assert load.exchange("CURR 0.1", 0.100) == b""
+    load.sim.panel_shift_on_off()
+    load.sim.panel_on_off()
+    load.sim.panel_shift_on_off()
+    load.send("CURR 0.2")
+    assert load.exchange("INP?") == b"ON\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+
 
 def test_the_source_model_in_each_mode():
     load = Load()

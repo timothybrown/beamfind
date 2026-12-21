@@ -147,7 +147,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Drop the second write under 20 ms for the two tested pairs and under 250"
         " ms otherwise, even INP 0 after SYST:REM. Count dropped and refused writes"
-        " for pacing." + _OPEN
+        " for pacing. A panel action between writes ends the 20 ms exception." + _OPEN
     ),
     (
         "Join fragments below 100 ms. Discard through the next terminator on"
@@ -397,6 +397,8 @@ class SimOwonOEL:
         if now < self._ready_at or (self.remote and key != "shift_on_off"):
             self._log.append(SimEvent(now, "panel", "ignored", key))
             return None
+        # An intervening panel action can make the second write live.
+        self._fast_pair = False
         self._log.append(SimEvent(now, "panel", key, detail))
         return now
 
