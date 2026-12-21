@@ -558,7 +558,7 @@ async def test_edit_needs_the_prompt_route(tmp_path):
             "bench_armed_call", {"tool": "bench_file_edit", "arguments": arguments}
         )
         assert armed.is_error
-        assert "a grant doesn't cover it" in text(armed)
+        assert "bench_file_edit cannot run under an arming grant" in text(armed)
         assert bench_edits(app) == []
     assert path.read_bytes() == original
 
