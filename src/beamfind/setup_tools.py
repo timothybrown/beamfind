@@ -37,6 +37,7 @@ import json
 import logging
 import os
 import re
+from collections import Counter
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
@@ -92,6 +93,7 @@ from beamfind.instruments.base import (
     ToolResult,
     ToolSpec,
 )
+from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import taken_back_cause
@@ -224,14 +226,10 @@ class ScanResult(ToolResult):
         if not count and not ports:
             return " ".join(self.notes)
         parts = [f"Found {count} USB instrument{'s' if count != 1 else ''}."]
-        if ports == 1:
+        if ports:
             parts.append(
-                "Found 1 USB-serial port; Beamfind can't tell what's behind it."
-            )
-        elif ports:
-            parts.append(
-                f"Found {ports} USB-serial ports; Beamfind can't tell what's behind"
-                " them."
+                f"Found {ports} USB-serial port{'s' if ports != 1 else ''};"
+                " bench_scan opened no ports."
             )
         units = [d.unit for d in [*self.devices, *self.serial_ports] if d.unit]
         if units:
@@ -272,11 +270,30 @@ SERIAL_PORT_NOTE = (
     "Beamfind can't tell what's behind it. bench_scan sends it nothing. Ask"
     " the user which instrument the cable goes to. Its vid, pid and usb_serial are"
     " the cable's, for usb_vid, usb_pid and usb_serial."
+    " For meters, use dmm4020 for a DMM4020, fluke8808a for an 8808A or"
+    " fluke45 for FLUKE, 45 (a Fluke 45 or a meter in emulation mode)."
 )
 NO_CABLE_SERIAL = (
     "This cable reports no USB serial number, so Beamfind can't tell it from another"
     " cable and won't use it. Use a cable that has one, such as an FTDI cable."
 )
+
+
+def _serial_port_note(app: App, entry: UnitConfig) -> str:
+    """Only use an identity already checked on the matching connection."""
+    driver = app.drivers.get(entry.name)
+    if type(driver) is not Fluke45Family or driver.unit != entry:
+        return SERIAL_PORT_NOTE
+    worker = app.workers.get(entry.name)
+    identity = worker.state.identity if worker is not None else None
+    if identity is None:
+        return SERIAL_PORT_NOTE
+    row = identity.row
+    name = driver.aliases_by_model.get(row.idn_model, driver.model)
+    return (
+        f"{entry.name} last reported {row.idn_maker}, {row.idn_model}."
+        f' For that identity, use driver = "{name}". bench_scan sends it nothing.'
+    )
 
 
 def _scanned_serial_ports(
@@ -286,6 +303,7 @@ def _scanned_serial_ports(
     ``find_serial`` follows), its node's group and access, and the bench file's
     unit with that cable. Reads sysfs and stats each node; opens no node."""
     ttys = sysfs_root / "class" / "tty"
+    units = app.file_config.units
     ports = []
     for entry in sorted([*ttys.glob("ttyUSB*"), *ttys.glob("ttyACM*")]):
         try:
@@ -304,7 +322,7 @@ def _scanned_serial_ports(
         unit = next(
             (
                 other.name
-                for other in app.file_config.units.values()
+                for other in units.values()
                 if other.usb_vid == vid.lower()
                 and other.usb_pid == pid.lower()
                 and serial_matches(serial or None, other.usb_serial)
@@ -330,6 +348,11 @@ def _scanned_serial_ports(
                 notes=notes,
             )
         )
+    # Two ports can share the same cable identifiers.
+    matches = Counter(port.unit for port in ports)
+    for port in ports:
+        if port.unit is not None and matches[port.unit] == 1:
+            port.notes[0] = _serial_port_note(app, units[port.unit])
     return ports
 
 

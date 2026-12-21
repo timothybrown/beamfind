@@ -32,8 +32,11 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      unknown. Check the cable and node and repeat the scan.
    - For a serial instrument, ask the user to read its RS-232 settings from
      its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
-     Match them exactly. For a DMM4020, 8808A or Fluke 45, use `fluke45` and
-     the meter's own serial for `instrument_serial`. Confirm flow control is
+     Match them exactly. If Beamfind hasn't identified the meter, ask the user
+     for its model. Use `driver = "dmm4020"` for a DMM4020, `driver = "fluke8808a"`
+     for an 8808A or `driver = "fluke45"` for a Fluke 45. Use `fluke45` for a
+     `FLUKE, 45` reply, which a DMM4020 or 8808A also gives in emulation mode.
+     Use the meter's own serial for `instrument_serial`. Confirm flow control is
      `none`. Ask the user to turn off print-only mode and close the menu.
 
 3. Ask what's connected to each channel, one at a time. Record the connections

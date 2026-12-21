@@ -42,7 +42,7 @@ import re
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Literal
+from typing import ClassVar, Literal
 
 from beamfind.catalog.model import Catalog, Form, for_unit, load_catalog
 from beamfind.catalog.scpi import ParsedCommand, render
@@ -275,7 +275,8 @@ class Fluke45Family(MeterDriver):
     """The Fluke 45 dialect family. See the module docstring."""
 
     model = "fluke45"
-    aliases = ("dmm4020", "fluke8808a")
+    aliases_by_model: ClassVar = {"DMM4020": "dmm4020", "8808A": "fluke8808a"}
+    aliases = tuple(aliases_by_model.values())
     models = ROWS
     vid = None
     catalog_file = "fluke45.json"
