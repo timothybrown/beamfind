@@ -905,11 +905,11 @@ def test_the_instructions_paragraph():
     assert paragraph.startswith("Tek MSO/DPO2000 scopes:")
     flat = " ".join(paragraph.split())
     for words in (
-        "<unit>_capture",  # the capture flow
-        "<unit>_arm",  # arm, then the stimulus, then fetch
-        "<unit>_fetch",
+        "<instrument>_capture",  # the capture flow
+        "<instrument>_arm",  # arm, then the stimulus, then fetch
+        "<instrument>_fetch",
         'record="on_screen"',  # the record on screen
-        "<unit>_screenshot",
+        "<instrument>_screenshot",
         "never",  # never a clear
         "clear",
         "power-cycle",

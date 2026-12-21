@@ -124,7 +124,7 @@ class PendingArm:
 
 
 class ArmView(BaseModel):
-    """A pending arm as ``<unit>_status`` shows it: who armed, when, what its
+    """A pending arm as ``<instrument>_status`` shows it: who armed, when, what its
     polls have seen, and, if the arm can no longer be fetched, why (``lost``)."""
 
     session_public_id: str

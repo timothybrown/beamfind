@@ -322,11 +322,12 @@ PANEL_STILL_LOCKED = (
 # description.
 INSTRUCTIONS_PARAGRAPH = """\
 Tek MSO/DPO2000 scopes:
-- Capture: set the scope up with <unit>_configure, then <unit>_capture takes a new \
-record; capture_info and capture_window read it.
-- A transient Beamfind causes: <unit>_arm first, then the stimulus, then <unit>_fetch.
-- A record the user took at the panel: <unit>_capture with record="on_screen".
-- <unit>_screenshot shows the screen, even while armed.
+- Use <instrument>_configure, then <instrument>_capture for a new record. \
+Read it with capture_info and capture_window.
+- For a transient Beamfind causes, use <instrument>_arm, then the stimulus, \
+then <instrument>_fetch.
+- For a panel record, use <instrument>_capture with record="on_screen".
+- <instrument>_screenshot shows the screen even while armed.
 - Beamfind never clears a scope (a clear hung one until a power-cycle). One that \
 stops answering is quarantined; if re-authorizing its USB device doesn't bring it \
 back, ask the user to power-cycle it.
