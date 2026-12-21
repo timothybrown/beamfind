@@ -770,6 +770,7 @@ async def test_setup_prompt_text(app, session):
         assert isinstance(message.content, TextContent)
         guide = message.content.text
         assert "bench_file_edit" in guide
+        assert "Give the instrument's name in `instrument`" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
         for cue in (
@@ -849,6 +850,7 @@ def test_instructions_cover_the_working_rules():
     # Every rule that binds every call is in the neutral text (Task 13b).
     flat = " ".join(INSTRUCTIONS.split())
     for words in (
+        "Instrument tools use <instrument>_<tool>.",
         # Approval: only the prompt for a marked tool, or a grant approved in it.
         "Claude Code asks the user before every call of a marked tool",
         "The only other approval is an arming grant",

@@ -97,8 +97,9 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    limits inside `after`. Repeat the preview if either changes.
 
    Tell the user to read every value in Claude Code's permission prompt
-   before approving. Call `bench_file_edit` with a short reason. To add an
-   instrument, put all its settings in `after` and omit `before`. Include the
+   before approving. Call `bench_file_edit` with a short reason.
+   Give the instrument's name in `instrument`. To add an instrument, put
+   all its settings in `after` and omit `before`. Include the
    driver that controls the instrument (`driver`), both serial numbers, the
    setup version, wiring date, wiring, and for a supply its timer and limits.
    For a meter, include its cable's IDs, line settings and `current_jack`.
