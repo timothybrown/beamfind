@@ -70,7 +70,7 @@ class OELRefused(InstrumentRefused):
 class OwonOELTransport(Transport):
     """An LF link. Open sends nothing and an explicit clear only waits for quiet."""
 
-    clear_text = "wait for the load's serial port to go quiet"
+    clear_text = "a wait for quiet on the load's serial port"
     clear_budget_s = 1.0
 
     def __init__(
