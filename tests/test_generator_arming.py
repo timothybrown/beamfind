@@ -242,3 +242,46 @@ async def test_a_live_preview_without_a_grant_names_the_prompt(bench):
     assert refused.is_error and "no arming grant" in text(refused)
     approved = await call(app, session, "afg_set_live", args)
     assert not approved.is_error, text(approved)
+
+
+@pytest.mark.parametrize(
+    "route,timer_s", [("prompt", 600), ("arming", 600), ("prompt", "none")]
+)
+async def test_set_live_reports_the_timer_it_leaves(bench, route, timer_s):
+    """A change that replaces a 60 s timer reports the timer that stands once it
+    has settled: the new, later deadline, or none at all, never the one it
+    replaced."""
+    app, session, sim = bench
+    if route == "arming":
+        await _armed(app, session, {"CH1": {"high": 0.9, "low": -0.5}}, minutes=20)
+    on = await _preview(app, session, timer_s=60)
+    turned_on = await call(app, session, "afg_output_on", on)
+    assert not turned_on.is_error and sim.output_on, text(turned_on)
+    first = app.drivers["afg"].timer.view("CH1")
+    assert first is not None and first["seconds_left"] == pytest.approx(60, abs=1)
+    preview = await call(
+        app,
+        session,
+        "afg_preview_set_live",
+        {"change": {"offset": 0.1}, "timer_s": timer_s},
+    )
+    assert not preview.is_error, text(preview)
+    args = preview.structured_content["arguments"]
+    assert args and args["timer_s"] == timer_s, preview.structured_content
+    if route == "arming":
+        changed = await _run(app, session, args, "afg_set_live")
+        assert not changed.is_error, text(changed)
+        result = changed.structured_content["result"]
+    else:
+        changed = await call(app, session, "afg_set_live", args)
+        assert not changed.is_error, text(changed)
+        result = changed.structured_content
+    stands = app.drivers["afg"].timer.view("CH1")
+    if timer_s == "none":
+        assert result["deadline"] is None
+        assert result["after"]["timer"] is None and stands is None, result
+    else:
+        timer = result["after"]["timer"]
+        assert timer is not None and timer["deadline"] == result["deadline"], result
+        assert timer["operation"] == result["op_id"] == stands["operation"]
+        assert timer["seconds_left"] == pytest.approx(600, abs=1)

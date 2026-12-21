@@ -2263,6 +2263,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         op_id: str | None = None
         status = "unknown"
+        settled = False
         sent: list[str] = []
         try:
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
@@ -2380,7 +2381,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     after=after,
                     notes=list(found),
                 )
-            return result
+            # The timer this change replaces stands until the change settles.
+            # Settle it now, so the result shows the timer as it stands after:
+            # the new deadline, or none, not the earlier one it replaced.
+            book.settle(op_id, status)
+            settled = True
+            return result.model_copy(
+                update={
+                    "after": result.after.model_copy(
+                        update={"timer": book.view(channel)}
+                    )
+                }
+            )
         except BaseException:
             if op_id is not None:
                 status = "unknown"
@@ -2390,7 +2402,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     self._end_covers([channel])
             raise
         finally:
-            if op_id is not None:
+            if op_id is not None and not settled:
                 book.settle(op_id, status)
 
     @tool(name="set_live", title="Change the live signal", effect=Effect.ENERGIZE)
