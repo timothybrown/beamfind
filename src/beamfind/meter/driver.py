@@ -519,15 +519,15 @@ class MeterDriver(Driver):
 
     @tool(
         name="current_path",
-        title="Change how the meter measures current",
+        title="Change meter settings that can affect the circuit",
         effect=Effect.ENERGIZE,
         armable=False,
     )
     async def current_path(
         self, call: CallContext, args: CurrentPathArgs
     ) -> CurrentPathResult:
-        """Switch the meter into or out of current measurement, which can open or close the circuit.
-        You can also change how the meter measures current, including the range or speed.
+        """Switching the meter into or out of current measurement can open or close the circuit.
+        This call can also change just the primary display's range or the meter's speed.
         Check the wiring and both displays first.
         Each call needs approval in Claude Code's prompt.
         Never recall a setup at the panel during a call, even in remote.
