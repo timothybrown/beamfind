@@ -444,3 +444,19 @@ def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_
     assert load.exchange("POW:PROT?") == b"100.000\n"
     assert load.exchange("MEAS:ALL:INFO?") == b"0.000,0.000,0.000,OFF,OFF,OFF\n"
     assert len([e for e in load.sim.log if e.kind == "startup"]) == 3
+
+    load.send("FUNC VOLT", "VOLT 4", "FUNC POW", "POW 0.5", "FUNC RES")
+    load.sim.set_source(5, 0.2, lead_ohms=0)
+    load.send("VOLT:PROT 4", "INP 1")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
+    load.sim.power_cycle()
+    assert load.read(2).endswith(b"OS_init_task(43): OS_init_task\n")
+    assert load.exchange("INP?") == b"\n"
+    load.send("SYST:REM")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("FUNC?") == b"resistance\n"
+    assert load.exchange("CURR?") == b"0.050\n"
+    assert load.exchange("VOLT?") == b"4.000\n"
+    assert load.exchange("POW?") == b"0.500\n"
+    assert load.exchange("VOLT:PROT?") == b"4.000\n"
+    assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,OFF,OFF\n"
