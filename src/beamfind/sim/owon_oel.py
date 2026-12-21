@@ -102,7 +102,7 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Lose ordinary key presses during a remote grab. Locking by key cancels"
         " edits like SYST:REM. Panel levels work like serial levels and a local"
-        " On/Off turn-on acts like INP 1, including clearing a latch." + _OPEN
+        " On/Off turn-on can draw current but leaves the trip latched." + _OPEN
     ),
     (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
@@ -480,7 +480,7 @@ class SimOwonOEL:
             self._settle(now)
 
     def _input(self, on: bool, now: float, origin: str) -> None:
-        if on:
+        if on and origin == "server":
             self._trip = None
         if self._input_on != on:
             self._over = None

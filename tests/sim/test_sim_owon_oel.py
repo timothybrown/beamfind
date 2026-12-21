@@ -263,7 +263,19 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     trip = next(e for e in load.sim.log if e.kind == "trip")
     fault = next(e for e in load.sim.log if e.kind == "fault")
     assert 0.6 <= fault.t - trip.t <= 0.851
-    load.send("CURR:PROT 1", "INP 0")
+    assert load.exchange("CURR:PROT 1", 0.050) == b""
+    assert load.exchange("INP?", 0.200) == b"OFF\n"
+    assert not any(
+        e.kind == "input" and e.detail == "ON" and e.t >= trip.t for e in load.sim.log
+    )
+    load.send("INP 0")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    load.send("SYST:LOC")
+    load.sim.panel_on_off()
+    assert load.sim.input_on
+    load.sim.panel_on_off()
+    load.sim.panel_shift_on_off()
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
     load.send("INP 1")
