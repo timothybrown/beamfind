@@ -2125,9 +2125,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> tuple[list[str], Levels]:
         """The order of a live change's writes and the bound every state they
         leave lies inside: the hull of the present peaks and the new envelope,
-        and under a grant also the grant and the limits, so a write may bring an
-        outside signal straight inside but never leave one outside. Refuses a new
-        envelope outside the limits or not containing the new peaks."""
+        within the limits and under a grant also the grant, so a write may bring
+        an outside signal straight inside but never leave one outside. Refuses a
+        new envelope outside the limits or not containing the new peaks."""
         row = self._configured_row(self.unit)
         unit = self.unit.name
         limits = self.signed_limits(channel).limits
@@ -2150,10 +2150,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         judged = current.judged_peaks(row)
         assert judged is not None
-        bound: Levels | None = hull(judged, envelope)
-        if grant is not None:
-            assert bound is not None
-            bound = intersect(bound, limits, grant)
+        # Clipped to the limits: a present reading may lie up to half a display
+        # step past them, and a bound built on it must not pass that on, or the
+        # next reading would get a second half step.
+        bound = intersect(
+            hull(judged, envelope), limits, *([] if grant is None else [grant])
+        )
         order = None if bound is None else self._live_order(current, change, bound)
         if order is None or bound is None:
             inside = "nothing" if bound is None else self._show(channel, bound)

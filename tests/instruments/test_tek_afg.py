@@ -251,6 +251,49 @@ async def test_a_reading_half_a_step_past_the_bound_counts_as_at_it(tmp_path, ro
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("route", ["set_live", "preview"])
+async def test_a_bound_built_on_a_reading_past_the_limits_keeps_to_them(
+    tmp_path, route
+):
+    # The reading of 0.5005 V counts as at the 0.5 V limit, but a bound built
+    # from it must stop at the limit: the next reading gets half a step once,
+    # never on top of the first.
+    policy = {**HALF_VOLT, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await _hidden_digit_start(r, "configure", HALF_VOLT)
+        live._ok(await live._call(r, "wave_configure", {"high": 0.5}))
+        if route == "preview":
+            # Either order passes through a state predicted at 0.50025 V: inside
+            # a bound built on the 0.5005 V reading, outside the limit.
+            preview = live._ok(
+                await live._call(
+                    r,
+                    "wave_preview_set_live",
+                    {"change": {"high": 0.5, "low": -0.2}, "envelope": HALF_VOLT},
+                )
+            )
+            assert preview["peaks"] == {"low": -0.2, "high": 0.5}
+            assert preview["arguments"] is None
+            assert "No order" in " ".join(preview["blocked"])
+            return
+        args = await live._live_preview(r, {"frequency": 2000}, envelope=HALF_VOLT)
+
+        def widen(m):
+            # The frequency write leaves the amplitude reading 0.802 Vpp, so
+            # the high peak reads 0.501 V: a full display step past the limit.
+            if m.startswith("SOURce1:FREQuency "):
+                r.sim.setup.amplitude = 0.802
+
+        mark = len(r.tap.received)
+        r.tap.after = widen
+        result = await live._call(r, "wave_set_live", args)
+        r.tap.after = None
+        live._refused(result, "+0.501 V", "outside −0.5 V to +0.5 V")
+        assert len(live._writes(r, mark)) == 1
+        assert live._ops(r)[-1]["status"] == "unknown"
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("route", ["configure", "armed"])
 async def test_a_reading_more_than_half_a_step_past_the_bound_stops(tmp_path, route):
     # Under ±0.4998 V the same write is predicted inside, at 0.49975 V, but reads
