@@ -399,15 +399,15 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     predicates = frozenset({"output_live"})
     # Waveform slots, length and codes, Programmer pp. 2-89 to 2-92 and 4-2 to 4-4.
     instructions_paragraph = (
-        "Check the generator's load and wiring with the user. bench_safe lists "
-        "Trigger Out in its summary. It can still drive 3.5 V with CH1 off. Read "
-        "_status. Configure while off. Copy _preview_output_on or _preview_set_live "
-        "arguments to the matching call. With CH1 on, _trigger and signal changes via "
-        "_configure need this session's approved envelope. An empty _configure() "
-        "repairs the display without cover. Check side effects. The timer needs "
-        "Beamfind running, the computer awake and USB connected. Use _output_off and "
-        "verify off. _arb_load takes 2–131072 integers (0–16382). _arb_save uses "
-        "user1–user4."
+        "Check generator wiring and load with the user. bench_safe lists Trigger "
+        "Out in cannot_switch. It can still drive 3.5 V with CH1 off. Read "
+        "_status. Configure while off. Copy _preview_output_on or "
+        "_preview_set_live arguments to the matching call. Live _configure "
+        "changes and _trigger need this session's approved range. Empty "
+        "_configure() restores the load and Vpp display without that range. "
+        "Recheck settings. The timer needs Beamfind running, the computer awake "
+        "and USB connected. Use _output_off. Verify off. _arb_load takes 2–131072 "
+        "integers (0–16382). _arb_save replaces a user1–user4 slot."
     )
 
     @classmethod

@@ -717,14 +717,17 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     generator = TekAFGFamily.instructions_paragraph.strip()
     assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
     assert "output_off" in generator
-    assert "bench_safe lists Trigger Out in its summary" in generator
+    assert "bench_safe lists Trigger Out in cannot_switch" in generator
     assert "still drive 3.5 V with CH1 off" in generator
     assert (
-        "signal changes via _configure need this session's approved envelope"
+        "Live _configure changes and _trigger need this session's approved range"
         in generator
     )
-    assert "empty _configure() repairs the display without cover" in generator
-    for cue in ("preview_output_on", "envelope", "set_live", "timer", "USB"):
+    assert (
+        "Empty _configure() restores the load and Vpp display without that range"
+        in generator
+    )
+    for cue in ("preview_output_on", "approved range", "set_live", "timer", "USB"):
         assert cue in generator
     assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096

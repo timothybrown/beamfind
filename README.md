@@ -563,7 +563,7 @@ Cover ends when Beamfind reads CH1 as off or unknown, starts its turn-off sequen
 
 If you switch CH1 off and back on at the panel between readings, Beamfind misses the interruption and cover stays in place. A turn-off request refused before the sequence starts also leaves cover in place. Panel changes can take the signal outside the approved range even while cover exists.
 
-If CH1 is already on without cover, or you need a different range, use `afg_preview_set_live(change={"amplitude": 0.8}, timer_s=120)` with the settings you want. Check `before`, the change, envelope and notes. Copy the returned `arguments` into `afg_set_live`. This marked call never switches CH1 on. Success replaces the cover and timer. During a prompted change, intermediate levels may span the starting peaks and the new range. Under a grant, every write must also leave the signal inside the grant and bench limits. If no safe order of writes fits, turn CH1 off, configure it and preview a new turn-on.
+If CH1 is already on without cover, or you need a different range, use `afg_preview_set_live(change={"amplitude": 0.8}, timer_s=120)` with the settings you want. Check `before`, the change, envelope and notes. Copy the returned `arguments` into `afg_set_live`. This marked call never switches CH1 on. Success replaces the cover and timer. After each step, the signal must fit both the bench limits and the range spanning the starting peaks and the new approved range. An armed call must also keep each step within its grant. The same [rounding rule](#set-up-a-signal-and-turn-it-on) applies. If no safe order of writes fits, turn CH1 off, configure it and preview a new turn-on.
 
 #### Grant a range for repeated calls
 
