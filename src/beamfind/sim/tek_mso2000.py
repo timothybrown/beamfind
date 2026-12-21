@@ -711,9 +711,14 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Logic triggering: on 2026-12-21 the scope waited at READY without"
-        " the needed signal. Never infer a match. Only script_logic_trigger"
-        " fires, once at the named sample from READY. Suppress roll, Auto and"
-        " forces. Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
+        " the needed signal. Never infer a match. Suppress roll and Auto."
+        " Only script_logic_trigger supplies a logic event, once at the named"
+        " sample from READY. Prog p. 2-294 describes force in READY for any"
+        " trigger type and says it is ignored otherwise. The bench saw an edge"
+        " force latch in ARMED on 2026-12-13. Assume remote and panel forces"
+        " under logic act just as for edges, including that latch. A force"
+        " leaves the scripted event pending for the next acquisition."
+        " Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
         " 2-321), analog inputs X only, and one time clamped to 2 ns through"
         " 4 s. Apply the panel rule (user manual p. 68) to remote writes too."
         " Writing the clock input even as X clears the clock. Treat changes as"
@@ -1904,9 +1909,7 @@ class SimMSO2000(SimDevice):
         """TRIGger FORCe or the panel's Force Trig: in READY it triggers
         ``force_lag_s`` later; in ARMED it waits for the fill; else nothing."""
         run = self._acquiring
-        if self.trigger_type == "LOG":
-            outcome = "ignored"
-        elif run is not None and run.phase == "READY" and run.force_at is None:
+        if run is not None and run.phase == "READY" and run.force_at is None:
             run.force_at, run.pending = self.clock() + self.force_lag_s, origin
             outcome = "triggers"
         elif run is not None and run.phase == "ARMED":

@@ -2890,21 +2890,44 @@ def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
         scope.send(f"{header} {value}")
         assert [scope.ask(h + "?") for h in limits] == [expected] * 3
     assert scope.events() == ("0", NO_EVENTS)
-    scope.send("ACQ:STOPA SEQ")
+    scope.send("ACQ:STOPA SEQ;:DAT:COMP SINGULAR_YT")
     start = run(scope)
-    scope.sim.press_force()
     assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
     assert row_at(scope, start, 3) == ("1", "READY", "0")
-    scope.send("TRIGger FORCe")
     assert row_at(scope, start, 6) == ("1", "READY", "0")
     scope.send("ACQ:STATE STOP")
-    scope.sim.script_logic_trigger(12500)
+
+    # READY begins at 1.7 s. A remote force at 1.75 s takes another
+    # 0.27 s, or 100000 samples from READY at 3.2 us per sample.
+    sim = scope.sim
+    sim.set_digital_signal("D0", ((100000, 3.3), (100015, 0)))
+    start = run(scope)
+    assert row_at(scope, start, 1.75) == ("1", "READY", "0")
+    scope.send("TRIGger FORCe")
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.forced and sim.record.force_origin == "remote"
+    assert sim.record.trigger_t == pytest.approx(start + 2.02, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
+
+    # A latched panel force wins this Single. The pending event must
+    # still fire on the next Single, at the second pulse.
+    sim.set_digital_signal("D0", ((0, 3.3), (15, 0), (12500, 3.3), (12515, 0)))
+    sim.script_logic_trigger(12500)
+    start = run(scope)
+    assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
+    sim.press_force()
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.forced and sim.record.force_origin == "panel"
+    assert sim.record.trigger_t == pytest.approx(start + 1.7, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
+
     start = run(scope)
     assert row_at(scope, start, 1.72) == ("1", "READY", "0")
     assert row_at(scope, start, 1.75) == ("1", "TRIG", "0")
     assert row_at(scope, start, 3) == ("0", "SAV", "1")
     record = scope.sim.record
-    assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6)
+    assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
     assert not record.forced and not record.untriggered
     scope.send("ACQ:STOPA RUNST")
     assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
