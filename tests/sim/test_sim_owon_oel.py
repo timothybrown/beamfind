@@ -422,6 +422,23 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
     assert load.exchange("INP?") == b"ON\n"
     load.send("INP 0", "SYST:LOC")
     load.sim.panel_short()
+
+    # Press Short during draw with the available current above the OCP level.
+    load.send("SYST:REM", "CURR 0.05", "INP 1", "SYST:LOC")
+    assert load.sim.input_on
+    load.sim.panel_shift_on_off()
+    assert load.exchange("MEAS:CURR?") == b"0.050\n"
+    assert load.exchange("CURR:PROT?") == b"0.100\n"
+    load.sim.panel_shift_on_off()
+    load.sim.panel_short()
+    load.clock.sleep(0.5)
+    load.sim.panel_shift_on_off()
+    assert load.exchange("INP:SHOR?") == b"ON\n"
+    assert load.exchange("INP?") == b"ON\n"
+    assert load.exchange("MEAS:ALL:INFO?") == b"0.000,0.200,0.000,OFF,OFF,OFF\n"
+    assert not any(e.kind == "trip" for e in load.sim.log)
+    load.send("INP 0", "SYST:LOC")
+    load.sim.panel_short()
     load.send("SYST:REM", "CURR:PROT 1", "FUNC RES", "RES 100", "INP 1")
     assert load.exchange("FUNC?") == b"resistance\n"
     load.send("FUNC POW")
