@@ -124,12 +124,12 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 ### Turning off is never blocked
 
-- **`bench_safe` sends turn-off requests to all instruments with controllable outputs at once, without a prompt.** It skips the meter. There is no meter output-off tool, so it cannot break a current path or stop a resistance test. It jumps those instruments' queues, goes past leases, tries to clear stuck instruments and ends arming grants. At its commit check, each worker refuses instrument writes from calls received before the stop. On the lab machine, `beamfind safe` does the same. Check the result for any output still on or unknown. With no output-bearing instruments, `all_off` is false.
-- **`supply_output_off` never asks** and jumps the queue. Naming `V1+V2` or `I1+I2` reaches both members even during a drain or while another session holds the supply. The stop leaves that session's lease in place. On a quarantined supply, Beamfind clears the connection and turns off the whole supply only after verifying its identity. Without a combined name, another session's lease still blocks the call. Both lease and identity refusals explain that `bench_safe` still turns the outputs off. It also checks identity before writing, so check its result.
+- **`bench_safe` sends turn-off requests to all instruments with controllable outputs at once, without a prompt.** It skips the meter. There is no meter output-off tool, so it cannot break a current path or stop a resistance test. It jumps those instruments' queues, goes past leases, tries to clear stuck instruments and ends arming grants. At its commit check, each worker refuses instrument writes from calls received before the stop. On the lab machine, `beamfind safe` does the same. Check the result for any output still on or unknown. `all_off` is true only when Beamfind has at least one switchable output to check and confirms every switchable output off.
+- **`supply_output_off` never asks** and jumps the queue. Naming `V1+V2` or `I1+I2` reaches both members even during a drain or while another session holds the supply. The stop leaves that session's lease in place. On a quarantined supply, Beamfind clears the connection and turns off the whole supply only after verifying its identity. Without a combined name, another session's lease still blocks the call. Both lease and identity refusals point to `bench_safe`. It also checks identity before writing, so check its result.
 - **In series or parallel, naming CH1 or CH2 turns off the whole supply**, including CH3 on a 2230. On the bench-tested 2230, sending `CHANNEL:OUTPUT OFF` then `OUTPUT:ENABLE 0` on CH1 stopped a live series pair and took the supply out of series mode. With the outputs already off, only the second command dropped series mode. The supply ignored CH2 selection. Beamfind uses the master switch, whose remote `OUTPUT OFF` kept series mode in the outputs-off test. It does the same when the supply's combine mode can't be read, since the pair may be joined. Naming only CH3 still stops just CH3.
 - **`afg_output_off` requests a stop without a prompt** and checks the output switch. If another session holds the generator, use `bench_safe`. Neither call stops Trigger Out. Check `cannot_switch` even when `all_off` is true.
 - **On a supply, off is verified** by state and settled voltage (below 0.1 V). If a channel can't be selected, Beamfind needs the master to read off and the voltage to be below that threshold. In series or parallel, or when the combine mode can't be read, it reads voltages together because CH2 doesn't answer separately on the bench-tested 2230, and then CH1 and CH2 read off only when the master does. Current isn't used to decide: a channel with nothing connected draws none even while it's on.
-- **Unknown is never reported as off.** Every output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown.
+- **Unknown is never reported as off.** Every switchable output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown.
 
 ### Sharing the bench: leases and the front panel
 
@@ -181,7 +181,7 @@ These are the rules the project is developed under. Adapt them to your bench.
 - **Check what's connected before you approve.** Something left on a channel from an earlier job gets powered too. The supply's master switch turns on every enabled channel, and the prompt lists them all.
 - **Choose a timer for the job.** To stop CH1 on time, the generator timer needs the service running, the computer awake and USB connected. Approve `"none"` only when you'll be there to turn the output off.
 - **Start a stimulus, confirm it's running, then capture or measure.** Never launch them in parallel: a capture can land before the stimulus starts and suggest a fault that isn't there.
-- **When something looks wrong, turn everything off first:** `bench_safe` from Claude, `beamfind safe` on the lab machine, or the stop action at the panel. Both software stops skip the meter. Isolate the circuit from its sources yourself.
+- **When something looks wrong, stop first.** Use `bench_safe` from Claude, `beamfind safe` on the lab machine or the stop action at the panel. Both software stops skip the meter and leave Trigger Out live. Check the summary and isolate the circuit from its sources yourself.
 - **On the 2230, REM means software has control.** Press Menu to take the panel back; Beamfind then refuses writes until you approve `bench_reclaim`.
 
 ## How it works
@@ -225,7 +225,7 @@ flowchart LR
 - **Drivers** are Python modules: the built-in ones, drop-in files in `~/.config/beamfind/instruments/` (the `instruments` folder beside the bench file), or packages that declare a `beamfind.instruments` entry point.
 - **The `beamfind` command line** on the lab machine talks to the same socket:
   - `beamfind status [--json]`: the bench's status; `beamfind status --idle` says whether it's idle (exit 0 idle, 3 busy, 4 no answer).
-  - `beamfind safe [--json]`: runs `bench_safe`, skipping the meter. Exits 0 only if the service confirms all outputs off.
+  - `beamfind safe [--json]` runs `bench_safe`, skipping the meter. It exits 0 only when Beamfind confirms that every switchable output is off. **Success does not mean electrical isolation.** The summary lists the generator's Trigger Out, which keeps pulsing unless the generator is in DC mode.
   - `beamfind log [-n N] [--json]`: the newest audit records.
   - `beamfind restart [--force]`: promote a pending release, or restart the current one, only when the bench is idle.
 
@@ -360,7 +360,7 @@ sh deploy/install.sh
 beamfind restart
 ```
 
-`install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument with outputs, such as a supply, that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first. An unplugged instrument with no outputs, such as a scope, doesn't keep the bench busy.
+`install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every switchable output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument with outputs, such as a supply, that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first. An unplugged instrument with no outputs, such as a scope, doesn't keep the bench busy.
 
 If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
@@ -460,9 +460,9 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
 
 - **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
 - **Wiring, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
-- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. If it has outputs, turn them off and verify them first. Until the restart, you can still read the instrument and turn off any outputs it has. A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change a serial, cable IDs or driver, remove the instrument and add it again.
+- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change a serial, cable IDs or driver, remove the instrument and add it again.
 
-Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
+Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every switchable output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
 ### Changing limits through Beamfind
 

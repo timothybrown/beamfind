@@ -13,9 +13,10 @@
   the service's reasons, and no answer within ``ANSWER_S`` (or a failed service) is
   4, "outputs may be on". A failed service isn't idle, and the CLI never works out
   idleness itself.
-- ``safe`` calls ``bench_safe`` and prints each unit's report: every output off,
-  on or unknown, with the readings behind it. bench_safe is never blocked by a
-  drain, a lease or a quarantine. It exits 0 only if every output read off.
+- ``safe`` calls ``bench_safe`` and prints each instrument's readings. A drain,
+  lease or quarantine never blocks it. Exit 0 requires at least one switchable
+  output and an off reading for each. The report lists fixed outputs such as
+  Trigger Out separately. They can stay live.
 - ``log [-n N]`` prints the newest ``N`` audit records (``bench_log``), oldest
   first, one a line.
 - ``restart [--force]`` promotes ``pending`` if it exists and differs from
@@ -67,9 +68,9 @@
   current release is removed: nothing in it is left to promote. A failed one leaves
   ``pending`` as it was.
 
-**Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't read every output
-off, the deploy lock wasn't free in time, nothing to promote, an incomplete
-release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
+**Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't confirm all
+switchable outputs off, the deploy lock wasn't free in time, nothing to promote,
+an incomplete release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
 named, none there, no answer, the connection closed, or the service refused or
 failed the call); 5 activation failed; 128 + the signal's number when stopped by
 one (130 Ctrl-C, 143 SIGTERM, 129 SIGHUP). Every failure is a message, never a

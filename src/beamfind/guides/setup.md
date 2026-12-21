@@ -134,7 +134,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call
      `bench_restart` as above.
-   - To remove an instrument, verify every output is off. Unknown isn't off.
+   - To remove an instrument, verify each switchable output is off. Unknown isn't off.
      Copy all its settings from `bench_file_read` into `before`. Leave out
      `after`. Call `bench_file_edit`, then restart as above. To change either
      serial number, the cable IDs or the driver, remove the instrument and add it again.

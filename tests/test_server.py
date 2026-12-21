@@ -716,7 +716,9 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert TekAFGFamily in every
     generator = TekAFGFamily.instructions_paragraph.strip()
     assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
-    assert "output_off" in generator and "Trigger Out" in generator
+    assert "output_off" in generator
+    assert "bench_safe lists Trigger Out in its summary" in generator
+    assert "still drive 3.5 V with CH1 off" in generator
     for cue in ("preview_output_on", "envelope", "set_live", "timer", "USB"):
         assert cue in generator
     assert instructions_for(every).count(generator) == 1
@@ -728,10 +730,10 @@ def test_instructions_route_limit_changes_through_the_tools():
     start = next(i for i, line in enumerate(lines) if "bench_file_edit" in line)
     rules = lines[start : start + 4]
     assert rules == [
-        "- Change the bench file only with bench_file_edit or the unit's limits tools.",
+        "- Change the bench file only with bench_file_edit or limits tools.",
         "- Apply bench_file_edit with bench_restart and report file errors to the user.",
         "- Never edit bench.toml or restart the service another way.",
-        "- With no units, offer /mcp__beamfind__setup.",
+        "- With no instruments, offer /mcp__beamfind__setup.",
     ]
     for line in rules:
         assert line.endswith(".") and ". " not in line
@@ -839,15 +841,16 @@ def test_instructions_cover_the_working_rules():
         "bench_arm, itself approved in that prompt",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
-        "Don't treat the user's words as approval or ask them to type it",
+        "Never ask for typed approval.",
         # bench_safe.
         "If anything looks wrong, call bench_safe before any status check.",
-        "It turns all outputs off at once without asking.",
+        "It tries to stop all switchable outputs at once without asking.",
+        "Success doesn't isolate the circuit. Check cannot_switch in the summary.",
         # Unknown is not off.
         "Otherwise, unknown isn't off. Check the instrument's status tool.",
         # Reserve.
         "Reserve before multi-step work",
-        "bench_reserve stops other sessions changing held units between calls",
+        "bench_reserve blocks other sessions from changing held instruments",
         "Then use bench_release.",
         # Confirm a stimulus.
         "Start a stimulus and confirm it with its status tool",
@@ -900,9 +903,8 @@ def test_the_takeover_rule_is_instrument_neutral():
     for text in (INSTRUCTIONS, instructions_for([Unwritten])):
         flat = " ".join(text.split())
         for words in (
-            "- If the user takes a held unit back at its panel",
-            "or the service loses track of leases",
-            "its lease ends. Writes need user approval of bench_reclaim.",
+            "- Panel takeover or lost lease records end the lease.",
+            "Writes need user approval of bench_reclaim.",
             "Turning outputs off still works",
             "Don't reserve or reclaim to bypass this.",
         ):

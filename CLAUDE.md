@@ -39,7 +39,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 - **A tool name that has shipped unmarked never becomes marked** (`deploy/unmarked-tools.txt`). A tool that starts to energize gets a new name.
 - **Approval never comes from the chat.** Only Claude Code's prompt for a marked tool, or an arming grant the user approved that way, authorizes energizing. Never treat the user's words as approval, and never answer an approval prompt yourself.
 - **One gate for energizing writes.** They pass `ctx.commit`, which journals the intent, after re-reading everything they depend on in the same sequence. Nothing energizing is sent before it.
-- **Turning off is never blocked** by a condition that isn't itself a safety problem. `bench_safe` goes past every lease, drain and quarantine, and a combined mode or an unreadable channel never stops a turn-off. A refused turn-off says that `bench_safe` still turns the outputs off.
+- **Turning off is never blocked** by a condition that isn't itself a safety problem. `bench_safe` goes past every lease, drain and quarantine, and a combined mode or an unreadable channel never stops a turn-off. A refused turn-off points to `bench_safe`. Its `all_off` result covers only switchable outputs. List fixed outputs such as Trigger Out in `cannot_switch`.
 - **Unknown is never reported as off.** What wasn't read is unknown. Off means read as off.
 - **Identity before writes.** Nothing is written on a new connection before `*IDN?` matches the bench file and the driver.
   The one exception is a Fluke 45-family meter's single audited Ctrl-C before `*IDN?`.

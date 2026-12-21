@@ -217,27 +217,27 @@ waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
    recovery procedure.
 
 For an instrument with outputs, implement `outputs_not_off(ctx)` so `bench_file_edit` can
-remove it. Read every output afresh and return a reason for each one that's on or unknown.
+remove it. Read each switchable output afresh and report any that are on or unknown.
 See [how setup checks removals](DEVELOPMENT.md#bench-file-edits).
 
 ### Decide what turn-off must do
 
 Set `output_bearing=True` if the instrument has outputs to switch off. In
-`src/beamfind/bench_tools.py`, `bench_safe` asks only these drivers to turn everything off. It
-bypasses leases, drain and quarantine. Keep identity checks in place.
+`src/beamfind/bench_tools.py`, `bench_safe` asks these drivers to stop all switchable outputs.
+It bypasses leases, drain and quarantine. Keep identity checks in place.
 
 - Implement `make_safe(ctx)` for a healthy instrument and `emergency_off(ctx)` for a quarantined or
   wedged instrument. The Keithley emergency path clears the transport, verifies identity itself and
   turns the master off without running connection setup first. Use `turning_off=True` for stop
   sequences.
-- Both hooks return a `SafeReport`. Include `on`, `off` or `unknown` in `outputs` for each output
-  and the readings in `details`. List outputs you cannot switch in `cannot_switch`. Missing proof
+- Both hooks return a `SafeReport`. Include `on`, `off` or `unknown` in `outputs` for each
+  switchable output and the readings in `details`. List fixed outputs in `cannot_switch`. Missing proof
   means `unknown`. If the report omits an output named in the limits, `bench_safe` adds it as
   unknown. Keithley's `off_verdict` needs state evidence and a settled voltage below 0.1 V in
   magnitude. Zero current alone proves nothing.
 - Cover combined outputs too. If the Keithley pair might be joined, a stop targeting either member
   uses the master. An unreadable channel or mode must never block a stop. A refused turn-off must
-  point to `bench_safe`. Set `ctx.unit.off_verified` only after verifying every output off.
+  point to `bench_safe`. Set `ctx.unit.off_verified` only after verifying every switchable output off.
 - Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.

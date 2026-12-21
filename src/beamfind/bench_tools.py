@@ -28,9 +28,10 @@ offers, beside each unit's own tools.
   instrument, enters no remote mode and reserves nothing: the unit's next write
   takes remote as any write does, and first runs on_connect's checks again (the
   mark the takeover left on the worker).
-- **bench_safe** (CONFIGURE, never asks) turns every output-bearing unit off at once:
-  first it moves every unit's bench_safe epoch in one step, under every unit's
-  commit barrier (``App.begin_safe``), so every call made before it, an armed one
+- **bench_safe** (CONFIGURE, never asks) requests a stop on all switchable outputs
+  at once. Only these count toward ``all_off``. The summary lists fixed outputs
+  in ``cannot_switch``. First it advances all bench_safe epochs together under every
+  instrument's commit barrier (``App.begin_safe``), so every call made before it, an armed one
   that passed its grant check included, is refused at its commit; then it ends
   every arming grant, and submits each output-bearing unit's turn-off at SAFE
   priority on the ``safe`` route, past any lease, quarantine or drain. The worker
@@ -39,8 +40,8 @@ offers, beside each unit's own tools.
   within the item after a USB replug. The waits are shielded, so a caller that goes
   away doesn't stop it, and each unit's outcome is caught on its own: one unit's
   failure never hides another's report, and an unreachable unit is reported with
-  every output unknown and the fault's report (Design 13). Nothing is reported off
-  without a reading.
+  every switchable output unknown and the fault's report (Design 13).
+  Nothing is reported off without a reading.
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
   call ends the session's earlier grant first, refused or not (ruling R41), one the
   server's argument validation refuses included (its ``on_invalid``); then it reads
