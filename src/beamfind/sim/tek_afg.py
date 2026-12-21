@@ -127,9 +127,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " up to half a display step past a limit counts as at the limit. The"
         " true peak can then lie past the limit by that half step plus the"
         " readings' own rounding, about one display step in all: a shown peak"
-        " of 0.5005 V under 0.5 V can mean a true peak near 0.501 V. A"
-        " prediction of a write's result gets no such allowance. Not yet"
-        " settled on the bench."
+        " of 0.5005 V under 0.5 V can mean a true peak near 0.501 V. The same"
+        " holds where the display is coarser: at 10 Vpp and above the"
+        " amplitude shows in 10 mV steps, so a shown peak may lie 5 mV past a"
+        " limit and the true peak up to about 8 mV past. A prediction of a"
+        " write's result gets no such allowance. Not yet settled on the bench."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"
