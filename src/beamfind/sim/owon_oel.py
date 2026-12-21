@@ -175,7 +175,8 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lose and log queries before the observed first poll or 20 ms after"
-        " a reply. Allow 250 ms for untested write and query pairs." + _OPEN
+        " a reply. Allow 250 ms for untested write and query pairs. A reply to"
+        " an older command cannot shorten the gap." + _OPEN
     ),
     (
         "Losing a reply does not wedge the load. This establishes no safe recovery"
@@ -339,7 +340,7 @@ class SimOwonOEL:
         self.settings = dict(CURR=0.0, VOLT=0.0, POW=0.0, RES=1000.0, **levels)
         self._last_write = -math.inf
         self._fast_pair = False
-        self._first_poll: dict[str, float] = {}
+        self._first_poll: dict[str, float] | None = None
         self._reply_at = -math.inf
         self._partial = bytearray()
         self._expires = math.inf
@@ -684,15 +685,18 @@ class SimOwonOEL:
                 self._lose_reply = False
                 self._log.append(SimEvent(now, "server", "lost", text))
             else:
+                self._first_poll = None
                 self._reply_at = now + 0.010
                 self._pending.append((self._reply_at, (reply + "\n").encode("ascii")))
 
     def _early(self, command: str, now: float) -> bool:
         # Compare to nanoseconds so adding two gaps on the fake clock does
         # not turn a 20 ms interval into a slightly shorter one.
-        if self._reply_at > self._last_write:
-            return round(now - self._reply_at, 9) < 0.020
-        return round(now - self._last_write, 9) < self._first_poll.get(command, 0.250)
+        if round(now - self._reply_at, 9) < 0.020:
+            return True
+        return self._first_poll is not None and round(
+            now - self._last_write, 9
+        ) < self._first_poll.get(command, 0.250)
 
     def _query(self, command: str) -> str:
         if command in _FIXED:

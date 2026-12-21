@@ -137,6 +137,11 @@ def test_a_write_too_soon_after_a_write_is_dropped():
     assert load.sim.log[-1].kind == "lost"
     assert load.exchange("MEAS:CURR?", 0.230) == b"0.000\n"
     assert load.exchange("INP?") == b"OFF\n"
+    # A pending reply to an earlier query cannot shorten the stop's gap.
+    load.send("INP 1")
+    load.port.write(b"INP?\nINP 0\n")
+    assert load.read(0.030) == b"ON\n"
+    assert load.exchange("INP?", 0.220) == b""
     assert load.exchange("INP 0", 0.249) == b""
     assert load.exchange("INP?") == b""
     load.send("SYST:LOC")
