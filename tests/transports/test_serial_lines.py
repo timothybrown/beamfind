@@ -10,6 +10,8 @@ from unittest.mock import Mock
 import pytest
 from conftest import FakeClock
 
+from beamfind.app import _sim_opener
+from beamfind.instruments.base import Driver
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import (
     DeviceGone,
@@ -120,3 +122,42 @@ def test_a_hung_up_port_reads_as_gone_not_as_silence():
     )
     with pytest.raises(DeviceGone):
         link.clear(start + 1)
+
+
+def test_a_serial_family_gets_its_own_transport_in_simulation(unit_config):
+    class Family(Driver):
+        transport_kind = "serial"
+        line_framing = FRAMING
+        sim_transport = OwonOELTransport
+
+    config = unit_config(
+        name="load",
+        driver="owon_oel",
+        usb_vid="1a86",
+        usb_pid="7523",
+        baud=115200,
+        data_bits=8,
+        parity="none",
+        stop_bits=1,
+        flow_control="none",
+    )
+    clock = FakeClock()
+    device = Mock(gone=False)
+    device.output.return_value = b""
+    opener = _sim_opener(
+        device, Family, config, clock.monotonic, clock.sleep, usb_path="1-2"
+    )
+    first = opener()
+    assert isinstance(first, OwonOELTransport)
+    assert first.usb_path == "1-2"
+    first.open()
+    first.send("INP?", clock.now + 1)
+    device.receive_bytes.assert_called_once_with(b"INP?\n", clock.now)
+    device.output.assert_called_with(clock.now, LINES)
+    first.close()
+    second = opener()
+    assert second is not first
+    second.open()
+    second.send("INP?", clock.now + 1)
+    assert device.receive_bytes.call_count == 2
+    second.close()
