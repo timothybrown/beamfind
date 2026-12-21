@@ -22,6 +22,21 @@ async def waveform_rig(tmp_path):
         yield r
 
 
+async def test_arb_load_describes_the_waveform_it_replaces(tmp_path):
+    async with waveform_rig(tmp_path) as r:
+        description = " ".join(r.tools["wave_arb_load"].description.split())
+        opening = description.split(".", 1)[0] + "."
+        assert len(opening) <= 100
+        assert "Replace the waveform in the generator's editing area" in opening
+        assert "points inline or use a file on the Beamfind host" in description
+        assert "one sample code per line" in description
+        assert "index or time column" in description
+        assert (
+            "turn off any channel that may play the waveform in the editing area"
+            in description
+        )
+
+
 async def test_load_full_waveform(tmp_path):
     path = tmp_path / "cycle.txt"
     points = tuple(i % 16383 for i in range(131072))
