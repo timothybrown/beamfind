@@ -1651,6 +1651,17 @@ async def live_configure_orders_writes_so_no_state_leaves_the_cover(r):
     assert len(_ops(r)) == 1 and r.adapter.is_on(r.sim)
 
 
+async def live_configure_skips_an_impossible_intermediate_swing(r):
+    await _ready(r, amplitude=0.5, offset=0.25)
+    await _turn_on(r, envelope={r.channel: {"low": -0.5, "high": 0.5}})
+    # High first would collapse the swing to zero. Moving low first gives
+    # a full swing inside the cover, then the requested lower half.
+    mark = len(r.tap.received)
+    result = _ok(await _call(r, "wave_configure", {"high": 0, "low": -0.5}))
+    assert len(_writes(r, mark)) == 2
+    assert result["after"]["nominal_peaks"] == {"low": -0.5, "high": 0}
+
+
 async def a_live_write_is_refused_when_the_present_signal_is_outside_the_cover(r):
     await _ready(r)
     await _turn_on(r)
@@ -1793,6 +1804,7 @@ _LIVE_CHECKS = (
     turn_on_refuses_a_channel_already_on_naming_set_live,
     live_configure_inside_the_cover_needs_no_prompt,
     live_configure_orders_writes_so_no_state_leaves_the_cover,
+    live_configure_skips_an_impossible_intermediate_swing,
     a_live_write_is_refused_when_the_present_signal_is_outside_the_cover,
     live_configure_outside_the_cover_or_another_sessions_is_refused_naming_set_live,
     the_cover_ends_at_off_bench_safe_deadline_or_reconnect,

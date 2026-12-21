@@ -18,6 +18,7 @@ from beamfind.transports.base import TransportError
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.transports.usbtmc import UsbtmcTransport
 from beamfind.workers import Health, Refused, UnitUnavailable
+from tests.generator import conformance as live
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
 from tests.generator.test_timer import FakeStamps, Log, make_book, turn_on
 
@@ -73,6 +74,23 @@ ADAPTER = Adapter(
 @pytest.mark.parametrize("check", CHECKS)
 async def test_conformance(check, tmp_path):
     await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("high", [0.01999, 0.020])
+async def test_live_order_checks_the_minimum_before_display_rounding(tmp_path, high):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r, amplitude=0.5, offset=0.25)
+        await live._turn_on(r, envelope={"CH1": {"low": -0.5, "high": 0.5}})
+        mark = len(r.tap.received)
+        result = live._ok(
+            await live._call(r, "wave_configure", {"high": high, "low": -0.5})
+        )
+        writes = live._writes(r, mark)
+        assert len(writes) == 2
+        first = "LOW" if high < 0.020 else "HIGH"
+        assert writes[0].startswith(f"SOURce1:VOLTage:{first} ")
+        assert result["after"]["settings"]["low"] == -0.5
 
 
 @pytest.mark.anyio

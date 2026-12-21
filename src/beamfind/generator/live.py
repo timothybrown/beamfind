@@ -120,7 +120,12 @@ def predict(settings: Settings, name: str, value: Setting) -> Settings:
 def predicted_peaks(
     row: GeneratorModelRow, settings: Settings, load: Load
 ) -> Levels | None:
-    """The nominal peaks of predicted settings at the declared load."""
+    """The nominal peaks, or None for a swing the family can't set."""
+    amplitude = settings.get("amplitude")
+    if not isinstance(amplitude, int | float) or amplitude < row.minimum_amplitude(
+        load
+    ):
+        return None
     return peaks(row, settings, load, readback=False)
 
 

@@ -42,6 +42,10 @@ def _step(value: float | Decimal, digits: int, places: int) -> Decimal:
 
 
 class _AFGRow(GeneratorModelRow):
+    def minimum_amplitude(self, load: Load) -> float:
+        # Run 1 saw a minimum swing of 10 mVpp into 50 ohms.
+        return at_load(self, 0.020, "high_z", load)
+
     def load_problem(self, load: float) -> str | None:
         # Programmer p. 2-33. Assume the coarser of whole ohms and three
         # significant digits. Only 50 Ω, 1 kΩ and High Z were kept on the bench.
@@ -74,7 +78,7 @@ class _AFGRow(GeneratorModelRow):
         load = signal.get("load")
         if load is None:
             return None
-        minimum = Decimal(str(at_load(self, 0.020, "high_z", load)))
+        minimum = Decimal(str(self.minimum_amplitude(load)))
         if 2 * half + amp_error < minimum:
             return None
         if instrument_limits:

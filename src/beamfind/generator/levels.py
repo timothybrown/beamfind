@@ -56,6 +56,10 @@ class GeneratorModelRow(ModelRow):
         """A family may restrict which in-range resistances the display retains."""
         return None
 
+    def minimum_amplitude(self, load: Load) -> float:
+        """The smallest programmable swing in Vpp at the display load."""
+        return 0.0
+
     def readback_errors(
         self,
         signal: Mapping[str, Setting | None],
