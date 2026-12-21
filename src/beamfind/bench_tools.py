@@ -1586,7 +1586,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
     if not problems:
         # Armed calls are never prompted, so what a generator's grant means is in
-        # its notes, which the user sees in this call's prompt (the owner's).
+        # its notes, which the user sees in this call's prompt.
         problem = _notes_problem(app, args.envelope, args.notes)
         if problem is not None:
             problems.append(problem)

@@ -242,14 +242,14 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     ]
     assert book.next_wake() == clock.monotonic() + 600
 
-    # A reconnect, and a read of off with no Beamfind OFF before it (the owner
+    # A reconnect, and a read of off with no Beamfind OFF before it (someone
     # turning it off at the panel), end nothing.
     reconnect(book)
     assert book.verified_off("CH1", None) is False
     assert standing(book) == ["op-1"]
     assert book.claim_due() == []
 
-    # Due: a turn-off that reads on (the owner turned it on again) ends nothing;
+    # Due: a turn-off that reads on (turned on again at the panel) ends nothing;
     # only a Beamfind OFF followed by a read of off does.
     clock.sleep(600)
     ctx = FakeCtx()

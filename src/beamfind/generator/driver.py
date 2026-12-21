@@ -108,7 +108,7 @@ STILL_OFF = (
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
 # The last of a grant's notes: what bounds an armed output's time on, and what its
-# turn-off depends on (the owner's short wording).
+# turn-off depends on, kept short.
 GRANT_TIMER_NOTE = (
     "Each armed turn-on or live change sets a timer due by the grant's"
     " expiry. Turning off needs Beamfind running, the computer awake and USB connected."

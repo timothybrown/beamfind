@@ -91,7 +91,7 @@ def test_levels_compare_at_the_rows_resolution():
     assert positive == Levels(-0.7505, 0.2505)
     assert not contains(ROW, Levels(-1, 0.25), positive)
     assert not contains(ROW, Levels(-0.25, 1), negative)
-    # A bound between ticks keeps exactly the precision the owner chose.
+    # A bound between ticks keeps exactly the precision the bench file gives.
     for bound in (0.1234, 0.1236):
         explicit = Levels(-bound, bound)
         assert contains(ROW, explicit, explicit)

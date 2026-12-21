@@ -269,9 +269,8 @@ def approval_notes(
     *,
     change: bool = False,
 ) -> list[str]:
-    """The consequence lines a turn-on or a live change is approved with, in the
-    owner's wording: each channel's timer and envelope, then each output that is
-    always live."""
+    """The consequence lines a turn-on or a live change is approved with: each
+    channel's timer and envelope, then each output that is always live."""
     lines = []
     for channel, envelope in envelopes.items():
         lines.append(timer_note(channel, timer_s, change=change))

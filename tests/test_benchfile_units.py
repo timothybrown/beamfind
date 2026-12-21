@@ -68,12 +68,12 @@ def test_remove_unit_keeps_the_rest(tmp_path):
     assert list(candidate.config.units) == ["supply"]
     assert b"[units.scope]" not in candidate.text
     assert b"[units.scope.wiring]" not in candidate.text
-    assert candidate.text.startswith(original.split(b"# Remove this unit")[0])
+    assert candidate.text.startswith(original.split(b"# Remove this instrument")[0])
 
     candidate = prepare(path, lambda doc: remove_unit(doc, "supply"))
     assert list(candidate.config.units) == ["scope"]
     assert candidate.text.endswith(
-        original[original.index(b"\n\n# Remove this unit") :]
+        original[original.index(b"\n\n# Remove this instrument") :]
     )
 
     # A note after the file's last table is the file's, not the unit's.
