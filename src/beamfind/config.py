@@ -173,7 +173,8 @@ class BenchConfig(_Model):
         for key, unit in self.units.items():
             if key != unit.name:
                 raise ValueError(
-                    f"units key {key!r} doesn't match the instrument's name {unit.name!r}"
+                    f"the key {key!r} under [units] doesn't match the instrument's"
+                    f" name {unit.name!r}"
                 )
         return self
 

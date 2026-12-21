@@ -271,7 +271,10 @@ def test_units_key_must_match_unit_name(tmp_path):
         instrument_serial="1",
         wiring_date=date(2026, 12, 9),
     )
-    with pytest.raises(ValueError, match=r"'supply'.*'dmm'"):
+    with pytest.raises(
+        ValueError,
+        match=r"key 'supply' under \[units\] doesn't match the instrument's name 'dmm'",
+    ):
         BenchConfig(units={"supply": unit}, state_dir=tmp_path)
 
 
