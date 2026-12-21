@@ -12,7 +12,7 @@ from beamfind.config import load_bench
 from beamfind.instruments.loader import load_drivers
 from beamfind.server import build_server
 
-_NOT_YET_SWEPT = {"tek_mso2000", "fluke45", "tek_afg"}
+_NOT_YET_SWEPT = {"fluke45", "tek_afg"}
 
 
 def _objects(value):
