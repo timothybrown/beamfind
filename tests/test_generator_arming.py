@@ -86,12 +86,12 @@ async def _preview(app, session, **arguments):
     return preview.structured_content["arguments"]
 
 
-async def _run(app, session, arguments):
+async def _run(app, session, arguments, tool="afg_output_on"):
     return await call(
         app,
         session,
         "bench_armed_call",
-        {"tool": "afg_output_on", "arguments": arguments},
+        {"tool": tool, "arguments": arguments},
     )
 
 
@@ -119,9 +119,13 @@ async def test_an_armed_generator_turn_on_beyond_the_grant_or_its_time_is_refuse
     bench, clock
 ):
     app, session, sim = bench
+    # Obtain valid prompt arguments before arming. Only the range exceeds
+    # the grant, so the gate must refuse on the high bound itself.
+    wide = await _preview(
+        app, session, envelope={"CH1": {"high": 0.75, "low": -0.5}}, timer_s=60
+    )
     await _armed(app, session)
     arguments = await _preview(app, session)
-    wide = await _preview(app, session, envelope={"CH1": {"high": 0.75, "low": -0.5}})
     proposed = f"{arguments['timer_s']:.0f} s"
     first, *rest = arguments["notes"]
     for wrong in (
@@ -136,9 +140,105 @@ async def test_an_armed_generator_turn_on_beyond_the_grant_or_its_time_is_refuse
     ):
         refused = await _run(app, session, wrong)
         assert refused.is_error and "grant" in text(refused), text(refused)
+        if wrong is wide:
+            assert "above the grant's high" in text(refused)
         assert not sim.output_on
     # Past the grant's time, even a call inside its range is refused.
     clock.sleep(601)
     refused = await _run(app, session, arguments)
     assert refused.is_error and not sim.output_on, text(refused)
     assert all(op["status"] != "done" for op in app.journal.operations(unit="afg"))
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+@pytest.mark.parametrize(
+    "grant,requested",
+    [
+        (GRANT["CH1"], {"high": 0.75, "low": -0.5}),
+        ({"high": 0.6, "low": -0.4}, {"high": 0.6, "low": -0.5}),
+        (GRANT["CH1"], GRANT["CH1"]),
+    ],
+)
+async def test_armed_previews_clip_to_the_gate(bench, clock, tool, grant, requested):
+    app, session, sim = bench
+    assert sim.panel_set_amplitude(0.8)
+    inputs = {"envelope": {"CH1": requested}, "timer_s": 45}
+    if tool == "set_live":
+        sim.panel_channel_on_off()
+        inputs.update(envelope=requested, change={"offset": 0.1})
+    name = f"afg_preview_{tool}"
+    before = await call(app, session, name, inputs)
+    assert not before.is_error, text(before)
+    original = before.structured_content["arguments"]
+    await _armed(app, session, {"CH1": grant})
+    # Time spent waiting for the reading counts against the grant too.
+    driver = app.drivers["afg"]
+    read = driver.read_output
+
+    def delayed(ctx, channel):
+        clock.suspend(540)
+        return read(ctx, channel)
+
+    driver.read_output = delayed
+    try:
+        preview = await call(app, session, name, inputs)
+    finally:
+        driver.read_output = read
+    assert not preview.is_error, text(preview)
+    proposal = preview.structured_content
+    assert not proposal["blocked"]
+    args = proposal["arguments"]
+    assert args["envelope"] == ({"CH1": grant} if tool == "output_on" else grant)
+    assert 1 <= args["timer_s"] <= 30
+    if requested != grant:
+        # Keep the timer short enough to exercise the range check alone.
+        refused = await _run(app, session, original, f"afg_{tool}")
+        bound = (
+            "above the grant's high"
+            if requested["high"] > grant["high"]
+            else "below the grant's low"
+        )
+        assert refused.is_error and bound in text(refused), text(refused)
+    accepted = await _run(app, session, args, f"afg_{tool}")
+    assert not accepted.is_error, text(accepted)
+    assert accepted.structured_content["result"]["envelope"] == args["envelope"]
+
+
+@pytest.mark.parametrize("tool", ["output_on", "set_live"])
+async def test_an_armed_preview_flags_peaks_outside_the_grant(bench, tool):
+    app, session, sim = bench
+    inputs = {"envelope": GRANT, "timer_s": 60}
+    if tool == "set_live":
+        sim.panel_channel_on_off()
+        inputs.update(envelope=GRANT["CH1"], change={"offset": 0.1})
+    name = f"afg_preview_{tool}"
+    direct = await call(app, session, name, inputs)
+    assert not direct.is_error, text(direct)
+    args = direct.structured_content["arguments"]
+    assert args
+    await _armed(app, session, {"CH1": {"high": 0.45, "low": -0.5}})
+    preview = await call(app, session, name, inputs)
+    assert not preview.is_error, text(preview)
+    blocked = preview.structured_content
+    assert blocked["arguments"] is None
+    reason = " ".join(blocked["blocked"])
+    assert "grant" in reason and "Claude Code's prompt" in reason
+    refused = await _run(app, session, args, f"afg_{tool}")
+    assert refused.is_error and "grant" in text(refused), text(refused)
+    assert not app.journal.operations(unit="afg")
+
+
+async def test_a_live_preview_without_a_grant_names_the_prompt(bench):
+    app, session, sim = bench
+    sim.panel_channel_on_off()
+    preview = await call(
+        app, session, "afg_preview_set_live", {"change": {"offset": 0.1}}
+    )
+    assert not preview.is_error, text(preview)
+    proposal = preview.structured_content
+    assert "Claude Code's prompt" in " ".join(proposal["notes"])
+    args = proposal["arguments"]
+    refused = await _run(app, session, args, "afg_set_live")
+    assert refused.is_error and "no arming grant" in text(refused)
+    approved = await call(app, session, "afg_set_live", args)
+    assert not approved.is_error, text(approved)

@@ -1524,45 +1524,95 @@ class GeneratorDriver(GeneratorHooks, Driver):
             return float(cap)
         return proposed
 
+    def _preview_terms(
+        self,
+        call: CallContext,
+        channels: list[str],
+        args: PreviewOnArgs | PreviewSetLiveArgs,
+        notes: list[str],
+        blocked: list[str],
+    ) -> tuple[dict[str, Levels], float | str]:
+        """Use the grant and its remaining time after the instrument reads."""
+        grant = self._session_grant(call)
+        if grant is None or any(ch not in grant[0] for ch in channels):
+            notes.append(
+                "No active grant covers this request. The call goes through"
+                " Claude Code's prompt."
+            )
+            clips = {ch: Levels(r.low, r.high) for ch, r in (args.grant or {}).items()}
+            grant = None
+        else:
+            clips = grant[0]
+        return clips, self._proposed_timer(args.timer_s, grant, notes, blocked)
+
+    def _preview_envelope(
+        self,
+        channel: str,
+        current: ChannelStatus,
+        given: LevelRange | None,
+        grant: Levels | None,
+        blocked: list[str],
+    ) -> Levels | None:
+        """Clip automatic and explicit proposals alike, before writing the notes."""
+        row = self._configured_row(self.unit)
+        limits = self.signed_limits(channel).limits
+        if given is None:
+            signal = current.judged_peaks(row)
+            assert signal is not None
+            if not current.within(row, limits):
+                blocked.append(
+                    f"{channel}'s peaks {self._show(channel, signal)} aren't inside the"
+                    f" limits {self._show(channel, limits)}. Use"
+                    f" {self.unit.name}_configure while off."
+                )
+                return None
+            envelope = proposed_envelope(row, signal, [limits])
+        else:
+            envelope = Levels(given.low, given.high)
+        if grant is None:
+            return envelope
+        clipped = intersect(envelope, grant)
+        if clipped is None or not current.within(row, grant):
+            blocked.append(
+                f"{channel}'s requested signal or envelope falls outside the grant"
+                f" {self._show(channel, grant)}. Going beyond the grant needs"
+                " Claude Code's prompt."
+            )
+            return None
+        return clipped
+
     def _preview_on(
         self,
         ctx: SequenceContext,
+        call: CallContext,
         channels: list[str],
         args: PreviewOnArgs,
-        clips: Mapping[str, Levels],
-        timer_s: float | str,
-        blocked: list[str],
     ) -> PreviewOnResult:
         row = self._configured_row(self.unit)
+        currents = {ch: self._channel(ctx, ch) for ch in channels}
+        notes: list[str] = []
+        blocked: list[str] = []
+        clips, timer_s = self._preview_terms(call, channels, args, notes, blocked)
         envelopes: dict[str, LevelRange] = {}
         expect: dict[str, str] = {}
         shown: dict[str, Levels | None] = {}
         loads = {}
-        for channel in channels:
-            current = self._channel(ctx, channel)
+        for channel, current in currents.items():
             judged = current.judged_peaks(row)
             shown[channel] = judged
             if problem := self._turn_on_problem(channel, current):
                 blocked.append(problem)
                 continue
             assert judged is not None and current.nominal_peaks is not None
-            limits = self.signed_limits(channel).limits
-            if args.envelope is not None and channel in args.envelope:
-                given = args.envelope[channel]
-                envelope = Levels(given.low, given.high)
-            else:
-                clip = [limits, *([clips[channel]] if channel in clips else [])]
-                envelope = proposed_envelope(row, judged, clip)
-                if envelope.low > envelope.high or not contains(
-                    row, envelope, judged, resolved=True
-                ):
-                    blocked.append(
-                        f"{channel}'s peaks {self._show(channel, judged)} aren't inside the"
-                        f" limits {self._show(channel, limits)}"
-                        + (" and the grant" if channel in clips else "")
-                        + f": {self.unit.name}_configure changes them while off"
-                    )
-                    continue
+            envelope = self._preview_envelope(
+                channel,
+                current,
+                (args.envelope or {}).get(channel),
+                clips.get(channel),
+                blocked,
+            )
+            if envelope is None:
+                continue
             if problem := self._envelope_problem(channel, current, envelope):
                 blocked.append(problem)
                 continue
@@ -1583,7 +1633,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 expect=expect,
                 notes=approval_notes(row, levels, loads, timer_s, self.always_live()),
             )
-        return PreviewOnResult(arguments=arguments, blocked=blocked, peaks=shown)
+        return PreviewOnResult(
+            arguments=arguments, blocked=blocked, peaks=shown, notes=notes
+        )
 
     def _channels_named(self, names: list[str] | None) -> list[str]:
         if not names:
@@ -1623,24 +1675,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if args.envelope is not None:
             self._channels_named(list(args.envelope))
         grant_notes = self._checked_grant(args.grant)
-        grant = self._session_grant(call)
-        clips = (
-            grant[0]
-            if grant is not None
-            else {ch: Levels(r.low, r.high) for ch, r in (args.grant or {}).items()}
-        )
-        notes: list[str] = []
-        blocked: list[str] = []
-        timer_s = self._proposed_timer(args.timer_s, grant, notes, blocked)
         result = await call.app.workers[unit].submit(
-            lambda ctx: self._preview_on(ctx, channels, args, clips, timer_s, blocked),
+            lambda ctx: self._preview_on(ctx, call, channels, args),
             label=f"{unit}_preview_output_on",
             authority=call.authority,
             writes=False,
             deadline_s=30,
         )
         result.grant_notes = grant_notes
-        result.notes = [*notes, *result.notes]
         return result
 
     def _check_copied(
@@ -2277,16 +2319,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _preview_set_live(
         self,
         ctx: SequenceContext,
+        call: CallContext,
         channel: str,
         change: dict[str, Setting],
         args: PreviewSetLiveArgs,
-        clip: Levels | None,
-        timer_s: float | str,
-        blocked: list[str],
     ) -> PreviewSetLiveResult:
         row = self._configured_row(self.unit)
         unit = self.unit.name
         current = self._channel(ctx, channel)
+        notes: list[str] = []
+        blocked: list[str] = []
+        clips, timer_s = self._preview_terms(call, [channel], args, notes, blocked)
+        clip = clips.get(channel)
         new = None
         arguments = None
         if current.output != "on":
@@ -2299,16 +2343,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         else:
             assert current.nominal_peaks is not None
             load = current.declared_load
-            limits = self.signed_limits(channel).limits
-            new = predict(row, current, change).judged_peaks(row)
-            if args.envelope is not None:
-                envelope = Levels(args.envelope.low, args.envelope.high)
-            elif new is None:
+            predicted = predict(row, current, change)
+            new = predicted.judged_peaks(row)
+            if new is None:
                 envelope = None
                 blocked.append(f"{channel}'s new peaks can't be predicted")
             else:
-                envelope = proposed_envelope(
-                    row, new, [limits, *([clip] if clip else [])]
+                envelope = self._preview_envelope(
+                    channel, predicted, args.envelope, clip, blocked
                 )
             if envelope is not None:
                 try:
@@ -2333,7 +2375,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                         change=True,
                     ),
                 )
-        return PreviewSetLiveResult(arguments=arguments, blocked=blocked, peaks=new)
+        return PreviewSetLiveResult(
+            arguments=arguments, blocked=blocked, peaks=new, notes=notes
+        )
 
     @tool(
         name="preview_set_live",
@@ -2351,32 +2395,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channel = self._one_channel(args.channel)
         change = self._checked_change(call, args.change)
         grant_notes = self._checked_grant(args.grant)
-        grant = self._session_grant(call)
-        ranges = (
-            grant[0]
-            if grant is not None
-            else {ch: Levels(r.low, r.high) for ch, r in (args.grant or {}).items()}
-        )
-        notes: list[str] = []
-        blocked: list[str] = []
-        timer_s = self._proposed_timer(args.timer_s, grant, notes, blocked)
         result = await call.app.workers[unit].submit(
-            lambda ctx: self._preview_set_live(
-                ctx,
-                channel,
-                change,
-                args,
-                ranges.get(channel),
-                timer_s,
-                blocked,
-            ),
+            lambda ctx: self._preview_set_live(ctx, call, channel, change, args),
             label=f"{unit}_preview_set_live",
             authority=call.authority,
             writes=False,
             deadline_s=30,
         )
         result.grant_notes = grant_notes
-        result.notes = [*notes, *result.notes]
         return result
 
     def _trigger(
