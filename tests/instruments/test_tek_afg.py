@@ -280,6 +280,37 @@ async def test_an_endpoint_write_allows_for_hidden_digits_in_the_other_end(
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("route", ["configure", "set_live"])
+async def test_a_lone_endpoint_refusal_names_both_ends_and_they_go_out(tmp_path, route):
+    policy = {**HALF_VOLT, "load": "high_z"}
+    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
+        await _hidden_digit_start(r, "configure")
+        mark = len(r.tap.received)
+        if route == "set_live":
+            preview = live._ok(
+                await live._call(
+                    r,
+                    "wave_preview_set_live",
+                    {"change": {"high": 0.5}, "envelope": HALF_VOLT},
+                )
+            )
+            assert preview["arguments"] is None
+            [why] = preview["blocked"]
+        else:
+            why = live._refused(await live._call(r, "wave_configure", {"high": 0.5}))
+        assert "both ends in one call" in why and "high 0.5 and low -0.302" in why
+        assert not live._writes(r, mark)
+        both = {"high": 0.5, "low": -0.302}
+        if route == "set_live":
+            args = await live._live_preview(r, both, envelope=HALF_VOLT)
+            done = live._ok(await live._call(r, "wave_set_live", args))
+        else:
+            done = live._ok(await live._call(r, "wave_configure", both))
+        assert done["after"]["nominal_peaks"] == {"low": -0.302, "high": 0.5}
+        assert r.sim.output_on
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("route", ["configure", "armed"])
 async def test_an_endpoint_write_reaches_the_bound_once_the_other_end_is_known(
     tmp_path, route
