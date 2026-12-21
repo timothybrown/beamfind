@@ -242,12 +242,12 @@ async def test_bench_scan_on_an_empty_bus(tmp_path, monkeypatch):
     result = await scan(write_bench(tmp_path), sysfs)
     assert (result["devices"], len(result["serial_ports"])) == ([], 1)
     note = result["serial_ports"][0]["notes"][0]
-    assert "dmm4020 for a DMM4020" in note
-    assert "fluke8808a for an 8808A" in note
-    assert "fluke45 for FLUKE, 45" in note
+    assert "`dmm4020` for a DMM4020" in note
+    assert "`fluke8808a` for an 8808A" in note
+    assert "If the meter reports `FLUKE, 45`, use `fluke45`" in note
     assert result["notes"] == [NO_USBTMC]
     summary = setup_tools.ScanResult.model_validate(result).summary()
-    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port;")
+    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")
 
 
 @pytest.mark.anyio
@@ -755,8 +755,9 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert "can't confirm that every switchable output on supply is off" in text(
-            refused
+        assert (
+            "Beamfind can't confirm that all switchable outputs on supply are off"
+            in text(refused)
         )
         assert "beamfind restart" in text(refused)
         assert bench_edits(app) == []

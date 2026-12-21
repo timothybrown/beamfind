@@ -1304,11 +1304,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="arb_load",
-        title="Replace the waveform in the generator's edit memory",
+        title="Replace the generator's working waveform",
         effect=Effect.CONFIGURE,
     )
     async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
-        """Replace the waveform in the generator's edit memory.
+        """Replace the waveform in the generator's editing area with the supplied samples.
         Give one cycle of sample codes in order.
         Turn off any channel that may play it first."""
         memory = self._waveforms()
@@ -1343,7 +1343,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.DESTRUCTIVE,
     )
     async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
-        """Overwrite the chosen user slot on the generator with the waveform in edit memory.
+        """Replace the selected saved waveform with the one in the generator's editing area.
         Choose an unlocked slot that no channel or modulator has selected."""
         memory = self._waveforms()
         if not args.slot:
@@ -2805,10 +2805,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.record_outcome(op_id, status, outcome)
 
     @tool(
-        name="limits_lower", title="Tighten generator limits", effect=Effect.CONFIGURE
+        name="limits_lower",
+        title="Tighten generator voltage limits",
+        effect=Effect.CONFIGURE,
     )
     async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
-        """Tighten the generator's voltage limits and end grants covering it.
+        """Narrow the generator's voltage range and cancel temporary approvals from bench_arm that cover it.
         This updates the bench file and running service on the lab machine.
         Give only the changed bounds per channel. Decrease high or increase low
         in volts at the declared load. Unless the output reads off, its peaks
@@ -2901,16 +2903,19 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="limits_raise",
-        title="Raise generator limits or change the declared load",
+        title="Widen generator voltage limits or change the assumed load",
         effect=Effect.ENERGIZE,
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Loosen the generator's voltage limits in the bench file, or change the load Beamfind assumes.
-        This updates the bench file and running service on the lab machine.
+        """Widen the generator's allowed voltage range or change the load Beamfind assumes.
+        Changes apply at once. A load change ends all temporary approvals
+        from bench_arm that cover this generator.
+        Beamfind saves the changes in the bench file and updates the running
+        service on the lab machine.
         Give high, low and load for each channel in before and after. Copy change
         exactly from status with the proposed after. A load change requires every
-        switchable output to read off and ends all grants covering this generator.
+        switchable output to read off.
         Tighten bounds separately. Each raise needs prompt approval."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(

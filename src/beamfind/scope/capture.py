@@ -113,10 +113,10 @@ RUNSTOP = (
     " is gone"
 )
 ARM_NOTE = (
-    "The Single waits for its trigger. Take its record with {unit}_fetch."
-    " Until then, you can take screenshots with {unit}_screenshot or cancel the"
-    ' arm with {unit}_configure and {{"run": false}} alone. Other writes are'
-    " refused. The arm lasts only as long as the session's lease on the scope."
+    "The scope is waiting for a trigger. Get the recording with `{unit}_fetch`."
+    " You can take screenshots with `{unit}_screenshot` or cancel with"
+    ' `{unit}_configure` and `{{"run": false}}` alone. Other changes are blocked.'
+    " The request ends if this session releases or loses its hold on the scope."
 )
 
 

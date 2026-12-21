@@ -7106,11 +7106,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=True,
         )
 
-    @tool(name="output_off", title="Turn supply outputs off", effect=Effect.CONFIGURE)
+    @tool(name="output_off", title="Turn off supply outputs", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Turn off the listed supply outputs, or all outputs if no list is given.
-        In series, parallel or an unreadable mode, naming CH1 or CH2 turns off
-        the whole supply, including CH3 if present. Never asks and jumps the queue.
+        """Turn off the requested supply outputs, which can also turn off other channels.
+        In series or parallel, or if the mode is unknown, naming CH1 or CH2
+        stops all outputs, even CH3 if present. Omit the list to stop all outputs.
+        Never asks and jumps the queue.
         Naming V1+V2 or I1+I2 works past leases, drains and quarantine.
         Emergency recovery stops the whole supply.
         Reports each channel as off, on or unknown, with its readings."""
@@ -7327,16 +7328,19 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
 
     @tool(
-        name="setup_save", title="Overwrite a supply setup", effect=Effect.DESTRUCTIVE
+        name="setup_save",
+        title="Overwrite a saved supply setup",
+        effect=Effect.DESTRUCTIVE,
     )
     async def setup_save(
         self, call: CallContext, args: SetupSaveArgs
     ) -> SetupSaveResult:
-        """Overwrite the selected setup slot with the supply's current settings.
-        The user approves each call. Choose a slot from 1 to 30. The supply saves
-        setpoints, enables, caps and timers. Beamfind reads the settings just
-        before saving and returns them. The journal records the supply, the
-        settings and the slot. Recalling a setup isn't offered.
+        """Replace the selected numbered setup with the supply's current settings.
+        These include voltage settings, current limits, enabled channels, voltage caps and timers.
+        The user approves each call. Choose a setup number from 1 to 30.
+        Beamfind reads the settings just before saving and returns them.
+        The journal records the supply, the settings and the setup number.
+        Recalling a setup isn't offered.
         Like every supply tool that writes, it clears the supply's status
         event registers and error queue (*CLS)."""
         return await self._submit(

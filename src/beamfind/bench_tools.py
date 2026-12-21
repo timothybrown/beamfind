@@ -1883,9 +1883,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_release",
             "Release instruments",
-            "End this session's leases on the named instruments."
-            " This includes reservations and automatic leases after writes."
-            " Others' leases are left alone.",
+            "Give up this session's hold on the named instruments so other sessions can use them."
+            " This includes reservations and automatic holds after writes."
+            " Other sessions keep their holds.",
             _bench_release,
             ReleaseArgs,
             ReleaseResult,
@@ -1893,7 +1893,7 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_reclaim",
-            "Reclaim instruments taken back",
+            "Give Beamfind control of instruments again",
             "Let Beamfind control the named instruments again."
             " A panel takeover blocks reservations and changes until the user"
             " approves bench_reclaim in Claude Code. Name each instrument once."
@@ -1954,8 +1954,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_armed_call",
-            "Energize within the arming grant",
-            "Turn on a supply or generator output or change it live under this session's grant."
+            "Use an existing approval to change an output",
+            "Turn on or change a supply or generator output within this session's approved limits."
             " This runs an approved tool without another prompt."
             " Use the tool's own arguments, for example with supply_output_on or"
             " supply_set_live to change a live channel. The grant must be active"

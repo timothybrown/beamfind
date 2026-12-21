@@ -2380,11 +2380,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(
         name="fetch",
-        title="Get the recording from the armed scope",
+        title="Get the pending scope recording",
         effect=Effect.CONFIGURE,
     )
     async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
-        """Get the recording from the armed scope.
+        """Get the scope recording requested earlier, waiting for a trigger if needed.
         Use this session's pending <instrument>_arm. Wait up to timeout_s
         (default 10 s) from this call for its trigger. With no trigger,
         fail unless if_no_trigger is force. If the stimulus call is still

@@ -889,7 +889,7 @@ _FRAMED = (
 
 DESCRIPTIONS = {
     "command_search": (
-        "Find commands in the instrument's manual index and catalog descriptions."
+        "Search command names, groups and catalog descriptions without contacting the instrument."
         " The search ignores case and skips words shorter than"
         f" {MIN_WORD} letters or digits. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
@@ -903,16 +903,17 @@ DESCRIPTIONS = {
         " command on the instrument. Search before sending a direct command."
     ),
     "command_query": (
-        "Send one catalog query to the named instrument and return its reply."
+        "Send one supported request to the instrument and show its reply."
         " Reconnecting first may run the instrument's connection setup, such as"
         " applying a requested voltage cap."
-        " The result also includes the instrument's errors. Only executable PASSIVE query"
-        " forms (command_search shows each form's status), one per call, in printable"
-        " ASCII." + _FRAMED
+        " The result also includes the instrument's errors. Beamfind accepts only"
+        " catalog queries that command_search lists as PASSIVE and executable."
+        " Send one query per call, in printable ASCII." + _FRAMED
     ),
     "command_set": (
-        "Change a setting on the named instrument without turning on an output."
-        " Send one CONFIGURE command from its catalog. A meter can pass measuring current."
+        "Change an instrument setting without turning on an output."
+        " Resistance, continuity and diode tests can still pass current through the circuit."
+        " Send one CONFIGURE command from the instrument's catalog."
         " Refused for forms of any other class, while a"
         " live-state condition of its form holds (such as an output being on:"
         " command_search lists them), and above the bench file's limits or the"
@@ -925,7 +926,7 @@ DESCRIPTIONS = {
         " instrument's errors." + _FRAMED
     ),
     "command_live": (
-        "Send one command that can turn an instrument's output on or change it while live."
+        "Send one command that can turn an instrument's output on or change it while it is on."
         " The user approves each call in Claude Code's prompt. Only executable"
         " ENERGIZE forms from the instrument's catalog can run. Internal and refused"
         " forms are never sent. On some instruments that covers every ENERGIZE form,"
@@ -968,7 +969,7 @@ def command_tool_specs(app: App) -> list[ToolSpec]:
     return [
         spec(
             "command_search",
-            "Search an instrument's commands",
+            "Find instrument commands",
             _command_search,
             SearchArgs,
             SearchResult,
@@ -978,7 +979,7 @@ def command_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "command_query",
-            "Send a catalog query",
+            "Ask an instrument for information",
             _command_query,
             CommandArgs,
             QueryResult,
@@ -987,7 +988,7 @@ def command_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "command_set",
-            "Send a catalog setting",
+            "Change an instrument setting",
             _command_set,
             CommandArgs,
             SetResult,
@@ -996,7 +997,7 @@ def command_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "command_live",
-            "Send an energizing catalog command",
+            "Send a command that can turn on or change an output",
             _command_live,
             CommandArgs,
             LiveResult,
