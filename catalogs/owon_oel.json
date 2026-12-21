@@ -1,0 +1,1068 @@
+{
+  "model": "owon_oel",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "notes": "Only verified queries are available directly. They never take remote control. If the reply is empty, use <unit>_status. Use <unit>_configure for settings and <unit>_input_on or <unit>_input_off for the input.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "8",
+      "group": "IEEE488.2 Common Command",
+      "description": "Reads the maker, model, serial and firmware. On the OEL1520 the version follows the FV: prefix.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "*IDN?": "2026-12-21 OEL1520 fw V1.5.0"
+          },
+          "oel85": {
+            "*IDN?": "2026-12-21 OEL1520 fw V1.5.0 (identity before profile selection)"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "8",
+      "group": "IEEE488.2 Common Command",
+      "description": "Restores default settings.",
+      "pattern": "*RST",
+      "set": {"wire": "*RST", "effect": "FORBIDDEN"},
+      "refused": "reset is not supported yet. Use <unit>_configure for individual settings"
+    },
+    {
+      "id": "system.local",
+      "header": "SYSTem:LOCal",
+      "page": "10",
+      "group": "System Command",
+      "description": "Returns control to the panel.",
+      "pattern": "SYST:LOC",
+      "set": {
+        "wire": "SYST:LOC",
+        "effect": "CONFIGURE",
+        "internal": "Beamfind manages panel control. Use <unit>_status to read the load"
+      }
+    },
+    {
+      "id": "system.remote",
+      "header": "SYSTem:REMote",
+      "page": "10",
+      "group": "System Command",
+      "description": "Takes remote control and locks the panel keys (pp. 6, 10).",
+      "pattern": "SYST:REM",
+      "set": {
+        "wire": "SYST:REM",
+        "effect": "CONFIGURE",
+        "internal": "Beamfind manages panel control. Use <unit>_status to read the load"
+      }
+    },
+    {
+      "id": "system.sense",
+      "header": "SYSTem:SENSe[:STATe]",
+      "page": "10",
+      "group": "System Command",
+      "description": "Remote voltage sensing (pp. 10–11). The OEL1520 returned OFF where the manual shows a numeric flag.",
+      "pattern": "SYST:SENS",
+      "set": {
+        "wire": "SYST:SENS",
+        "effect": "FORBIDDEN",
+        "refused": "changing remote sense is not supported yet. Turn it off at the panel and check <unit>_status"
+      },
+      "query": {
+        "wire": "SYST:SENS?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "SYST:SENS?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "function",
+      "header": "[SOURce:]FUNCtion",
+      "page": "15",
+      "group": "Source Command",
+      "description": "Selects the quantity to hold constant. Dynamic mode is not supported yet. Use <unit>_configure.",
+      "pattern": "FUNC",
+      "set": {
+        "wire": "FUNC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["CURR", "VOLT", "RES", "POW"]}],
+        "internal": "use <unit>_input_off before changing mode with <unit>_configure"
+      },
+      "query": {
+        "wire": "FUNC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "FUNC?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "mode",
+      "header": "[SOURce:]MODE",
+      "page": "15",
+      "group": "Source Command",
+      "description": "Test program selection. On compact loads, 0 means normal operation (pp. 15–16).",
+      "pattern": "MODE",
+      "set": {
+        "wire": "MODE",
+        "effect": "FORBIDDEN",
+        "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+      },
+      "query": {
+        "wire": "MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "MODE?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "input",
+      "header": "[SOURce:]INPut",
+      "page": "17",
+      "group": "Input Command",
+      "description": "Switches the load input. The OEL1520 replies ON or OFF where the manual shows 1 or 0.",
+      "pattern": "INP",
+      "set": {
+        "wire": "INP",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "int", "min": 0, "max": 1, "safety": true}],
+        "internal": "use <unit>_input_on or <unit>_input_off to switch the input"
+      },
+      "query": {
+        "wire": "INP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "INP?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "input.short",
+      "header": "[SOURce:]INPut:SHORt",
+      "page": "17",
+      "group": "Input Command",
+      "description": "Short circuit setting (pp. 17–18).",
+      "pattern": "INP:SHOR",
+      "set": {
+        "wire": "INP:SHOR",
+        "effect": "FORBIDDEN",
+        "refused": "short circuit mode is not supported yet. Use <unit>_input_off and disable short at the panel"
+      },
+      "query": {
+        "wire": "INP:SHOR?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0
+      }
+    },
+    {
+      "id": "voltage.range",
+      "header": "[SOURce:]VOLTage:RANGe",
+      "page": "19",
+      "group": "Voltage Command",
+      "description": "Reads the voltage range. The range setting had no effect on the OEL1520.",
+      "pattern": "VOLT:RANG",
+      "set": {
+        "wire": "VOLT:RANG",
+        "effect": "FORBIDDEN",
+        "refused": "range selection is not supported yet. Use <unit>_configure for the setpoint"
+      },
+      "query": {
+        "wire": "VOLT:RANG?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "VOLT:RANG?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.slew",
+      "header": "[SOURce:]VOLTage:SLEW[:BOTH]",
+      "page": "19",
+      "group": "Voltage Command",
+      "description": "Voltage rise and fall rate in constant voltage mode.",
+      "pattern": "[SOURce:]VOLTage:SLEW[:BOTH]",
+      "set": {"wire": "VOLTAGE:SLEW", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "voltage.slew.rise",
+      "header": "[SOURce:]VOLTage:SLEW:RISE",
+      "page": "20",
+      "group": "Voltage Command",
+      "description": "Voltage rise rate in constant voltage mode.",
+      "pattern": "[SOURce:]VOLTage:SLEW:RISE",
+      "set": {"wire": "VOLTAGE:SLEW:RISE", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "voltage.slew.fall",
+      "header": "[SOURce:]VOLTage:SLEW:FALL",
+      "page": "20",
+      "group": "Voltage Command",
+      "description": "Voltage fall rate in constant voltage mode.",
+      "pattern": "[SOURce:]VOLTage:SLEW:FALL",
+      "set": {"wire": "VOLTAGE:SLEW:FALL", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "voltage.protection",
+      "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
+      "page": "21",
+      "group": "Voltage Command",
+      "description": "Overvoltage trip level in volts.",
+      "pattern": "VOLT:PROT",
+      "set": {
+        "wire": "VOLT:PROT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 600, "safety": true}],
+        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+      },
+      "query": {
+        "wire": "VOLT:PROT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "VOLT:PROT?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "voltage.on",
+      "header": "[SOURce:]VOLTage:[LEVel:]ON",
+      "page": "21",
+      "group": "Voltage Command",
+      "description": "Voltage threshold for starting to draw current. VOLT:ON? gave an empty line even in remote on the OEL1520 (pp. 21–22).",
+      "pattern": "[SOURce:]VOLTage[:LEVel]:ON",
+      "set": {"wire": "VOLTAGE:ON", "effect": "FORBIDDEN"},
+      "refused": "a start voltage is not supported yet. Use <unit>_preview_input_on to prepare a manual start"
+    },
+    {
+      "id": "voltage",
+      "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "22",
+      "group": "Voltage Command",
+      "description": "Constant voltage setpoint in volts.",
+      "pattern": "VOLT",
+      "set": {
+        "wire": "VOLT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 600, "safety": true}],
+        "internal": "use <unit>_configure to change the active setpoint"
+      },
+      "query": {
+        "wire": "VOLT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "VOLT?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.range",
+      "header": "[SOURce:]CURRent:RANGe",
+      "page": "23",
+      "group": "Current Command",
+      "description": "Reads the current range. The range setting had no effect on the OEL1520.",
+      "pattern": "CURR:RANG",
+      "set": {
+        "wire": "CURR:RANG",
+        "effect": "FORBIDDEN",
+        "refused": "range selection is not supported yet. Use <unit>_configure for the setpoint"
+      },
+      "query": {
+        "wire": "CURR:RANG?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "CURR:RANG?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.slew",
+      "header": "[SOURce:]CURRent:SLEW[:BOTH]",
+      "page": "23",
+      "group": "Current Command",
+      "description": "Current rise and fall rate in constant current mode.",
+      "pattern": "[SOURce:]CURRent:SLEW[:BOTH]",
+      "set": {"wire": "CURRENT:SLEW", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "current.slew.rise",
+      "header": "[SOURce:]CURRent:SLEW:RISE",
+      "page": "24",
+      "group": "Current Command",
+      "description": "Current rise rate in constant current mode.",
+      "pattern": "[SOURce:]CURRent:SLEW:RISE",
+      "set": {"wire": "CURRENT:SLEW:RISE", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "current.slew.fall",
+      "header": "[SOURce:]CURRent:SLEW:FALL",
+      "page": "24",
+      "group": "Current Command",
+      "description": "Current fall rate in constant current mode.",
+      "pattern": "[SOURce:]CURRent:SLEW:FALL",
+      "set": {"wire": "CURRENT:SLEW:FALL", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "current.protection",
+      "header": "[SOURce:]CURRent:PROTection[:LEVel]",
+      "page": "25",
+      "group": "Current Command",
+      "description": "Overcurrent trip level in amps.",
+      "pattern": "CURR:PROT",
+      "set": {
+        "wire": "CURR:PROT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 30, "safety": true}],
+        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+      },
+      "query": {
+        "wire": "CURR:PROT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "CURR:PROT?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "current",
+      "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "25",
+      "group": "Current Command",
+      "description": "Constant current setpoint in amps (pp. 25–26).",
+      "pattern": "CURR",
+      "set": {
+        "wire": "CURR",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 30, "safety": true}],
+        "internal": "use <unit>_configure to change the active setpoint"
+      },
+      "query": {
+        "wire": "CURR?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "CURR?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "current.limit",
+      "header": "[SOURce:]CURRent:LIMit[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "26",
+      "group": "Current Command",
+      "description": "Stored current limit in amps. The OEL1520 retained this value without limiting the current.",
+      "pattern": "CURR:LIM",
+      "set": {
+        "wire": "CURR:LIM",
+        "effect": "FORBIDDEN",
+        "refused": "CURR:LIM does not constrain current on the OEL1520. Use <unit>_limits_lower or <unit>_limits_raise for bench limits"
+      },
+      "query": {
+        "wire": "CURR:LIM?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "CURR:LIM?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance",
+      "header": "[SOURce:]RESistance[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "27",
+      "group": "Resistance Command",
+      "description": "Constant resistance setpoint in ohms.",
+      "pattern": "RES",
+      "set": {
+        "wire": "RES",
+        "effect": "CONFIGURE",
+        "args": [{"name": "ohms", "type": "number", "unit": "ohm", "min": 0.05, "max": 7500, "safety": true}],
+        "internal": "use <unit>_configure to change the active setpoint"
+      },
+      "query": {
+        "wire": "RES?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "RES?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "resistance.slew.rise",
+      "header": "[SOURce:]RESistance:SLEW:RISE",
+      "page": "27",
+      "group": "Resistance Command",
+      "description": "Current rise rate in constant resistance mode (pp. 27–28).",
+      "pattern": "[SOURce:]RESistance:SLEW:RISE",
+      "set": {"wire": "RESISTANCE:SLEW:RISE", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "resistance.slew.fall",
+      "header": "[SOURce:]RESistance:SLEW:FALL",
+      "page": "28",
+      "group": "Resistance Command",
+      "description": "Current fall rate in constant resistance mode.",
+      "pattern": "[SOURce:]RESistance:SLEW:FALL",
+      "set": {"wire": "RESISTANCE:SLEW:FALL", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "power.protection",
+      "header": "[SOURce:]POWer:PROTection[:LEVel]",
+      "page": "29",
+      "group": "Power Command",
+      "description": "Overpower trip level in watts.",
+      "pattern": "POW:PROT",
+      "set": {
+        "wire": "POW:PROT",
+        "effect": "ENERGIZE",
+        "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 300, "safety": true}],
+        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+      },
+      "query": {
+        "wire": "POW:PROT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "POW:PROT?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "power",
+      "header": "[SOURce:]POWer[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "29",
+      "group": "Power Command",
+      "description": "Constant power setpoint in watts (pp. 29–30).",
+      "pattern": "POW",
+      "set": {
+        "wire": "POW",
+        "effect": "CONFIGURE",
+        "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 300, "safety": true}],
+        "internal": "use <unit>_configure to change the active setpoint"
+      },
+      "query": {
+        "wire": "POW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "POW?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "power.slew.rise",
+      "header": "[SOURce:]POWer:SLEW:RISE",
+      "page": "30",
+      "group": "Power Command",
+      "description": "Current rise rate in constant power mode.",
+      "pattern": "[SOURce:]POWer:SLEW:RISE",
+      "set": {"wire": "POWER:SLEW:RISE", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "power.slew.fall",
+      "header": "[SOURce:]POWer:SLEW:FALL",
+      "page": "31",
+      "group": "Power Command",
+      "description": "Current fall rate in constant power mode.",
+      "pattern": "[SOURce:]POWer:SLEW:FALL",
+      "set": {"wire": "POWER:SLEW:FALL", "effect": "FORBIDDEN"},
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+    },
+    {
+      "id": "dynamic.high",
+      "header": "[SOURce:]DYNamic:HIGH[:LEVel]",
+      "page": "32",
+      "group": "Dynamic Command",
+      "description": "High current in amps.",
+      "pattern": "[SOURce:]DYNamic:HIGH[:LEVel]",
+      "set": {"wire": "DYNAMIC:HIGH", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.high.dwell",
+      "header": "[SOURce:]DYNamic:HIGH:DWELl",
+      "page": "32",
+      "group": "Dynamic Command",
+      "description": "Time at the high current in seconds.",
+      "pattern": "[SOURce:]DYNamic:HIGH:DWELl",
+      "set": {"wire": "DYNAMIC:HIGH:DWELL", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.low",
+      "header": "[SOURce:]DYNamic:LOW[:LEVel]",
+      "page": "33",
+      "group": "Dynamic Command",
+      "description": "Low current in amps.",
+      "pattern": "[SOURce:]DYNamic:LOW[:LEVel]",
+      "set": {"wire": "DYNAMIC:LOW", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.low.dwell",
+      "header": "[SOURce:]DYNamic:LOW:DWELl",
+      "page": "33",
+      "group": "Dynamic Command",
+      "description": "Time at the low current in seconds (pp. 33–34).",
+      "pattern": "[SOURce:]DYNamic:LOW:DWELl",
+      "set": {"wire": "DYNAMIC:LOW:DWELL", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.slew",
+      "header": "[SOURce:]DYNamic:SLEW",
+      "page": "34",
+      "group": "Dynamic Command",
+      "description": "Current slew rate in amps per microsecond.",
+      "pattern": "[SOURce:]DYNamic:SLEW",
+      "set": {"wire": "DYNAMIC:SLEW", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.slew.rise",
+      "header": "[SOURce:]DYNamic:SLEW:RISE",
+      "page": "34",
+      "group": "Dynamic Command",
+      "description": "Current rise rate in amps per microsecond (pp. 34–35).",
+      "pattern": "[SOURce:]DYNamic:SLEW:RISE",
+      "set": {"wire": "DYNAMIC:SLEW:RISE", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.slew.fall",
+      "header": "[SOURce:]DYNamic:SLEW:FALL",
+      "page": "35",
+      "group": "Dynamic Command",
+      "description": "Current fall rate in amps per microsecond.",
+      "pattern": "[SOURce:]DYNamic:SLEW:FALL",
+      "set": {"wire": "DYNAMIC:SLEW:FALL", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "dynamic.mode",
+      "header": "[SOURce:]DYNamic:MODE",
+      "page": "35",
+      "group": "Dynamic Command",
+      "description": "Continuous or pulsed operation (pp. 35–36).",
+      "pattern": "[SOURce:]DYNamic:MODE",
+      "set": {"wire": "DYNAMIC:MODE", "effect": "FORBIDDEN"},
+      "refused": "dynamic mode is not supported yet. Use <unit>_configure for a constant mode"
+    },
+    {
+      "id": "battery.current",
+      "header": "[SOURce:]BATtery[:LEVel][:IMMediate]",
+      "page": "37",
+      "group": "Battery Test Mode Command",
+      "description": "Battery discharge current in amps.",
+      "pattern": "[SOURce:]BATtery[:LEVel][:IMMediate]",
+      "set": {"wire": "BATTERY", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.voltage.stop",
+      "header": ":[:SOURce]:BATtery:VSTop",
+      "page": "37",
+      "group": "Battery Test Mode Command",
+      "description": "Cutoff voltage in volts.",
+      "pattern": "[SOURce:]BATtery:VSTop",
+      "set": {"wire": "BATTERY:VSTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.capacity.stop",
+      "header": ":[:SOURce]:BATtery:CSTop",
+      "page": "38",
+      "group": "Battery Test Mode Command",
+      "description": "Capacity threshold in ampere-hours.",
+      "pattern": "[SOURce:]BATtery:CSTop",
+      "set": {"wire": "BATTERY:CSTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.time.stop",
+      "header": ":[:SOURce]:BATtery:TIMestop",
+      "page": "39",
+      "group": "Battery Test Mode Command",
+      "description": "Time limit in seconds.",
+      "pattern": "[SOURce:]BATtery:TIMestop",
+      "set": {"wire": "BATTERY:TIMESTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.voltage.enable",
+      "header": ":[:SOURce]:BATtery:VENabstop",
+      "page": "39",
+      "group": "Battery Test Mode Command",
+      "description": "Enables the voltage cutoff.",
+      "pattern": "[SOURce:]BATtery:VENabstop",
+      "set": {"wire": "BATTERY:VENABSTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.capacity.enable",
+      "header": ":[:SOURce]:BATtery:CENabstop",
+      "page": "40",
+      "group": "Battery Test Mode Command",
+      "description": "Enables the capacity cutoff.",
+      "pattern": "[SOURce:]BATtery:CENabstop",
+      "set": {"wire": "BATTERY:CENABSTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.time.enable",
+      "header": ":[:SOURce]:BATtery:TENabstop",
+      "page": "40",
+      "group": "Battery Test Mode Command",
+      "description": "Enables the time limit (pp. 40–41).",
+      "pattern": "[SOURce:]BATtery:TENabstop",
+      "set": {"wire": "BATTERY:TENABSTOP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.capacity",
+      "header": ":[SOURce]:BATtery:CAPAcity[:REAL]?",
+      "page": "41",
+      "group": "Battery Test Mode Command",
+      "description": "Reads the measured capacity in ampere-hours.",
+      "pattern": "[SOURce:]BATtery:CAPAcity[:REAL]",
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.energy",
+      "header": ":[SOURce]:BATtery:ENERGY[:REAL]?",
+      "page": "42",
+      "group": "Battery Test Mode Command",
+      "description": "Reads the measured energy in watt-hours.",
+      "pattern": "[SOURce:]BATtery:ENERGY[:REAL]",
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.time",
+      "header": ":[SOURce]:BATtery:TIME[:ELAPsed]?",
+      "page": "42",
+      "group": "Battery Test Mode Command",
+      "description": "Reads elapsed test time in seconds.",
+      "pattern": "[SOURce:]BATtery:TIME[:ELAPsed]",
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.state",
+      "header": ":[SOURce]:BATtery:STATe?",
+      "page": "43",
+      "group": "Battery Test Mode Command",
+      "description": "Reports whether the test is pending, running, complete or failed.",
+      "pattern": "[SOURce:]BATtery:STATe",
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "battery.all",
+      "header": ":[SOURce]:BATtery:ALL?",
+      "page": "43",
+      "group": "Battery Test Mode Command",
+      "description": "Reads voltage, current, capacity, energy and elapsed time.",
+      "pattern": "[SOURce:]BATtery:ALL",
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.von",
+      "header": "[SOURce:]OCP:VON",
+      "page": "45",
+      "group": "OCP Test Mode Command",
+      "description": "Starting voltage in volts.",
+      "pattern": "[SOURce:]OCP:VON",
+      "set": {"wire": "OCP:VON", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.iset",
+      "header": ":[:SOURce]:OCP:ISET",
+      "page": "45",
+      "group": "OCP Test Mode Command",
+      "description": "Initial current in amps.",
+      "pattern": "[SOURce:]OCP:ISET",
+      "set": {"wire": "OCP:ISET", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.istep",
+      "header": ":[:SOURce]:OCP:ISTep",
+      "page": "46",
+      "group": "OCP Test Mode Command",
+      "description": "Current increment in amps.",
+      "pattern": "[SOURce:]OCP:ISTep",
+      "set": {"wire": "OCP:ISTEP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.idelaystep",
+      "header": ":[:SOURce]:OCP:IDELaystep",
+      "page": "46",
+      "group": "OCP Test Mode Command",
+      "description": "Delay per step in milliseconds.",
+      "pattern": "[SOURce:]OCP:IDELaystep",
+      "set": {"wire": "OCP:IDELAYSTEP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.vocp",
+      "header": ":[:SOURce]:OCP:VOCP",
+      "page": "47",
+      "group": "OCP Test Mode Command",
+      "description": "Protection voltage in volts.",
+      "pattern": "[SOURce:]OCP:VOCP",
+      "set": {"wire": "OCP:VOCP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "ocp.imax",
+      "header": ":[:SOURce]:OCP:IMAX",
+      "page": "47",
+      "group": "OCP Test Mode Command",
+      "description": "Maximum test current in amps.",
+      "pattern": "[SOURce:]OCP:IMAX",
+      "set": {"wire": "OCP:IMAX", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.von",
+      "header": "[SOURce:]OPP:VON",
+      "page": "49",
+      "group": "OPP Test Mode Command",
+      "description": "Starting voltage in volts.",
+      "pattern": "[SOURce:]OPP:VON",
+      "set": {"wire": "OPP:VON", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.pset",
+      "header": ":[:SOURce]:OPP:PSET",
+      "page": "49",
+      "group": "OPP Test Mode Command",
+      "description": "Initial power in watts.",
+      "pattern": "[SOURce:]OPP:PSET",
+      "set": {"wire": "OPP:PSET", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.pstep",
+      "header": ":[:SOURce]:OPP:PSTep",
+      "page": "50",
+      "group": "OPP Test Mode Command",
+      "description": "Power step in watts (see the example on p. 50).",
+      "pattern": "[SOURce:]OPP:PSTep",
+      "set": {"wire": "OPP:PSTEP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.idelaystep",
+      "header": ":[:SOURce]:OPP:IDELaystep",
+      "page": "50",
+      "group": "OPP Test Mode Command",
+      "description": "Delay per step in milliseconds.",
+      "pattern": "[SOURce:]OPP:IDELaystep",
+      "set": {"wire": "OPP:IDELAYSTEP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.vopp",
+      "header": ":[:SOURce]:OPP:VOPP",
+      "page": "51",
+      "group": "OPP Test Mode Command",
+      "description": "Protection voltage in volts.",
+      "pattern": "[SOURce:]OPP:VOPP",
+      "set": {"wire": "OPP:VOPP", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.pmax",
+      "header": ":[:SOURce]:OPP:PMAX",
+      "page": "51",
+      "group": "OPP Test Mode Command",
+      "description": "Maximum test power in watts.",
+      "pattern": "[SOURce:]OPP:PMAX",
+      "set": {"wire": "OPP:PMAX", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "opp.pmin",
+      "header": ":[:SOURce]:OPP:PMIN",
+      "page": "52",
+      "group": "OPP Test Mode Command",
+      "description": "Minimum test power in watts.",
+      "pattern": "[SOURce:]OPP:PMIN",
+      "set": {"wire": "OPP:PMIN", "effect": "FORBIDDEN"},
+      "refused": "test programs are not supported yet. Select normal operation at the panel and use <unit>_configure"
+    },
+    {
+      "id": "measure.voltage",
+      "header": "MEASure[:SCALar]:VOLTage[:DC]?",
+      "page": "54",
+      "group": "Measurement Command",
+      "description": "Reads the average input voltage.",
+      "pattern": "MEAS:VOLT",
+      "query": {
+        "wire": "MEAS:VOLT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "MEAS:VOLT?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "measure.current",
+      "header": "MEASure[:SCALar]:CURRent[:DC]?",
+      "page": "54",
+      "group": "Measurement Command",
+      "description": "Reads the average input current.",
+      "pattern": "MEAS:CURR",
+      "query": {
+        "wire": "MEAS:CURR?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "MEAS:CURR?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "measure.power",
+      "header": "MEASure[:SCALar]:POWer[:DC]?",
+      "page": "55",
+      "group": "Measurement Command",
+      "description": "Reads the average input power.",
+      "pattern": "MEAS:POW",
+      "query": {
+        "wire": "MEAS:POW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "MEAS:POW?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "measure.all",
+      "header": "MEASure[:SCALar]:ALL[:DC]:INFO?",
+      "page": "55",
+      "group": "Measurement Command",
+      "description": "Reads volts, amps and watts, then the overvoltage, overcurrent and overpower flags in that order.",
+      "pattern": "MEAS:ALL:INFO",
+      "query": {
+        "wire": "MEAS:ALL:INFO?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "MEAS:ALL:INFO?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "parallel.state",
+      "header": ":PARallel[:STATe]?",
+      "page": "57",
+      "group": "Parallel Command",
+      "description": "Reads whether parallel operation is enabled.",
+      "pattern": "PARallel[:STATe]",
+      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
+    },
+    {
+      "id": "parallel.identity",
+      "header": ":PARallel:Identity?",
+      "page": "57",
+      "group": "Parallel Command",
+      "description": "Reads the role of this load in a parallel group.",
+      "pattern": "PARallel:IDentity",
+      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
+    },
+    {
+      "id": "parallel.number",
+      "header": ":PARallel:NUMber?",
+      "page": "57",
+      "group": "Parallel Command",
+      "description": "Reads the number of loads in parallel.",
+      "pattern": "PARallel:NUMber",
+      "refused": "parallel operation is not supported yet. Use <unit>_status for one load"
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC?",
+      "page": "Bench",
+      "group": "IEEE488.2 Common Command",
+      "description": "The OEL1520 returned V2.12.2B.1C.D. Do not use this to check for completion.",
+      "pattern": "*OPC",
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "*OPC?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYST:ERR?",
+      "page": "Bench",
+      "group": "System Command",
+      "description": "The OEL1520 returned 0x0000 even on trips. Check the flags with <unit>_status.",
+      "pattern": "SYST:ERR",
+      "query": {
+        "wire": "SYST:ERR?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "SYST:ERR?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "Unlisted",
+      "group": "IEEE488.2 Common Command",
+      "description": "Trigger request.",
+      "pattern": "*TRG",
+      "set": {"wire": "*TRG", "effect": "FORBIDDEN"},
+      "refused": "triggers and rear trigger pins are not supported yet. Use <unit>_preview_input_on to prepare a manual start"
+    },
+    {
+      "id": "common.sav",
+      "header": "*SAV",
+      "page": "Unlisted",
+      "group": "IEEE488.2 Common Command",
+      "description": "Save a setup.",
+      "pattern": "*SAV",
+      "set": {"wire": "*SAV", "effect": "FORBIDDEN"},
+      "refused": "saving setups is not supported yet. Use <unit>_status to inspect the settings"
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "Unlisted",
+      "group": "IEEE488.2 Common Command",
+      "description": "Recall a setup.",
+      "pattern": "*RCL",
+      "set": {"wire": "*RCL", "effect": "FORBIDDEN"},
+      "refused": "recalling setups is not supported yet. Use <unit>_configure for individual settings"
+    },
+    {
+      "id": "common.cls",
+      "header": "*CLS",
+      "page": "Unlisted",
+      "group": "IEEE488.2 Common Command",
+      "description": "Clear status.",
+      "pattern": "*CLS",
+      "set": {"wire": "*CLS", "effect": "FORBIDDEN"},
+      "refused": "clearing status is not supported yet. Use <unit>_status to inspect the load"
+    }
+  ]
+}
