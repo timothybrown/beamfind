@@ -15,146 +15,154 @@ from typing import Literal
 
 from beamfind.transports.serial import LineSettings
 
+_SETTLED = " Settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
+_OPEN = " Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
+
 SIM_ASSUMPTIONS: list[str] = [
-    "Settled on the OEL1520 (V1.5.0, 2026-12-21) unless marked otherwise.",
     (
         "115200 8N1 without flow control. LF, CR LF and CR end commands. Lower case"
         " works. Replies end in LF, with no echo. Even a read two seconds late got"
-        " the whole reply. Queries worked at 20 ms gaps."
+        " the whole reply. Queries worked at 20 ms gaps." + _SETTLED
     ),
     (
         "In local only *IDN? gives data (OWON,model,serial,FV:firmware). Other"
-        " queries give an empty line and settings are silently ignored."
+        " queries give an empty line and settings are silently ignored." + _SETTLED
     ),
     (
         "SYST:REM and SYST:LOC are silent. Remote and the input survive a port"
-        " close or USB unplug. Neither changing control nor a locked panel stops"
-        " the load."
+        " close or USB unplug. Neither changing control nor a locked panel stops the"
+        " load." + _SETTLED
     ),
     (
         "FUNC? gives lower-case words. MODE? gives 0, switches give ON or OFF,"
-        " settings and readings have three decimals except ohms with two."
+        " settings and readings have three decimals except ohms with two." + _SETTLED
     ),
     (
         "Valid sets are silent. Unknown commands, negative settings and values out"
         " of range give ERR without changing the setting. Malformed setpoints read"
-        " as zero, so RES abc gets ERR."
+        " as zero, so RES abc gets ERR." + _SETTLED
     ),
     (
         "Each mode keeps its setpoint. An inactive mode silently drops a setpoint."
-        " Switching modes while on puts the stored setpoint into use live."
+        " Switching modes while on puts the stored setpoint into use live." + _SETTLED
     ),
     (
         "Setpoints round to 1 mA, 1 mV, 1 mW or 10 milliohms. Protection levels"
-        " take the same steps. CURR:PROT accepts zero."
+        " take the same steps. CURR:PROT accepts zero. The bench showed finer power"
+        " steps than the compact user manual (V1.0.5, pp. 37–38)." + _SETTLED
     ),
     (
         "CURR:LIM stores a value without limiting the draw in CR or CV. Range"
         " writes do nothing. VOLT:ON? gives an empty line, SYST:ERR? always gives"
-        " 0x0000 and *OPC? gives V2.12.2B.1C.D."
+        " 0x0000 and *OPC? gives V2.12.2B.1C.D." + _SETTLED
     ),
     (
-        "In remote CC with input off, CURR followed by CURR or CURR:PROT works"
-        " from 20 ms. From local, INP? works 20 ms after SYST:REM and CURR at 250 ms."
+        "In remote CC with input off, CURR followed by CURR or CURR:PROT works from"
+        " 20 ms. From local, INP? works 20 ms after SYST:REM and CURR at 250 ms."
+        + _SETTLED
     ),
     (
-        "After 100 ms idle a partial line is lost. The rest through LF gets silence,"
-        " then the next *IDN? works."
+        "After 100 ms idle a partial line is lost. The rest through LF gets"
+        " silence, then the next *IDN? works." + _SETTLED
     ),
     (
         "The input stays on when the source goes away and draws again when it"
-        " returns. Over the link only INP 0 or a trip turns it off."
+        " returns. Over the link only INP 0 or a trip turns it off." + _SETTLED
     ),
     (
-        "Readings update about every 100 ms. A CC step settled within about"
-        " 250 ms, turn-on in 320 to 450 ms and turn-off in about 220 ms."
+        "Readings update about every 100 ms. A CC step settled within about 250 ms,"
+        " turn-on in 320 to 450 ms and turn-off in about 220 ms." + _SETTLED
     ),
     (
-        "Lowering a level below the reading trips the input off and latches"
-        " the flag. Restoring the level and INP 0 leave the latch set."
-        " INP 1 clears it and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP."
+        "Lowering a level below the reading trips the input off and latches the"
+        " flag. Restoring the level and INP 0 leave the latch set. INP 1 clears it"
+        " and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP." + _SETTLED
     ),
     (
-        "CH1 Output_Fault_Code followed by a space and 2, 8 or 16 respectively"
+        "CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP)"
         " has no terminator. It arrived 600 to 850 ms after the flag, sometimes"
-        " right after a reply's LF."
+        " right after a reply's LF." + _SETTLED
     ),
     (
-        "On/Off toggles in local and is locked in remote. SHIFT then On/Off"
-        " toggles remote without changing the input. SYST:LOC unlocks either"
-        " way. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
+        "On/Off toggles in local and is locked in remote. SHIFT then On/Off toggles"
+        " remote without changing the input. SYST:LOC releases either lock. Even a"
+        " brief SYST:REM leaves menus and cancels a setpoint edit." + _SETTLED
     ),
     (
-        "Short has its own panel key. With the input off it stays off."
-        " INP:SHOR? reads ON or OFF. FUNC leaves short on and a mode change"
-        " is silently ignored while short is on."
+        "The Short key toggles short without turning the input on. INP:SHOR? reads"
+        " ON or OFF. FUNC leaves short on and a mode change is silently ignored"
+        " while short is on." + _SETTLED
     ),
     (
-        "Mains off leaves the USB port up but silent. Power-up is local with"
-        " input off and no trip flags. Mode, setpoints, protection levels and"
-        " CURR:LIM survive. Nine LF lines arrive unasked in three bursts"
-        " about 180 and 850 ms apart."
+        "Mains off leaves the USB port up but silent. Power-up is local with input"
+        " off and no trip flags. Mode, setpoints, protection levels and CURR:LIM"
+        " survive. Nine LF lines arrive unasked in three bursts about 180 and 850 ms"
+        " apart." + _SETTLED
     ),
     (
-        "Guess: ignore keys during a remote grab. Locking by key cancels"
-        " edits like SYST:REM. Panel levels work like serial levels and a"
-        " local On/Off turn-on acts like INP 1, including clearing a latch."
+        "Lose ordinary key presses during a remote grab. Locking by key cancels"
+        " edits like SYST:REM. Panel levels work like serial levels and a local"
+        " On/Off turn-on acts like INP 1, including clearing a latch." + _OPEN
     ),
     (
-        "Guess: short also blocks setpoint writes, survives a power cycle"
-        " and draws all available current with the input on."
+        "Short also blocks setpoint writes, survives a power cycle and draws all"
+        " available current with the input on." + _OPEN
     ),
     (
-        "Guess: ignore commands and keys until 250 ms past the last startup"
-        " line. Switching off cuts off partial commands and unsent bytes."
+        "Ignore commands and keys until 250 ms past the last startup line."
+        " Switching off discards partial commands and unsent bytes." + _OPEN
     ),
     (
-        "Guess: ideal source with current limiting and resistive leads. Use the"
-        " stable high-voltage solution in CP, zero terminal volts on overload"
-        " in CC or CP, and noiseless readings."
+        "Use an ideal source with current limiting and resistive leads. In CP take"
+        " the stable high-voltage solution. Model CC and CP overload as zero"
+        " terminal volts. Omit noise." + _OPEN
     ),
     (
-        "Guess: approximate transients with fixed sample steps. The CV rise"
-        " of about 0.5 A/s was seen but its cause is unknown. Use it for CV"
-        " increases with a 400 ms delay on turn-on."
+        "Approximate transients with fixed sample steps. Use the observed 0.5 A/s"
+        " rise for CV increases with a 400 ms delay on turn-on. The cause of the"
+        " ramp is unknown." + _OPEN
     ),
     (
-        "Guess: trip only while on, strictly above a nonzero displayed level,"
-        " including at turn-on. Zero gives no protection. Check voltage first,"
-        " then current and power. Require one high voltage sample or two high"
-        " current or power samples."
+        "Trip only while on, strictly above a nonzero displayed level, including at"
+        " turn-on. Zero gives no protection. Check voltage first, then current and"
+        " power. Require one high voltage sample or two high current or power"
+        " samples." + _OPEN
     ),
     (
-        "Guess: send the fault in one piece with the first reply in the observed"
-        " window or alone at 850 ms. It can also land in front of that reply."
+        "Send the fault in one piece with the first reply in the observed window or"
+        " alone at 850 ms. It can also land in front of that reply." + _OPEN
     ),
     (
-        "Guess: other compact models share the protocol. Use rated setpoint bounds"
-        " and the observed initial levels and CURR:LIM as ceilings on the OEL1520."
-        " Elsewhere use ratings for those initial values and ceilings too."
+        "Extend the OEL1520 protocol to other compact models and firmware. Use"
+        " rated setpoint bounds and the observed initial levels and CURR:LIM as"
+        " ceilings on the OEL1520. Elsewhere use ratings for those initial values"
+        " and ceilings too." + _OPEN
     ),
     (
-        "Guess: the observed rounding ties suggest rounding a binary32 value to"
-        " nearest. Apply that and malformed numbers as zero to CURR:LIM and levels"
-        " too. CURR:LIM does not constrain CC settings."
+        "The observed rounding ties suggest rounding a binary32 value to nearest."
+        " Use this for setpoints, levels and CURR:LIM. Treat malformed levels and"
+        " CURR:LIM as zero. CURR:LIM does not constrain CC settings." + _OPEN
     ),
-    "Guess: VOLT:PROT and POW:PROT accept zero too.",
+    ("VOLT:PROT and POW:PROT accept zero too." + _OPEN),
     (
-        "Guess: drop every other second write below 250 ms, even INP 0 after"
-        " SYST:REM. Drop both tested pairs below 20 ms."
+        "Drop the second write under 20 ms for the two tested pairs and under 250"
+        " ms otherwise, even INP 0 after SYST:REM. Count dropped and refused writes"
+        " for pacing." + _OPEN
     ),
     (
-        "Guess: join fragments below 100 ms. Ignore blank lines, reject unsupported"
+        "Join fragments below 100 ms. Discard through the next terminator on"
+        " expiry, even for a complete write. Ignore blank lines, reject unsupported"
         " forms in remote with ERR and take complete queries even at shorter gaps."
-        " Use 10 ms for the observed 4 to 19 ms reply time."
+        " Use 10 ms for the observed 4 to 19 ms reply time." + _OPEN
     ),
     (
-        "Guess: losing a reply does not wedge the load. This establishes no safe"
-        " recovery procedure."
+        "Losing a reply does not wedge the load. This establishes no safe recovery"
+        " procedure." + _OPEN
     ),
     (
-        "Unmodelled: dynamic mode, test programs, remote sense on, reverse voltage,"
-        " over-temperature and anything beyond identity on OEL85 or unknown models."
+        "The simulator omits dynamic mode, test programs, remote sense on, setting"
+        " short over serial, reverse voltage and over-temperature. OEL85 and unknown"
+        " models answer only *IDN?." + _OPEN
     ),
 ]
 
@@ -259,7 +267,13 @@ class _Source:
 
 
 class SimOwonOEL:
-    """A SimLineDevice. The port supplies the arrival time of each command."""
+    """A SimLineDevice. The port supplies the arrival time of each command.
+
+    Set fault_position to "before" or "after" for a reply arriving 600 to
+    850 ms after a trip. Outside that window the fault goes out on its own.
+    Use lose_next_reply() for a lost line and port.hung_up for an unplug.
+    A new port on the same load finds its settings and remote lock intact.
+    """
 
     def __init__(
         self,
