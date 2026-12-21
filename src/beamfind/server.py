@@ -82,6 +82,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.instruments.keithley2230 import COMBINED_OUTPUTS, OutputOffArgs
 from beamfind.leases import LeaseHeld
+from beamfind.load.types import InputOffArgs
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.workers import (
@@ -295,7 +296,8 @@ def build_server(app: App) -> Server:
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
         # A combined name always reaches both members, even if the mode
-        # changed. Only this validated turn-off may use the unit's safe route.
+        # changed. Only this validated turn-off, and a load's below, may use the
+        # unit's safe route.
         combined_stop = (
             spec.unit is not None
             and name == f"{spec.unit}_output_off"
@@ -303,7 +305,18 @@ def build_server(app: App) -> Server:
             and isinstance(args, OutputOffArgs)
             and not COMBINED_OUTPUTS.isdisjoint(args.channels or ())
         )
-        if app.draining and name not in RUNS_WHILE_DRAINING and not combined_stop:
+        # A load has no combined name. While the service drains, only the safe
+        # route reaches a worker, so its validated turn-off takes it then. At any
+        # other time it is an ordinary call, which another session's lease refuses.
+        load_stop = (
+            app.draining
+            and spec.unit is not None
+            and name == f"{spec.unit}_input_off"
+            and spec.effect is Effect.CONFIGURE
+            and isinstance(args, InputOffArgs)
+        )
+        safe_stop = combined_stop or load_stop
+        if app.draining and name not in RUNS_WHILE_DRAINING and not safe_stop:
             if _is_turn_off(spec):
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
@@ -314,7 +327,7 @@ def build_server(app: App) -> Server:
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
         try:
-            return await _admitted(ctx, name, spec, args, attempt, combined_stop)
+            return await _admitted(ctx, name, spec, args, attempt, safe_stop)
         finally:
             app.calls[name] -= 1
             if app.calls[name] <= 0:
@@ -326,7 +339,7 @@ def build_server(app: App) -> Server:
         spec: ToolSpec,
         args: BaseModel,
         attempt: _Attempt,
-        combined_stop: bool,
+        safe_stop: bool,
     ) -> CallToolResult:
         """A call let past the draining check: steps 4 to 7."""
         session = current_session.get(None)
@@ -342,7 +355,7 @@ def build_server(app: App) -> Server:
         received = {
             unit: worker.state.safe_epoch for unit, worker in app.workers.items()
         }
-        if combined_stop:
+        if safe_stop:
             route = "safe"
         else:
             route = "prompt" if spec.marked else "none"
