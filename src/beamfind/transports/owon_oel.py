@@ -9,8 +9,13 @@ Bytes found waiting up to the last check before a send never enter a reply,
 and a lost reply poisons the link until a clear waits for quiet or the port
 reopens. A late line arriving between that check and the load's own reply
 can't be told apart from the reply.
+
+A load that powers up sends nine startup lines over about a second, unasked. Its
+port stays up on the computer's power meanwhile, so those lines are the only sign of
+the restart. They are never a reply, and after a send they end the connection.
 """
 
+import re
 import time
 from collections import deque
 from collections.abc import Callable
@@ -50,9 +55,24 @@ REPLY_GAP_S = 0.020
 # On the bench that gap was about 21 ms or less.
 FAULT_QUIET_S = 0.050
 _FAULT = b"CH1 Output_Fault_Code"
+# A startup line names its source and line number, such as "main.c(1016): " or
+# "Task_machine(29): ", or is a bare "enter rtos ". One can follow part of a reply
+# that the restart cut short, so look for it anywhere in a line.
+_STARTUP = re.compile(rb"[A-Za-z_][\w.]*\(\d+\): |^enter rtos *$")
+# The last three startup lines came about 0.85 s after the others on the bench.
+RESTART_QUIET_S = 1.5
+RESTART_WAIT_S = 4.0
 _HANG_UP = "device reports readiness to read but returned no data"
 
-type SetAside = Literal["line", "refusal", "tail", "spoiled"]
+type SetAside = Literal["line", "refusal", "tail", "spoiled", "startup"]
+
+
+class LoadRestarted(DeviceGone):
+    """The load sent its startup lines, so it restarted and is in local again.
+
+    The port never went away, but everything known about the load did. As a lost
+    device it gets a new connection, with a fresh identity check before any write.
+    """
 
 
 class SpoiledReply(ContractViolation):
@@ -102,6 +122,9 @@ class OwonOELTransport(Transport):
         self._why = ""
         self._pending = bytearray()  # for the next drain only
         self._quiet_due = False
+        self._written = False  # whether a write began on this connection
+        self._starting = False  # a startup line came, and its wait isn't over
+        self.restarted = False  # a startup line came on this connection
         self._aside: deque[tuple[SetAside, str]] = deque(maxlen=UNSOLICITED_KEPT)
         self.unsolicited_dropped = 0
 
@@ -125,6 +148,9 @@ class OwonOELTransport(Transport):
         self._next_send = self._clock() + WRITE_GAP_S
         self._pending.clear()
         self._quiet_due = False
+        self._written = False
+        self._starting = False
+        self.restarted = False
         self._aside.clear()
         self.unsolicited_dropped = 0
         self.poisoned = False
@@ -176,6 +202,7 @@ class OwonOELTransport(Transport):
                 if self._clock() >= deadline:
                     break
                 when = ""
+                self._written = True
                 try:
                     written = port.write(line)
                 finally:
@@ -203,6 +230,9 @@ class OwonOELTransport(Transport):
         self.poison(f"reading the reply to {self._command!r} broke off")
         line = self._read_line(port, end)
         self._next_send = self._clock() + REPLY_GAP_S
+        if _STARTUP.search(line):
+            self._keep("startup", line)
+            self._wait_out_startup(port)
         if line.startswith(_FAULT):
             self._keep("spoiled", line)
             # The LF accounted for the reply. If the deadline cuts the
@@ -270,13 +300,17 @@ class OwonOELTransport(Transport):
     def _drain(
         self, port: SerialPort, deadline: float, *, quiet: bool = False, when: str = ""
     ) -> bool:
-        """Keep complete lines and wait out a tail. Never send on a short wait."""
+        """Keep complete lines and wait out a tail. Never send on a short wait.
+        A startup line makes the wait longer (``_wait_out_startup``)."""
         self._quiet_due |= quiet
         while self._clock() < deadline:
             while (lf := self._pending.find(b"\n")) >= 0:
                 line = self._pending[:lf]
                 del self._pending[: lf + 1]
                 self._keep("refusal" if line == b"ERR" else "line", line)
+            if self._starting:
+                self._wait_out_startup(port, when)
+                return True
             until = (
                 self._clock() + FAULT_QUIET_S if self._quiet_due or self._pending else 0
             )
@@ -289,11 +323,40 @@ class OwonOELTransport(Transport):
             if self._pending:
                 self._keep("tail", self._pending)
                 self._pending.clear()
+            if self._starting:
+                self._wait_out_startup(port, when)
             self._quiet_due = False
             return True
         return False
 
+    def _wait_out_startup(self, port: SerialPort, when: str = "") -> None:
+        """Wait until the port has been quiet long enough for the startup lines to
+        be over. That is all a connection needs before its first write. After one,
+        raise ``LoadRestarted`` and leave the link poisoned, so nothing more goes
+        out on it.
+
+        The wait can pass the caller's deadline by up to ``RESTART_WAIT_S``. The
+        next connection couldn't tell that the load is still starting.
+        """
+        self.poison("the load restarted")
+        end = self._clock() + RESTART_WAIT_S
+        quiet = False
+        while not quiet and (until := self._clock() + RESTART_QUIET_S) <= end:
+            chunk = self._read(port, until, when)
+            self._pending += chunk
+            quiet = not chunk
+        for line in self._pending.splitlines():
+            self._keep("line", line)
+        self._pending.clear()
+        self._quiet_due = False
+        if self._written or not quiet:
+            raise LoadRestarted("the load restarted: it sent its startup lines")
+        self._starting = False
+
     def _keep(self, kind: SetAside, data: bytes | bytearray) -> None:
+        if _STARTUP.search(data):
+            kind = "startup"
+            self._starting = self.restarted = True
         if len(self._aside) == UNSOLICITED_KEPT:
             self.unsolicited_dropped += 1
         self._aside.append((kind, _text(data)))

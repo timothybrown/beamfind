@@ -11,12 +11,18 @@ from beamfind.transports.base import (
     AmbiguousIO,
     ContractViolation,
     DeadlineExceeded,
+    DeviceGone,
     InstrumentRefused,
     ReplyContract,
     ReplyKind,
     TransportError,
 )
-from beamfind.transports.owon_oel import LINE_FRAMING, OwonOELTransport, SpoiledReply
+from beamfind.transports.owon_oel import (
+    LINE_FRAMING,
+    LoadRestarted,
+    OwonOELTransport,
+    SpoiledReply,
+)
 from beamfind.transports.serial import LineSettings
 
 LINE = ReplyContract(ReplyKind.LINE, max_bytes=64, deadline_s=0.5)
@@ -295,3 +301,68 @@ def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
     with pytest.raises(TransportError, match="needs recovery"):
         link.send("INP 0", deadline=10)
     port.write.assert_called_once()
+
+
+def test_a_startup_line_reads_as_a_restart_in_a_reply_or_a_drain():
+    assert issubclass(LoadRestarted, DeviceGone)  # the worker's reconnect path
+    startup = [
+        (0.00, b"main.c(1016): CPU,CLK=240000000Hz\n"),
+        (0.18, b"main.c(1048): CPU,GET_CLK=240000000Hz\nmain.c(1052): x=0x5\n"),
+        (1.03, b"enter rtos \nTask_machine(29): 0\nOS_init_task(43): OS_init_task\n"),
+    ]
+
+    # In place of a reply, whichever line comes first or after part of a reply.
+    for first, line in enumerate(
+        (
+            *(data for _, data in startup),
+            b"Task_machine(29): 0\n",
+            b"OFmain.c(1016): C\n",
+        )
+    ):
+        rest = startup[first + 1 :] if first < len(startup) else startup[2:]
+        link, port, script, clock = opened({b"INP?\n": [(0, line), *rest]})
+        with pytest.raises(LoadRestarted):
+            query(link)
+        assert link.restarted
+        # The last line comes up to 1.03 s after the send. Then 1.5 s of quiet.
+        assert clock.now >= script.sent_at[0] + (rest[-1][0] if rest else 0) + 1.5
+        with pytest.raises(TransportError, match="needs recovery"):
+            link.send("INP 0", deadline=10)
+        assert port.writes == [b"INP?\n"]
+
+    # Waiting before a send or a clear, even when the caller's time runs out.
+    for wait in ("send", "clear"):
+        link, port, script, clock = opened({b"INP?\n": b"OFF\n"})
+        assert query(link) == b"OFF"
+        for delay, data in startup:
+            script.arrive(data, delay)
+        start = clock.now
+        with pytest.raises(LoadRestarted):
+            if wait == "send":
+                link.send("INP 0", deadline=start + 0.3)
+            else:
+                link.clear(deadline=start + 0.3)
+        assert clock.now >= start + 1.03 + 1.5
+        assert port.writes == [b"INP?\n"]
+
+    # Nothing was sent on this connection, so the wait is enough.
+    for clears in (False, True):
+        link, port, script, clock = opened({b"*IDN?\n": b"OWON\n"})
+        for delay, data in startup:
+            script.arrive(data, delay)
+        start = clock.now
+        if clears:
+            link.clear(deadline=start + 0.3)
+        assert query(link, "*IDN?") == b"OWON"
+        assert script.sent_at[0] >= start + 1.03 + 1.5
+        assert port.writes == [b"*IDN?\n"]
+        assert {kind for kind, _ in link.take_unsolicited()} == {"startup"}
+        assert link.restarted and not link.poisoned
+
+    # A load that never goes quiet is never sent anything.
+    link, port, script, clock = opened({})
+    for step in range(20):
+        script.arrive(startup[0][1], step * 0.5)
+    with pytest.raises(LoadRestarted):
+        link.send("*IDN?", deadline=10)
+    assert port.writes == []
