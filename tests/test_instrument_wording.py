@@ -12,7 +12,7 @@ from beamfind.config import load_bench
 from beamfind.instruments.loader import load_drivers
 from beamfind.server import build_server
 
-_NOT_YET_SWEPT = {"keithley2230", "tek_mso2000", "fluke45", "tek_afg"}
+_NOT_YET_SWEPT = {"tek_mso2000", "fluke45", "tek_afg"}
 
 
 def _objects(value):
@@ -27,7 +27,9 @@ def _objects(value):
 
 
 def _check_descriptions(tool: Tool):
-    descriptions = [tool.description]
+    descriptions = [tool.title, tool.description]
+    if tool.annotations is not None:
+        descriptions.append(tool.annotations.title)
     for schema in (tool.input_schema, tool.output_schema):
         descriptions.extend(obj.get("description") for obj in _objects(schema))
     for description in descriptions:
@@ -71,6 +73,10 @@ async def test_instrument_wording(tmp_path):
 
     planted = tools["bench_arm"].model_copy(update={"description": "Arm these Units."})
     with pytest.raises(AssertionError, match="Arm these Units"):
+        _check_descriptions(planted)
+
+    planted = tools["bench_arm"].model_copy(update={"title": "Arm this unit"})
+    with pytest.raises(AssertionError, match="Arm this unit"):
         _check_descriptions(planted)
 
     for name, tool in tools.items():
