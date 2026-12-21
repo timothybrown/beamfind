@@ -2060,7 +2060,9 @@ async def test_one_sim_per_unit_survives_reopen(mode, app, session):
 async def test_discovery_answers_while_a_unit_initializes(session, tmp_path):
     sim = Sim2230(loads={"CH1": 10.0})  # real time: the hold is real
     held = sim.hold_next("*IDN?")
-    built = App(example(tmp_path), simulate=True, sims={"supply": sim})
+    built = App(
+        example(tmp_path), simulate=True, sims={"supply": sim}, boot=time.monotonic
+    )
     try:
         async with running(built, session):
             await wait_for(lambda: "*IDN?" in sim.received)
@@ -2424,7 +2426,7 @@ async def test_a_drop_in_paragraph_over_its_budget_is_a_notice(
         " family's is at most 600"
     )
     with caplog.at_level(logging.WARNING, logger="beamfind.app"):
-        built = App(config, drivers_dir=folder, simulate=True)
+        built = App(config, drivers_dir=folder, simulate=True, boot=time.monotonic)
     assert any(sentence in notice for notice in built.notices), built.notices
     assert sentence in caplog.text
     async with running(built, session):
