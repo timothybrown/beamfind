@@ -2043,32 +2043,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         return bound
 
-    def _both_ends(
-        self,
-        current: ChannelStatus,
-        change: dict[str, Setting],
-        works: Callable[[dict[str, Setting]], bool],
-    ) -> str:
-        """For a refused change that writes one end only: the change that also
-        writes the other end as it now reads, if that one would go through.
-        The generator then keeps no end with digits its display hides."""
-        ends = [name for name in ("high", "low") if name in change]
-        if len(ends) != 1:
-            return ""
-        end = ends[0]
-        other = "low" if end == "high" else "high"
-        shown = current.settings.get(other)
-        if not isinstance(shown, int | float):
-            return ""
-        both = {**change, other: shown}
-        if both["high"] < both["low"] or not works(both):
-            return ""
-        return (
-            f" The {other} end the generator keeps may hold digits its display"
-            f" doesn't show. Set both ends in one call: {end} {change[end]:g}"
-            f" and {other} {shown:g}."
-        )
-
     def _live_configure(
         self,
         ctx: SequenceContext,
@@ -2085,14 +2059,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         bound = self._covered_bound(channel, cover, current)
         order = self._live_order(current, changes, bound)
         if order is None:
-            hint = self._both_ends(
-                current,
-                changes,
-                lambda both: self._live_order(current, both, bound) is not None,
-            )
             raise ToolError(
                 f"No order of these level writes keeps every state inside"
-                f" {self._show(channel, bound)}, your cover within the limits.{hint}",
+                f" {self._show(channel, bound)}, your cover within the limits.",
                 unit=unit,
                 next_step=(
                     f"Use {unit}_set_live, or turn the output off with"
@@ -2161,22 +2130,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=unit,
                 next_step=f"{unit}_preview_set_live proposes one.",
             )
-
-        def works(both: dict[str, Setting]) -> bool:
-            try:
-                self._set_live_plan(channel, both, current, envelope, grant)
-            except ToolError:
-                return False
-            return True
-
         predicted = predictions(row, current, change)
         if not all(state.within(row, envelope) for state in predicted):
             new = predicted_peaks(row, predicted)
             shown = "unknown" if new is None else self._show(channel, new)
-            hint = self._both_ends(current, change, works)
             raise ToolError(
                 f"The new peaks, {shown}, aren't inside the new envelope"
-                f" {self._show(channel, envelope)}.{hint}",
+                f" {self._show(channel, envelope)}.",
                 unit=unit,
                 next_step=f"{unit}_preview_set_live proposes one.",
             )
@@ -2194,10 +2154,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 if grant is not None
                 else "the present peaks and the new envelope"
             )
-            hint = self._both_ends(current, change, works)
             raise ToolError(
-                f"No order of these writes keeps every state inside {inside},"
-                f" {what}.{hint}",
+                f"No order of these writes keeps every state inside {inside}, {what}.",
                 unit=unit,
                 next_step=(
                     f"Turn the output off with {unit}_output_off, configure it, then"
