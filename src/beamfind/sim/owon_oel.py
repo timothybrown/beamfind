@@ -153,8 +153,17 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Join fragments below 100 ms. Discard through the next terminator on"
         " expiry, even for a complete write. Ignore blank lines, reject unsupported"
-        " forms in remote with ERR and take complete queries even at shorter gaps."
-        " Use 10 ms for the observed 4 to 19 ms reply time." + _OPEN
+        " forms in remote with ERR. Use 10 ms for the observed 4 to 19 ms reply time."
+        + _OPEN
+    ),
+    (
+        "At 20 ms MEAS:CURR? worked after INP 0, INP 1, CURR and CURR:LIM."
+        " MEAS:ALL:INFO? worked after INP 1, CURR:LIM and level changes."
+        " INP? worked 50 ms after restoring a level and 250 ms after INP 0." + _SETTLED
+    ),
+    (
+        "Lose and log queries before the observed first poll or 20 ms after"
+        " a reply. Allow 250 ms for untested write and query pairs." + _OPEN
     ),
     (
         "Losing a reply does not wedge the load. This establishes no safe recovery"
@@ -166,6 +175,19 @@ SIM_ASSUMPTIONS: list[str] = [
         " models answer only *IDN?." + _OPEN
     ),
 ]
+
+# Earliest observed first poll after a silent write, in seconds.
+_FIRST_POLL = {
+    "SYST:REM": {"INP?": 0.020},
+    "INP 0": {"MEAS:CURR?": 0.020},
+    "INP 1": {"MEAS:CURR?": 0.020, "MEAS:ALL:INFO?": 0.020},
+    "CURR": {"MEAS:CURR?": 0.020},
+    "CURR:LIM": {"MEAS:CURR?": 0.020, "MEAS:ALL:INFO?": 0.020},
+    **{
+        name + ":PROT": {"MEAS:ALL:INFO?": 0.020, "INP?": 0.050}
+        for name in ("VOLT", "CURR", "POW")
+    },
+}
 
 _INPUT = {"INP 0": False, "INP 1": True}
 _MODES = {"CURR": "current", "VOLT": "voltage", "RES": "resistance", "POW": "power"}
@@ -307,6 +329,8 @@ class SimOwonOEL:
         self.settings = dict(CURR=0.0, VOLT=0.0, POW=0.0, RES=1000.0, **levels)
         self._last_write = -math.inf
         self._fast_pair = False
+        self._first_poll: dict[str, float] = {}
+        self._reply_at = -math.inf
         self._partial = bytearray()
         self._expires = math.inf
         self._discard = False
@@ -364,6 +388,7 @@ class SimOwonOEL:
         self._ready_at = self._sample_at = math.inf
         self._last_write = -math.inf
         self._fast_pair = False
+        self._reply_at = -math.inf
         self._faults.clear()
         self._pending.clear()
         if self._partial:
@@ -608,14 +633,25 @@ class SimOwonOEL:
             if kind == "refused":
                 reply = "ERR"
         self._log.append(SimEvent(now, "server", kind, text))
-        if kind == "write" and command in _INPUT:
-            self._input(_INPUT[command], now, "server")
+        if kind == "write":
+            key = command if command in _INPUT else command.partition(" ")[0]
+            self._first_poll = _FIRST_POLL.get(key, {})
+            if command in _INPUT:
+                self._input(_INPUT[command], now, "server")
         if reply is not None:
-            if self._lose_reply:
+            if self._lose_reply or (kind == "query" and self._early(command, now)):
                 self._lose_reply = False
                 self._log.append(SimEvent(now, "server", "lost", text))
             else:
-                self._pending.append((now + 0.010, (reply + "\n").encode("ascii")))
+                self._reply_at = now + 0.010
+                self._pending.append((self._reply_at, (reply + "\n").encode("ascii")))
+
+    def _early(self, command: str, now: float) -> bool:
+        # Compare to nanoseconds so adding two gaps on the fake clock does
+        # not turn a 20 ms interval into a slightly shorter one.
+        if self._reply_at > self._last_write:
+            return round(now - self._reply_at, 9) < 0.020
+        return round(now - self._last_write, 9) < self._first_poll.get(command, 0.250)
 
     def _query(self, command: str) -> str:
         if command in _FIXED:
@@ -640,6 +676,7 @@ class SimOwonOEL:
         return "ERR"
 
     def _start_write(self, now: float) -> None:
+        self._first_poll = {}
         self._last_write = now
         self._fast_pair = False
 

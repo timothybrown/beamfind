@@ -42,7 +42,7 @@ def test_identity_framing_and_reply_formats():
     assert load.read(0.020) == IDN
     load.send("syst:rem")
     load.port.write(b"inp?\r\n")
-    assert load.read(0.020) == b"OFF\n"
+    assert load.read(0.030) == b"OFF\n"
     assert load.exchange("*IDN?") == IDN
     assert load.exchange("FUNC?") == b"current\n"
     assert load.exchange("MODE?") == b"0\n"
@@ -109,6 +109,22 @@ def test_sets_are_silent_and_bad_values_get_err_or_zero():
 
 def test_a_write_too_soon_after_a_write_is_dropped():
     load = Load()
+    load.port.write(b"SYST:REM\nINP?\n")
+    assert load.read(0.020) == b""
+    assert load.sim.log[-1].kind == "lost"
+    assert load.exchange("INP?", 0.029) == b"OFF\n"
+    assert load.exchange("FUNC?", 0.201) == b""
+    assert load.exchange("INP 1", 0.020) == b""
+    assert load.exchange("MEAS:CURR?") == b"0.000\n"
+    assert load.exchange("INP?", 0.200) == b"ON\n"
+    load.port.write(b"INP 0\nINP?\n")
+    assert load.read(0.020) == b""
+    assert load.sim.log[-1].kind == "lost"
+    assert load.exchange("MEAS:CURR?", 0.230) == b"0.000\n"
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("INP 0", 0.249) == b""
+    assert load.exchange("INP?") == b""
+    load.send("SYST:LOC")
     assert load.exchange("SYST:REM", 0.020) == b""
     assert load.exchange("INP?", 0.230) == b"OFF\n"
     load.send("CURR 0.05")
