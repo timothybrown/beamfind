@@ -16,7 +16,7 @@ Loading fails whole, with a ConfigError naming the file or entry point, and retu
 nothing:
 - when a module can't be loaded (an error in it, or a ``sys.exit()``; an interrupt
   stays an interrupt), or a driver fails ``check_driver``;
-- when two drivers have one model, so no driver can shadow another;
+- when two drivers share a name, including aliases, so neither can shadow the other;
 - when a tool's own name (the suffix after a unit's) is marked in one driver and
   unmarked in another: a unit removed and added again under another driver keeps
   its tool names, so a name the user allowed while it was unmarked can never
@@ -41,7 +41,7 @@ from types import ModuleType
 
 from beamfind.config import ConfigError
 from beamfind.effects import MARKED_EFFECTS
-from beamfind.instruments.base import Driver, check_driver, tool_effects
+from beamfind.instruments.base import MODEL_NAME, Driver, check_driver, tool_effects
 
 PACKAGE = "beamfind.instruments"
 ENTRY_POINT_GROUP = "beamfind.instruments"
@@ -53,9 +53,9 @@ LOAD_FAILURES = (Exception, SystemExit)
 
 
 def load_drivers(config_dir: Path | None) -> dict[str, type[Driver]]:
-    """Every driver, by model: the package's, then ``config_dir``'s drop-ins (none if
-    it is None or doesn't exist), then the entry points'. See the module docstring."""
-    found: dict[str, tuple[type[Driver], str]] = {}  # model -> (driver, source)
+    """Every driver by model and alias. Load the package first, then drop-ins
+    from ``config_dir`` if it exists, then entry points. See the module docstring."""
+    found: dict[str, tuple[type[Driver], str]] = {}  # name -> (driver, source)
     # The drop-in modules this call put in sys.modules, with what each replaced.
     loaded: list[tuple[str, ModuleType | None]] = []
     try:
@@ -77,7 +77,7 @@ def load_drivers(config_dir: Path | None) -> dict[str, type[Driver]]:
             else:
                 sys.modules[name] = previous
         raise
-    return {model: driver for model, (driver, _) in found.items()}
+    return {name: driver for name, (driver, _) in found.items()}
 
 
 def _package_modules() -> list[str]:
@@ -176,27 +176,34 @@ def _add(
     drivers: list[type[Driver]],
     source: str,
 ) -> None:
-    """Check each driver, and add it unless another has its model."""
+    """Register each model and its aliases in the same namespace."""
     for driver in drivers:
         try:
             check_driver(driver)
         except LOAD_FAILURES as e:
             raise ConfigError(f"{source}: {e}") from e
-        first = found.get(driver.model)
-        if first is None:
-            found[driver.model] = (driver, source)
-        elif first[0] is not driver:
+        # A drop-in subclass with its own model doesn't claim its parent's names.
+        aliases = vars(driver).get("aliases", Driver.aliases)
+        if not isinstance(aliases, tuple) or not all(
+            isinstance(alias, str) and MODEL_NAME.fullmatch(alias) for alias in aliases
+        ):
             raise ConfigError(
-                f"two drivers for the model {driver.model!r}: {first[0].__qualname__}"
-                f" in {first[1]} and {driver.__qualname__} in {source}; one driver"
-                " can't replace another"
+                f"{source}: {driver.__qualname__}.aliases must be a tuple of driver names"
             )
+        for name in (driver.model, *aliases):
+            first = found.setdefault(name, (driver, source))
+            if first[0] is not driver:
+                raise ConfigError(
+                    f"two drivers for the model {name!r}: {first[0].__qualname__}"
+                    f" in {first[1]} and {driver.__qualname__} in {source}; one driver"
+                    " can't replace another"
+                )
 
 
 def _check_markings(found: dict[str, tuple[type[Driver], str]]) -> None:
     """Refuse a tool suffix marked in one driver and unmarked in another."""
     seen: dict[str, tuple[bool, type[Driver], str]] = {}
-    for driver, source in found.values():
+    for driver, source in dict.fromkeys(found.values()):
         for suffix, effect in tool_effects(driver).items():
             marked = effect in MARKED_EFFECTS
             first = seen.setdefault(suffix, (marked, driver, source))

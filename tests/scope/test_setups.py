@@ -638,7 +638,7 @@ async def test_a_cancel_during_the_save_sends_no_write(tmp_path, monkeypatch):
             lambda: write(app, session, scale(0.5)),
             lambda: spec.handler(
                 call_for(app, session),
-                spec.input_model(unit="scope", command="CH1:SCAle 0.5"),
+                spec.input_model(instrument="scope", command="CH1:SCAle 0.5"),
             ),
         ):
             # A new lease each time: none is left by a call that wrote nothing.
@@ -784,7 +784,7 @@ async def test_a_lease_that_lasts_a_restart_keeps_its_setup_once(
                 reserved = await client.call_tool(
                     "bench_reserve",
                     {
-                        "units": ["scope"],
+                        "instruments": ["scope"],
                         "minutes": 10,
                         "purpose": "setup review",
                         "label": "review",
@@ -858,7 +858,7 @@ async def test_a_scope_taken_back_takes_no_write_until_reclaimed(tmp_path, path)
                 return await write(app, session, scale(0.5))
             if path == "direct set":
                 return await spec.handler(
-                    call, spec.input_model(unit="scope", command="CH1:SCAle 0.5")
+                    call, spec.input_model(instrument="scope", command="CH1:SCAle 0.5")
                 )
             return await write(app, session, waveform, writes=False)
 
@@ -879,11 +879,13 @@ async def test_a_scope_taken_back_takes_no_write_until_reclaimed(tmp_path, path)
         )
         query = app.registry.get("command_query")
         read = await query.handler(
-            call, query.input_model(unit="scope", command="CH1:SCAle?")
+            call, query.input_model(instrument="scope", command="CH1:SCAle?")
         )
         assert read.reply
         async with srv.connected(app, "legacy", session) as client:
-            reclaimed = await client.call_tool("bench_reclaim", {"units": ["scope"]})
+            reclaimed = await client.call_tool(
+                "bench_reclaim", {"instruments": ["scope"]}
+            )
             assert not reclaimed.is_error, srv.text(reclaimed)
         start = len(commands(sim))
         await attempt()
@@ -923,7 +925,12 @@ async def test_reserve_then_first_write_saves(tmp_path):
         async with srv.connected(app, "legacy", session) as client:
             reserved = await client.call_tool(
                 "bench_reserve",
-                {"units": ["scope"], "minutes": 10, "purpose": "a test", "label": "t"},
+                {
+                    "instruments": ["scope"],
+                    "minutes": 10,
+                    "purpose": "a test",
+                    "label": "t",
+                },
             )
         assert not reserved.is_error, srv.text(reserved)
         assert saved(app) == []  # a reservation reads nothing
@@ -947,7 +954,12 @@ async def test_a_write_with_no_session_neither_saves_nor_marks(tmp_path):
         async with srv.connected(app, "legacy", session) as client:
             reserved = await client.call_tool(
                 "bench_reserve",
-                {"units": ["scope"], "minutes": 10, "purpose": "a test", "label": "t"},
+                {
+                    "instruments": ["scope"],
+                    "minutes": 10,
+                    "purpose": "a test",
+                    "label": "t",
+                },
             )
         assert not reserved.is_error, srv.text(reserved)
         epoch = app.leases.lease_epoch("scope")
@@ -977,7 +989,7 @@ async def test_direct_set_saves_first_in_lease(tmp_path):
         start = len(commands(sim))
         async with srv.connected(app, "legacy", session) as client:
             result = await client.call_tool(
-                "command_set", {"unit": "scope", "command": "CH1:SCAle 0.5"}
+                "command_set", {"instrument": "scope", "command": "CH1:SCAle 0.5"}
             )
         assert not result.is_error, srv.text(result)
         log = commands(sim)[start:]
@@ -1150,7 +1162,7 @@ def _stall_command_search(monkeypatch, stalled):
     from beamfind import command_tools
 
     monkeypatch.setattr(command_tools, "load_index", stalled(command_tools.load_index))
-    return "command_search", {"unit": "scope", "query": "scale"}
+    return "command_search", {"instrument": "scope", "query": "scale"}
 
 
 @pytest.mark.parametrize(
@@ -1386,7 +1398,12 @@ async def test_a_reservation_after_a_lease_that_saved_is_its_own_after_a_crash(
     number, so a service that stops before writing the file again doesn't take
     it for the lease before, whose setup was kept: its first write keeps the
     setup again (Sol's re-review)."""
-    reserve = {"units": ["scope"], "minutes": 10, "purpose": "review", "label": "r"}
+    reserve = {
+        "instruments": ["scope"],
+        "minutes": 10,
+        "purpose": "review",
+        "label": "r",
+    }
     async with (
         scope_app(tmp_path) as (app, sim, session, clock),
         srv.connected(app, "legacy", session) as client,
@@ -1394,7 +1411,7 @@ async def test_a_reservation_after_a_lease_that_saved_is_its_own_after_a_crash(
         assert not (await client.call_tool("bench_reserve", reserve)).is_error
         await write(app, session, scale(1.0))
         assert len(saved(app)) == 1
-        released = await client.call_tool("bench_release", {"units": ["scope"]})
+        released = await client.call_tool("bench_release", {"instruments": ["scope"]})
         assert not released.is_error
         assert not (await client.call_tool("bench_reserve", reserve)).is_error
         # The file as the reservation left it: what a crash now would keep.
@@ -1515,7 +1532,7 @@ async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
         start = len(commands(scope))
         setting = asyncio.ensure_future(
             client.call_tool(
-                "command_set", {"unit": "scope", "command": "CH1:SCAle 1.0"}
+                "command_set", {"instrument": "scope", "command": "CH1:SCAle 1.0"}
             )
         )
         turning_off = None

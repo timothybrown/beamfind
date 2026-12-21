@@ -19,6 +19,7 @@ from beamfind.config import OPTIONAL_FIELDS, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
+from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import serial as serial_transport
 from beamfind.workers import Authority, Health, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
@@ -74,7 +75,7 @@ ARM = {
     "label": "a grant for the tests",
 }
 RESERVE = {
-    "units": ["supply"],
+    "instruments": ["supply"],
     "minutes": 60,
     "purpose": "a sweep",
     "label": "the tests' sweep",
@@ -90,7 +91,7 @@ async def served(path):
 
 
 async def edit(client, unit, *, before=None, after=None, reason=REASON):
-    arguments = {"unit": unit, "reason": reason}
+    arguments = {"instrument": unit, "reason": reason}
     if before is not None:
         arguments["before"] = before
     if after is not None:
@@ -145,11 +146,15 @@ async def turn_on_ch1(client) -> None:
     assert not on.is_error, text(on)
 
 
-async def scan(path, sysfs):
+async def scan(path, sysfs, *, meter_model=None):
     clock = FakeClock()
+    sims = {}
+    if meter_model is not None:
+        sims["meter"] = SimDMM4020(meter_model, serial="1234567", clock=clock.monotonic)
     app = App(
         load_bench(path),
         simulate=True,
+        sims=sims,
         drivers_dir=path.parent / daemon.DRIVERS_FOLDER,
         monotonic=clock.monotonic,
         sleep=clock.sleep,
@@ -158,6 +163,7 @@ async def scan(path, sysfs):
     app.scan_root = sysfs.root
     session = new_session()
     async with running(app, session), connected(app, "legacy", session) as client:
+        await settle(app)
         result = await client.call_tool("bench_scan")
         assert not result.is_error, text(result)
         return result.structured_content
@@ -235,9 +241,13 @@ async def test_bench_scan_on_an_empty_bus(tmp_path, monkeypatch):
     monkeypatch.setattr(setup_tools, "DEV_ROOT", tmp_path / "dev")  # never /dev
     result = await scan(write_bench(tmp_path), sysfs)
     assert (result["devices"], len(result["serial_ports"])) == ([], 1)
+    note = result["serial_ports"][0]["notes"][0]
+    assert "`dmm4020` for a DMM4020" in note
+    assert "`fluke8808a` for an 8808A" in note
+    assert "If the meter reports `FLUKE, 45`, use `fluke45`" in note
     assert result["notes"] == [NO_USBTMC]
     summary = setup_tools.ScanResult.model_validate(result).summary()
-    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port;")
+    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")
 
 
 @pytest.mark.anyio
@@ -320,7 +330,7 @@ async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
         preview = await client.call_tool("bench_file_read", {"proposed": supply})
         assert not preview.is_error, text(preview)
         assert preview.structured_content == read.structured_content
-        args = {"unit": "supply2", "after": SUPPLY2, "reason": REASON}
+        args = {"instrument": "supply2", "after": SUPPLY2, "reason": REASON}
         refused = await client.call_tool(
             "bench_file_edit", {**args, "shown": ["CH1 −1 V to +1 V at High Z"]}
         )
@@ -533,7 +543,7 @@ async def test_edit_needs_the_prompt_route(tmp_path):
 
     path = example_path(tmp_path)
     original = path.read_bytes()
-    arguments = {"unit": "supply2", "after": SUPPLY2, "reason": REASON}
+    arguments = {"instrument": "supply2", "after": SUPPLY2, "reason": REASON}
     app = from_file(path)
     session = new_session()
 
@@ -745,8 +755,9 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert "can't confirm that every switchable output on supply is off" in text(
-            refused
+        assert (
+            "Beamfind can't confirm that all switchable outputs on supply are off"
+            in text(refused)
         )
         assert "beamfind restart" in text(refused)
         assert bench_edits(app) == []
@@ -941,7 +952,7 @@ async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
             " try bench_restart again." in text(refused)
         )
         stays_up(app, stop)
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         restarted = await client.call_tool("bench_restart")
@@ -1139,6 +1150,24 @@ def drop_in_meter(path) -> None:
     folder = path.parent / daemon.DRIVERS_FOLDER
     folder.mkdir(exist_ok=True)
     (folder / "serialmeter.py").write_text(SERIAL_DROP_IN)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("model", "suggestion"),
+    [("DMM4020", "dmm4020"), ("8808A", "fluke8808a"), ("45", "fluke45")],
+)
+async def test_bench_scan_uses_the_connected_meters_identity(
+    tmp_path, monkeypatch, model, suggestion
+):
+    sysfs = FakeTtys(tmp_path / "sys")
+    sysfs.add_cable("ttyUSB0", "3-2.4")
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", sysfs.dev)
+    path = write_bench(tmp_path, SERIAL_UNIT_TABLE.replace("serialmeter", "dmm4020"))
+    result = await scan(path, sysfs, meter_model=model)
+    [cable] = result["serial_ports"]
+    assert cable["unit"] == "meter"
+    assert f'use driver = "{suggestion}"' in cable["notes"][0]
 
 
 @pytest.mark.anyio

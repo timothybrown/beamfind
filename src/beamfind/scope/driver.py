@@ -1737,9 +1737,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
-        """Read the scope's channels, timebase, trigger and acquisition without
-        changing settings or interrupting a pending arm. The trigger fields
-        source, slope and level_v are omitted unless the trigger type reads as edge.
+        """Check the scope's settings and status without changing them.
+        Read the channels, timebase, trigger and acquisition without interrupting
+        a pending arm. The trigger fields source, slope and level_v are omitted
+        unless the trigger type reads as edge.
         A null reading is unavailable or inapplicable. An unread trigger state
         is "unknown". See notices for what the trigger reply can establish.
         Includes fixed outputs, the last capture ID and the live lease's
@@ -1808,13 +1809,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
-        """Set any subset of channels, timebase, edge trigger and acquisition,
+        """Change the scope's settings, start recording or stop recording.
+        Set any subset of channels, timebase, edge trigger and acquisition,
         then optionally run continuously (true) or stop (false). Any trigger
         field selects edge. A level needs a channel source. Probe ratio is
         attenuation (10 for a 10× probe). The first change in a lease saves the
         setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.
-        Use <unit>_status for trigger state and its limitations."""
+        Use <instrument>_status for trigger state and its limitations."""
         worker = call.app.workers[self.unit.name]
         identity = worker.state.identity
         check_request(self, args, None if identity is None else identity.row)
@@ -2165,16 +2167,17 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(
         name="capture",
-        title="Capture a new scope record",
+        title="Save a scope recording",
         effect=Effect.CONFIGURE,
         always_load=True,
     )
     async def capture(self, call: CallContext, args: CaptureIn) -> CaptureOut:
-        """Take a new Single in Sample or Average and save the requested channels.
-        Turns on requested channels as needed and leaves the scope stopped. Wait
-        up to timeout_s (default 10 s) after the pre-trigger fill. With no trigger,
-        fail unless if_no_trigger is force. Use timeout_s=0 with force to sample
-        now. Returns summaries and previews. Use capture_window for samples.
+        """Save a new or on-screen recording and leave the scope stopped.
+        By default, take a new Single in Sample or Average and save the requested
+        channels, turning them on as needed. Wait up to timeout_s (default 10 s)
+        after the pre-trigger fill. With no trigger, fail unless if_no_trigger
+        is force. Use timeout_s=0 with force to sample now. Returns summaries
+        and previews. Use capture_window for samples.
         With record="on_screen", read already enabled channels on a stopped scope."""
         unit = self.unit.name
         on_screen = args.record == "on_screen"
@@ -2206,17 +2209,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             before_framing=check_model,
         )
 
-    @tool(name="arm", title="Arm the scope for a transient", effect=Effect.CONFIGURE)
+    @tool(
+        name="arm", title="Set the scope to wait for a trigger", effect=Effect.CONFIGURE
+    )
     async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
-        """Start a new Sample Single on the requested channels and return once it
-        is waiting for its trigger, for a transient the caller then causes. Turns
-        on requested channels as needed. Refused if the trigger source is
-        already triggering: READY must hold for half a second, so a source
-        triggering more than about twice a second is refused. Take the record
-        with <unit>_fetch. Until then every
-        other write to the unit is refused; <unit>_configure with {"run": false}
-        alone cancels the arm. The arm lasts only as long as the session's lease
-        on the unit."""
+        """Set the scope to wait for a trigger, enabling requested channels as needed.
+        Start a new Sample Single on those channels. Cause the transient only
+        after this call returns with the scope waiting for its trigger.
+        Refused if the source is already triggering. READY must hold for half
+        a second, so a source triggering more than about twice a second is
+        refused. Take the record with <instrument>_fetch. Until then, you can
+        take screenshots with <instrument>_screenshot or cancel the arm with
+        <instrument>_configure and {"run": false} alone. Other writes are
+        refused. The arm lasts only as long as the session's lease on the scope."""
         unit = self.unit.name
         store = call.app.capture_store
         if store is None:
@@ -2373,14 +2378,20 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             unit=unit,
         )
 
-    @tool(name="fetch", title="Take the armed record", effect=Effect.CONFIGURE)
+    @tool(
+        name="fetch",
+        title="Get the pending scope recording",
+        effect=Effect.CONFIGURE,
+    )
     async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
-        """Take this session's pending arm's record (<unit>_arm). Wait up to
-        timeout_s (default 10 s) from this call for its trigger. With no trigger,
-        fail unless if_no_trigger is force. Leaves the scope stopped with its
-        trigger mode put back, and ends the arm, whatever the outcome, except a
-        fetch refused before any I/O for needing over 120 s, which keeps it.
-        Returns summaries and previews, as <unit>_capture does."""
+        """Get the scope recording requested earlier, waiting for a trigger if needed.
+        Use this session's pending <instrument>_arm. Wait up to timeout_s
+        (default 10 s) from this call for its trigger. With no trigger,
+        fail unless if_no_trigger is force. If the stimulus call is still
+        running or the fetch needs over 120 s, Beamfind refuses the fetch
+        before any I/O and keeps the arm pending. Otherwise, the fetch stops
+        the scope, restores its trigger mode and ends the arm even on failure.
+        Returns summaries and previews, as <instrument>_capture does."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
         arrived = call.app.monotonic()
@@ -2496,11 +2507,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def screenshot(
         self, call: CallContext, args: ScreenshotArgs
     ) -> ScreenshotOut:
-        """Return the screen as a PNG, even while armed. Read the run and trigger
-        states just before taking it. The trigger state can be stale and means
-        nothing while stopped. Temporarily select PNG and turn off the ink saver
-        if needed. put_back lists each verified change as [original, temporary].
-        The image isn't saved."""
+        """Return a PNG image of the scope's screen, even while the scope is armed.
+        Read the run and trigger states just before taking it. The trigger
+        state can be stale and means nothing while stopped. Temporarily select
+        PNG and turn off the ink saver if needed. put_back lists each verified
+        change as [original, temporary]. The image isn't saved."""
         if not self.supports("screen_image"):
             raise ToolError(self._absent("screen_image"), unit=self.unit.name)
 
@@ -2535,19 +2546,20 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(
         name="setup_snapshot",
-        title="Keep the scope's setup",
+        title="Save the scope's setup on the lab machine",
         effect=Effect.PASSIVE,
         read_only=False,
     )
     async def setup_snapshot(
         self, call: CallContext, args: SetupSnapshotArgs
     ) -> SetupSnapshotOut:
-        """Read the scope's whole setup (SET?, about 3 s) and keep it on the laptop
-        under a new ID, with the reason "asked for"; returns its record. It writes
-        only Beamfind's own store: it changes nothing on the scope, takes no lease
-        and never touches the scope's own setup slots. Beamfind also keeps the
-        setup by itself before the first change in each lease. <unit>_setup_list
-        lists what is kept."""
+        """Save a copy of the scope's full setup on the lab machine.
+        Read it with SET? (about 3 s), save it under a new ID with the reason
+        "asked for" and return its record. This writes only to Beamfind's store.
+        It changes nothing on the scope, takes no lease and never touches the
+        scope's own setup slots. Beamfind also saves the setup automatically
+        before the first change in each lease. <instrument>_setup_list lists
+        the saved setups."""
         self._needs_setups()
         # The result is built in the sequence, so the worker's notes reach it.
         return await self.sequence_call(
@@ -2559,14 +2571,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         )
 
     @tool(
-        name="setup_list", title="List the scope's kept setups", effect=Effect.PASSIVE
+        name="setup_list",
+        title="List saved setups for this scope",
+        effect=Effect.PASSIVE,
     )
     async def setup_list(self, call: CallContext, args: SetupListArgs) -> SetupListOut:
-        """The setups Beamfind keeps on the laptop for this scope, newest first:
-        each one's ID, model, firmware, when it was read, the session, why
-        ("before the first change", kept by itself before the first change in a
-        lease, or "asked for") and its size. Reads only the laptop's store, not
-        the scope."""
+        """List the setups saved on the lab machine for this scope, newest first.
+        Each entry gives the ID, model, firmware, time read, session, size
+        and reason ("before the first change" for an automatic save before
+        the first change in a lease, or "asked for"). Reads only Beamfind's
+        store, not the scope."""
         unit = self.unit.name
         try:
             # The disk reads' own threads (``App.disk_read_limiter``): a stalled
@@ -2610,24 +2624,27 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(
         name="setup_restore",
-        title="Restore a kept scope setup",
+        title="Restore a saved scope setup",
         effect=Effect.CONFIGURE,
     )
     async def setup_restore(
         self, call: CallContext, args: SetupRestoreArgs
     ) -> SetupRestoreOut:
-        """Send a setup kept by <unit>_setup_snapshot or kept automatically back to
-        the scope, from the same model and firmware only. It keeps the current
-        setup first, with the reason "asked for", and returns that record as
-        replaced. Replaying it puts the earlier settings back as far as the
+        """Save the current scope setup and restore a saved one, asking the scope to stop.
+        Use only a setup saved automatically or by <instrument>_setup_snapshot
+        on the same model and firmware. Beamfind saves the current setup
+        with the reason "asked for" and returns that record as replaced.
+        Restoring the setup puts back earlier settings as far as the
         scope allows. Channel offsets can be clipped. Notes warn when saved
         values differ from the readings after restore. Every header is checked
-        before anything is sent. The setup comes back stopped, the panel unlocked
-        and aliases off; on the bench, a scope already stopped kept the record on
-        screen when the restore sent its run state stopped. The scope is silent
-        about 11 s afterwards. Reports each setting that differs, or that wasn't
-        read, as read before and after ("not read"; "doesn't apply" for one with
-        no value on that side, such as an edge trigger's level on LINE)."""
+        before anything is sent. The setup requests a stop, an unlocked panel
+        and aliases off. Check running after the restore. The scope may still
+        be running or its state may be unknown. On the bench, a scope already
+        stopped kept the record on screen when the restore sent its run state
+        stopped. The scope is silent about 11 s afterwards. Reports each setting
+        that differs, or that wasn't read, as read before and after ("not read",
+        or "doesn't apply" for a setting with no value on that side, such as
+        an edge trigger's level on LINE)."""
         self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
@@ -2936,7 +2953,7 @@ class StatusArgs(ToolInput):
 
 
 class ScopeStatus(ToolResult):
-    """The scope as read, with the latest records kept for this unit."""
+    """The scope's current readings and latest saved records."""
 
     _generation: int = PrivateAttr()
     model: str
@@ -3010,7 +3027,7 @@ class SetupSnapshotOut(ToolResult):
 
 
 class SetupListOut(ToolResult):
-    """The unit's kept setups, newest first."""
+    """The scope's saved setups, newest first."""
 
     unit: str
     setups: list[SetupInfo]

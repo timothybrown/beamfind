@@ -72,7 +72,7 @@ ARM = {
     "label": "a grant for the tests",
 }
 RESERVE = {
-    "units": ["supply"],
+    "instruments": ["supply"],
     "minutes": 60,
     "purpose": "a sweep",
     "label": "the bridge's sweep",
@@ -510,7 +510,7 @@ async def test_a_later_hello_with_another_sessions_token_changes_nothing(
             assert json.loads(await r.line()) == PARSE_ERROR
             as_seen = await ok(r.call("bench_seen"))
             _, refused = await r.call("supply_configure", ch1(1.0))
-            released = await ok(r.call("bench_release", {"units": ["supply"]}))
+            released = await ok(r.call("bench_release", {"instruments": ["supply"]}))
             await r.send(bye_line(victim))  # nor can it say goodbye for it
             _, listed = await r.request("tools/list")
         assert app.arming.active(victim) is not None
@@ -698,7 +698,7 @@ async def test_connection_closed_after_commit_completes(app, short_socket_path):
     async with serving(app, short_socket_path) as path:
         async with raw(path, first=hello_line(token, "closing")) as r:
             await ok(r.call("supply_configure", ch1(5.0)))
-            await ok(r.call("bench_release", {"units": ["supply"]}))
+            await ok(r.call("bench_release", {"instruments": ["supply"]}))
             assert app.leases.snapshot() == []
             mark = len(sim.received)
             held = sim.hold_next("OUTPUT ON")

@@ -758,9 +758,9 @@ class SupplyLimitsTools:
             except JournalError as e:
                 ctx.note(f"couldn't audit the limits change: {e}")
 
-    @tool(name="limits_lower", title="Lower limits", effect=Effect.CONFIGURE)
+    @tool(name="limits_lower", title="Lower supply limits", effect=Effect.CONFIGURE)
     async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
-        """Lower Keithley 2220/2230 limits in the bench file and in this service.
+        """Lower the supply's limits in the bench file and in Beamfind.
         Give only the changes per row. Lower volts, amps or high_voltage_v,
         or request supply_volts_cap with a numeric voltage on a physical channel.
         V1+V2 and I1+I2 have no managed cap. Active output setpoints must fit when
@@ -1173,10 +1173,14 @@ class SupplyLimitsTools:
         return _Raised(result, None)
 
     @tool(
-        name="limits_raise", title="Raise limits", effect=Effect.ENERGIZE, armable=False
+        name="limits_raise",
+        title="Raise supply limits",
+        effect=Effect.ENERGIZE,
+        armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Raise Keithley 2220/2230 limits in the bench file and in this service.
+        """Raise supply limits, which can raise or remove a voltage cap.
+        This updates the bench file and the limits Beamfind enforces.
         Give before, the limits in force, and after, each with every row's
         volts, amps and explicit high_voltage_v. Include supply_volts_cap
         on physical channels only. V1+V2 and I1+I2 are required. Refuses a change

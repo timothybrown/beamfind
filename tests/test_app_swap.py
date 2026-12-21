@@ -137,7 +137,7 @@ async def test_swap_reaches_every_holder(tmp_path, session):
         assert cap.vlimit == 12.0 and cap.vlimit_on
         mark = len(sim.sent)
         result = await client.call_tool(
-            "command_set", {"unit": "supply", "command": "VOLT 6"}
+            "command_set", {"instrument": "supply", "command": "VOLT 6"}
         )
         assert result.is_error and "5.0 V" in text(result), text(result)
         assert all(cmd.text != "VOLTAGE 6" for cmd in sim.sent[mark:])
@@ -375,7 +375,7 @@ async def test_frozen_refuses_all_but_turning_off(tmp_path, session, set_live_en
             "expect_before": {"volts": 0.0, "amps": 0.1},
             "timer_s": 10,
         },
-        "command_set": {"unit": "supply", "command": "VOLT 1"},
+        "command_set": {"instrument": "supply", "command": "VOLT 1"},
     }
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
@@ -390,7 +390,7 @@ async def test_frozen_refuses_all_but_turning_off(tmp_path, session, set_live_en
         assert not app.journal.operations()
         with pytest.raises(ToolError, match="beamfind restart"):
             app.check_writable_bench()
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         assert not sim.remote
@@ -413,7 +413,7 @@ async def test_frozen_refuses_command_live(fake_app, session):
     fake_app.frozen_reason = "the rename could not be published"
     async with connected(fake_app, "legacy", session) as client:
         result = await client.call_tool(
-            "command_live", {"unit": "fake", "command": "BOOS 5"}
+            "command_live", {"instrument": "fake", "command": "BOOS 5"}
         )
     assert result.is_error and RESTART in text(result)
     assert b"BOOST 5\n" not in commands.received(fake_app)
@@ -1505,7 +1505,7 @@ async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
 
 
 ADD_SUPPLY2 = {
-    "unit": "supply2",
+    "instrument": "supply2",
     "after": {
         "driver": "keithley2230",
         "usb_serial": "7654321",

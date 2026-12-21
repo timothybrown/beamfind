@@ -522,7 +522,7 @@ def add_unit(doc: tomlkit.TOMLDocument, unit: str, table: Mapping[str, object]) 
     """Append the unit, its limits and its wiring in the example file's layout. A
     value of None is left out, and so is a limits table with no channels (a unit
     without outputs has none)."""
-    units = _table(doc, ("units",), "units table")
+    units = _table(doc, ("units",), "[units] table")
     if unit in units:
         raise BenchFileRefused(f"{unit} is already in the bench file")
 
@@ -619,7 +619,7 @@ def _keep_following_comments(
 def remove_unit(doc: tomlkit.TOMLDocument, unit: str) -> None:
     """Remove every part of a unit, keeping the required units table and the
     comments that aren't the unit's own."""
-    units = _table(doc, ("units",), "units table")
+    units = _table(doc, ("units",), "[units] table")
     if unit not in units:
         raise BenchFileRefused(f"{unit} isn't in the bench file")
     trailing = _keep_following_comments(doc, unit)

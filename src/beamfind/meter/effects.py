@@ -31,9 +31,9 @@ MIN MAX (DMM4020 Users Manual p. 4-19). On the Fluke 45 profile any of them, or 
 rate change, with a current function on either display needs the prompt: a real
 Fluke 45 moves between its current inputs by itself in autorange (Fluke 45 Users
 Manual p. 2-5), and some range codes depend on the rate (p. 5-25). On the
-DMM4020 profile they are ordinary: the owner accepted the mA range relay's brief break
-(about 4 ms on the bench, 2026-12-13), and its range codes don't depend on the
-rate (DMM4020 p. 4-22).
+DMM4020 profile these are ordinary settings even though the mA range relay
+briefly breaks the circuit (about 4 ms on the bench, 2026-12-13). Its range
+codes don't depend on the rate (DMM4020 p. 4-22).
 
 What the catalog alone decides (and the table repeats only as notes): ``*RST``
 is internal and unused, since it can change the current path; ``SAVE`` is

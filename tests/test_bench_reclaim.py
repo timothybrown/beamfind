@@ -124,9 +124,11 @@ async def test_reclaim_refuses_unknown_units_and_bad_lists(app, session):
     sim = app.sims["supply"]
     mark = len(sim.received)
     async with Client(server=build_server(app), mode="legacy") as c:
-        unknown = await c.call_tool("bench_reclaim", {"units": ["nope"]})
-        empty = await c.call_tool("bench_reclaim", {"units": []})
-        twice = await c.call_tool("bench_reclaim", {"units": ["supply", "supply"]})
+        unknown = await c.call_tool("bench_reclaim", {"instruments": ["nope"]})
+        empty = await c.call_tool("bench_reclaim", {"instruments": []})
+        twice = await c.call_tool(
+            "bench_reclaim", {"instruments": ["supply", "supply"]}
+        )
         log = await c.call_tool("bench_log", {"limit": 200})
     assert unknown.is_error
     assert "'nope' isn't in the bench file" in srv.text(unknown)

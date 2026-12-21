@@ -82,6 +82,7 @@ Put the built-in module in `src/beamfind/instruments/`. The loader in
 starting with `_`. Define the concrete class in that module. Choose a unique `model` for the bench
 file's `driver` key and a `catalog_file` naming a JSON file in `catalogs/`. Set the notice fields
 from step 10 even if no model has been checked yet.
+For other names the bench file can use, declare a tuple of unique driver names in `aliases` on the family class.
 
 - `src/beamfind/instruments/keithley2230.py` defines `Keithley2230(SupplyLimitsTools, Driver)`,
   model `keithley2230`. It handles the supply's tools, remote mode, output checks and protection.

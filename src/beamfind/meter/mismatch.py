@@ -114,7 +114,9 @@ def _parse(text: str, unit: UnitConfig, jacks: Collection[str] | None) -> Record
     for key, kind in _KEYS.items():
         value = data.get(key)
         if not isinstance(value, kind) or isinstance(value, bool):
-            raise TypeError(f"its {key} is {value!r}")
+            raise TypeError(
+                f"its {'meter name' if key == 'unit' else key} is {value!r}"
+            )
     record = Record(**{key: data[key] for key in _KEYS})
     if record.unit != unit.name:
         raise ValueError(f"its meter name is {record.unit!r}, not {unit.name!r}")

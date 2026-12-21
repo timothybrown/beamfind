@@ -621,7 +621,7 @@ REPLUG_XFAIL = stopped_xfail("capture")
 async def test_stopped_warning_at_reconnection(bench, same_scope):
     async with bench() as r:
         # The observer starts after startup. Give it the first identity too.
-        await tool(r, "command_query", unit="scope", command="*IDN?")
+        await tool(r, "command_query", instrument="scope", command="*IDN?")
         await interrupted(r)
         warning = stop_warning(r)
         generation = r.worker.state.generation

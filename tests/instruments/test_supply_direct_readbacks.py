@@ -46,7 +46,7 @@ async def test_unread_direct_settings(bench, monkeypatch, command, volts, amps):
 
         monkeypatch.setattr(sim, "handle", inject)
         result = await client.call_tool(
-            "command_set", {"unit": "supply", "command": command}
+            "command_set", {"instrument": "supply", "command": command}
         )
         assert not result.is_error, text(result)
         data = result.structured_content
@@ -81,7 +81,7 @@ async def test_unavailable_settings_do_not_supersede_warnings(bench, wire):
         assert VOLTS_ADVICE in lines and OFF_ADVICE in lines
         mark = len(sim.sent)
         result = await client.call_tool(
-            "command_live", {"unit": "supply", "command": wire + " 0.5"}
+            "command_live", {"instrument": "supply", "command": wire + " 0.5"}
         )
         assert result.is_error
         assert not sim.sent[mark:]

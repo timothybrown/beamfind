@@ -31,7 +31,7 @@ async def test_december_19_direct_queries(bench, wire, reply):
         for channel in sim.channels.values():
             channel.position = 0.0  # centre the traces as in the probe
         result = await client.call_tool(
-            "command_query", {"unit": "scope", "command": wire}
+            "command_query", {"instrument": "scope", "command": wire}
         )
         assert not result.is_error, srv.text(result)
         assert wire in tap.received
@@ -106,7 +106,7 @@ async def test_notice_in_three_places_only(bench):
             for reconnect in (False, True):
                 if reconnect:
                     sim.power_cycle()
-                args = {"unit": "scope", "command": "CH1:SCAle?"}
+                args = {"instrument": "scope", "command": "CH1:SCAle?"}
                 first = await client.call_tool("command_query", args)
                 later = await client.call_tool("command_query", args)
                 status = await client.call_tool("scope_status")
@@ -335,7 +335,7 @@ async def test_status_reports_quarantine_during_error_collection(bench, wire):
 
 async def change_scale(client):
     result = await client.call_tool(
-        "command_set", {"unit": "scope", "command": "CH1:SCAle 0.25"}
+        "command_set", {"instrument": "scope", "command": "CH1:SCAle 0.25"}
     )
     assert not result.is_error, srv.text(result)
 
@@ -353,7 +353,7 @@ async def test_status_names_only_the_live_leases_setup(bench, after):
             manual = (await read(client, "scope_setup_snapshot"))["setup"]
             assert store.get(original.id)[1] != store.get(manual["id"])[1]
         elif after == "released":
-            result = await client.call_tool("bench_release", {"units": ["scope"]})
+            result = await client.call_tool("bench_release", {"instruments": ["scope"]})
             assert not result.is_error
         else:
             clock.sleep(181)
@@ -361,7 +361,12 @@ async def test_status_names_only_the_live_leases_setup(bench, after):
             if after == "new lease":
                 result = await client.call_tool(
                     "bench_reserve",
-                    {"units": ["scope"], "minutes": 5, "label": "A", "purpose": "read"},
+                    {
+                        "instruments": ["scope"],
+                        "minutes": 5,
+                        "label": "A",
+                        "purpose": "read",
+                    },
                 )
                 assert not result.is_error
         status = await read(client)
@@ -511,7 +516,7 @@ async def test_direct_write_drops_the_previous_bench_snapshot(bench):
     async with bench() as (client, _sim, _tap, _app, _clock):
         await read(client)
         result = await client.call_tool(
-            "command_set", {"unit": "scope", "command": "SELect:CH2 ON"}
+            "command_set", {"instrument": "scope", "command": "SELect:CH2 ON"}
         )
         assert not result.is_error, srv.text(result)
         [unit] = (await read(client, "bench_status"))["units"]
@@ -530,7 +535,7 @@ async def test_direct_gain_write_observes_the_same_probe_limit(bench, bad):
                 (lambda _: b"?\n") if w == "CH1:PRObe:ID:TYPE?" else None
             )
         result = await client.call_tool(
-            "command_set", {"unit": "scope", "command": "CH1:PRObe:GAIN 0.1"}
+            "command_set", {"instrument": "scope", "command": "CH1:PRObe:GAIN 0.1"}
         )
         assert result.is_error
         assert ("couldn't read" if bad else "TPP0101") in srv.text(result)

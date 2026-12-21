@@ -1726,9 +1726,12 @@ def test_drop_in_driver_file_loads(tmp_path, unit_config):
     assert list(specs) == ["supply_read"]
 
 
-def test_duplicate_model_rejected(tmp_path):
+@pytest.mark.parametrize(
+    ("model", "extra"), [("twin", ""), ("other", '    aliases = ("twin",)\n')]
+)
+def test_duplicate_model_rejected(tmp_path, model, extra):
     first = write_drop_in(tmp_path, "first.py", "twin")
-    second = write_drop_in(tmp_path, "second.py", "twin")
+    second = write_drop_in(tmp_path, "second.py", model, extra=extra)
     with pytest.raises(ConfigError, match="twin") as caught:
         load_drivers(tmp_path)
     assert str(first) in str(caught.value)
@@ -1867,7 +1870,10 @@ def test_absent_config_dir_adds_no_drivers(tmp_path):
 
 
 def test_package_drivers_are_the_packages_own():
-    for model, cls in load_drivers(None).items():
+    drivers = load_drivers(None)
+    for alias in ("dmm4020", "fluke8808a"):
+        assert drivers.pop(alias) is drivers["fluke45"]
+    for model, cls in drivers.items():
         assert cls.model == model
         assert cls.__module__.startswith("beamfind.instruments.")
         check_driver(cls)
@@ -2141,7 +2147,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
         ({"open_transport": None}, "make open_transport a classmethod"),
         (
             {"open_transport": classmethod(lambda cls: None)},
-            r"make open_transport a classmethod taking \(cls, unit\)",
+            r"make open_transport a classmethod taking \(cls, instrument\)",
         ),
         (
             {"open_transport": staticmethod(lambda unit: None)},

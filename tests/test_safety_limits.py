@@ -576,7 +576,7 @@ def test_another_sessions_lease_blocks_only_the_individual_stop(bench, reverse):
     holder, other = (b.b, b.a) if reverse else (b.a, b.b)
     b._begin("explicit reservation")
     args = {
-        "units": [p.UNIT],
+        "instruments": [p.UNIT],
         "minutes": 1,
         "purpose": "stop control",
         "label": "reserved",

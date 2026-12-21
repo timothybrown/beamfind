@@ -1170,15 +1170,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="output_off",
-        title="Request a generator output stop",
+        title="Turn off generator outputs",
         effect=Effect.CONFIGURE,
         on_invalid=lambda driver, _: driver._still_off(),
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Request a stop on the generator's main output and check whether it reads off.
-        Its fixed outputs stay live. Omit channels to request a stop on all switchable
-        outputs. This jumps the queue without asking. Check each reading for off,
-        on or unknown. See cannot_switch for fixed outputs."""
+        """Ask the generator to turn off one or more outputs and check whether each reads off.
+        Fixed outputs stay live. Omit channels to request a
+        stop on all switchable outputs. This jumps the queue without asking.
+        Check each reading for off, on or unknown. See cannot_switch for fixed outputs."""
         unit = self.unit.name
         channels, lacking = self._named(args.channels)
         if not channels:
@@ -1302,9 +1302,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     next_step="Turn the output off before loading a waveform.",
                 )
 
-    @tool(name="arb_load", title="Load an arbitrary waveform", effect=Effect.CONFIGURE)
+    @tool(
+        name="arb_load",
+        title="Replace the generator's working waveform",
+        effect=Effect.CONFIGURE,
+    )
     async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
-        """Replace the waveform in the generator's edit memory.
+        """Replace the waveform in the generator's editing area with the supplied samples.
         Give one cycle of sample codes in order.
         Turn off any channel that may play it first."""
         memory = self._waveforms()
@@ -1334,10 +1338,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
 
     @tool(
-        name="arb_save", title="Save an arbitrary waveform", effect=Effect.DESTRUCTIVE
+        name="arb_save",
+        title="Overwrite a saved generator waveform",
+        effect=Effect.DESTRUCTIVE,
     )
     async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
-        """Save the generator's edit memory into a user slot, replacing what is there.
+        """Replace the selected saved waveform with the one in the generator's editing area.
         Choose an unlocked slot that no channel or modulator has selected."""
         memory = self._waveforms()
         if not args.slot:
@@ -1817,13 +1823,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="preview_output_on",
-        title="Preview generator turn-on",
+        title="Preview turning on generator outputs",
         effect=Effect.PASSIVE,
     )
     async def preview_output_on(
         self, call: CallContext, args: PreviewOnArgs
     ) -> PreviewOnResult:
-        """Preview a generator turn-on without changing the signal or switching on.
+        """Preview turning on generator outputs without changing signals or switching any output on.
         Beamfind may release a panel lock when connecting. Copy arguments exactly
         to output_on. Check blocked if no arguments are returned. By default the
         preview adds a margin to the peaks within the bench limits and any
@@ -2026,9 +2032,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if op_id is not None:
                 book.settle(op_id, status)
 
-    @tool(name="output_on", title="Turn the generator on", effect=Effect.ENERGIZE)
+    @tool(
+        name="output_on",
+        title="Turn on generator outputs",
+        effect=Effect.ENERGIZE,
+    )
     async def output_on(self, call: CallContext, args: OutputOnArgs) -> OutputOnResult:
-        """Turn on the generator's output within the voltage range you approve.
+        """Beamfind can turn on one or more generator outputs and set or remove the automatic shutoff timer.
+        This session can then change the signal within the approved voltage range without asking.
         Pass preview_output_on's arguments exactly. The envelope must contain the
         peaks and lie within the limits. Each channel must read off. Beamfind
         starts any timer before sending the turn-on. At the deadline it tries
@@ -2526,9 +2537,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if op_id is not None and not settled:
                 book.settle(op_id, status)
 
-    @tool(name="set_live", title="Change the live signal", effect=Effect.ENERGIZE)
+    @tool(
+        name="set_live",
+        title="Change the generator's live signal",
+        effect=Effect.ENERGIZE,
+    )
     async def set_live(self, call: CallContext, args: SetLiveArgs) -> SetLiveResult:
-        """Change the generator's live signal and approve its new voltage range.
+        """Change the generator's signal while its output is on and set or remove its shutoff timer.
+        This session can then change the signal within the approved voltage range without asking again.
         Copy preview_set_live's arguments exactly. The channel must read on.
         Each step must fit both the bench limits and the range spanning the
         starting peaks and the new approved range. An armed call must also fit
@@ -2637,13 +2653,13 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="preview_set_live",
-        title="Preview a live generator change",
+        title="Preview a change to the generator's live signal",
         effect=Effect.PASSIVE,
     )
     async def preview_set_live(
         self, call: CallContext, args: PreviewSetLiveArgs
     ) -> PreviewSetLiveResult:
-        """Preview a live generator change without changing the signal or switching on.
+        """Preview a live generator change without changing the signal or turning the output on.
         Beamfind may release a panel lock when connecting. Copy arguments exactly
         to set_live. Check blocked if no arguments are returned. Supply grant to
         get the notes for bench_arm."""
@@ -2688,8 +2704,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(name="trigger", title="Trigger the generator", effect=Effect.CONFIGURE)
     async def trigger(self, call: CallContext, args: TriggerArgs) -> TriggerResult:
-        """Trigger a generator burst or sweep within this session's approved range while live.
-        With the output on, the signal must also fit the current bench limits."""
+        """Send the generator a trigger for a burst or sweep.
+        While live, the signal must fit this session's approved range and the current bench limits."""
         unit = self.unit.name
         channel = self._one_channel(args.channel)
         arming = getattr(call.app, "arming", None)
@@ -2789,13 +2805,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
             ctx.record_outcome(op_id, status, outcome)
 
     @tool(
-        name="limits_lower", title="Tighten generator limits", effect=Effect.CONFIGURE
+        name="limits_lower",
+        title="Tighten generator voltage limits",
+        effect=Effect.CONFIGURE,
     )
     async def limits_lower(self, call: CallContext, args: LowerArgs) -> LimitsResult:
-        """Tighten the generator's voltage limits and end grants covering it.
-        This updates the bench file and running service. Give only the changed
-        bounds per channel. Decrease high or increase low in volts at the declared
-        load. Unless the output reads off, its peaks must fit the new limits."""
+        """Narrow the generator's voltage range and cancel temporary approvals from bench_arm that cover it.
+        This updates the bench file and running service on the lab machine.
+        Give only the changed bounds per channel. Decrease high or increase low
+        in volts at the declared load. Unless the output reads off, its peaks
+        must fit the new limits."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
             lambda ctx: self._lower(ctx, call, args),
@@ -2884,17 +2903,20 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="limits_raise",
-        title="Raise generator limits",
+        title="Widen generator voltage limits or change the assumed load",
         effect=Effect.ENERGIZE,
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Loosen the generator's voltage limits or change its declared load.
-        This updates the bench file and running service. Give high, low and load
-        for each channel in before and after. Copy change exactly from status
-        with the proposed after. A load change requires every switchable output
-        to read off and ends all grants covering this generator. Tighten bounds
-        separately. Each raise needs prompt approval."""
+        """Widen the generator's allowed voltage range or change the load Beamfind assumes.
+        Changes apply at once. A load change ends all temporary approvals
+        from bench_arm that cover this generator.
+        Beamfind saves the changes in the bench file and updates the running
+        service on the lab machine.
+        Give high, low and load for each channel in before and after. Copy change
+        exactly from status with the proposed after. A load change requires every
+        switchable output to read off.
+        Tighten bounds separately. Each raise needs prompt approval."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(
             lambda ctx: self._raise(ctx, call, args),

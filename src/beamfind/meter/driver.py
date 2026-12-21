@@ -426,7 +426,7 @@ class MeterDriver(Driver):
 
     @tool(name="status", title="Meter status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> MeterStatus:
-        """Read the meter's settings and show Beamfind's last saved reading.
+        """Read the meter's settings and show the last reading if Beamfind has one.
         This takes no new measurement and does not put the meter in remote.
         read_at records when Beamfind received the reply. For no_data, it
         marks when the read attempt ended or Beamfind skipped the sample.
@@ -473,7 +473,7 @@ class MeterDriver(Driver):
 
     @tool(name="read", title="Take a meter reading", effect=Effect.PASSIVE)
     async def read(self, call: CallContext, args: ReadArgs) -> ReadResult:
-        """Take a reading from the meter.
+        """Request one or more readings from the meter.
         "fresh" requests a new measurement. "latest" returns the displayed value,
         which can be arbitrarily old in trigger types 2 to 5. Touch Hold and
         MIN MAX can return old values even with "fresh". Check may_be_arbitrarily_old.
@@ -491,11 +491,11 @@ class MeterDriver(Driver):
             call, "read", lambda ctx: take_readings(self, ctx, args, call.app.wall)
         )
 
-    @tool(name="configure", title="Configure the meter", effect=Effect.CONFIGURE)
+    @tool(name="configure", title="Change meter settings", effect=Effect.CONFIGURE)
     async def configure(
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
-        """Change the meter's measurement settings.
+        """Ask the meter to change its settings, which can start or stop current measurement.
         Check the wiring first. Resistance, continuity and diode tests pass
         current through the circuit. Choose at most one function on one display or
         clear_secondary. A primary function change can clear the secondary.
@@ -519,16 +519,21 @@ class MeterDriver(Driver):
 
     @tool(
         name="current_path",
-        title="Switch the meter's current path",
+        title="Change meter settings that can affect the circuit",
         effect=Effect.ENERGIZE,
         armable=False,
     )
     async def current_path(
         self, call: CallContext, args: CurrentPathArgs
     ) -> CurrentPathResult:
-        """Switch the meter into or out of current measurement, which can open or close the circuit it is wired into.
-        Check the wiring and both displays first. Each call needs approval.
+        """Changing how the meter measures current can open or close the circuit.
+        Even a range or speed change can affect the current path.
+        Check the wiring and both displays first.
+        This call can start or stop current measurement, change the primary
+        display's range or change the meter's speed.
+        Each call needs approval in Claude Code's prompt.
         Never recall a setup at the panel during a call, even in remote.
+        Changing the primary function can clear the secondary display.
         Choose a function, a clear (secondary, rel, minmax or db), a primary
         range or autorange, or a rate. Clearing db also clears REL and
         MIN MAX and can restore autorange. A function can include a rate, and a

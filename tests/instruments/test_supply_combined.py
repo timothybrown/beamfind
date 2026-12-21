@@ -677,7 +677,7 @@ async def test_command_set_on_a_member_is_refused_while_combined(bench):
 
         async def send(command):
             return await client.call_tool(
-                "command_set", {"unit": "supply", "command": command}
+                "command_set", {"instrument": "supply", "command": command}
             )
 
         for command in ("VOLTAGE 5", "APPLY CH2,5,0.1"):
@@ -716,7 +716,12 @@ async def test_held_pair_counts_from_output_on(
         )
         reserved = await client.call_tool(
             "bench_reserve",
-            {"units": ["supply"], "minutes": 10, "purpose": "timer", "label": "sweep"},
+            {
+                "instruments": ["supply"],
+                "minutes": 10,
+                "purpose": "timer",
+                "label": "sweep",
+            },
         )
         assert not reserved.is_error, text(reserved)
         before = {"volts": 5, "amps": 0.05}
@@ -797,7 +802,7 @@ async def test_paired_readback_keeps_ch3s_continuous_timer(bench):
         ch3.timer_on, ch3.timer_delay = True, 600
         panel_on(sim, "CH3")
         held = await client.call_tool(
-            "command_set", {"unit": "supply", "command": "DISP:TEXT:CLE"}
+            "command_set", {"instrument": "supply", "command": "DISP:TEXT:CLE"}
         )
         assert not held.is_error, text(held)
         status = await client.call_tool("supply_status", {})
@@ -1029,7 +1034,7 @@ async def test_configure_refuses_a_pair_with_only_ch2_live(bench, rows, name):
     async with bench(path=rows) as (app, sim, _, client):
         assert not any(sim.channels[ch].enabled for ch in ("CH1", "CH2"))
         await enter(client, "series")
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         sim.panel_press_output()
@@ -1116,7 +1121,7 @@ async def test_direct_sets_reaching_a_member_are_refused_while_combined(bench, r
             ("APPL CH2,0.5,0.1", "Direct sets on CH2 are refused"),
         ):
             result = await client.call_tool(
-                "command_set", {"unit": "supply", "command": command}
+                "command_set", {"instrument": "supply", "command": command}
             )
             assert result.is_error and why in text(result), text(result)
         sent = sim.received[mark:]
@@ -1128,7 +1133,7 @@ async def test_bare_sets_require_a_verified_ch3_while_combined(bench):
 
         async def send(command):
             return await client.call_tool(
-                "command_set", {"unit": "supply", "command": command}
+                "command_set", {"instrument": "supply", "command": command}
             )
 
         sim.panel_combine("SERIES")
@@ -1483,7 +1488,9 @@ async def test_pair_needs_settled_voltages_in_the_same_mode(
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series")
         if tool == "idle":
-            released = await client.call_tool("bench_release", {"units": ["supply"]})
+            released = await client.call_tool(
+                "bench_release", {"instruments": ["supply"]}
+            )
             assert not released.is_error, text(released)
             await settle(app)
         reading = sim._reading
@@ -1523,7 +1530,7 @@ async def test_pair_needs_settled_voltages_in_the_same_mode(
 async def test_idle_yields_the_second_mode_read_to_a_stop(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series")
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         release = sim.hold_next("MEASURE:VOLTAGE? ALL")
@@ -1545,7 +1552,7 @@ async def test_idle_yields_the_second_mode_read_to_a_stop(bench, rows):
 async def test_an_off_combined_supply_reads_idle(bench, rows):
     async with bench(path=rows) as (app, sim, _, client):
         await enter(client, "series", {"V1+V2": {"volts": 25, "amps": 0.5}})
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         snapshot = await idle_snapshot(app)
@@ -1574,7 +1581,7 @@ async def test_idle_resolves_ch2_after_the_pair_timer_expires(
             on = await turn_on(client, {"V1+V2": (5, 0.1)}, timer_s=5)
         assert not on.is_error, text(on)
         app.sleep(6)
-        released = await client.call_tool("bench_release", {"units": ["supply"]})
+        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not released.is_error, text(released)
         await settle(app)
         assert not sim.live() and not sim.master

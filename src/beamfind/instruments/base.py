@@ -419,7 +419,7 @@ class ToolSpec:
         if self.unit is not None:
             if not isinstance(self.unit, str):
                 raise TypeError(
-                    f"{name}: unit must be an instrument name, not {self.unit!r}"
+                    f"{name}: expected an instrument name, got {self.unit!r}"
                 )
             if not UNIT_NAME.fullmatch(self.unit) or self.unit in RESERVED_UNIT_NAMES:
                 raise ValueError(f"{name}: {self.unit!r} isn't an instrument name")
@@ -668,6 +668,7 @@ class Driver:
     """
 
     model: ClassVar[str]
+    aliases: ClassVar[tuple[str, ...]] = ()
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -710,7 +711,7 @@ class Driver:
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
                 raise TypeError(
-                    f"{cls.__qualname__}.simulator must be a function (unit,"
+                    f"{cls.__qualname__}.simulator must be a function (instrument,"
                     " state_file, kill_after, stall_after) -> SimDevice, or None, not"
                     f" {simulator!r}"
                 )
@@ -722,7 +723,8 @@ class Driver:
         """Check the driver class and the unit. ``sleep`` is every wait the driver
         makes, such as settling; the App passes its own (Task 18)."""
         check_driver(type(self))
-        if unit.driver != self.model:
+        aliases = vars(type(self)).get("aliases", Driver.aliases)
+        if unit.driver != self.model and unit.driver not in aliases:
             raise ConfigError(
                 f"instrument {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
             )
@@ -1357,7 +1359,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
-            "make open_transport a classmethod taking (cls, unit), as the base's is:"
+            "make open_transport a classmethod taking (cls, instrument), as the base's is:"
             f" the worker opens each connection with it, not {opener!r}"
         )
     if cls.line_framing is None:

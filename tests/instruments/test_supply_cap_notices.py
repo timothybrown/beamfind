@@ -760,7 +760,7 @@ async def test_late_live_refusal_updates_advice_without_a_new_snapshot(
         monkeypatch.setattr(driver, "live_predicates", before_check)
         monkeypatch.setattr(driver, "hand_back", observe)
         result = await client.call_tool(
-            "command_set", {"unit": "supply", "command": "APPLY CH1,2,0.4"}
+            "command_set", {"instrument": "supply", "command": "APPLY CH1,2,0.4"}
         )
         assert result.is_error and sim.live() == {"CH1"}, text(result)
         assert sim.channels["CH1"].amps == 1.2
@@ -795,7 +795,7 @@ async def test_latest_setup_verdict_also_selects_the_limit_advice(bench, monkeyp
         monkeypatch.setattr(SequenceContext, "send", after_value)
         # A passive direct query leaves setup's snapshot in place.
         result = await client.call_tool(
-            "command_query", {"unit": "supply", "command": "*IDN?"}
+            "command_query", {"instrument": "supply", "command": "*IDN?"}
         )
         assert not result.is_error and sim.live() == {"CH1"}
         lines = await supply_notices(client)

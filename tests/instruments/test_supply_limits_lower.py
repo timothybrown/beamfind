@@ -1528,7 +1528,7 @@ async def test_waiting_cap_stands_until_confirmed(bench, session, case):
         assert any(n.endswith(TARGET) for n in await supply_notices(client))
         if case == "combine":
             sim.panel_combine("SERIES")
-        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        reclaimed = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
         assert any(n.endswith(TARGET) for n in await supply_notices(client))
         mark = len(sim.received)
@@ -1587,7 +1587,7 @@ async def test_waiting_cap_follows_the_new_policy_even_if_a_stop_is_queued(
     bench, session, change
 ):
     async with restart_with_waiting_cap(bench, session) as (app, sim, client):
-        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        reclaimed = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
         # The first write can't install the cap. The limits tool changes policy
         # but yields to a turn-off before it can follow or read back the cap.
@@ -1657,7 +1657,7 @@ async def test_restart_reports_waiting_caps_until_rechecked(
         for name in sim.channels.keys() - expected.keys():
             assert not any(name in n and "cap" in n for n in before)
 
-        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        reclaimed = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
         standing = [generic, *pending]
         assert set(standing) <= set(await supply_notices(client))
@@ -1679,7 +1679,7 @@ async def test_output_on_refuses_a_waiting_cap_that_stays_too_high(bench, sessio
         assert any(n.endswith(". The target for CH1 is 3 V") for n in state.notices)
         assert not (await client.call_tool("supply_status", {})).is_error
         assert any(n.endswith(TARGET) for n in await supply_notices(client))
-        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        reclaimed = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
         assert any(n.endswith(TARGET) for n in await supply_notices(client))
@@ -1710,7 +1710,7 @@ async def test_output_on_after_restart_with_waiting_cap(bench, session):
         assert refused.is_error and "bench_reclaim" in text(refused)
         assert not any(t.field == "master" for t in sim.transitions[mark:])
         assert len(sim.sent) == start
-        reclaimed = await client.call_tool("bench_reclaim", {"units": ["supply"]})
+        reclaimed = await client.call_tool("bench_reclaim", {"instruments": ["supply"]})
         assert not reclaimed.is_error, text(reclaimed)
         assert reclaimed.structured_content["reclaimed"] == ["supply"]
         assert sim.channels["CH1"].vlimit == 5 and not sim.master

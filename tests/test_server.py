@@ -663,12 +663,14 @@ async def test_supply_detail_moved_to_tools(app):
     # And the tools show them: the search gives the notes, a refusal its reason,
     # each with the unit's own name.
     async with Client(server=build_server(app), mode="legacy") as c:
-        found = await c.call_tool("command_search", {"unit": "supply", "query": "*IDN"})
+        found = await c.call_tool(
+            "command_search", {"instrument": "supply", "query": "*IDN"}
+        )
         assert found.structured_content["catalog_notes"] == catalog.notes
         # An ordinary ten-hit search, whose text is the compact form, still says
         # which channel VOLTage acts on, in its text.
         voltage = await c.call_tool(
-            "command_search", {"unit": "supply", "query": "voltage"}
+            "command_search", {"instrument": "supply", "query": "voltage"}
         )
         assert '"args"' not in voltage.content[0].text  # the compact form
         assert "selected channel" in voltage.content[0].text
@@ -677,7 +679,7 @@ async def test_supply_detail_moved_to_tools(app):
             ("OUTP OFF", "use supply_output_on, supply_output_off or supply_configure"),
         ):
             result = await c.call_tool(
-                "command_set", {"unit": "supply", "command": command}
+                "command_set", {"instrument": "supply", "command": command}
             )
             assert result.is_error
             assert words in result.content[0].text, result.content[0].text
@@ -768,6 +770,7 @@ async def test_setup_prompt_text(app, session):
         assert isinstance(message.content, TextContent)
         guide = message.content.text
         assert "bench_file_edit" in guide
+        assert "Give the instrument's name in `instrument`" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
         for cue in (
@@ -847,6 +850,7 @@ def test_instructions_cover_the_working_rules():
     # Every rule that binds every call is in the neutral text (Task 13b).
     flat = " ".join(INSTRUCTIONS.split())
     for words in (
+        "Each has tools <instrument>_<tool>.",
         # Approval: only the prompt for a marked tool, or a grant approved in it.
         "Claude Code asks the user before every call of a marked tool",
         "The only other approval is an arming grant",
@@ -1129,16 +1133,16 @@ async def test_every_tools_result_matches_its_listed_output_schema(
                 "supply_limits_lower", {"limits": {"CH1": {"volts": 11}}}
             ),
             "command_search": await c.call_tool(
-                "command_search", {"unit": "supply", "query": "voltage limit"}
+                "command_search", {"instrument": "supply", "query": "voltage limit"}
             ),
             "command_query": await c.call_tool(
-                "command_query", {"unit": "supply", "command": "VOLT:LIM?"}
+                "command_query", {"instrument": "supply", "command": "VOLT:LIM?"}
             ),
             "command_set": await c.call_tool(
-                "command_set", {"unit": "supply", "command": "VOLT 2.5"}
+                "command_set", {"instrument": "supply", "command": "VOLT 2.5"}
             ),
             "command_live": await c.call_tool(
-                "command_live", {"unit": "supply", "command": "OUTP ON"}
+                "command_live", {"instrument": "supply", "command": "OUTP ON"}
             ),
         }
         preview = await c.call_tool("supply_preview_output_on", {"channels": ["CH1"]})
@@ -1195,17 +1199,17 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_reserve"] = await c.call_tool(
             "bench_reserve",
             {
-                "units": ["supply"],
+                "instruments": ["supply"],
                 "minutes": 30,
                 "purpose": "a sweep",
                 "label": "session A",
             },
         )
         results["bench_release"] = await c.call_tool(
-            "bench_release", {"units": ["supply"]}
+            "bench_release", {"instruments": ["supply"]}
         )
         results["bench_reclaim"] = await c.call_tool(
-            "bench_reclaim", {"units": ["supply"]}
+            "bench_reclaim", {"instruments": ["supply"]}
         )
         results["bench_file_read"] = await c.call_tool("bench_file_read")
         results["bench_scan"] = await c.call_tool("bench_scan")
@@ -1213,7 +1217,7 @@ async def test_every_tools_result_matches_its_listed_output_schema(
         results["bench_file_edit"] = await c.call_tool(
             "bench_file_edit",
             {
-                "unit": "supply2",
+                "instrument": "supply2",
                 "after": {
                     "driver": "keithley2230",
                     "usb_serial": "7654321",
@@ -2789,7 +2793,7 @@ async def _set_live(built, c, session, quantity, value):
 async def _command_set(built, c, session, quantity, value):
     channel, volts, amps = _tried(quantity, value)
     command = f"APPLY {channel},{volts},{amps}"
-    return await _called(c, "command_set", {"unit": "supply", "command": command})
+    return await _called(c, "command_set", {"instrument": "supply", "command": command})
 
 
 async def _command_live(built, c, session, quantity, value):

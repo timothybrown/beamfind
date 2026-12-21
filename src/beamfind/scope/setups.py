@@ -1,5 +1,5 @@
 """The scope's setup store (Design 8): each setup the driver reads with ``SET?``,
-kept on the laptop.
+kept on the lab machine.
 
 - **One JSON file a setup,** ``<id>.json`` under the store's root
   (``<state_dir>/scope/<unit>/setups/``), holding the record's fields and the

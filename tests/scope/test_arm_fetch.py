@@ -205,7 +205,7 @@ async def test_a_write_after_a_replug_ends_the_lost_arm_and_goes_ahead(bench):
         ("scope_configure", {"channels": {"CH1": {"enabled": True}}}),
         ("scope_capture", {"channels": ["CH4"]}),
         ("scope_arm", {"channels": ["CH4"]}),
-        ("command_set", {"unit": "scope", "command": MODE}),
+        ("command_set", {"instrument": "scope", "command": MODE}),
     ],
 )
 async def test_every_write_refused_while_armed_except_exact_run_false(
@@ -506,10 +506,12 @@ async def test_panel_single_after_done_before_fetch_refused(bench):
 async def test_command_set_has_no_permit_while_armed(bench):
     async with bench() as r:
         await arm(r)
-        args = {"unit": "scope", "command": MODE}
+        args = {"instrument": "scope", "command": MODE}
         await tool(r, "command_set", refusal=PENDING, **args)
         assert r.sent == []
-        query = await tool(r, "command_query", unit="scope", command="TRIGger:A:MODe?")
+        query = await tool(
+            r, "command_query", instrument="scope", command="TRIGger:A:MODe?"
+        )
         assert query["reply"].strip().upper().startswith("NORM")
         assert r.sim.running and r.driver.pending_arm is not None
 

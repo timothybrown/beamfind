@@ -64,7 +64,7 @@ async def held_after_takeover(app, sim, client, *, live=False):
 
 async def direct(client, command):
     result = await client.call_tool(
-        "command_query", {"unit": "supply", "command": command}
+        "command_query", {"instrument": "supply", "command": command}
     )
     return result
 
@@ -315,7 +315,7 @@ async def test_interrupted_direct_write(bench, monkeypatch):
         assert e.OFF_ADVICE in await e.status(client)
         garble_after(sim, monkeypatch, "CURRENT 0.5")
         result = await client.call_tool(
-            "command_set", {"unit": "supply", "command": "CURRENT 0.5"}
+            "command_set", {"instrument": "supply", "command": "CURRENT 0.5"}
         )
         assert not result.is_error, text(result)
         assert result.structured_content["after"] is None
@@ -336,7 +336,7 @@ async def test_interrupted_direct_voltage_write(bench, monkeypatch):
         assert any(n.startswith(excess) for n in await e.status(client))
         garble_after(sim, monkeypatch, "VOLTAGE 4")
         result = await client.call_tool(
-            "command_set", {"unit": "supply", "command": "VOLTAGE 4"}
+            "command_set", {"instrument": "supply", "command": "VOLTAGE 4"}
         )
         assert not result.is_error, text(result)
         assert result.structured_content["after"] is None
@@ -372,7 +372,7 @@ async def test_warning_kept_without_a_superseding_write(
                 sim.error_on_next(write, -222, "Data out of range")
             mark = len(sim.received)
             result = await client.call_tool(
-                "command_set", {"unit": "supply", "command": write}
+                "command_set", {"instrument": "supply", "command": write}
             )
             monkeypatch.undo()
             if write == "CURRENT 1.5":
@@ -405,7 +405,7 @@ async def released(app, sim, client):
     """A status, then the unit handed back (a 2230 is back in local already)."""
     before = await e.status(client)
     if app.workers["supply"].state.remote == "held":
-        result = await client.call_tool("bench_release", {"units": ["supply"]})
+        result = await client.call_tool("bench_release", {"instruments": ["supply"]})
         assert not result.is_error, text(result)
         await settle(app)
     assert app.workers["supply"].state.remote == "local" and not sim.remote
@@ -536,7 +536,9 @@ async def test_standing_advice_after_a_hold(bench, route):
         assert state.remote == "held"
         mark = len(sim.received)
         if route == "release":
-            result = await client.call_tool("bench_release", {"units": ["supply"]})
+            result = await client.call_tool(
+                "bench_release", {"instruments": ["supply"]}
+            )
             assert not result.is_error
             await settle(app)
             assert state.remote == "local"

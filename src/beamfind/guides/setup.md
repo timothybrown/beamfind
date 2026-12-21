@@ -32,8 +32,11 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      unknown. Check the cable and node and repeat the scan.
    - For a serial instrument, ask the user to read its RS-232 settings from
      its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
-     Match them exactly. For a DMM4020, 8808A or Fluke 45, use `fluke45` and
-     the meter's own serial for `instrument_serial`. Confirm flow control is
+     Match them exactly. If Beamfind hasn't identified the meter, ask the user
+     for its model. Use `driver = "dmm4020"` for a DMM4020, `driver = "fluke8808a"`
+     for an 8808A or `driver = "fluke45"` for a Fluke 45. Use `fluke45` for a
+     `FLUKE, 45` reply, which a DMM4020 or 8808A also gives in emulation mode.
+     Use the meter's own serial for `instrument_serial`. Confirm flow control is
      `none`. Ask the user to turn off print-only mode and close the menu.
 
 3. Ask what's connected to each channel, one at a time. Record the connections
@@ -97,8 +100,9 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    limits inside `after`. Repeat the preview if either changes.
 
    Tell the user to read every value in Claude Code's permission prompt
-   before approving. Call `bench_file_edit` with a short reason. To add an
-   instrument, put all its settings in `after` and omit `before`. Include the
+   before approving. Call `bench_file_edit` with a short reason.
+   Give the instrument's name in `instrument`. To add an instrument, put
+   all its settings in `after` and omit `before`. Include the
    driver that controls the instrument (`driver`), both serial numbers, the
    setup version, wiring date, wiring, and for a supply its timer and limits.
    For a meter, include its cable's IDs, line settings and `current_jack`.
@@ -118,7 +122,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
 6. For later changes, start with a fresh `bench_file_read`.
    - If the meter doesn't answer, check its power, cable, menu and RS-232
      settings with the user. Correct a wrong line setting with an approved
-     `bench_file_edit`. Give the meter's name in `unit` and a short `reason`.
+     `bench_file_edit`. Give the meter's name in `instrument` and a short `reason`.
      Copy only the fields to fix from `bench_file_read` into `before` and
      give matching keys in `after`, for example `{"baud": 4800}` in `before`
      and `{"baud": 9600}` in `after` if the meter is set to 9600. Restart as

@@ -1056,5 +1056,7 @@ def _unit_list(units: object) -> list[str]:
     if not isinstance(units, (list, tuple)) or not all(
         isinstance(u, str) for u in units
     ):
-        raise ValueError(f"units must be a list of instrument names, not {units!r}")
+        raise ValueError(
+            f"instruments must be a list of instrument names, not {units!r}"
+        )
     return list(units)

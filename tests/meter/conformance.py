@@ -1105,9 +1105,9 @@ async def check_entering_current_on_a_declared_10a_jack_is_ordinary_then_probed(
 async def check_a_confirmed_ma_probe_records_a_mismatch_and_an_inconclusive_one_doesnt(
     family, make_sim, tmp_path, *, panel: Panel, **_
 ) -> None:
-    # The lead in the mA jack on a declared 10 A jack: the one entry happens (the
-    # owner's accepted risk), the probe right after it reports the mismatch and
-    # records it, and the next entry needs the prompt.
+    # With 10 A declared and the lead in the mA jack, the meter can start
+    # measuring current once before the probe reports and records the mismatch.
+    # The next entry needs the prompt.
     async with meter_rig(family, make_sim, tmp_path, unit=_lead(family, "10A")) as rig:
         _dmm4020(rig)
         panel.move_lead(rig.sim, "mA")
