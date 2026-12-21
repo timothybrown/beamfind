@@ -1116,6 +1116,9 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     r.app.journal.intent = intent
     r.tap.before = None
 
+    # The family names its own fixed outputs as live.
+    fixed = [f"{line}." for line in r.app.drivers["wave"].always_live()]
+
     async def check_preview(state):
         preview = await r.client.call_tool("wave_status", {"after": after})
         assert not preview.is_error, text(preview)
@@ -1125,6 +1128,7 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
             "wave_limits_raise" in n
             and "every switchable output" in n
             and "wave_output_off" in n
+            and all(line in n for line in fixed)
             for n in data["notices"]
         )
 
@@ -1134,6 +1138,7 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
     await check_preview("on")
     live = await r.client.call_tool("wave_limits_raise", args)
     assert live.is_error and "wave_output_off" in text(live)
+    assert all(line in text(live) for line in fixed), text(live)
     assert r.path.read_bytes() == original and not events
     assert r.app.arming.active(r.session.token)
     r.adapter.turn_off(r.sim)

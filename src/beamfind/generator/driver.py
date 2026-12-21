@@ -103,7 +103,7 @@ from beamfind.workers import (
 # What a turn-off that didn't read off says (the 2230's wording).
 STILL_OFF = (
     "Try bench_safe to stop switchable outputs past any lease. If it cannot confirm"
-    " off, stop the generator at the panel. Treat Trigger Out as live."
+    " off, stop the generator at the panel. Treat its fixed outputs as live."
 )
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
@@ -445,7 +445,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             notices.append(
                 f"{unit}_limits_raise requires every switchable output to read off"
                 f" before a load change. Use {unit}_output_off and verify with"
-                f" {unit}_status. Treat Trigger Out as live."
+                f" {unit}_status.{self._fixed_live()}"
             )
         if ctx.frozen_notice:
             notices.append(ctx.frozen_notice)
@@ -1175,7 +1175,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Request a stop on the generator's main output and check whether it reads off.
-        Treat Trigger Out as live. Omit channels to request a stop on all switchable
+        Its fixed outputs stay live. Omit channels to request a stop on all switchable
         outputs. This jumps the queue without asking. Check each reading for off,
         on or unknown. See cannot_switch for fixed outputs."""
         unit = self.unit.name
@@ -1373,6 +1373,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     # Turning on and live changes. The envelope a person approves bounds the
     # turn-on; the cover it leaves bounds every unmarked live write after it.
+
+    def _fixed_live(self) -> str:
+        """Each fixed output named live, from the family's own words, each after
+        a space; empty for a generator with none."""
+        return "".join(f" {line}." for line in self.always_live())
 
     def _book(self) -> TimerBook:
         """The service timer every turn-on and live change arms. Without it,
@@ -2791,7 +2796,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 + ", ".join(problems),
                 next_step=(
                     f"Use {self.unit.name}_output_off and verify off with"
-                    f" {self.unit.name}_status. Treat Trigger Out as live."
+                    f" {self.unit.name}_status.{self._fixed_live()}"
                 ),
             )
 
