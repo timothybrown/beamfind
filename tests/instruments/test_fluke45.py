@@ -142,8 +142,9 @@ async def test_conformance(check, tmp_path):
 # --- The model table, identity and notices ---------------------------------------------
 
 
-def test_models_map_to_profiles():
-    assert load_drivers(None)["fluke45"] is FAMILY
+@pytest.mark.parametrize("name", ["fluke45", "dmm4020", "fluke8808a"])
+def test_models_map_to_profiles(name):
+    assert load_drivers(None)[name] is FAMILY
     rows = {
         (row.idn_maker, row.idn_model): (row.profile, row.pid, row.bench_checked)
         for row in FAMILY.models
@@ -153,7 +154,8 @@ def test_models_map_to_profiles():
         ("FLUKE", "8808A"): ("dmm4020", None, frozenset()),
         ("FLUKE", "45"): ("fluke45", None, frozenset()),
     }
-    meter = driver()
+    meter = driver(driver=name)
+    assert meter.model == "fluke45"
     for model, reply in IDN.items():
         identity = meter.check_identity(reply)
         assert identity.row.idn_model == model

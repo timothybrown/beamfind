@@ -825,7 +825,7 @@ def _unit_status(
         observed = snapshot_at
     return UnitStatus(
         name=name,
-        driver=driver.model,
+        driver=driver.unit.driver,
         model=model,
         firmware=firmware,
         connected=connected,

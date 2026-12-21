@@ -668,6 +668,7 @@ class Driver:
     """
 
     model: ClassVar[str]
+    aliases: ClassVar[tuple[str, ...]] = ()
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -722,7 +723,8 @@ class Driver:
         """Check the driver class and the unit. ``sleep`` is every wait the driver
         makes, such as settling; the App passes its own (Task 18)."""
         check_driver(type(self))
-        if unit.driver != self.model:
+        aliases = vars(type(self)).get("aliases", Driver.aliases)
+        if unit.driver != self.model and unit.driver not in aliases:
             raise ConfigError(
                 f"instrument {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
             )

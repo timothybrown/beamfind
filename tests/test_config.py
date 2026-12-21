@@ -359,6 +359,16 @@ def meter_text(**fields: str | None) -> str:
     )
 
 
+@pytest.mark.parametrize("driver", ["fluke45", "dmm4020", "fluke8808a"])
+def test_meter_driver_name_survives_the_bench_check(tmp_path, driver):
+    state = f"state_dir = {json.dumps(str(tmp_path / 'state'))}\n"
+    meter = meter_text().replace("serialmeter", driver)
+    wiring = 'wiring = { volts = "unused", current = "unused", connector = "RS-232" }\n'
+    path = write_bench(tmp_path, state + meter + wiring)
+    config = check_bench(path, drivers_dir=tmp_path / "instruments")
+    assert config.units["meter"].driver == driver
+
+
 @pytest.mark.parametrize(
     ("field", "value", "accepted"),
     [

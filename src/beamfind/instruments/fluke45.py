@@ -1,6 +1,5 @@
 """The Fluke 45 dialect family: the Tektronix DMM4020, the Fluke 8808A and the Fluke 45,
-on a USB-serial cable. The bench file names the driver ``fluke45``, after the dialect
-it drives.
+on a USB-serial cable. The bench file can name the driver after any of the three.
 
 Each model speaks one of two profiles, which its row names:
 
@@ -276,6 +275,7 @@ class Fluke45Family(MeterDriver):
     """The Fluke 45 dialect family. See the module docstring."""
 
     model = "fluke45"
+    aliases = ("dmm4020", "fluke8808a")
     models = ROWS
     vid = None
     catalog_file = "fluke45.json"
