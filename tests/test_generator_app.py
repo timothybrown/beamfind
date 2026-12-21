@@ -467,6 +467,29 @@ async def test_an_unexpected_timer_exit_leaves_a_standing_notice(
             assert warning in app.workers["afg"].state.notices
 
 
+async def test_a_failing_timer_notice_never_reaches_the_other_timers(
+    bench, monkeypatch, caplog
+):
+    async def finish(*args, **kwargs):
+        return
+
+    def fail(book):
+        raise RuntimeError("notice edit failed")
+
+    monkeypatch.setattr("beamfind.app.run_timer", finish)
+    monkeypatch.setattr(TimerBook, "stopped", fail)
+    app = bench()
+    async with running(app):
+        await settle(app)
+        supervisor = app._timer_supervisor
+        [task] = app._timer_tasks
+        await wait_for(task.done)
+        # A timer task that raised would cancel every other generator's timer.
+        assert task.exception() is None
+        assert not supervisor.cancelled() and supervisor.exception() is None
+        assert "notice edit failed" in caplog.text
+
+
 async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
     bench, clock
 ):

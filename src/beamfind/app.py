@@ -517,13 +517,13 @@ class App:
                 log.error(
                     "%s: service timer stopped unexpectedly (cancelled)", book.unit
                 )
-                book.stopped()
+                _report_stopped(book)
             raise
         except Exception:
             log.exception("%s: service timer stopped unexpectedly", book.unit)
         else:
             log.error("%s: service timer stopped unexpectedly (returned)", book.unit)
-        book.stopped()
+        _report_stopped(book)
 
     async def _restore_timers(self) -> list[tuple[GeneratorDriver, TimerBook, Wakeup]]:
         """Replay before the workers take their first readings. Each generator
@@ -1646,6 +1646,15 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _report_stopped(book: TimerBook) -> None:
+    """``book.stopped()``, logged if it fails: a timer task that raised would
+    cancel every other generator's timer in the group."""
+    try:
+        book.stopped()
+    except Exception:
+        log.exception("%s: couldn't mark the service timer stopped", book.unit)
 
 
 def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
