@@ -119,6 +119,11 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    exceptions without a prompt. `bench_safe` skips the meter. It has no
    output-off tool.
 
+   - To load a waveform file into a generator from another computer, copy
+     it to the machine running Beamfind first, for example with `scp` over
+     the same ssh connection. For a generator named `afg`, pass the file's
+     absolute path on that machine as `file` to `afg_arb_load`.
+
 6. For later changes, start with a fresh `bench_file_read`.
    - If the meter doesn't answer, check its power, cable, menu and RS-232
      settings with the user. Correct a wrong line setting with an approved
@@ -138,7 +143,6 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      Copy its `change` line into `afg_limits_raise` with the complete current
      `before` and proposed `after` tables. Check the wiring again before
      asking for approval.
-   - **From another computer**, copy the waveform file to the machine running Beamfind first, for example with `scp` over the same ssh connection. Pass its absolute path there as `file` to `afg_arb_load`.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call
