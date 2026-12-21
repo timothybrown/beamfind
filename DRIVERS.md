@@ -150,11 +150,11 @@ The class passes the entire approved envelope per channel to `ctx.commit`. An ar
 must fit the grant and the limits, including each intermediate state it leaves. Its timer
 must fit the grant's remaining time. The session's permission to make live changes
 within that envelope (its cover) ends no later than the grant. A prompted cover belongs to
-the session's token and lasts across its reconnects, always within the approved envelope.
-Either kind ends on a reading that isn't on, a read that fails, the start of a turn-off,
-`bench_safe`, the timer deadline, a new connection, a failed identity check (a limits
-raise's included) and a restart. Tightening limits or changing the load revokes grants
-covering the generator.
+the session's token and lasts across the session's reconnects, always within the approved
+envelope. Either kind ends on a reading that isn't on, a read that fails, the start of a
+turn-off, `bench_safe`, the timer deadline, a failed identity check (a limits raise's
+included) or a restart. It also ends when the instrument reconnects. Tightening limits or
+changing the load revokes grants covering the generator.
 Changing the load requires a prompted raise with all channels verified off.
 
 **Conformance.** Follow `tests/instruments/test_tek_afg.py`. Build an `Adapter` from
