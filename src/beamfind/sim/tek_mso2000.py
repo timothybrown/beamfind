@@ -305,8 +305,10 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Digital safety: with no line on, assume the off-channel hang and events"
         " for AVAILable?, WFMOutpre queries and WAVFrm?. Untested with all lines off"
-        " on 2026-12-21. Assume analog width returns on leaving DIG, reset encoding"
-        " to RIB on analog selection and keep composition across source changes."
+        " on 2026-12-21. Assume analog width returns on leaving DIG and source"
+        " changes keep composition and encoding. Accept RPB on any source since"
+        " SET? puts encoding first. The bench explicitly wrote RIB for analog."
+        " Raise SimNotModelled for analog WFMOutpre or WAVFrm? with RPB."
         " Model only RIB and RPB for DIG. For digital WAVFrm? require SINGULAR_YT"
         " and FULL (Prog p. B-2). Raise SimNotModelled for any other combination"
         " since the bench never fetched one. Reject widths other than 4 with 528."
@@ -508,12 +510,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " does it for every clear. Not yet settled on the bench."
     ),
     (
-        "An unavailable composition: analog WAVFrm? with a DATa:COMPosition that"
+        "An unavailable composition: analog RIB WAVFrm? with a DATa:COMPosition that"
         " DATa:COMPosition:AVAILable? doesn't list replies, with no hang and no"
         " event of its own. Settled on the bench (2026-12-13 13:13Z)."
     ),
     (
-        "Waveform replies: analog WAVFrm? answers the 19 preamble fields in the bench's"
+        "Waveform replies: analog RIB WAVFrm? answers the 19 fields in the bench's"
         " formats, the block and an LF; the WFMOutpre queries answer one field each,"
         " the record's for a channel in it. YOFf is the channel's position in"
         " digitizing levels, as the bench's CH3 and CH4 read (13:06Z), and"
@@ -2231,7 +2233,7 @@ class SimMSO2000(SimDevice):
     def _available(self, call: Call) -> str:
         call.none()
         if self.data_source == "DIG":
-            self._off_source(call)
+            self._check_waveform_source(call)
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
@@ -2333,8 +2335,8 @@ class SimMSO2000(SimDevice):
         )
         return dict(zip((name.upper() for name in PREAMBLE), fields))
 
-    def _off_source(self, call: Call) -> None:
-        """A waveform query on an off channel: no reply, and the scope hangs."""
+    def _check_waveform_source(self, call: Call) -> None:
+        """An inactive source hangs before any transfer settings are checked."""
         if self.data_source == "DIG":
             active = any(line.on for line in self.lines.values())
         else:
@@ -2345,6 +2347,8 @@ class SimMSO2000(SimDevice):
             )
             self._queue_event(*UNTERMINATED)
             raise _Hang("query on an off channel")
+        if self.data_source != "DIG" and self.data_encoding == "RPB":
+            raise self._not_modelled(f"{call.header} on {self.data_source} with RPB")
 
     def _source_record(self, ch: str) -> Acquisition | None:
         """The last record ``ch`` was in since the last power cycle: the one its
@@ -3004,7 +3008,6 @@ class SimMSO2000(SimDevice):
             self.data_source = "DIG"
         else:
             self.data_source = call.keyword(*self.channel_names)
-            self.data_encoding = "RIB"
 
     def _source(self, call: Call) -> str:
         call.none()
@@ -3027,10 +3030,7 @@ class SimMSO2000(SimDevice):
         return self.data_resolution
 
     def _set_encoding(self, call: Call) -> None:
-        if self.data_source == "DIG" or (self.lines and self._in_restore):
-            self.data_encoding = call.keyword("RIBinary", "RPBinary")
-        else:
-            self.data_encoding = call.keyword("RIBinary")
+        self.data_encoding = call.keyword("RIBinary", "RPBinary")
 
     def _encoding(self, call: Call) -> str:
         call.none()
@@ -3081,7 +3081,7 @@ class SimMSO2000(SimDevice):
 
     def _preamble(self, call: Call, name: str | None) -> str:
         call.none()
-        self._off_source(call)
+        self._check_waveform_source(call)
         fields = self._preamble_fields(self.data_source)
         if name is not None:
             return fields[name]
@@ -3091,7 +3091,7 @@ class SimMSO2000(SimDevice):
 
     def _wavfrm(self, call: Call) -> bytes:
         call.none()
-        self._off_source(call)
+        self._check_waveform_source(call)
         if self.header:
             raise self._not_modelled("WAVFrm? with headers on")
         ch = self.data_source

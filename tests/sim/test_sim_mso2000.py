@@ -2708,10 +2708,23 @@ def test_digital_collection_sends_all_sixteen_bits_from_the_record(scope):
     )
     scope.send("DATa:SOUrce CH1")
     assert scope.ask("DATa:WIDth?") == "2"
+    assert scope.ask("DATa:ENCdg?") == "RPB"
+    scope.send("SELect:CH1 ON")
+    for query in ("WFMOutpre:BN_Fmt?", "WFMOutpre?", "WAVFrm?"):
+        with pytest.raises(SimNotModelled, match="RPB"):
+            scope.send(query)
+    assert kinds(sim, "waveform")[-1].detail["source"] == "DIG"
+    scope.send("DATa:ENCdg RIBinary")
+    assert scope.ask("WFMOutpre:BN_Fmt?") == "RI"
+    assert fetch(scope)[0][3:5] == ["RI", "MSB"]
 
 
 def test_digital_width_refusals_and_off_source_hangs(scope):
     scope.events()
+    scope.send("DATa:ENCdg RPBinary")
+    assert scope.ask("DATa:ENCdg?") == "RPB"
+    with pytest.raises(SimNotModelled, match="RPB"):
+        scope.send("WFMOutpre:BN_Fmt?")
     with pytest.raises(SimNotModelled, match="D8"):
         scope.send("DATa:SOUrce D8")
     scope.send("SELect:D0 ON;:DATa:SOUrce DIGital")
@@ -2903,6 +2916,7 @@ def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_input
     scope.send("TRIG:A:LOGI:INP:D0 LOW;D8 X;CLOC:EDGE FALL;SOU D8")
     scope.send("TRIG:A:LOGI:PAT:WHE MORET;DELT 70e-9")
     assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "D8"
+    scope.send("DAT:ENC RPB")
     learn = scope.ask("SET?")
     paths = resolve(learn)
     values = dict(zip(paths, (part.partition(" ")[2] for part in split_units(learn))))
@@ -2936,7 +2950,8 @@ def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_input
     ]
     assert [p for p in paths if p in order] == order
     assert ";CLOC:SOU D8;EDGE FALL;:TRIG:A:LOGI:INP:D0 LOW;" in learn
-    scope.send("SEL:D0 OFF;:TRIG:A:TYP EDG;:DAT:SOU CH1")
+    assert ":DAT:ENC RPB;SOU DIG;" in learn
+    scope.send("SEL:D0 OFF;:TRIG:A:TYP EDG;:DAT:SOU CH1;ENC RIB")
     scope.send(learn)
     assert scope.events() == ("0", NO_EVENTS)
     assert scope.ask("SEL:D0?") == "1" and scope.ask("SEL:CONTRO?") == "D8"
@@ -2950,3 +2965,4 @@ def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_input
     # Assume the panel rule also holds on replay (user manual p. 68).
     assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "NON"
     assert scope.ask("DAT:SOU?") == "DIG"
+    assert scope.ask("DAT:ENC?") == "RPB"
