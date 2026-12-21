@@ -275,7 +275,7 @@ class OutputOnArgs(ToolInput):
         description="High and low per channel in volts at the declared load"
     )
     timer_s: TimerSeconds = Field(
-        description='Seconds until Beamfind turns the outputs off, or "none"'
+        description='Seconds until Beamfind tries to turn the output off, or "none" for no automatic stop'
     )
     expect: dict[str, str] = Field(description="Copy exactly from the preview")
     notes: list[str] = Field(description="Copy exactly from the preview")

@@ -60,8 +60,8 @@ RANGE = {"high": 1.0, "low": -0.25}
 RANGE_LINE = "afg CH1 −0.25 V to +1 V at High Z"
 TRIGGER_NOTE = "afg: Trigger Out (to scope CH3) is always live"
 TIMER_NOTE = (
-    "afg: each armed turn-on's timer is due by the grant's end; turning off needs"
-    " Beamfind running, awake and connected"
+    "afg: Each armed turn-on or live change sets a timer due by the grant's"
+    " expiry. Turning off needs Beamfind running, the computer awake and USB connected."
 )
 NOTES = [RANGE_LINE, TRIGGER_NOTE, TIMER_NOTE]
 SUPPLY = {"CH1": {"volts": 5.0, "amps": 0.5}}

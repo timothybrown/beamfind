@@ -184,10 +184,10 @@ def test_an_armed_timer_cannot_outlive_its_grant(arming, clock):
     reason = arming.covers(grant.id, A, "supply", 1, values(5.0, 0.5), timer_s=61)
     assert reason is not None
     assert "timer_s, 61 s, would outlive the grant" in reason
-    assert "at most 60 s" in reason
+    assert "60 s left" in reason
     clock.now += 0.5  # 59.5 s left
     reason = arming.covers(grant.id, A, "supply", 1, values(5.0, 0.5), timer_s=60)
-    assert reason is not None and "at most 59 s" in reason
+    assert reason is not None and "59.5 s left" in reason
     assert arming.covers(grant.id, A, "supply", 1, values(5.0, 0.5)) is None
     # The values are still checked first: a refusal names what's wrong with them.
     reason = arming.covers(grant.id, A, "supply", 1, values(6.0, 0.5), timer_s=1)

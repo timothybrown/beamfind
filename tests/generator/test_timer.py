@@ -235,8 +235,8 @@ async def test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it(tmp_path):
     }
     assert book.busy_reasons() == [
         (
-            f"afg CH1's timer is pending until {clock_text(clock.wall() + 600)};"
-            " afg_output_off ends it"
+            f"afg CH1's timer is pending until {clock_text(clock.wall() + 600)}."
+            " Use afg_output_off or bench_safe and check that CH1 reads off."
         )
     ]
     assert book.next_wake() == clock.monotonic() + 600
@@ -369,14 +369,15 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
     due_wall = clock.wall() + 60
     clock.sleep(60)
     overdue = (
-        f"{NOTICE_PREFIX} afg CH1 was due to turn off at {clock_text(due_wall)} and"
-        " hasn't read off since; Beamfind tries again every 10 s and at each new"
-        " connection, and afg_output_off or bench_safe turns it off."
+        f"{NOTICE_PREFIX} afg CH1 was due to turn off at {clock_text(due_wall)}."
+        " Beamfind has not confirmed a stop it sent. It tries again after 10 s"
+        " or on reconnection. Use afg_output_off or bench_safe and check the result."
     )
     assert book.notices() == [overdue]  # standing as soon as it is due
     assert book.busy_reasons()[0] == (
-        f"afg CH1's timer was due at {clock_text(due_wall)} and CH1 hasn't read off;"
-        " afg_output_off ends it"
+        f"afg CH1's timer was due at {clock_text(due_wall)}."
+        " Beamfind has not confirmed a stop it sent."
+        " Use afg_output_off or bench_safe and check that CH1 reads off."
     )
 
     ctx = FakeCtx(identity_delegated=True)
@@ -899,8 +900,8 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
         assert standing(book) == []
         lines = [
             f"{NOTICE_PREFIX} afg {channel} may have a timer Beamfind can't see (the"
-            " journal couldn't be read at start: intents.jsonl: can't read it);"
-            " afg_output_off turns it off and checks it, which ends it."
+            " journal couldn't be read at start: intents.jsonl: can't read it)."
+            " Use afg_output_off or bench_safe. Only a confirmed stop clears the timer."
             for channel in ("CH1", "CH2")
         ]
         assert book.notices() == lines
@@ -958,8 +959,8 @@ async def test_replay_from_the_journal_and_the_end_record(tmp_path, case):
         assert book.notices() == [
             (
                 f"{NOTICE_PREFIX} afg CH1 may have a timer Beamfind can't see (the"
-                f" journal couldn't be read at start: {problem}); afg_output_off"
-                " turns it off and checks it, which ends it."
+                f" journal couldn't be read at start: {problem}). Use afg_output_off or"
+                " bench_safe. Only a confirmed stop clears the timer."
             )
         ]
         return

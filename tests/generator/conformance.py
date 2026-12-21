@@ -1391,7 +1391,9 @@ async def preview_proposes_envelope_expect_and_notes(r):
     assert on["timer_s"] == 600
     assert on["expect"][ch].endswith(": peaks −0.5 V to +0.5 V at High Z")
     assert "1 Vpp, offset 0 V" in on["expect"][ch]
-    assert on["notes"][0].startswith(f"Beamfind turns {ch} off 600 s after it")
+    assert on["notes"][0].startswith(
+        f"Beamfind starts the 600 s timer before turning {ch} on."
+    )
     assert on["notes"][1] == (
         f"Within {ch} −0.5 V to +0.55 V at High Z, levels, frequency, shape and"
         " modulation may change without asking."
@@ -1553,7 +1555,7 @@ async def turn_on_refuses_arguments_that_differ_from_the_preview_naming_the_righ
         ({"expect": {ch: on["expect"][ch].replace("+0.5", "+0.6")}}, on["expect"][ch]),
         ({"notes": on["notes"][:-1]}, right_notes),
         ({"notes": [on["notes"][1], on["notes"][0], *on["notes"][2:]]}, right_notes),
-        ({"timer_s": 300}, "300 s after it turns on"),
+        ({"timer_s": 300}, f"300 s timer before turning {ch} on"),
         ({"envelope": {ch: {"high": 0.6, "low": -0.5}}}, "+0.6 V at High Z"),
     ):
         mark = len(r.tap.received)

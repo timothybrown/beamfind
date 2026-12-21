@@ -242,11 +242,12 @@ def describe(
 def timer_note(channel: str, timer_s: float | str, *, change: bool = False) -> str:
     if timer_s == "none":
         return f"Beamfind won't turn {channel} off by itself."
-    after = "this change" if change else "it turns on"
+    after = f"changing {channel}" if change else f"turning {channel} on"
     return (
-        f"Beamfind turns {channel} off {seconds_text(timer_s)} after {after}, even"
-        " if you change it at the panel; it can only act while Beamfind is running"
-        " and the computer is awake."
+        f"Beamfind starts the {seconds_text(timer_s)} timer before {after}."
+        f" At the deadline it tries to turn {channel} off, even after panel changes."
+        " This needs Beamfind running, the computer awake and USB connected."
+        f" {channel} can stay on past the deadline."
     )
 
 

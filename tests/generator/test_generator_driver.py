@@ -235,8 +235,9 @@ SIGNAL = {
     "unit": "Vpp",
 }
 TIMER_LINE = (
-    "Beamfind turns CH1 off {} after {}, even if you change it at the panel; it"
-    " can only act while Beamfind is running and the computer is awake."
+    "Beamfind starts the {} timer before {}. At the deadline it tries to turn CH1"
+    " off, even after panel changes. This needs Beamfind running, the computer"
+    " awake and USB connected. CH1 can stay on past the deadline."
 )
 ENVELOPE_LINE = (
     "Within CH1 {}, levels, frequency, shape and modulation may change without asking."
@@ -409,7 +410,7 @@ def test_turn_on_notes_are_written_by_the_server():
         first = (
             "Beamfind won't turn CH1 off by itself."
             if timer is None
-            else TIMER_LINE.format(timer, "it turns on")
+            else TIMER_LINE.format(timer, "turning CH1 on")
         )
         assert notes == [
             first,
@@ -419,7 +420,7 @@ def test_turn_on_notes_are_written_by_the_server():
     change = approval_notes(
         ROW, {"CH1": Levels(-0.5, 0.5)}, {"CH1": "high_z"}, 60, [], change=True
     )
-    assert change[0] == TIMER_LINE.format("60 s", "this change")
+    assert change[0] == TIMER_LINE.format("60 s", "changing CH1")
 
 
 @pytest.mark.anyio

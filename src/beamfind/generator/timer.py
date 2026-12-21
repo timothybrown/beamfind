@@ -1,8 +1,7 @@
-"""The generator's service timer: what turns a generator channel off when nobody
-does, across reconnects and restarts.
+"""The generator's service timer: how Beamfind tries to stop a channel, across reconnects and restarts.
 
 **Obligations.** Every turn-on and every live change commits with a timer: a
-deadline by which Beamfind turns the channel off itself. The class plans it before
+deadline for Beamfind to try to turn the channel off. The class plans it before
 its commit (``TimerBook.plan``, whose ``detail()`` goes in the intent's detail),
 records it as soon as the commit returns, before anything energizing is sent
 (``begin``), and settles it with the operation's outcome (``settle``):
@@ -18,7 +17,7 @@ The earliest deadline on a channel is the one that fires.
 **Only a Beamfind OFF read off ends one.** A turn-off route takes ``before_off``
 just before it sends OFF, and passes that mark to ``verified_off`` once the
 channel reads off. Every obligation recorded before the mark ends; nothing else
-ends one. A panel change, the owner turning the channel off and on, a reconnect
+ends one. A panel change, the user turning the channel off and on, a reconnect
 or a restart doesn't.
 
 **Waking.** The App runs ``run_timer`` for each generator. The loop rechecks
@@ -196,7 +195,7 @@ def _check_channels(
 
 @dataclass(frozen=True)
 class Obligation:
-    """A deadline by which Beamfind turns ``channel`` off. ``seq`` orders the
+    """A deadline for Beamfind to try to turn ``channel`` off. ``seq`` orders the
     commits as the journal does; ``deadline`` is on the suspend-counting clock and
     ``deadline_wall`` on the wall clock."""
 
@@ -644,23 +643,26 @@ class TimerBook:
         with self._lock:
             for name, channel in sorted(self._channels.items()):
                 found = self._earliest(channel.obligations)
-                off = f"{self.unit}_output_off ends it"
+                off = (
+                    f"Use {self.unit}_output_off or bench_safe and check that"
+                    f" {name} reads off."
+                )
                 if channel.unreadable is not None:
                     lines.append(
                         f"{self.unit} {name} may have a timer pending (the journal"
-                        f" couldn't be read at start); {off}"
+                        f" couldn't be read at start). {off}"
                     )
                 if found is None:
                     continue
                 at = _clock_text(found.deadline_wall)
                 if found.deadline <= now:
                     lines.append(
-                        f"{self.unit} {name}'s timer was due at {at} and {name}"
-                        f" hasn't read off; {off}"
+                        f"{self.unit} {name}'s timer was due at {at}."
+                        f" Beamfind has not confirmed a stop it sent. {off}"
                     )
                 else:
                     lines.append(
-                        f"{self.unit} {name}'s timer is pending until {at}; {off}"
+                        f"{self.unit} {name}'s timer is pending until {at}. {off}"
                     )
         return lines
 
@@ -711,22 +713,23 @@ class TimerBook:
                     lines.append(
                         f"{NOTICE_PREFIX} {self.unit} {name} may have a timer"
                         f" Beamfind can't see (the journal couldn't be read at"
-                        f" start: {channel.unreadable}); {self.unit}_output_off"
-                        " turns it off and checks it, which ends it."
+                        f" start: {channel.unreadable}). Use {self.unit}_output_off or"
+                        " bench_safe. Only a confirmed stop clears the timer."
                     )
                 found = self._earliest(channel.obligations)
                 if found is not None and found.deadline <= now:
                     overdue = (
                         f"{NOTICE_PREFIX} {self.unit} {name} was due to turn off at"
-                        f" {_clock_text(found.deadline_wall)} and hasn't read off since"
+                        f" {_clock_text(found.deadline_wall)}."
+                        " Beamfind has not confirmed a stop it sent"
                     )
                     if self._stopped:
                         lines.append(f"{overdue}.")
                     else:
                         lines.append(
-                            f"{overdue}; Beamfind tries again every {RETRY_S:.0f} s and at"
-                            f" each new connection, and {self.unit}_output_off or"
-                            " bench_safe turns it off."
+                            f"{overdue}. It tries again after {RETRY_S:.0f} s or on"
+                            f" reconnection. Use {self.unit}_output_off or bench_safe"
+                            " and check the result."
                         )
         return lines
 
@@ -791,9 +794,9 @@ class TimerBook:
             self._write(self.path, record)
         except Exception as e:  # noqa: BLE001 - the timer has ended all the same
             problem = (
-                f"the service timer's end record couldn't be written"
-                f" ({_describe(e)}): after a restart Beamfind turns {self.unit}"
-                " off once more"
+                f"Beamfind confirmed the stop on {self.unit} but could not save"
+                f" that confirmation ({_describe(e)}). After a restart it may"
+                " request another stop."
             )
             log.error("%s: %s", self.unit, problem)
             return problem

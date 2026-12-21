@@ -110,8 +110,8 @@ TURN_OFF_S = 30.0
 # The last of a grant's notes: what bounds an armed output's time on, and what its
 # turn-off depends on (the owner's short wording).
 GRANT_TIMER_NOTE = (
-    "each armed turn-on's timer is due by the grant's end; turning off needs"
-    " Beamfind running, awake and connected"
+    "Each armed turn-on or live change sets a timer due by the grant's"
+    " expiry. Turning off needs Beamfind running, the computer awake and USB connected."
 )
 
 
@@ -1519,17 +1519,17 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if cap < 1:
             unit = self.unit.name
             blocked.append(
-                f"this session's grant has {math.floor(left)} s left, no more than"
-                f" the {GRANT_SLACK_S} s an armed call's timer must leave before the"
-                " grant ends, so no timer fits. Arm a new grant with bench_arm, or"
-                f" call {unit}_{tool} directly once this grant has ended: it then"
-                " goes through Claude Code's prompt"
+                f"This grant has {math.floor(left)} s left in whole seconds. The"
+                f" preview sets aside {GRANT_SLACK_S} s for the next calls, leaving"
+                " less than 1 s for a timer. Request a new grant with bench_arm or"
+                f" call {unit}_{tool} directly for Claude Code's prompt."
             )
             return proposed
         if proposed == "none" or proposed > cap:
             notes.append(
-                f"timer_s is {cap} s: this session's grant has {left:.0f} s left, and an"
-                " armed call's timer must end within it"
+                f"The preview suggests {cap} s, setting aside {GRANT_SLACK_S} s before"
+                " the grant expires. Beamfind checks the time left again before"
+                " sending the change."
             )
             return float(cap)
         return proposed
@@ -1883,7 +1883,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Turn on the generator's output within the voltage range you approve.
         Pass preview_output_on's arguments exactly. The envelope must contain the
         peaks and lie within the limits. Each channel must read off. Beamfind
-        turns the output off when timer_s ends. Reports each output as read."""
+        starts any timer before sending the turn-on. At the deadline it tries
+        to turn the output off. The output can stay on. Check each reading."""
         unit = self.unit.name
         channels = self._channels_named(args.channels)
         if set(args.envelope) != set(channels) or set(args.expect) != set(channels):

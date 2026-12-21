@@ -76,9 +76,9 @@ NO_VALUES = "the call states no channel values to check against the grant"
 # what it turned on by the grant's end (ruling R76, D2(a)).
 NO_TIMER = "none"
 NO_TIMER_UNDER_GRANT = (
-    "timer_s none (no output timer) is never allowed under an arming grant: what a"
-    " grant turns on must be off by its end; give a timer_s that ends within it, or"
-    " call the tool directly, for the user's approval"
+    "timer_s none is never allowed under an arming grant. Choose a timer that"
+    " fits the grant's remaining time. To choose no timer, call the tool directly"
+    " for approval."
 )
 SUPERSEDED = "bench_safe (or a newer bench_arm) ran while arming; nothing was granted"
 # Where the service has no clock that counts time asleep, a grant with a range is
@@ -674,9 +674,9 @@ class Arming:
                 if not fits:
                     return (
                         f"its timer_s, {_show(timer_s)} s, would outlive the grant,"
-                        f" which has {left:.0f} s left: an armed call's timer_s is at"
-                        f" most {math.floor(left)} s now (or call the tool directly,"
-                        " for the user's approval)"
+                        f" which has about {left:g} s left. The timer must fit the"
+                        " time remaining when Beamfind approves the call. Choose a"
+                        " shorter timer or call the tool directly for approval."
                     )
             return None
 

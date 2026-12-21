@@ -603,11 +603,9 @@ class BenchSafeResult(ToolResult):
 class ArmArgs(ToolInput):
     envelope: dict[str, dict[str, GrantBound]] = Field(
         description=(
-            "What the grant covers: unit -> channel -> the most volts and amps an"
-            " energizing call may leave on it, each within the bench file's limits;"
-            " for a generator, high and low instead: the signed range in volts, at"
-            " its declared load, that every level a call leaves stays within, inside"
-            " the generator's limits"
+            "Give bounds by instrument and channel, within the bench limits."
+            " For a generator give low and high voltages at its declared load."
+            " For a supply give maximum volts and amps."
         )
     )
     minutes: float = Field(
@@ -619,10 +617,8 @@ class ArmArgs(ToolInput):
     notes: list[str] | None = Field(
         default=None,
         description=(
-            "Needed when the envelope names a generator: the grant's notes, word for"
-            " word and in order, as the generator's preview of a turn-on gives them"
-            " for this grant; a bench_arm refused for its notes names them too."
-            " Leave out otherwise"
+            "For a generator, copy grant_notes exactly and in order from either"
+            " preview with grant supplied. Omit notes for supplies alone."
         ),
     )
 
@@ -672,8 +668,8 @@ class ArmResult(ToolResult):
 class ArmedCallArgs(ToolInput):
     tool: str = Field(
         description=(
-            "A unit's energizing tool, such as supply_output_on, or supply_set_live"
-            " to change a live channel"
+            "An instrument tool that can run under a grant, such as supply_output_on"
+            " or supply_set_live to change a live channel"
         )
     )
     arguments: dict[str, Any] = Field(description="That tool's own arguments")
@@ -1894,20 +1890,17 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_arm",
             "Arm energizing calls",
-            "Ask the user once for an arming grant: for minutes (1 to 60), this"
-            " session's energizing calls through bench_armed_call need no prompt of"
-            " their own, as long as every value they leave on an output is within"
-            " envelope (unit -> channel -> the most volts and amps, each within the"
-            " bench file's limits), on the connection each unit has now. A generator"
-            " is armed with a signed range instead, high and low at its declared"
-            " load, within its limits, and its notes, word for word; its grant's"
-            " time also counts while the computer sleeps. At commit,"
-            " the grant allows timer_s up to the number of seconds it has left."
-            " The user approves this call. A new bench_arm ends"
-            " this session's grant first, even if it is refused; bench_safe, a"
-            " covered unit reconnecting, the"
-            " session ending and a restart end it too. Returns the grant's ID and"
-            " expiry.",
+            "Approve repeated calls for 1 to 60 minutes. For a generator, approve"
+            " the low and high voltages at the declared load. Copy the grant notes"
+            " from either generator preview. For a supply, approve maximum volts"
+            " and amps. Stay within the bench limits. This session can then use"
+            " bench_armed_call within those bounds without another prompt."
+            " At approval the grant allows timer_s up to the number of seconds"
+            " it has left. Sleep counts toward expiry for grants covering a"
+            " generator. A new bench_arm ends this session's grant first, even"
+            " if refused. The grant also ends on expiry, bench_safe, a covered"
+            " instrument reconnecting, session end or service restart."
+            " Returns the grant ID and expiry.",
             _bench_arm,
             ArmArgs,
             ArmResult,
@@ -1917,15 +1910,16 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_armed_call",
             "Energize within the arming grant",
-            "Run a unit's energizing tool (such as supply_output_on, or"
-            " supply_set_live to change a live channel) inside this session's arming"
-            " grant, with no prompt of its own. Use that tool's arguments. At commit,"
-            ' timer_s must fit the time left on the grant ("none" is refused).'
-            " Refused without a grant in force, for a unit the grant doesn't cover,"
-            " and for any other kind of tool. At its point of no return the tool"
-            " checks every final value against the grant (the larger of the value"
-            " asked for and the value the instrument will hold) and refuses what isn't"
-            " covered. Returns the tool's own result, whose approved_via is arming.",
+            "Run an approved tool without another prompt under this session's grant."
+            " Use the tool's own arguments, for example with supply_output_on or"
+            " supply_set_live to change a live channel. The grant must be active"
+            " and cover the instrument. Only eligible tools can run this way."
+            " For a generator the entire approved range must fit the grant at the"
+            " same load. For a supply Beamfind checks the larger of each value"
+            " requested and the value the supply will hold. Beamfind checks the"
+            " grant again before sending the change. At approval timer_s must fit"
+            ' the remaining time ("none" is refused). Returns the tool name,'
+            " grant ID and the tool's own result.",
             _bench_armed_call,
             ArmedCallArgs,
             ArmedCallResult,
