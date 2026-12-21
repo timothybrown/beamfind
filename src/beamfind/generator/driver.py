@@ -35,11 +35,6 @@ from beamfind.generator.levels import (
     peaks,
     resolve_limits,
 )
-from beamfind.generator.limit_changes import (
-    FailedRaise,
-    prepare_limits,
-    yield_to_turn_off,
-)
 from beamfind.generator.live import (
     COVER_REASONS,
     DEFAULT_TIMER_S,
@@ -94,6 +89,13 @@ from beamfind.instruments.base import (
     equipment_class,
     tool,
     tool_effects,
+)
+from beamfind.limit_changes import (
+    FailedRaise,
+    complete_policies,
+    lower_policies,
+    prepare_limits,
+    yield_to_turn_off,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
@@ -404,17 +406,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         }
 
     def _complete_policies(self, tables: LimitTables) -> LimitTables:
-        if tables.keys() != self.unit.limits.keys():
-            raise ToolError(
-                f"Give high, low and load for exactly {', '.join(self.unit.limits)}."
-            )
-        try:
-            return {
-                ch: dict(self.limits_model.parse_complete(ch, table))
-                for ch, table in tables.items()
-            }
-        except LimitsError as e:
-            raise ToolError(str(e)) from e
+        return complete_policies(self, tables)
 
     def _proposed_change(self, after: LimitTables) -> str:
         before = {ch: self.policy(ch) for ch in self.unit.limits}
@@ -2766,40 +2758,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise self._link_error(error, "the trigger") from error
 
     def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
-        model = self.limits_model
-        if unknown := limits.keys() - self.unit.limits.keys():
-            raise ToolError(f"Unknown generator channels: {', '.join(sorted(unknown))}")
-        before = {ch: dict(self.policy(ch)) for ch in limits}
-        try:
-            partial = {ch: model.parse_partial(ch, t) for ch, t in limits.items()}
-            proposed = {ch: before[ch] | fields for ch, fields in partial.items()}
-            # Classify before checking the merged range. Even a mixed change
-            # must point to the marked tool for the fields that loosen.
-            direction = classify(model, before, proposed)
-        except LimitsError as e:
-            raise ToolError(
-                f"{e}. Use {self.unit.name}_limits_raise for a raise."
-            ) from e
-        if direction == "raise":
-            raise ToolError(
-                f"To loosen a bound or change the load, use {self.unit.name}_limits_raise."
-            )
-        if direction != "lower":
-            raise ToolError("Reduce high or increase low. Leave unchanged values out.")
-        after = {}
-        for ch, fields in partial.items():
-            if not fields or any(before[ch][k] == v for k, v in fields.items()):
-                raise ToolError(
-                    f"For {ch}, reduce high or increase low. Leave unchanged values out."
-                )
-            try:
-                policy = model.merge(ch, before[ch], fields)
-            except LimitsError as e:
-                raise ToolError(str(e)) from e
-            if problem := self.check_policy(ch, policy):
-                raise ToolError(f"{ch} {problem}")
-            after[ch] = dict(policy)
-        return before, after
+        return lower_policies(self, limits)
 
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
