@@ -260,22 +260,35 @@ def test_g2_half_a_step_is_never_added_to_a_reading_already_past():
     assert story.findings() == [found]
 
 
-def test_g2_no_allowance_where_the_display_is_coarse():
+def coarse_at_two_tenths() -> Story:
+    """On under a cover of -0.21 V to +0.21 V, shown at 50 ohms and declared at
+    High Z, so every level doubles: the 1 mV offset step is 2 mV."""
     story = Story()
     story.connect()
     story.call("afg_configure")
     story.set("OUTPut1:IMPedance 50", load=50.0, amplitude="0.199", offset="0.0")
     story.end()
-    # Shown at 50 ohms and declared at High Z, every level doubles, so a 1 mV
-    # offset step is 2 mV: the peaks already widen by both readings' rounding,
-    # to +/-0.20005 V here, and get no half step on top.
     story.turn_on("op-1", high=0.21, low=-0.21)
+    return story
+
+
+def test_g2_a_coarse_display_gets_half_its_own_step():
+    # The peaks are the shown ones, +/-0.211 V: 1 mV past, half the 2 mV step.
+    story = coarse_at_two_tenths()
     story.call("afg_configure")
-    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.2093"
-    story.set(unit, amplitude="0.2093")
+    story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.211", amplitude="0.211")
+    story.end()
+    assert story.findings() == []
+
+
+def test_g2_a_coarse_display_gets_no_more_than_half_its_own_step():
+    story = coarse_at_two_tenths()
+    story.call("afg_configure")
+    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.2111"
+    story.set(unit, amplitude="0.2111")
     story.end()
     found = (
-        f"G2: {unit!r} left CH1's peaks -0.2104 V to +0.2104 V outside"
+        f"G2: {unit!r} left CH1's peaks -0.2111 V to +0.2111 V outside"
         " -0.21 V to +0.21 V"
     )
     assert story.findings() == [found]

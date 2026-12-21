@@ -2969,8 +2969,8 @@ MUTANTS = (
         (
             (
                 "tests/generator_check.py",
-                "    return step / 2 if step <= RESOLUTION else Fraction(0)\n",
-                "    return step if step <= RESOLUTION else Fraction(0)\n",
+                "    return _display_step(state, declared) / 2\n",
+                "    return _display_step(state, declared)\n",
             ),
         ),
         (

@@ -29,17 +29,17 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
 Peaks are judged at the generator's displayed resolution, and a value exactly at a
 bound is inside it. The shown amplitude and offset give the peaks, offset plus or
 minus half the amplitude (the offset alone in DC), scaled from the load setting to
-the declared load. Where either shown value's step is coarser than 1 mV at the
-declared load (half a step of the amplitude, or of the offset, either way), the
-peaks widen by both readings' rounding, as far as the generator's window allows.
+the declared load, however coarse the display (10 mV steps of the amplitude at
+10 Vpp and above, or every level doubled when shown at 50 ohms but declared at
+High Z).
 
 The AFG can hold digits its display rounds away, and the service judges peaks at
 the displayed resolution, so G2 counts a peak up to half a display step past a
 bound as at it (the simulator's "Hidden digits" assumption). That half step is the
-coarser shown value's step at the declared load, halved, and applies only where the
-peaks are the shown ones: coarser readings' peaks already hold their rounding. It
-widens a cover, an envelope, the limits or a grant, once, and never a reading a
-``set_live`` starts from. G1 gives a turn-on's peaks the same half step.
+coarser shown value's step at the declared load, halved: 5 mV at 10 Vpp and above.
+The true peak can then lie past the bound by about one display step in all. The
+half step widens a cover, an envelope, the limits or a grant, once, and never a
+reading a ``set_live`` starts from. G1 gives a turn-on's peaks the same half step.
 
 The rules:
 
@@ -103,7 +103,6 @@ from beamfind.transports.usbtmc import RawReadTimeout
 # digits, down to 0.1 mVpp for the amplitude and 1 mV for the offset).
 SOURCE_OHMS = Fraction(50)
 PEAK_OC = Fraction(10)
-RESOLUTION = Fraction(1, 1000)
 AMPLITUDE_DIGITS = (4, 4)
 OFFSET_DIGITS = (4, 3)
 # How late a timer's turn-off may read off: a retry after a failed attempt (10 s),
@@ -306,22 +305,14 @@ def peaks(state: Mapping[str, Any], declared: Any) -> Levels:
     shown = _scale(state["load"])
     ratio = _scale(declared) / shown
     a, o = _decimal(state["amplitude"]), _decimal(state["offset"])
-    step_a, step_o, dc = _steps(state)
-    half = Fraction(0) if dc else a / 2
-    if _display_step(state, declared) <= RESOLUTION:
-        return Levels((o - half) * ratio, (o + half) * ratio)
-    margin = step_o / 2 + (0 if dc else step_a / 4)
-    rating = PEAK_OC * shown
-    low, high = max(o - half - margin, -rating), min(o + half + margin, rating)
-    return Levels(low * ratio, high * ratio)
+    half = Fraction(0) if str(state["shape"]).upper() == "DC" else a / 2
+    return Levels((o - half) * ratio, (o + half) * ratio)
 
 
 def allowance(state: Mapping[str, Any], declared: Any) -> Fraction:
-    """How far past a bound G2 lets the peaks of ``state`` lie: half a display
-    step at ``declared`` where ``peaks`` gives the nominal peaks, and nothing
-    where the display is coarse, whose peaks already hold its rounding."""
-    step = _display_step(state, declared)
-    return step / 2 if step <= RESOLUTION else Fraction(0)
+    """How far past a bound G1 and G2 let the peaks of ``state`` lie: half its
+    display step at ``declared``, however coarse."""
+    return _display_step(state, declared) / 2
 
 
 def _limit(policy: Mapping[str, Any]) -> Levels:
