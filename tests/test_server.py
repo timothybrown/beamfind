@@ -910,7 +910,7 @@ def test_the_takeover_rule_is_instrument_neutral():
         for words in (
             "- Panel takeover or lost lease records end the lease.",
             "Writes need user approval of bench_reclaim.",
-            "Turning outputs off still works",
+            "Stop requests still work",
             "Don't reserve or reclaim to bypass this.",
         ):
             assert words in flat, words
@@ -1482,7 +1482,10 @@ async def test_a_lease_refusing_output_off_names_bench_safe(app, session):
         )
     assert off.is_error and configure.is_error
     assert f"supply is held by session B ({other.public_id})" in text(off)
-    assert "bench_safe still turns every output off, past any lease" in text(off)
+    assert (
+        "bench_safe requests a stop on every switchable output, past any lease"
+        in text(off)
+    )
     assert "bench_safe" not in text(configure)
 
 

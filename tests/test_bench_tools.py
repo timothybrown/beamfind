@@ -323,7 +323,7 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
     for key in ("device node", "USB path", "hub", "kernel log", "next step"):
         assert key in details, key
     assert details["next step"] == NEXT_STEPS[Health.ABSENT]
-    assert "unknown" in details["CH1"]
+    assert "Unknown. Beamfind could not confirm that psa CH1 is off." in details["CH1"]
     assert built.workers["psa"].state.health is Health.ABSENT
     summary = json.loads(text(safe))  # the text carries every unit's outputs too
     assert summary["all_off"] is False
@@ -556,7 +556,7 @@ async def test_bench_safe_with_no_outputs_on_the_bench_isnt_all_off(
     out = safe.structured_content
     assert out["units"] == {}
     assert out["all_off"] is False
-    assert any("no unit with outputs" in note for note in out["notes"])
+    assert any("no instrument with switchable outputs" in note for note in out["notes"])
 
 
 def test_bench_safe_summary_keeps_every_output_when_long():

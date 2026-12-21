@@ -703,7 +703,10 @@ async def test_after_a_failed_on_connect_reads_run_and_writes_are_refused(make_r
     for _ in range(2):
         with pytest.raises(Refused, match="read back") as refused:
             await rig.run(mark(rig.driver, "write"), authority=PROMPT, writes=True)
-        assert "bench_safe still turns the outputs off" in refused.value.reason
+        assert (
+            "Try bench_safe to stop all switchable outputs. Check that they read off"
+            in refused.value.reason
+        )
     # Once it succeeds, writing calls run, it isn't run again, and the notice goes.
     await rig.run(mark(rig.driver, "write"), authority=PROMPT, writes=True)
     await rig.run(mark(rig.driver, "again"), authority=PROMPT, writes=True)

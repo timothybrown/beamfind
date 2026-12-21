@@ -135,7 +135,7 @@ NOT_ACTIVATED = (
 )
 RESTART_NEXT = (
     "Beamfind is restarting to load the bench file. Claude Code reconnects"
-    " automatically within seconds. Check bench_status, then ask the owner to run /mcp"
+    " automatically within seconds. Check bench_status, then ask the user to run /mcp"
     " to see a new instrument's tools."
 )
 # The real seconds a removal's item may take: a read of the unit, then the check,
@@ -270,7 +270,7 @@ def _scanned_device(app: App, node: ScannedNode) -> ScannedDevice:
 DEV_ROOT = Path("/dev")
 SERIAL_PORT_NOTE = (
     "Beamfind can't tell what's behind it. bench_scan sends it nothing. Ask"
-    " the owner which instrument the cable goes to. Its vid, pid and usb_serial are"
+    " the user which instrument the cable goes to. Its vid, pid and usb_serial are"
     " the cable's, for usb_vid, usb_pid and usb_serial."
 )
 NO_CABLE_SERIAL = (
@@ -769,10 +769,10 @@ def _remove_on_worker(
     lines = driver.outputs_not_off(ctx)
     if lines:
         raise ToolError(
-            f"Beamfind must confirm every output is off before removing {unit}."
+            f"Beamfind must confirm every switchable output is off before removing {unit}."
             f" {'; '.join(lines)}",
             next_step=(
-                f"Turn off the outputs with {unit}_output_off or bench_safe."
+                f"Use {unit}_output_off or bench_safe and verify off."
                 f" Check {unit}_status, then try removing {unit} again."
             ),
         )
@@ -1168,10 +1168,10 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         plan = _planned(app, args, action)  # a removal's checks read nothing
         if type(driver).outputs_not_off is Driver.outputs_not_off:
             raise ToolError(
-                f"The {driver.model} driver can't confirm that every output on"
+                f"The {driver.model} driver can't confirm that every switchable output on"
                 f" {args.unit} is off, so bench_file_edit can't remove it.",
                 next_step=(
-                    f"Ask the owner to turn off the outputs with {args.unit}_output_off"
+                    f"Ask the user to stop the switchable outputs with {args.unit}_output_off"
                     f" or bench_safe, verify they're off, remove {args.unit}'s entry"
                     " from the bench file by hand and run `beamfind restart`."
                 ),
@@ -1283,7 +1283,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " restart. The user approves each edit in Claude Code. To add an"
                 " instrument, put all its settings in after and omit before. Copy any"
                 " shown lines from bench_file_read for the proposed limits. To remove"
-                " it, confirm every output is off, copy all its settings from"
+                " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
                 " serial instrument's line settings, copy the current values from"
@@ -1308,7 +1308,7 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="Restart Beamfind",
             description=(
                 "Restart Beamfind to load the new instrument list and settings."
-                " Beamfind restarts only when every output is confirmed off, no other"
+                " Beamfind restarts only when every switchable output is confirmed off, no other"
                 " call is running, no session holds an instrument and no arming grant"
                 " is active. Use bench_release to give back any instrument this"
                 " session holds. The service stops and"
@@ -1316,9 +1316,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " it reconnects to each instrument in the bench file, checks its"
                 " identity and applies the file's settings, including approved limits."
                 " A requested voltage cap can lower the voltage setting on a channel"
-                " that's off. If the file was edited by hand, only the owner should"
+                " that's off. If the file was edited by hand, only the user should"
                 " run beamfind restart on the lab machine. After Claude Code"
-                " reconnects automatically, check bench_status. Ask the owner to"
+                " reconnects automatically, check bench_status. Ask the user to"
                 " run /mcp to see new tools."
             ),
             input_model=NoArgs,

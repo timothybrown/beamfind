@@ -748,7 +748,7 @@ def _set_sequence(
             if reason is not None:
                 reason = for_unit(reason, unit)
                 still_off = (
-                    "; bench_safe still turns the outputs off"
+                    ". Try bench_safe to stop all switchable outputs. Check that they read off."
                     if driver.output_bearing
                     else ""
                 )

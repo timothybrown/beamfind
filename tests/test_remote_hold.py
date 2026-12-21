@@ -938,7 +938,10 @@ async def test_draining_turn_off_names_the_working_stop(
         safe = await ok(client, "bench_safe")
         assert safe["all_off"] and not sim.live()
         assert "restarting" in srv.text(refused)
-        assert "bench_safe still turns the outputs off" in srv.text(refused)
+        assert (
+            "Try bench_safe to stop all switchable outputs. Check that they read off"
+            in srv.text(refused)
+        )
 
 
 @pytest.mark.parametrize("layout", [LAYOUT_2230, LAYOUT_2220], ids=["2230", "2220"])

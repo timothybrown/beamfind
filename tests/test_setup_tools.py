@@ -745,7 +745,9 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert "can't confirm that every output on supply is off" in text(refused)
+        assert "can't confirm that every switchable output on supply is off" in text(
+            refused
+        )
         assert "beamfind restart" in text(refused)
         assert bench_edits(app) == []
         assert app.retiring == set()
@@ -1034,7 +1036,7 @@ async def test_a_removal_reads_no_file_before_every_output_reads_off(
             assert len(reads) == 1, "the removal read the bench file"
             refused = await removing
             assert refused.is_error
-            assert "must confirm every output is off" in text(refused)
+            assert "must confirm every switchable output is off" in text(refused)
             assert "CH1" in text(refused)
             safe = await asyncio.wait_for(client.call_tool("bench_safe"), WAIT_S)
             assert not safe.is_error, text(safe)

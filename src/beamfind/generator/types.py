@@ -161,7 +161,8 @@ class OutputOffArgs(ToolInput):
     """A turn-off is never refused for its shape: one name may come bare."""
 
     channels: list[str] | None = Field(
-        None, description="Channel names; leave out to turn every output off"
+        None,
+        description="Omit channel names to request a stop on all switchable outputs",
     )
 
     @field_validator("channels", mode="before")

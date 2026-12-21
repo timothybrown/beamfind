@@ -110,7 +110,7 @@ INTERNAL_ERROR = "internal error (see the service log)"
 # Tools that run while draining for every valid set of arguments (ruling R36).
 RUNS_WHILE_DRAINING = frozenset({"bench_safe"})
 # What a lease's refusal of a unit's own output-off tool adds (final review F28).
-PAST_ANY_LEASE = "bench_safe still turns every output off, past any lease"
+PAST_ANY_LEASE = "bench_safe requests a stop on every switchable output, past any lease. Check each reading and cannot_switch."
 
 # Failures whose text is the user's to read (Design 13), shown with their notes. A
 # lease method's ValueError reaches here as Refused (App.lease_call, App.admit).
@@ -144,7 +144,7 @@ stop all switchable outputs at once without asking. Success doesn't isolate \
 the circuit. Check cannot_switch in the summary.
 - Otherwise, unknown isn't off. Check the instrument's status tool.
 - Panel takeover or lost lease records end the lease. Writes need user approval \
-of bench_reclaim. Turning outputs off still works. Don't reserve or reclaim to \
+of bench_reclaim. Stop requests still work. Don't reserve or reclaim to \
 bypass this.
 - Reserve before multi-step work. bench_reserve blocks other sessions from \
 changing held instruments. Then use bench_release.

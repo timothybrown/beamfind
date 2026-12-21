@@ -1122,7 +1122,9 @@ async def a_load_change_needs_every_output_read_off_and_ends_the_units_grants(r)
         data = preview.structured_content
         assert data["channels"][ch]["output"] == state and data["change"] == change
         assert any(
-            "wave_limits_raise" in n and "every output" in n and "wave_output_off" in n
+            "wave_limits_raise" in n
+            and "every switchable output" in n
+            and "wave_output_off" in n
             for n in data["notices"]
         )
 

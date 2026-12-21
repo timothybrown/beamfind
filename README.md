@@ -509,7 +509,7 @@ The example bench includes [twelve tools for the generator](#using-the-generator
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |
-| `bench_safe` | CONFIGURE | Turn off controllable outputs without asking. Skips the meter |
+| `bench_safe` | CONFIGURE | Request a stop on switchable outputs without asking. Skips the meter |
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed an instrument's local key |
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
@@ -587,7 +587,7 @@ First turn off any channel that might play edit memory, including through modula
 
 In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"mA"` or `"none"`. Set `wiring_date` to the date you checked it. Describe the voltage leads, current path and DB-9 connection in `[units.meter.wiring]` under `volts`, `current` and `connector`, including unused inputs. Check the [example](deploy/bench.example.toml) against your own setup.
 
-**`bench_safe` and `beamfind safe` skip the meter.** They turn off controllable outputs on other instruments. The meter has no output-off tool. A stop doesn't disconnect its leads, change its function or stop the test current.
+**`bench_safe` and `beamfind safe` skip the meter.** They request a stop on switchable outputs on other instruments. The meter has no output-off tool. A stop doesn't disconnect its leads, change its function or stop the test current.
 
 | Tool | Effect | What to check |
 |---|---|---|

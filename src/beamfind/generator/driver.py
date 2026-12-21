@@ -101,7 +101,10 @@ from beamfind.workers import (
 )
 
 # What a turn-off that didn't read off says (the 2230's wording).
-STILL_OFF = "bench_safe still turns the outputs off"
+STILL_OFF = (
+    "Try bench_safe to stop switchable outputs past any lease. If it cannot confirm"
+    " off, stop the generator at the panel. Treat Trigger Out as live."
+)
 # A link clear, the identity check, every OFF and every read, with room to spare.
 TURN_OFF_S = 30.0
 # The last of a grant's notes: what bounds an armed output's time on, and what its
@@ -433,8 +436,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         ):
             unit = self.unit.name
             notices.append(
-                f"{unit}_limits_raise will refuse this load change until every output "
-                f"reads off. Use {unit}_output_off first."
+                f"{unit}_limits_raise requires every switchable output to read off"
+                f" before a load change. Use {unit}_output_off and verify with"
+                f" {unit}_status. Treat Trigger Out as live."
             )
         if ctx.frozen_notice:
             notices.append(ctx.frozen_notice)
@@ -895,7 +899,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if live == "on":
                 reasons.append(
                     f"{unit} {ch} last read on: {unit}_status reads it again,"
-                    f" and {unit}_output_off turns it off"
+                    f" and {unit}_output_off requests a stop"
                 )
             elif live != "off":
                 reasons.append(
@@ -1115,16 +1119,15 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     @tool(
         name="output_off",
-        title="Turn the generator off",
+        title="Request a generator output stop",
         effect=Effect.CONFIGURE,
         on_invalid=lambda _: STILL_OFF,
     )
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
-        """Turn the generator's output off and check that it stopped.
-        Leave channels out to turn every output off. Never asks, and jumps the
-        queue. Reports each output as off, on or unknown, as read after the
-        turn-off: only a reading of off is off. Lists the fixed outputs it
-        can't switch off in cannot_switch."""
+        """Request a stop on the generator's main output and check whether it reads off.
+        Treat Trigger Out as live. Omit channels to request a stop on all switchable
+        outputs. This jumps the queue without asking. Check each reading for off,
+        on or unknown. See cannot_switch for fixed outputs."""
         unit = self.unit.name
         channels, lacking = self._named(args.channels)
         if not channels:
@@ -1133,8 +1136,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 f" only {_listed(self.unit.limits)}.",
                 unit=unit,
                 next_step=(
-                    f"Name {_listed(self.unit.limits)}, or leave channels out to turn"
-                    f" every output off. bench_safe turns every output off."
+                    f"Name {_listed(self.unit.limits)} or omit channels to request a"
+                    f" stop on all switchable outputs. {STILL_OFF}"
                 ),
             )
 
@@ -2612,8 +2615,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         ]
         if problems:
             raise ToolError(
-                "Every output must read off to change the load. " + ", ".join(problems),
-                next_step=f"Turn the outputs off with {self.unit.name}_output_off first.",
+                "Every switchable output must read off to change the load. "
+                + ", ".join(problems),
+                next_step=(
+                    f"Use {self.unit.name}_output_off and verify off with"
+                    f" {self.unit.name}_status. Treat Trigger Out as live."
+                ),
             )
 
     def _raise(
@@ -2685,7 +2692,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         """Loosen voltage limits or change the declared load in the bench file
         and running service. Give high, low and load on every channel in before
         and after. Copy change exactly from status with the proposed after.
-        A load change requires every output off and ends all grants covering
+        A load change requires every switchable output to read off and ends all grants covering
         the unit. Tighten bounds separately. Each raise needs prompt approval."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(

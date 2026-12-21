@@ -153,7 +153,7 @@ LABEL_MAX = 100
 PURPOSE_MAX = 200
 
 INTERNAL_ERROR = "internal error (see the service log)"
-NO_OUTPUTS = "the bench has no unit with outputs, so nothing was turned off or checked"
+NO_OUTPUTS = "the bench has no instrument with switchable outputs, so nothing was turned off or checked"
 # The failures whose text is the user's to read, as the server reports them.
 REPORTED = (
     ToolError,
@@ -565,9 +565,9 @@ class ReclaimResult(ToolResult):
 class BenchSafeResult(ToolResult):
     all_off: bool = Field(
         description=(
-            "True only if every output of every output-bearing unit read off; an"
-            " output that couldn't be checked is unknown, never off. False on a bench"
-            " with no output-bearing unit: nothing was read"
+            "True only when there is at least one switchable output and all"
+            " switchable outputs read off. An unread output is unknown. Check"
+            " cannot_switch for outputs that can still drive the circuit."
         )
     )
     units: dict[str, SafeReport]
@@ -1212,7 +1212,7 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
         channel: "unknown" for channel in output_names(app, name, snapshot)
     }
     details = {
-        channel: f"unknown: bench_safe couldn't turn {name} off or check it ({first})"
+        channel: f"Unknown. Beamfind could not confirm that {name} {channel} is off. {first}"
         for channel in outputs
     }
     details["error"] = what
@@ -1872,17 +1872,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_safe",
-            "Turn every output off",
-            "Turn every output on the bench off at once, without asking. This skips"
-            " the meter, which has no output-off tool. For instruments with outputs,"
-            " it jumps every queue and goes past any lease. It tries to clear"
+            "Request a stop on all switchable outputs",
+            "Request a stop on every switchable output at once, past any lease."
+            " Check each reading and cannot_switch. Treat Trigger Out as live."
+            " This skips the meter and jumps the queues without asking."
+            " It tries to clear"
             " quarantined or wedged instruments first. If an instrument stops"
             " answering, Beamfind may retry once on the emergency route, only"
             " if time remains and the call isn't already on that route."
             " It checks each instrument separately so one failure doesn't stop"
             " the others. It ends every arming grant. At its commit check, each"
             " worker refuses instrument writes from calls received before the stop."
-            " Reports each output as off, on or unknown, with the readings behind"
+            " Reports each switchable output as off, on or unknown, with the readings behind"
             " it. Unknown is never reported as off. Check every reported output."
             " Use it whenever something looks wrong.",
             _bench_safe,

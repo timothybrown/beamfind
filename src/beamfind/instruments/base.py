@@ -221,9 +221,9 @@ OutputState = Literal["off", "on", "unknown"]
 
 
 class SafeReport(ToolResult):
-    """What turning a unit's outputs off found: each output off, on or unknown, the
-    readings behind that in ``details``, and the outputs it can't switch, such as the
-    AFG's Trigger Output."""
+    """Results of a stop request on an instrument's switchable outputs.
+    Each reads off, on or unknown. Check ``details`` for readings and
+    ``cannot_switch`` for fixed outputs such as Trigger Out."""
 
     unit: str
     outputs: dict[str, OutputState]

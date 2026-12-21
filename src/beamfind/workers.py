@@ -195,7 +195,9 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
 # What a unit's turn-off that failed adds, unless it already names bench_safe.
-TURN_OFF_FALLBACK = "bench_safe still turns the outputs off"
+TURN_OFF_FALLBACK = (
+    "Try bench_safe to stop all switchable outputs. Check that they read off"
+)
 BENCH_FILE_FROZEN = (
     "a bench-file change couldn't be completed in memory: run beamfind restart"
 )
@@ -285,7 +287,8 @@ NEXT_STEPS: dict[Health, str] = {
     ),
     Health.INITIALIZING: "wait for start-up to finish, then call again",
     Health.QUARANTINED: (
-        "call bench_safe, which clears it and turns its outputs off; reopening or"
+        "call bench_safe to try to clear the connection and stop all switchable"
+        " outputs. Check each reading. Reopening or"
         " power-cycling it doesn't end the quarantine"
     ),
     Health.WEDGED: (
@@ -2273,7 +2276,8 @@ class InstrumentWorker:
             when = "an unknown time"
         # A unit with outputs: turning them off still works (the turn-off rule).
         turning_off = (
-            "; turning off still works (bench_safe and the unit's own output-off tool)."
+            ". Stop requests still work through bench_safe and the instrument's own"
+            " output-off tool. Check the readings."
             if self._output_bearing
             else "."
         )
@@ -3133,7 +3137,8 @@ class InstrumentWorker:
                 # A unit with outputs: say what still turns them off (the turn-off
                 # rule); one without has none to turn off.
                 turning_off = (
-                    "; bench_safe still turns the outputs off"
+                    ". Try bench_safe to stop all switchable outputs. Check that they"
+                    " read off. If that fails, stop at the panel."
                     if self._output_bearing
                     else ""
                 )
@@ -4854,7 +4859,10 @@ class InstrumentWorker:
             )
         ):
             # A unit's turn-off that failed: bench_safe still turns it off.
-            notes = [*notes, f"{TURN_OFF_FALLBACK} (it goes past this failure)"]
+            notes = [
+                *notes,
+                f"{TURN_OFF_FALLBACK}. If it cannot confirm off, stop at the panel.",
+            ]
         if notes:
             if cancelled:
                 log.info(
