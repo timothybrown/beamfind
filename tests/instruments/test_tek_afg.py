@@ -274,7 +274,9 @@ async def test_a_bound_built_on_a_reading_past_the_limits_keeps_to_them(
             )
             assert preview["peaks"] == {"low": -0.2, "high": 0.5}
             assert preview["arguments"] is None
-            assert "No order" in " ".join(preview["blocked"])
+            blocked = " ".join(preview["blocked"])
+            assert "No order" in blocked
+            assert "the new envelope, within the limits" in blocked
             return
         args = await live._live_preview(r, {"frequency": 2000}, envelope=HALF_VOLT)
 

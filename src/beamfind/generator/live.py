@@ -13,9 +13,9 @@ stand and the channel hasn't read anything but on since. It lives in memory only
 
 **Live writes** keep every state they leave behind inside a bound: the cover and
 the limits for an unmarked change, the hull of the starting peaks and the new
-envelope for an approved one (and the grant too, under one). The order of the
-level writes is chosen so that each predicted state is inside; each write is then
-read back, and the next is predicted again from what was read.
+envelope within the limits for an approved one (and the grant too, under one).
+The order of the level writes is chosen so that each predicted state is inside;
+each write is then read back, and the next is predicted again from what was read.
 
 Nothing here talks to an instrument or knows a family's commands.
 """

@@ -2166,7 +2166,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             what = (
                 "the present peaks and the new envelope, within the grant"
                 if grant is not None
-                else "the present peaks and the new envelope"
+                else "the present peaks and the new envelope, within the limits"
             )
             raise ToolError(
                 f"No order of these writes keeps every state inside {inside}, {what}.",
