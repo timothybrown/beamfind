@@ -48,7 +48,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    - Use `load = "high_z"` unless the user confirms a 50 Ω termination
      at the receiving end. Then use `load = 50`. Declaring 50 Ω with a
      high-impedance input doubles the actual voltage relative to the display.
-     Ask for the highest and lowest safe voltages at that load. Show the
+     Ask for safe limits at that load. Allow for [display rounding](../../../README.md#set-up-a-signal-and-turn-it-on).
+     A true peak can lie about one display step past a limit. Show the
      signed range, including the load. For example, `high = 1`, `low = -1`
      at high impedance gives `CH1 −1 V to +1 V at High Z`. Each `"none"`
      uses that end of the full rated window. With both set to `"none"` the

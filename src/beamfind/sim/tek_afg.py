@@ -122,16 +122,13 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Hidden digits: Vpp and offset are kept as sent, finer than the four"
         " digits the AFG shows, and an endpoint write keeps the other end as"
-        " held, not as shown. By design a peak is judged at the AFG's displayed"
-        " resolution: since a reading rounds such digits away, a displayed peak"
-        " up to half a display step past a limit counts as at the limit. The"
-        " true peak can then lie past the limit by that half step plus the"
-        " readings' own rounding, about one display step in all: a shown peak"
-        " of 0.5005 V under 0.5 V can mean a true peak near 0.501 V. The same"
-        " holds where the display is coarser: at 10 Vpp and above the"
-        " amplitude shows in 10 mV steps, so a shown peak may lie 5 mV past a"
-        " limit and the true peak up to about 8 mV past. A prediction of a"
-        " write's result gets no such allowance. Not yet settled on the bench."
+        " held, not as shown. A peak is judged as the AFG displays it: a"
+        " displayed peak up to half a display step past a cover, limit or grant"
+        " counts as at the bound. With the readings' own rounding, the true peak"
+        " can lie about 1 mV past below 10 Vpp, and about 8 mV past at 10 Vpp"
+        " and above, where the amplitude shows in 10 mV steps. Requested values"
+        " and predicted level changes get no allowance. Not yet settled on the"
+        " bench."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"

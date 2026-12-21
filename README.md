@@ -102,6 +102,7 @@ So **the human approval prompt is the trust boundary.** Check the wiring yoursel
 
 - **Approval never comes from the chat.** Typing "yes" in the conversation approves nothing, and Claude is told not to ask you to.
 - **Read the tool name and arguments in the prompt.** For a supply, check the channels, volts, amps and timer. For a generator, check the waveform, voltage range, load, timer and Trigger Out wiring. For a raise, compare the old and new limits, including the generator load or any supply cap. Inputs refuse unknown keys, so what you see is what the server acts on.
+- **Leave room for generator rounding.** Beamfind checks settled peaks at the declared load. When the display resolves the setting step or better, a displayed peak up to half a display step beyond the approved range, bench limit or grant counts as at the bound. With rounding, the true peak can lie about one display step beyond it in all. Requested values and predicted level changes get no allowance. See [how Beamfind checks peaks](#set-up-a-signal-and-turn-it-on).
 - **Before turning on a supply, the server checks again** under the instrument's lock. In the same sequence it checks the instrument's identity, every channel's real setpoints and enables, the combine mode and the limits. If anything differs from what you approved, the call is refused with the values that hold now. You are never shown 5 V and given 25 V.
 - **An intent is journaled before the write.** Every energizing or destructive call writes and syncs an intent record before the command goes out, and its outcome after.
 
@@ -442,7 +443,7 @@ TRIGGER_OUT = "scope CH3"
 
 **Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V.
 
-Set `low` and `high` to the lowest and highest safe peak voltages at the declared load. The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
+Choose `low` and `high` at the declared load. Leave room at both ends for [display rounding](#set-up-a-signal-and-turn-it-on). The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
 
 When adding the generator, have Claude pass the driver and limits to `bench_file_read` in `proposed`, then copy its `shown` list into `bench_file_edit` alongside `after`. Check both signs and the load in the prompt. For later changes use the [limits tools](#changing-limits-through-beamfind).
 
@@ -550,11 +551,13 @@ afg_preview_output_on(channels=["CH1"], timer_s=120)
 
 Beamfind calculates settled peaks from the offset plus and minus half the peak-to-peak amplitude. For DC both peaks equal the offset. Check the actual voltage where it matters. **The envelope does not bound switching transients.**
 
-Beamfind judges peaks at the generator's displayed resolution. A peak exactly on the limit passes. If the display is coarser than the setting's step, Beamfind compares the bounds that include readback rounding (`peaks` in `afg_status`) instead of the displayed values (`nominal_peaks`). For example, a 10 Vpp sine wave at High Z with zero offset has nominal peaks of ±5 V. The rounding bounds are ±5.003 V, so Beamfind refuses a turn-on with limits of ±5 V and allows it at ±5.003 V.
+When the display resolves the setting step or better, Beamfind counts a displayed peak up to half a display step past the session's approved range (its cover), bench limit or grant as at the bound. Including the digits lost to rounding, the true peak can lie about one display step past that bound in all. Requested values and predicted level changes get no such allowance.
+
+If the display is coarser than the setting's step, Beamfind compares the bounds that include readback rounding (`peaks` in `afg_status`) instead of the displayed values (`nominal_peaks`). For example, a 10 Vpp sine wave at High Z with zero offset has nominal peaks of ±5 V. The rounding bounds are ±5.003 V, so Beamfind refuses a turn-on with limits of ±5 V and allows it at ±5.003 V.
 
 #### Change a live signal
 
-After a confirmed turn-on, `afg_status` shows your session's approved range as `cover`. **Within that range, levels, frequency, shape and modulation can change without another safety prompt.** For example, use `afg_configure(frequency=2000)` or fire a burst or sweep with `afg_trigger`. For these unmarked live changes, the starting signal, every intermediate setting and the final signal must stay inside both the approved envelope and the current limits. Beamfind checks the readback after each setting. Neither tool extends the timer.
+After a confirmed turn-on, `afg_status` shows your session's approved range as `cover`. **Within that range, levels, frequency, shape and modulation can change without another safety prompt.** For example, use `afg_configure(frequency=2000)` or fire a burst or sweep with `afg_trigger`. For these unmarked live changes, Beamfind checks the starting signal, each intermediate setting and the final signal against both the approved envelope and the current limits using the rounding rule above. Beamfind checks the readback after each setting. Neither tool extends the timer.
 
 Cover ends when Beamfind reads CH1 as off or unknown, starts its turn-off sequence for CH1 or runs `bench_safe`. It also ends at the timer deadline, when the grant that authorized it ends, when the connection changes, when the session ends or when the service restarts. A pending timer can still turn CH1 off after cover ends.
 
