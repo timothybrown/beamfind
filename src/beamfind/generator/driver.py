@@ -37,7 +37,6 @@ from beamfind.generator.limit_changes import (
 from beamfind.generator.live import (
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
-    LEVEL_SETTINGS,
     Cover,
     approval_notes,
     clock_text,
@@ -1863,17 +1862,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         bound: Levels,
         stop: Callable[[], str | None],
         sent: list[str],
-    ) -> tuple[ChannelStatus, set[str], set[str]]:
+    ) -> tuple[ChannelStatus, set[str]]:
         """Write ``order`` to a live channel. Before each write the next state is
         predicted from the latest reading and must lie inside ``bound``; after
         each, the channel is read back and must read on, as asked, inside
-        ``bound``, with no level the write wasn't expected to move. Anything else
+        ``bound``, with no setting the write wasn't expected to move. Anything else
         stops the call before the next write. ``sent`` collects each write as it
         goes out."""
         row = self._configured_row(self.unit)
         unit = self.unit.name
         side_effects: set[str] = set()
-        unexpected: set[str] = set()
         shown = self._show(channel, bound)
         for name in order:
             value = changes[name]
@@ -1893,15 +1891,21 @@ class GeneratorDriver(GeneratorHooks, Driver):
             if value is True:
                 self.require_internal(current, name)
             ctx.check_cancelled()
-            previous = current.settings
+            previous = current
             self._forget(ctx, channel)
             sent.append(name)
-            expected = self.write_setting(ctx, channel, name, value, previous)
+            expected = self.write_setting(ctx, channel, name, value, previous.settings)
             self._check_errors(ctx)
             current = self._channel(ctx, channel)
-            moved = moved_settings(row, previous, current.settings) - {name}
+            self._require_no_external(channel, current)
+            # A change to an unreadable reply also breaks the prediction.
+            moved = {
+                key
+                for key, old in previous.settings.items()
+                if key != name and current.settings.get(key) != old
+            }
             side_effects |= moved & expected
-            unexpected |= moved - expected
+            unexpected = moved - expected
             problem = None
             if current.output != "on":
                 problem = f"{channel} read {current.output} after {name}"
@@ -1916,10 +1920,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 judged = current.judged_peaks(row)
                 read = "unknown" if judged is None else self._show(channel, judged)
                 problem = f"{channel}'s peaks read {read} after {name}, outside {shown}"
-            elif (moved - expected) & set(LEVEL_SETTINGS):
+            elif current.instrument_limits != previous.instrument_limits:
+                problem = f"{channel}'s instrument limits changed after {name}"
+            elif unexpected:
                 problem = (
-                    f"{_listed(sorted((moved - expected) & set(LEVEL_SETTINGS)))}"
-                    f" moved unexpectedly after {name}"
+                    f"{_listed(sorted(unexpected))} moved unexpectedly after {name}"
                 )
             if problem is not None:
                 raise ToolError(
@@ -1927,7 +1932,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     unit=unit,
                     next_step=f"Check {unit}_status.",
                 )
-        return current, side_effects, unexpected
+        return current, side_effects
 
     def _live_start(
         self, ctx: SequenceContext, channel: str, before: ChannelStatus
@@ -1994,7 +1999,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             return why or None
 
         sent: list[str] = []
-        after, side_effects, unexpected = self._live_writes(
+        after, side_effects = self._live_writes(
             ctx, channel, changes, order, current, bound, stop, sent
         )
         return ConfigureResult(
@@ -2002,7 +2007,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             before=before,
             after=after,
             side_effects=sorted(side_effects),
-            unexpected=sorted(unexpected),
+            unexpected=[],
             notes=[*found, f"Sent under your cover: {', '.join(sent)}."],
         )
 
@@ -2171,7 +2176,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     return None
 
                 try:
-                    after, _, _ = self._live_writes(
+                    after, _ = self._live_writes(
                         ctx, channel, change, order, current, bound, stop, sent
                     )
                 except ToolError as error:

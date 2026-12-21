@@ -613,6 +613,36 @@ async def test_sweep_span_rounds_to_the_requested_width_at_the_lower_edge(tmp_pa
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("tool", ["configure", "set_live"])
+@pytest.mark.parametrize(
+    "query,reply,problem",
+    [
+        ("SOURce1:FREQuency?", b"2000\n", "frequency"),
+        ("SOURce1:AM:SOURce?", b"unreadable\n", "external input"),
+        ("SOURce1:AM:SOURce?", b"EXT\n", "external input"),
+        ("SOURce1:VOLTage:LIMit:HIGH?", b"9\n", "limit"),
+    ],
+)
+async def test_live_writes_stop_at_unexplained_readback(
+    tmp_path, tool, query, reply, problem
+):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        change = {"amplitude": 0.8, "offset": 0.05}
+        args = await live._live_preview(r, change) if tool == "set_live" else change
+        mark = len(r.tap.received)
+        r.tap.rewrite = lambda m: (
+            (lambda _: reply) if m == query and live._writes(r, mark) else None
+        )
+        result = await live._call(r, f"wave_{tool}", args)
+        assert live._writes(r, mark) == ["SOURce1:VOLTage 0.8"]
+        live._refused(result, problem, "SOURce1:VOLTage 0.8")
+        if tool == "set_live":
+            assert live._ops(r)[-1]["status"] == "unknown"
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("tool", ["configure", "set_live"])
 @pytest.mark.parametrize("from_dc", [False, True])
 async def test_live_pulse_keeps_the_family_timing_order(tmp_path, tool, from_dc):
     async with live._live_rig(ADAPTER, tmp_path) as r:
