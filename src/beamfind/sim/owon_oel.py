@@ -10,7 +10,7 @@ import re
 import struct
 import time
 from collections import deque
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -122,16 +122,23 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Sample readings and check protection on a fixed 100 ms grid starting at"
-        " power-up. Approximate transients in steps." + _OPEN
+        " power-up. Use elapsed time from each command. Hold falls until the"
+        " recorded time and include rises due before the next sample. Scale the"
+        " fastest observed CC, CR and CP rises to the target. Use CC timing for"
+        " short, CC steps for other live changes outside CV and the stop curve"
+        " for trips. Source changes show at the next tick." + _OPEN
     ),
     (
         "At 4 V in CV from 5 V limited to 0.2 A, two starts showed 0.046 A at"
-        " 166 ms and 0.025 A at 204 ms. Both reached about 0.2 A by 788 ms." + _SETTLED
+        " 166 ms and 0.025 A at 204 ms. The second read 0.129 A at 496 ms,"
+        " then 0.203 A at 788 ms and 0.200 A at 898 ms." + _SETTLED
     ),
     (
         "The cause of the CV ramp is unknown. Choose between the two observed"
-        " rises by sample phase, stop at the available current and continue"
-        " longer rises and live increases at about 0.5 A/s." + _OPEN
+        " rises by sample phase. Use the earlier trace if the second sample"
+        " falls within 166 ms. Reproduce the overshoot only for the observed"
+        " 5 V to 4 V case at 0.2 A. Continue longer rises and live increases"
+        " at about 0.5 A/s. Use CC timing for decreases." + _OPEN
     ),
     (
         "Outside short, trip only while on and strictly above a nonzero level, even at"
@@ -267,6 +274,40 @@ _STARTUP = (
 )
 
 
+# Elapsed milliseconds and fraction of the change completed. For several
+# starts in one mode, keep the highest observed draw at each time.
+_TURN_ON = {
+    "CURR": ((166, 0.08), (240, 0.49), (275, 0.68), (348, 1.0)),
+    "RES": ((153, 0.05), (185, 0.11), (251, 0.59), (283, 0.74), (350, 1.0)),
+    "POW": ((120, 0.03), (219, 0.50), (317, 1.0)),
+}
+_TURN_OFF = ((120, 0.65), (218, 1.0))
+_STEP_DOWN = ((153, 0.78), (251, 1.0))
+_STEP_UP = ((118, 0.82), (217, 1.0))
+
+# CV starts at 4 V from a 5 V source limited to 0.2 A. Values here are
+# measured amps, including the brief excursion above the source limit.
+_CV_EARLY = ((166, 0.046), (386, 0.095), (496, 0.145), (679, 0.194), (788, 0.200))
+_CV_LATE = (
+    (204, 0.025),
+    (313, 0.080),
+    (496, 0.129),
+    (606, 0.179),
+    (788, 0.203),
+    (898, 0.200),
+)
+
+
+def _sampled(
+    points: tuple[tuple[int, float], ...], ms: float, *, rising: bool
+) -> float:
+    """Hold decreases until observed. Include increases due before the next tick."""
+    for offset, value in reversed(points):
+        if (rising and offset < ms + 100) or (not rising and offset <= ms):
+            return value
+    return 0.0
+
+
 _CODES = {"VOLT": 2, "CURR": 8, "POW": 16}
 
 
@@ -357,7 +398,10 @@ class SimOwonOEL:
         self._reading = self._target = (0.0, 0.0)
         self._over: str | None = None
         self._epoch = clock()
-        self._samples: Iterator[tuple[float, float]] = iter(())
+        self._changed_at = self._epoch
+        self._initial = self._reading
+        self._change = "source"
+        self._cv_start = _CV_EARLY
         self._sample_at = math.inf
         self._pending: deque[tuple[float, bytes]] = deque()
         self._sent: deque[tuple[float, bytes]] = deque()
@@ -423,7 +467,9 @@ class SimOwonOEL:
         self._ready_at = now + _STARTUP[-1][0] + 0.250
         self._reading = self._target = self.source.volts, 0.0
         self._epoch = now
-        self._samples = iter(())
+        self._initial = self._reading
+        self._changed_at = now
+        self._change = "source"
         if self.model in _RATINGS:
             self._pending.extend((now + delay, data) for delay, data in _STARTUP)
             self._advance(now)
@@ -500,7 +546,7 @@ class SimOwonOEL:
         self.source = _Source(volts, current_limit, lead_ohms)
         self._log.append(SimEvent(now, "source", "change", str(self.source)))
         if self.powered:
-            self._settle(now)
+            self._settle(now, "source")
 
     def _input(self, on: bool, now: float, origin: str) -> None:
         if on:
@@ -512,9 +558,14 @@ class SimOwonOEL:
             self._over = None
             self._input_on = on
             self._log.append(SimEvent(now, origin, "input", _switch(on)))
-            self._settle(now, starting=on)
+            self._settle(now, "start" if on else "stop")
 
-    def _settle(self, now: float, *, starting: bool = False) -> None:
+    def _settle(
+        self, now: float, change: Literal["start", "stop", "step", "source"] = "step"
+    ) -> None:
+        self._changed_at = now
+        self._initial = self._reading
+        self._change = change
         if self._input_on and self.short:
             self._target = self.source.terminal("VOLT", 0)
         elif self._input_on:
@@ -522,7 +573,8 @@ class SimOwonOEL:
         else:
             self._target = self.source.volts, 0.0
         self._wake_samples(now)
-        self._samples = self._transient(starting, self._sample_at - now)
+        if change == "start" and self.mode == "VOLT":
+            self._cv_start = _CV_EARLY if self._sample_at <= now + 0.066 else _CV_LATE
 
     def _wake_samples(self, now: float) -> None:
         """Skip idle ticks but keep the 100 ms grid fixed from power-up."""
@@ -532,35 +584,44 @@ class SimOwonOEL:
                 tick += 1
             self._sample_at = self._epoch + tick / 10
 
-    def _transient(
-        self, starting: bool, first_delay: float
-    ) -> Iterator[tuple[float, float]]:
-        """One reading per 100 ms until steady. A live change starts at the
-        last reading, including a turn-off in the middle of a rise."""
-        v, i = self._reading
+    def _transient(self, at: float) -> tuple[float, float] | None:
+        """Read the change at the sample time. None means the target has settled."""
+        ms = round((at - self._changed_at) * 1000, 6)
+        v, i = self._initial
         volts, amps = self._target
-        if self._input_on and not self.short and self.mode == "VOLT" and amps > i:
-            if starting:
-                # Use the earlier trace if the second tick is within 166 ms.
-                yield v, i
-                if first_delay <= 0.066:
-                    rise = (0.046, 0.046, 0.095, 0.145, 0.145, 0.194)
-                else:
-                    rise = (0.025, 0.080, 0.080, 0.129, 0.179, 0.179)
-                for current in rise:
-                    if current >= amps:
-                        return
-                    i = current
-                    yield self.source.volts - i * self.source.lead_ohms, i
-            while i + 0.05 < amps:
-                i += 0.05
-                yield self.source.volts - i * self.source.lead_ohms, i
+        if self._change == "source":
+            # A moving source must be visible at the next tick.
+            if ms >= 100:
+                return None
+            fraction = 0.8 if self._input_on else 0.65
+        elif self._change == "stop":
+            fraction = _sampled(_TURN_OFF, ms, rising=False)
+        elif self.mode == "VOLT" and not self.short and amps > i:
+            if self._change == "start":
+                current = _sampled(self._cv_start, ms, rising=True)
+                if (
+                    current == 0.203
+                    and amps == 0.2
+                    and self.source.volts == 5
+                    and volts == 4
+                ):
+                    return 4.324, current
+                current = max(i, current) + max(0, ms - 788) * 0.0005
+            else:
+                current = i + ms * 0.0005
+            if current >= amps:
+                return None
+            return self.source.volts - current * self.source.lead_ohms, current
+        elif self._change == "start" and amps > i:
+            points = _TURN_ON["CURR" if self.short else self.mode]
+            fraction = _sampled(points, ms, rising=True)
+        elif amps < i:
+            fraction = _sampled(_STEP_DOWN, ms, rising=False)
         else:
-            fractions = (
-                (0, 0.26, 0.94) if starting else (0.8 if self._input_on else 0.65,)
-            )
-            for fraction in fractions:
-                yield v + fraction * (volts - v), i + fraction * (amps - i)
+            fraction = _sampled(_STEP_UP, ms, rising=True)
+        if fraction == 1:
+            return None
+        return v + fraction * (volts - v), i + fraction * (amps - i)
 
     def _measurements(self) -> dict[str, float]:
         volts, amps = self._reading
@@ -571,7 +632,7 @@ class SimOwonOEL:
         }
 
     def _sample(self, at: float) -> None:
-        reading = next(self._samples, None)
+        reading = self._transient(at)
         self._reading = self._target if reading is None else reading
         self._sample_at = math.inf
         if reading is not None:

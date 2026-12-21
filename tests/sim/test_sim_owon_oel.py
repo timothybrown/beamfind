@@ -30,6 +30,19 @@ class Load:
         self.port.write(text.encode("ascii") + b"\n")
         return self.read(wait)
 
+    def change(self, command, phase_ms):
+        """Start a change at a chosen offset into the 100 ms sample period."""
+        self.clock.sleep((phase_ms / 1000 - self.clock.now) % 0.100)
+        self.changed_at = self.clock.now
+        self.port.write(command.encode("ascii") + b"\n")
+
+    def query_at(self, delay_ms, command):
+        self.clock.sleep(self.changed_at + delay_ms / 1000 - self.clock.now)
+        return self.exchange(command)
+
+    def amps_at(self, delay_ms):
+        return float(self.query_at(delay_ms, "MEAS:CURR?"))
+
     def send(self, *commands):
         for command in commands:
             assert self.exchange(command, 0.250) == b"", command
@@ -221,19 +234,42 @@ def test_a_write_too_soon_after_a_write_is_dropped():
 
 
 def test_the_source_model_in_each_mode():
+    def check_steps(phase_ms):
+        cc = Load()
+        cc.sim.set_source(5, 0.2)
+        cc.send("SYST:REM", "CURR 0.1")
+        cc.change("INP 1", phase_ms)
+        assert cc.amps_at(20) == 0
+        assert cc.amps_at(251) >= 0.026
+        assert cc.amps_at(350) >= 0.094
+        assert cc.amps_at(450) == 0.100
+
+        cc.change("CURR 0.15", phase_ms)
+        assert cc.amps_at(119) >= 0.134
+        assert cc.amps_at(217) == 0.150
+        cc.clock.sleep(0.010)
+        cc.change("CURR 0.1", phase_ms)
+        assert cc.amps_at(21) == 0.150
+        assert cc.amps_at(153) >= 0.111
+        assert cc.amps_at(251) == 0.111
+        assert cc.amps_at(351) == 0.100
+
     load = Load()
     load.sim.set_source(volts=5, current_limit=0.2, lead_ohms=0.06)
     load.send("SYST:REM", "CURR 0.05", "INP 1")
     assert 0 < float(load.exchange("MEAS:CURR?")) < 0.05
     load.clock.sleep(0.170)
     assert load.exchange("MEAS:ALL:INFO?") == b"4.997,0.050,0.250,OFF,OFF,OFF\n"
-    assert load.exchange("CURR 0.1", 0.020) == b""
-    assert load.exchange("MEAS:CURR?") == b"0.050\n"
-    load.clock.sleep(0.2)
-    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.change("CURR 0.1", 90)
+    assert load.amps_at(20) == 0.050
+    assert load.amps_at(118) >= 0.091
+    assert load.amps_at(217) == 0.100
+    assert load.amps_at(250) == 0.100
     assert load.exchange("MEAS:VOLT?") == b"4.994\n"
-    load.send("INP 0")
-    assert load.exchange("MEAS:CURR?") == b"0.000\n"
+    load.change("INP 0", 90)
+    # The latest tick at this phase is 210 ms after the stop.
+    assert load.amps_at(250) == 0.035
+    assert load.amps_at(318) == 0
     load.send("CURR:LIM 0.08", "FUNC RES", "RES 50", "INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("CURR:LIM?") == b"0.080\n"
@@ -245,23 +281,50 @@ def test_the_source_model_in_each_mode():
     load.send("INP 0", "FUNC VOLT", "VOLT 4")
     # The two CV starts on the bench reached their first nonzero readings
     # at different times. Exercise both phases of the simulated sample clock.
-    load.clock.sleep((0.05 - load.clock.now) % 0.1)
-    assert load.exchange("INP 1", 0.166) == b""
-    assert load.exchange("MEAS:ALL:INFO?", 0.220).split(b",")[1] == b"0.046"
-    assert load.exchange("MEAS:CURR?", 0.110) == b"0.095\n"
-    assert load.exchange("MEAS:CURR?", 0.183) == b"0.145\n"
-    assert load.exchange("MEAS:CURR?", 0.292) == b"0.194\n"
-    assert load.exchange("MEAS:ALL:INFO?") == b"4.000,0.200,0.800,OFF,OFF,OFF\n"
+    load.change("INP 1", 50)
+    assert load.query_at(166, "MEAS:ALL:INFO?").split(b",")[1] == b"0.046"
+    assert load.amps_at(386) == 0.095
+    assert load.amps_at(496) == 0.145
+    assert load.amps_at(679) == 0.194
+    assert load.amps_at(788) == 0.200
+    assert load.query_at(971, "MEAS:ALL:INFO?") == b"4.000,0.200,0.800,OFF,OFF,OFF\n"
 
     load.send("INP 0")
-    load.clock.sleep((-load.clock.now) % 0.1)
-    assert load.exchange("INP 1", 0.204) == b""
-    assert load.exchange("MEAS:ALL:INFO?", 0.109).split(b",")[1] == b"0.025"
-    assert load.exchange("MEAS:CURR?", 0.585) == b"0.080\n"
-    assert load.exchange("MEAS:CURR?") == b"0.200\n"
+    load.change("INP 1", 0)
+    assert load.query_at(204, "MEAS:ALL:INFO?").split(b",")[1] == b"0.025"
+    assert load.amps_at(313) == 0.080
+    assert load.amps_at(496) == 0.129
+    assert load.amps_at(606) == 0.179
+    assert load.query_at(788, "MEAS:ALL:INFO?").startswith(b"4.324,0.203,")
+    assert load.amps_at(898) == 0.200
+
+    # CV need not draw when the source is below the setpoint.
+    load.send("INP 0")
+    load.clock.sleep(0.100)
+    load.sim.set_source(3, 0.2)
+    load.clock.sleep(0.250)
+    load.send("INP 1")
+    assert load.exchange("MEAS:CURR?") == b"0.000\n"
+
+    check_steps(0)
+    check_steps(90)
 
 
 def test_only_inp_0_or_a_trip_turns_the_input_off():
+    def check_stop(phase_ms):
+        cc = Load()
+        cc.sim.set_source(5, 0.2)
+        cc.send("SYST:REM", "CURR 0.1", "INP 1")
+        cc.clock.sleep(0.250)
+        cc.change("INP 0", phase_ms)
+        assert cc.amps_at(21) == 0.100
+        assert cc.amps_at(120) == 0.100
+        assert cc.amps_at(218) == 0.035
+        assert cc.amps_at(318) == 0
+
+    check_stop(90)
+    check_stop(0)
+
     load = Load()
     load.sim.set_source(5, 0.2)
     load.send("SYST:REM", "CURR 0.1", "INP 1", "SYST:LOC")
