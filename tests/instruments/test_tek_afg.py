@@ -1015,9 +1015,11 @@ async def test_the_power_on_setting_is_read_never_written(tmp_path):
         nominal = lowered.after.nominal_peaks
         assert (nominal.low, nominal.high) == (-2, -1)
         assert lowered.after.peaks.low <= -2 and lowered.after.peaks.high >= -1
-        # A refusal the class can't foresee reports what was already applied.
+        # A refusal the class can't foresee reports what was already applied:
+        # a held 500 ns width doesn't fit a 5 MHz pulse.
+        await r.tool("configure", pulse_hold="width")
         with pytest.raises(ToolError, match="-222.*Data out of range") as failure:
-            await r.tool("configure", shape="pulse", frequency=20e6)
+            await r.tool("configure", shape="pulse", frequency=5e6)
         assert any("SOURce1:FUNCtion PULSE" in note for note in failure.value.__notes__)
 
 
@@ -1223,54 +1225,66 @@ async def test_set_pulse_hold_and_shorten_width_before_a_faster_cycle(tmp_path):
 @pytest.mark.anyio
 async def test_entering_pulse_cannot_clip_a_requested_frequency(tmp_path):
     async with generator_rig(ADAPTER, tmp_path) as r:
+        # A held 500 ns width doesn't fit a 5 MHz pulse: the generator refuses
+        # the frequency, and no other frequency is sent in its place.
+        await r.tool("configure", pulse_hold="width")
         with pytest.raises(ToolError, match="-222.*FREQuency"):
-            await r.tool("configure", shape="pulse", frequency=20e6)
+            await r.tool("configure", shape="pulse", frequency=5e6)
+        sent = [w for w in r.writes if "FREQuency" in w]
+        assert sent and all(float(w.split()[-1]) == 5e6 for w in sent), sent
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "start,change",
+    "start,change,ceiling",
     [
-        ({}, {"shape": "ramp", "frequency": 1e6}),
-        ({"shape": "ramp"}, {"frequency": 200_001}),
-        ({"shape": "ramp"}, {"frequency": 1e6, "amplitude": 0.5}),
+        ({}, {"shape": "ramp", "frequency": 1e6}, 200e3),
+        ({"shape": "ramp"}, {"frequency": 200_001}, 200e3),
+        ({"shape": "ramp"}, {"frequency": 1e6, "amplitude": 0.5}, 200e3),
+        ({}, {"shape": "pulse", "frequency": 20e6}, 10e6),
+        ({"shape": "pulse"}, {"frequency": 10_000_001}, 10e6),
     ],
 )
-async def test_configure_refuses_a_ramp_past_its_ceiling_before_any_write(
-    tmp_path, start, change
+async def test_configure_refuses_a_shape_past_its_ceiling_before_any_write(
+    tmp_path, start, change, ceiling
 ):
     async with generator_rig(ADAPTER, tmp_path) as r:
         await r.tool("configure", **start)
         before = list(r.writes)
-        with pytest.raises(ToolError, match="200000 Hz"):
+        with pytest.raises(ToolError, match=f"{ceiling:.0f} Hz"):
             await r.tool("configure", **change)
         assert r.writes == before
-        # At the ceiling, or leaving ramp, it goes through.
-        await r.tool("configure", shape="ramp", frequency=200e3)
+        # At the ceiling, or leaving the shape, it goes through.
+        shape = change.get("shape", start.get("shape"))
+        await r.tool("configure", shape=shape, frequency=ceiling)
         await r.tool("configure", shape="sine", frequency=1e6)
 
 
 @pytest.mark.anyio
-async def test_live_changes_and_their_preview_refuse_a_ramp_past_its_ceiling(
-    tmp_path,
+@pytest.mark.parametrize(
+    "shape,within,past,ceiling",
+    [("ramp", 150e3, 1e6, "200000 Hz"), ("pulse", 5e6, 20e6, "10000000 Hz")],
+)
+async def test_live_changes_and_their_preview_refuse_a_shape_past_its_ceiling(
+    tmp_path, shape, within, past, ceiling
 ):
     async with live._live_rig(ADAPTER, tmp_path) as r:
         await live._ready(r)
-        live._ok(await live._call(r, "wave_configure", {"shape": "ramp"}))
+        live._ok(await live._call(r, "wave_configure", {"shape": shape}))
         await live._turn_on(r)
-        args = await live._live_preview(r, {"frequency": 150e3})
+        args = await live._live_preview(r, {"frequency": within})
         operations = len(live._ops(r))
         mark = len(r.tap.received)
-        fast = {"frequency": 1e6}
-        live._refused(await live._call(r, "wave_configure", fast), "200000 Hz")
+        fast = {"frequency": past}
+        live._refused(await live._call(r, "wave_configure", fast), ceiling)
         live._refused(
-            await live._call(r, "wave_set_live", args | {"change": fast}), "200000 Hz"
+            await live._call(r, "wave_set_live", args | {"change": fast}), ceiling
         )
         preview = live._ok(
             await live._call(r, "wave_preview_set_live", {"change": fast})
         )
         assert preview["arguments"] is None
-        assert "200000 Hz" in " ".join(preview["blocked"]), preview
+        assert ceiling in " ".join(preview["blocked"]), preview
         assert live._writes(r, mark) == [] and len(live._ops(r)) == operations
 
 

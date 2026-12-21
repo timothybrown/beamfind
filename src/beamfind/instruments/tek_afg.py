@@ -168,10 +168,11 @@ _SHAPES = {
     "HAV": "haversine",
 }
 _INTERNAL = {**_SHARED, "TRI": "triangle", "NRAM": "negative_ramp"}
-# Frequency ceilings the bench has shown below the catalog's 20 MHz: run 1
-# switched a 20 MHz sine to ramp and read 200 kHz. Other shapes are left to
-# the generator's own refusal.
-_FREQUENCY_CEILING = {"ramp": 200_000.0}
+# Frequency ceilings the bench has settled below the catalog's 20 MHz. In run
+# 1, switching a 20 MHz sine to ramp read 200 kHz, and pulse took 10 MHz and
+# refused 20 MHz. Shapes the bench hasn't settled are left to the generator's
+# own refusal.
+_FREQUENCY_CEILING = {"ramp": 200_000.0, "pulse": 10e6}
 
 
 def _number(reply: str) -> float | None:
