@@ -8,7 +8,9 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from conftest import FakeClock
 
+from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import LineFraming, LineSettings, open_serial_port
@@ -59,3 +61,17 @@ def test_the_opener_lowers_dtr_and_rts(monkeypatch):
     with pytest.raises(TransportError, match="EIO"):
         open_serial_port(node, LINES, lower_dtr_rts=True)
     port.close.assert_called_once()
+
+
+def test_a_hung_up_port_reads_as_gone_not_as_silence():
+    clock = FakeClock()
+    device = Mock(gone=False)
+    device.output.return_value = b""
+    port = SimSerialPort(device, LINES, clock=clock.monotonic, sleep=clock.sleep)
+    port.timeout = 1
+    port.hung_up = True
+    start = clock.now
+    assert port.in_waiting > 0
+    assert port.read(1) == b""
+    assert port.in_waiting > 0
+    assert clock.now == start
