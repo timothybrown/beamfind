@@ -100,7 +100,15 @@ def test_sets_are_silent_and_bad_values_get_err_or_zero():
     assert load.exchange("SYST:ERR?") == b"0x0000\n"
     load.send("CURR abc")
     assert load.exchange("CURR?") == b"0.000\n"
-    load.send("FUNC RES", "RES 12.345")
+    load.send("FUNC VOLT", "VOLT +4.0", "VOLT 1_0")
+    assert load.exchange("VOLT?") == b"0.000\n"
+    load.send("VOLT:PROT 1e1", "CURR:PROT nan", "POW:PROT inf", "CURR:LIM 1 2")
+    assert load.exchange("VOLT:PROT?") == b"0.000\n"
+    assert load.exchange("CURR:PROT?") == b"0.000\n"
+    assert load.exchange("POW:PROT?") == b"0.000\n"
+    assert load.exchange("CURR:LIM?") == b"0.000\n"
+    load.send("FUNC RES", "RES +12.345")
+    assert load.exchange("RES 1e2", 0.250) == b"ERR\n"
     assert load.exchange("RES abc", 0.250) == b"ERR\n"
     assert load.exchange("RES?") == b"12.35\n"
 

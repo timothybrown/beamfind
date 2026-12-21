@@ -6,6 +6,7 @@ from a source. Give the port and the load the same monotonic clock.
 """
 
 import math
+import re
 import struct
 import time
 from collections import deque
@@ -140,8 +141,9 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "The observed rounding ties suggest rounding a binary32 value to nearest."
-        " Use this for setpoints, levels and CURR:LIM. Treat malformed levels and"
-        " CURR:LIM as zero. CURR:LIM does not constrain CC settings." + _OPEN
+        " Use this for setpoints, levels and CURR:LIM. Require digits, optionally"
+        " preceded by a sign and followed by a point and more digits. Other text"
+        " becomes zero. CURR:LIM does not constrain CC settings." + _OPEN
     ),
     ("VOLT:PROT and POW:PROT accept zero too." + _OPEN),
     (
@@ -229,10 +231,7 @@ def _switch(on: bool) -> str:
 
 
 def _number(text: str) -> float:
-    try:
-        return float(text)
-    except ValueError:
-        return 0.0
+    return float(text) if re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", text) else 0.0
 
 
 def _rounded(header: str, value: float) -> float:
