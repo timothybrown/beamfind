@@ -719,6 +719,11 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert "output_off" in generator
     assert "bench_safe lists Trigger Out in its summary" in generator
     assert "still drive 3.5 V with CH1 off" in generator
+    assert (
+        "signal changes via _configure need this session's approved envelope"
+        in generator
+    )
+    assert "empty _configure() repairs the display without cover" in generator
     for cue in ("preview_output_on", "envelope", "set_live", "timer", "USB"):
         assert cue in generator
     assert instructions_for(every).count(generator) == 1

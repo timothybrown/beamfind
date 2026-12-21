@@ -401,12 +401,13 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
     instructions_paragraph = (
         "Check the generator's load and wiring with the user. bench_safe lists "
         "Trigger Out in its summary. It can still drive 3.5 V with CH1 off. Read "
-        "_status. Use _configure while off. Copy _preview_output_on or "
-        "_preview_set_live arguments into _output_on or _set_live respectively. While "
-        "on, _configure and _trigger need this session's approved envelope. Check for "
-        "other changes. The service timer needs Beamfind running, the computer awake "
-        "and USB connected. Use _output_off and verify off. For _arb_load give 2 to "
-        "131072 integer points from 0 to 16382. Use user1 to user4 for _arb_save."
+        "_status. Configure while off. Copy _preview_output_on or _preview_set_live "
+        "arguments to the matching call. With CH1 on, _trigger and signal changes via "
+        "_configure need this session's approved envelope. An empty _configure() "
+        "repairs the display without cover. Check side effects. The timer needs "
+        "Beamfind running, the computer awake and USB connected. Use _output_off and "
+        "verify off. _arb_load takes 2–131072 integers (0–16382). _arb_save uses "
+        "user1–user4."
     )
 
     @classmethod
