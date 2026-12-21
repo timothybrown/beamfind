@@ -13,7 +13,7 @@ import json
 import threading
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from types import SimpleNamespace
 
 import pytest
@@ -1784,22 +1784,6 @@ async def the_cover_ends_at_off_bench_safe_deadline_or_reconnect(r):
     _ok(await _call(r, "wave_configure"))
     r.adapter.turn_on(r.sim)
     await ended("wave_set_live")
-    _ok(await _call(r, "wave_output_off"))
-
-    # Where nothing else ends the cover, with the output left on: bench_safe's
-    # epoch moved alone, and a cover from an older connection than the unit's.
-    await _ready(r)
-    await _turn_on(r)
-    r.app.begin_safe()
-    result = await _call(r, "wave_configure", {"frequency": 2000})
-    assert result.is_error and "bench_safe ran since" in text(result), text(result)
-    _ok(await _call(r, "wave_output_off"))
-    await _turn_on(r)
-    covers = r.driver._covers()
-    cover = covers[r.channel]
-    covers[r.channel] = replace(cover, generation=cover.generation - 1)
-    result = await _call(r, "wave_configure", {"frequency": 2000})
-    assert result.is_error and "reconnected since" in text(result), text(result)
 
 
 async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):

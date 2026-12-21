@@ -3,6 +3,7 @@
 import errno
 import math
 import re
+from dataclasses import replace
 
 import pytest
 from pydantic import ValidationError
@@ -22,6 +23,7 @@ from beamfind.workers import Health, Refused, UnitUnavailable
 from tests.generator import conformance as live
 from tests.generator.conformance import CHECKS, Adapter, generator_rig, run_conformance
 from tests.generator.test_timer import FakeStamps, Log, make_book, turn_on
+from tests.test_server import text
 
 
 def _jam(rig):
@@ -136,6 +138,39 @@ async def test_live_peaks_follow_the_display(
         live._ok(await live._call(r, "wave_configure", change))
         preview = live._ok(await live._call(r, "wave_preview_output_on"))
         assert bool(preview["arguments"]) is allowed
+
+
+@pytest.mark.anyio
+async def test_a_live_configure_moves_the_offset_before_the_amplitude(tmp_path):
+    # Amplitude first would take the low peak to -0.525 V, outside the cover:
+    # the offset goes first, so every state between the writes stays inside.
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        mark = len(r.tap.received)
+        change = {"amplitude": 1.05, "offset": 0.025}
+        live._ok(await live._call(r, "wave_configure", change))
+        offset, amplitude = live._order(r, mark, ADAPTER.offset, ADAPTER.amplitude)
+        assert offset < amplitude
+
+
+@pytest.mark.anyio
+async def test_a_cover_ends_on_bench_safe_or_a_reconnect_alone(tmp_path):
+    # Nothing else ends the cover here, with the output left on: bench_safe's
+    # epoch moved alone, and a cover from an older connection than the unit's.
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        r.app.begin_safe()
+        result = await live._call(r, "wave_configure", {"frequency": 2000})
+        assert result.is_error and "bench_safe ran since" in text(result), text(result)
+        live._ok(await live._call(r, "wave_output_off"))
+        await live._turn_on(r)
+        covers = r.driver._covers()
+        cover = covers[r.channel]
+        covers[r.channel] = replace(cover, generation=cover.generation - 1)
+        result = await live._call(r, "wave_configure", {"frequency": 2000})
+        assert result.is_error and "reconnected since" in text(result), text(result)
 
 
 @pytest.mark.anyio

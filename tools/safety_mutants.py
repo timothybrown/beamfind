@@ -539,9 +539,9 @@ _TEK_AFG = "src/beamfind/instruments/tek_afg.py"
 _TEK_AFG_TRANSPORT = "src/beamfind/transports/tek_afg.py"
 _ARMING = "src/beamfind/arming.py"
 _GEN_GRANTS = "tests/test_generator_grants.py"
-_GEN_CONFORMANCE = "tests/instruments/test_tek_afg.py::test_conformance"
+_GEN_AFG_TESTS = "tests/instruments/test_tek_afg.py"
 _GEN_COVER_ENDS = (
-    f"{_GEN_CONFORMANCE}[the_cover_ends_at_off_bench_safe_deadline_or_reconnect]"
+    f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_bench_safe_or_a_reconnect_alone"
 )
 _GEN_COMMIT = (
     "                op_id = ctx.commit(\n"
@@ -2787,8 +2787,8 @@ MUTANTS = (
         ),
         (
             (
-                f"{_GEN_CONFORMANCE}"
-                "[live_configure_orders_writes_so_no_state_leaves_the_cover]"
+                f"{_GEN_AFG_TESTS}::"
+                "test_a_live_configure_moves_the_offset_before_the_amplitude"
             ),
         ),
         "assert offset < amplitude",
