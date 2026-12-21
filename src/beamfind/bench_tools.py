@@ -28,9 +28,10 @@ offers, beside each unit's own tools.
   instrument, enters no remote mode and reserves nothing: the unit's next write
   takes remote as any write does, and first runs on_connect's checks again (the
   mark the takeover left on the worker).
-- **bench_safe** (CONFIGURE, never asks) turns every output-bearing unit off at once:
-  first it moves every unit's bench_safe epoch in one step, under every unit's
-  commit barrier (``App.begin_safe``), so every call made before it, an armed one
+- **bench_safe** (CONFIGURE, never asks) requests a stop on all switchable outputs
+  at once. Only these count toward ``all_off``. The summary lists fixed outputs
+  in ``cannot_switch``. First it advances all bench_safe epochs together under every
+  instrument's commit barrier (``App.begin_safe``), so every call made before it, an armed one
   that passed its grant check included, is refused at its commit; then it ends
   every arming grant, and submits each output-bearing unit's turn-off at SAFE
   priority on the ``safe`` route, past any lease, quarantine or drain. The worker
@@ -39,8 +40,8 @@ offers, beside each unit's own tools.
   within the item after a USB replug. The waits are shielded, so a caller that goes
   away doesn't stop it, and each unit's outcome is caught on its own: one unit's
   failure never hides another's report, and an unreachable unit is reported with
-  every output unknown and the fault's report (Design 13). Nothing is reported off
-  without a reading.
+  every switchable output unknown and the fault's report (Design 13).
+  Nothing is reported off without a reading.
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
   call ends the session's earlier grant first, refused or not (ruling R41), one the
   server's argument validation refuses included (its ``on_invalid``); then it reads
@@ -71,8 +72,10 @@ import anyio
 import anyio.to_thread
 from pydantic import (
     BaseModel,
+    Discriminator,
     Field,
     StringConstraints,
+    Tag,
     ValidationError,
     field_validator,
 )
@@ -80,12 +83,17 @@ from pydantic import (
 from beamfind.arming import (
     MAX_MINUTES,
     MIN_MINUTES,
+    NO_SLEEP_CLOCK,
     NO_TIMER,
     NO_TIMER_UNDER_GRANT,
+    LevelRange,
     Superseded,
+    outside_limits,
 )
 from beamfind.config import ChannelLimit
 from beamfind.effects import Effect
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     SUMMARY_MAX,
     CallContext,
@@ -145,7 +153,7 @@ LABEL_MAX = 100
 PURPOSE_MAX = 200
 
 INTERNAL_ERROR = "internal error (see the service log)"
-NO_OUTPUTS = "the bench has no unit with outputs, so nothing was turned off or checked"
+NO_OUTPUTS = "the bench has no instrument with switchable outputs, so nothing was turned off or checked"
 # The failures whose text is the user's to read, as the server reports them.
 REPORTED = (
     ToolError,
@@ -177,6 +185,28 @@ Label = _text(LABEL_MAX, "Who or what it is, as other sessions see it")
 Purpose = _text(PURPOSE_MAX, "Why, as other sessions are told")
 
 
+def _bound_kind(value: object) -> str:
+    """Which kind a grant's entry is: a signed range names high or low; anything
+    else is read as volts and amps, as every entry was before ranges."""
+    if isinstance(value, LevelRange) or (
+        isinstance(value, dict) and ("high" in value or "low" in value)
+    ):
+        return "range"
+    return "volts_amps"
+
+
+# A grant's entry for one channel: a supply's most volts and amps, or a generator's
+# signed range at its declared load.
+GrantBound = Annotated[
+    Annotated[ChannelLimit, Tag("volts_amps")] | Annotated[LevelRange, Tag("range")],
+    Discriminator(_bound_kind),
+]
+
+
+def _empty(value: object) -> bool:
+    return not value
+
+
 def _shown(value: object) -> str:
     """A caller's text in a message: its repr, cut short."""
     text = repr(value)
@@ -185,7 +215,7 @@ def _shown(value: object) -> str:
 
 def _unique(units: list[str]) -> list[str]:
     if len(set(units)) != len(units):
-        raise ValueError("name each unit once")
+        raise ValueError("name each instrument once")
     return units
 
 
@@ -261,8 +291,16 @@ class GrantInfo(BaseModel):
     id: str
     session_id: str = Field(description="The granted session's public ID")
     label: str
-    envelope: dict[str, dict[str, ChannelLimit]]
+    envelope: dict[str, dict[str, GrantBound]]
     seconds_left: float
+    shown: dict[str, list[str]] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description=(
+            "Each generator's signed range in the grant, as the user approved it;"
+            " left out when the grant names none"
+        ),
+    )
 
 
 class Operation(BaseModel):
@@ -294,12 +332,12 @@ class UnitStatus(BaseModel):
     name: str
     driver: str
     model: str | None = Field(
-        description="The model read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The model read when identifying the instrument"
+        " (null if the instrument isn't identified on this connection)"
     )
     firmware: str | None = Field(
-        description="The firmware read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The firmware read when identifying the instrument"
+        " (null if the instrument isn't identified on this connection)"
     )
     connected: bool
     health: Health
@@ -333,10 +371,18 @@ class UnitStatus(BaseModel):
     notices: list[str]
     limits: dict[str, dict[str, float | str | bool]] = Field(
         description=(
-            "Each channel's limits from the bench file, as the unit's driver reads"
+            "Each channel's limits from the bench file, as the instrument's driver reads"
             ' them: a number, "none" where only the rating bounds it, and the'
             " instrument's own caps asked for"
         )
+    )
+    limit_lines: list[str] = Field(
+        default_factory=list,
+        exclude_if=_empty,
+        description=(
+            "A generator's limits as shown everywhere, each channel's signed range"
+            " at its declared load; left out for other instruments"
+        ),
     )
     lease: LeaseInfo | None
     remote: RemoteStatus = Field(
@@ -411,11 +457,13 @@ class BenchStatus(ToolResult):
                     "lease": None if u.lease is None else u.lease.holder_id,
                     "remote": u.remote,
                 }
+                | ({"limit_lines": u.limit_lines} if u.limit_lines else {})
                 for u in self.units
             ],
             "incomplete": [op.op_id for op in self.incomplete],
             "grants": [
                 {"id": g.id, "session_id": g.session_id, "label": g.label}
+                | ({"shown": g.shown} if g.shown else {})
                 for g in self.grants
             ],
             "leases": [
@@ -455,7 +503,9 @@ class LogResult(ToolResult):
 
 
 class ReserveArgs(ToolInput):
-    units: list[str] = Field(min_length=1, description="The units to hold, each once")
+    units: list[str] = Field(
+        min_length=1, description="The instruments to hold, each once"
+    )
     minutes: float = Field(
         ge=RESERVE_MIN_MINUTES,
         le=RESERVE_MAX_MINUTES,
@@ -476,11 +526,11 @@ class ReserveArgs(ToolInput):
 
 class ReserveResult(ToolResult):
     units: list[str]
-    leases: list[LeaseInfo] = Field(description="Each unit's hold now")
+    leases: list[LeaseInfo] = Field(description="Each instrument's hold now")
 
 
 class ReleaseArgs(ToolInput):
-    units: list[str] = Field(min_length=1, description="The units to release")
+    units: list[str] = Field(min_length=1, description="The instruments to release")
 
     @field_validator("units")
     @classmethod
@@ -489,14 +539,16 @@ class ReleaseArgs(ToolInput):
 
 
 class ReleaseResult(ToolResult):
-    released: list[str] = Field(description="The units this session's lease ended on")
-    leases: list[LeaseInfo] = Field(description="Holds still on those units")
+    released: list[str] = Field(
+        description="The instruments this session's lease ended on"
+    )
+    leases: list[LeaseInfo] = Field(description="Holds still on those instruments")
 
 
 class ReclaimArgs(ToolInput):
     units: list[str] = Field(
         min_length=1,
-        description="The units whose panels the user took back, each once",
+        description="The instruments whose panels the user took back, each once",
     )
 
     @field_validator("units")
@@ -507,29 +559,35 @@ class ReclaimArgs(ToolInput):
 
 class ReclaimResult(ToolResult):
     reclaimed: list[str] = Field(
-        description="The units whose takeover ended: their next write takes remote"
+        description="The instruments Beamfind can control again after the user took them back"
     )
     not_taken_back: list[str] = Field(
-        description="The units given that weren't taken back, left as they were"
+        description="The instruments given that weren't taken back, left as they were"
     )
 
 
 class BenchSafeResult(ToolResult):
     all_off: bool = Field(
         description=(
-            "True only if every output of every output-bearing unit read off; an"
-            " output that couldn't be checked is unknown, never off. False on a bench"
-            " with no output-bearing unit: nothing was read"
+            "True only when there is at least one switchable output and all"
+            " switchable outputs read off. An unread output is unknown. Check"
+            " cannot_switch for outputs that can still drive the circuit."
         )
     )
     units: dict[str, SafeReport]
 
     def summary(self) -> str:
+        # The outputs no turn-off reaches, such as a generator's fixed outputs,
+        # which stay live whatever the rest read; named only where there are any.
+        fixed = {
+            name: r.cannot_switch for name, r in self.units.items() if r.cannot_switch
+        }
         return _summary(
             self,
             lambda: {
                 "all_off": self.all_off,
                 "outputs": {name: r.outputs for name, r in self.units.items()},
+                **({"cannot_switch": fixed} if fixed else {}),
                 # Then each unit's notes too, labelled (``_labelled``): the first
                 # result on a connection carries its one-time notes in its unit's
                 # report.
@@ -547,10 +605,11 @@ class BenchSafeResult(ToolResult):
 
 
 class ArmArgs(ToolInput):
-    envelope: dict[str, dict[str, ChannelLimit]] = Field(
+    envelope: dict[str, dict[str, GrantBound]] = Field(
         description=(
-            "What the grant covers: unit -> channel -> the most volts and amps an"
-            " energizing call may leave on it, each within the bench file's limits"
+            "Give bounds by instrument and channel, within the bench limits."
+            " For a generator give low and high voltages at its declared load."
+            " For a supply give maximum volts and amps."
         )
     )
     minutes: float = Field(
@@ -559,18 +618,33 @@ class ArmArgs(ToolInput):
         description=f"How long it lasts, {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes",
     )
     label: Label
+    notes: list[str] | None = Field(
+        default=None,
+        description=(
+            "For a generator, copy grant_notes exactly and in order from either"
+            " preview with grant supplied. Omit notes for supplies alone."
+        ),
+    )
 
 
 class ArmResult(ToolResult):
     grant_id: str
     label: str
-    envelope: dict[str, dict[str, ChannelLimit]]
+    envelope: dict[str, dict[str, GrantBound]]
     generations: dict[str, int] = Field(
-        description="The connection generation each unit was identified on"
+        description="The connection number for each instrument when Beamfind identified it"
     )
     minutes: float
     seconds_left: float
     expires_at: float = Field(description="Unix time")
+    shown: dict[str, list[str]] = Field(
+        default_factory=dict,
+        exclude_if=_empty,
+        description=(
+            "Each generator's signed range in the grant, as the user approved it;"
+            " left out when the grant names none"
+        ),
+    )
 
     def summary(self) -> str:
         """Its JSON if that fits; else the grant first and the notes last, so a cut
@@ -589,6 +663,7 @@ class ArmResult(ToolResult):
                     unit: {name: limit.model_dump() for name, limit in channels.items()}
                     for unit, channels in self.envelope.items()
                 },
+                **({"shown": self.shown} if self.shown else {}),
                 "notes": self.notes,
             },
         )
@@ -597,8 +672,8 @@ class ArmResult(ToolResult):
 class ArmedCallArgs(ToolInput):
     tool: str = Field(
         description=(
-            "A unit's energizing tool, such as supply_output_on, or supply_set_live"
-            " to change a live channel"
+            "An instrument tool that can run under a grant, such as supply_output_on"
+            " or supply_set_live to change a live channel"
         )
     )
     arguments: dict[str, Any] = Field(description="That tool's own arguments")
@@ -694,7 +769,14 @@ def _unit_status(
     for _ in range(STATUS_READS):
         generation = state.generation
         identity = state.identity
-        notices = [*state.notices, *driver.limit_notices()]
+        # A limits change replaces the configuration without moving the connection
+        # generation. Use one set of policies for every rendering of a signed range.
+        limits = _limits(driver)
+        notices = list(state.notices)
+        if isinstance(driver, GeneratorDriver):
+            notices.extend(driver.limit_notices(policies=limits))
+        else:
+            notices.extend(driver.limit_notices())
         frozen = app.frozen_notice()
         if frozen is not None:
             notices.append(frozen)
@@ -751,7 +833,8 @@ def _unit_status(
             if live == "on" and _timer_off(snapshot, channel)
         ],
         notices=notices,
-        limits=_limits(driver),
+        limits=limits,
+        limit_lines=driver.limit_lines(policies=limits),
         lease=leases.get(name),
         remote=remote,
         remote_since=remote_since,
@@ -759,11 +842,11 @@ def _unit_status(
 
 
 def _limits(driver: Driver) -> dict[str, dict[str, float | str | bool]]:
-    """Each channel's limits as the driver reads them (``policy``), or none for a
-    driver whose units have no limits."""
+    """Read every channel's policy from the same configuration."""
     if driver.limits_model is None:
         return {}
-    return {channel: dict(driver.policy(channel)) for channel in driver.unit.limits}
+    unit = driver.unit
+    return {ch: dict(driver._read_policy(unit, ch)) for ch in unit.limits}
 
 
 def _lease_infos(entries: list[dict], problems: list[str]) -> list[LeaseInfo]:
@@ -935,8 +1018,8 @@ def _known(app: App, units: list[str]) -> None:
     unknown = [unit for unit in units if unit not in app.config.units]
     if unknown:
         raise Refused(
-            f"{', '.join(_shown(u) for u in unknown)} isn't a unit in the bench file"
-            f" (its units are {', '.join(sorted(app.config.units)) or 'none'})"
+            f"{', '.join(_shown(u) for u in unknown)} isn't in the bench file."
+            f" The instruments are {', '.join(sorted(app.config.units)) or 'none'}"
         )
 
 
@@ -1123,13 +1206,24 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
     error, and for a transport fault its report (Design 13). ``error`` is None for an
     unexpected failure, whose text isn't shown."""
     snapshot = app.workers[name].state.snapshot
-    what = INTERNAL_ERROR if error is None else (str(error) or type(error).__name__)
+    what = (
+        INTERNAL_ERROR
+        if error is None
+        else (
+            (
+                "\n".join(error.lines(instrument=app.drivers[name].instrument_label))
+                if isinstance(error, ToolError)
+                else str(error)
+            )
+            or type(error).__name__
+        )
+    )
     first = what.splitlines()[0]
     outputs: dict[str, OutputState] = {
         channel: "unknown" for channel in output_names(app, name, snapshot)
     }
     details = {
-        channel: f"unknown: bench_safe couldn't turn {name} off or check it ({first})"
+        channel: f"Unknown. Beamfind could not confirm that {name} {channel} is off. {first}"
         for channel in outputs
     }
     details["error"] = what
@@ -1155,8 +1249,26 @@ def _unreached(app: App, name: str, error: BaseException | None) -> SafeReport:
         notes = [str(n) for n in getattr(error, "__notes__", ()) if str(n) not in shown]
     if isinstance(error, ToolError):
         errors = list(error.errors)
+    cannot_switch: list[str] = []
+    driver = app.drivers[name]
+    if isinstance(driver, GeneratorDriver):
+        # A generator's fixed outputs stay live however its outputs stand, and
+        # its panel is the way to stop what bench_safe couldn't reach.
+        try:
+            cannot_switch = list(driver.fixed_outputs().values())
+            stop = driver.panel_stop()
+        except Exception:
+            log.exception("%s: couldn't list its fixed outputs", name)
+        else:
+            if not any(stop in note for note in notes):
+                notes.append(f"If {name}'s output may be on: {stop}")
     return SafeReport(
-        unit=name, outputs=outputs, details=details, errors=errors, notes=notes
+        unit=name,
+        outputs=outputs,
+        details=details,
+        cannot_switch=cannot_switch,
+        errors=errors,
+        notes=notes,
     )
 
 
@@ -1267,15 +1379,24 @@ async def _bench_safe(call: CallContext, args: NoArgs) -> BenchSafeResult:
 
 def _envelope_problems(
     app: App,
-    envelope: dict[str, dict[str, ChannelLimit]],
+    envelope: dict[str, dict[str, ChannelLimit | LevelRange]],
     minutes: float,
     taken_back: dict[str, dict],
 ) -> list[str]:
     """Everything in the request the bench file doesn't allow, each channel's
     values bounded by its limits as the unit's driver resolves them (``ceilings``:
     a "none" is the channel's rating), and each unit in it the user took back
-    (``taken_back``, the lease manager's snapshot)."""
+    (``taken_back``, the lease manager's snapshot). Each channel's entry must be
+    the kind its driver resolves: volts and amps for a supply, a signed range for
+    a generator, inside its signed limits, bounds included. With no clock that
+    counts time asleep, no signed range is granted at all."""
     problems = []
+    if not app.arming.counts_sleep and any(
+        isinstance(limit, LevelRange)
+        for channels in envelope.values()
+        for limit in channels.values()
+    ):
+        problems.append(NO_SLEEP_CLOCK)
     if not (
         isinstance(minutes, (int, float))
         and not isinstance(minutes, bool)
@@ -1286,13 +1407,13 @@ def _envelope_problems(
             f"a grant lasts {MIN_MINUTES:g} to {MAX_MINUTES:g} minutes, not {minutes!r}"
         )
     if not envelope:
-        problems.append("the envelope must name at least one unit")
+        problems.append("the envelope must name at least one instrument")
     for unit, channels in envelope.items():
         config = app.config.units.get(unit)
         if config is None:
             problems.append(
-                f"{_shown(unit)} isn't a unit in the bench file (its units are"
-                f" {', '.join(sorted(app.config.units)) or 'none'})"
+                f"{_shown(unit)} isn't in the bench file. The instruments are"
+                f" {', '.join(sorted(app.config.units)) or 'none'}"
             )
             continue
         if not app.drivers[unit].output_bearing:
@@ -1318,6 +1439,18 @@ def _envelope_problems(
                     f"{unit} {channel}: the {driver.model} driver resolves no limits"
                 )
                 continue
+            if isinstance(bench, LevelRange) or isinstance(limit, LevelRange):
+                problem = _range_entry_problem(limit, bench)
+                if problem is not None:
+                    problems.append(
+                        f"{problem}. Requested {unit} {' '.join(driver.limit_lines(ranges={channel: limit}))}."
+                        f" Bench limits for {unit} {' '.join(driver.limit_lines(ranges={channel: bench}))}."
+                        " Choose a range inside these limits."
+                        if isinstance(limit, LevelRange)
+                        and isinstance(bench, LevelRange)
+                        else f"{unit} {channel}: {problem}"
+                    )
+                continue
             for field, symbol in _FIELDS:
                 wanted, most = getattr(limit, field), getattr(bench, field)
                 if not wanted <= most:
@@ -1326,6 +1459,65 @@ def _envelope_problems(
                         f" file's limit of {most:g} {symbol}"
                     )
     return problems
+
+
+def _range_entry_problem(
+    limit: ChannelLimit | LevelRange, bench: ChannelLimit | LevelRange
+) -> str | None:
+    """Why a grant's entry for a channel doesn't fit the channel's limits in force
+    (``bench``) when either is a signed range: the wrong kind for the instrument,
+    or a range outside the signed limits."""
+    if not isinstance(bench, LevelRange):
+        return (
+            "its limits are volts and amps, so give the most volts and amps, not high"
+            " and low"
+        )
+    if not isinstance(limit, LevelRange):
+        return (
+            "a generator is armed with a signed range: give high and low in volts at"
+            " its declared load, not volts and amps"
+        )
+    return outside_limits(limit, bench)
+
+
+def _notes_problem(
+    app: App,
+    envelope: dict[str, dict[str, ChannelLimit | LevelRange]],
+    notes: list[str] | None,
+) -> str | None:
+    """Why ``notes`` aren't the grant's notes, or None. Each instrument's driver
+    gives its lines for its part of the envelope (``grant_notes``), in the order of
+    the instruments' names; the given notes must be exactly those, compared after
+    NFKC with a minus sign read as a hyphen. A grant whose drivers give none needs
+    none. Run once the envelope has no other problem."""
+    expected = [
+        line
+        for unit in sorted(envelope)
+        for line in app.drivers[unit].grant_notes(envelope[unit])
+    ]
+    mismatch = (
+        "Copy grant_notes from the generator preview. The user must see these"
+        f" lines in this order in the prompt: {json.dumps(expected, ensure_ascii=False)}"
+        if expected
+        else "this grant needs no notes: leave notes out"
+    )
+    return checked_text_problem(notes or [], expected, mismatch=mismatch)
+
+
+def _shown_ranges(
+    app: App, envelope: dict[str, dict[str, ChannelLimit | LevelRange]]
+) -> dict[str, list[str]]:
+    """Each instrument's lines for its signed range in the envelope, as shown
+    everywhere (``limit_lines``); none for an instrument armed with volts and
+    amps."""
+    shown = {}
+    for unit in sorted(envelope):
+        channels = envelope[unit]
+        if all(isinstance(limit, LevelRange) for limit in channels.values()):
+            lines = app.drivers[unit].limit_lines(ranges=channels)
+            if lines:
+                shown[unit] = [f"{unit} {line}" for line in lines]
+    return shown
 
 
 def _taken_back_problem(unit: str, record: dict) -> str:
@@ -1392,6 +1584,13 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     # or finds the new grant under the same arming lock and ends it.
     revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
+    if not problems:
+        # Armed calls are never prompted, so what a generator's grant means is in
+        # its notes, which the user sees in this call's prompt.
+        problem = _notes_problem(app, args.envelope, args.notes)
+        if problem is not None:
+            problems.append(problem)
+    shown = {} if problems else _shown_ranges(app, args.envelope)
     if problems:
         raise Refused(
             f"bench_arm refused: {'; '.join(problems)}. Nothing was granted, and"
@@ -1428,6 +1627,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
                 app.limits_revision.get(unit) == revision
                 for unit, revision in revisions.items()
             ),
+            shown=shown,
         )
     except Superseded as e:
         if e.taken_back:
@@ -1457,6 +1657,7 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
         minutes=args.minutes,
         seconds_left=left,
         expires_at=app.wall() + left,
+        shown=grant.shown,
     )
     result.notes[:0] = _connection_notes(app, generations)
     return result
@@ -1484,14 +1685,14 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
     )
     if spec is None:
         raise Refused(
-            f"there is no tool {_shown(tool)}; bench_armed_call runs only a unit's"
-            f" energizing tools: {runs}"
+            f"there is no tool {_shown(tool)}. The instrument tools that can run"
+            f" under a grant are {runs}."
         )
     if spec.effect is Effect.DESTRUCTIVE:
         raise Refused(
             f"{spec.name} is DESTRUCTIVE: an arming grant never covers it; call it"
-            " directly, and the user approves it. bench_armed_call runs only a"
-            f" unit's energizing tools: {runs}"
+            " directly for approval. The instrument tools that can run under a"
+            f" grant are {runs}."
         )
     if not _armable(app, spec):
         if (
@@ -1506,8 +1707,8 @@ def _armed_spec(app: App, tool: str) -> ToolSpec:
                 f" {runs}"
             )
         raise Refused(
-            f"{spec.name} isn't a unit's energizing tool, so a grant doesn't cover it;"
-            f" call it directly. bench_armed_call runs only {runs}"
+            f"{spec.name} cannot run under an arming grant. Call it directly."
+            f" bench_armed_call runs only {runs}."
         )
     return spec
 
@@ -1548,7 +1749,8 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     if spec.unit not in grant.envelope:
         raise Refused(
             f"{spec.unit} isn't in this session's arming grant {grant.id}, which"
-            f" covers {_listed(sorted(grant.envelope))}"
+            f" covers {_listed(sorted(grant.envelope))}. Request a grant including"
+            f" {spec.unit} with bench_arm or call {spec.name} directly for approval."
         )
     # The server's Authority, so the epochs it recorded on receipt go with the call.
     authority = dataclasses.replace(
@@ -1557,6 +1759,7 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
         label=session.label,
         route="arming",
         grant_id=grant.id,
+        grant_shown=tuple(grant.shown.get(spec.unit, ())),
     )
     result = await spec.handler(
         dataclasses.replace(call, authority=authority), inner_args
@@ -1608,18 +1811,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_status",
             "Bench status",
-            "The whole bench from the service's cached state, without touching an"
-            " instrument, so it answers while a unit is busy. Each unit: connected,"
+            "Read the last reported bench state, even while instruments are busy."
+            " For each instrument, check its connection,"
             " health (ok, absent, initializing, quarantined, wedged) and why, the call"
             " running and how many are queued, its last snapshot and when it was read,"
             " each output on, off or unknown. When panel_handed_back_since_read is"
             " true, outputs are only the last readings at observed_at. During a"
-            " takeover every output is unknown. Use the unit's status tool for"
+            " takeover every output is unknown. Use the instrument's status tool for"
             " fresh readings. Also shows outputs last found on that this"
             " service didn't turn on, its notices and lease, and its remote mode as"
             " last left or found: local; held (left in remote while a session holds"
             " it); taken_back (the user took the panel back: writes are refused until"
-            " bench_reclaim); or unknown (after a fault). A press of the unit's local"
+            " bench_reclaim); or unknown (after a fault). A press of the instrument's local"
             " key shows at its next call. Also every lease and"
             " arming grant, unfinished operations (an intent with no outcome, also"
             f" from before a restart; nothing is replayed), the last"
@@ -1645,14 +1848,14 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_reserve",
-            "Reserve units",
-            "Hold units for this session, all or none, for 1 to 240 minutes, so no"
+            "Reserve instruments",
+            "Hold instruments for this session, all or none, for 1 to 240 minutes, so no"
             " other session can change them between your calls (reads stay open to"
             " everyone). label names you to other sessions and purpose says why."
             " Refused if another session holds any of them. Call it before"
             " multi-step work. If a Keithley 2220/2230 supply starts in local mode,"
             " a reservation and reads leave it there. The session's first write"
-            " keeps it in remote while held. bench_release gives the units back.",
+            " keeps it in remote while held. bench_release gives the instruments back.",
             _bench_reserve,
             ReserveArgs,
             ReserveResult,
@@ -1660,8 +1863,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_release",
-            "Release units",
-            "End this session's leases on units: its reservations and the automatic"
+            "Release instruments",
+            "End this session's leases on instruments: its reservations and the automatic"
             " lease after its writes. Others' leases are left alone.",
             _bench_release,
             ReleaseArgs,
@@ -1670,17 +1873,16 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_reclaim",
-            "Reclaim units taken back",
-            "After the user takes a unit's panel back (its local key while a session"
-            " held it in remote), writes to it are refused and it can't be reserved;"
-            " this ends that, for units (each once). The user approves every call in"
-            " Claude Code's prompt: call it only when the user wants Beamfind to"
-            " have the unit again, not to get around the takeover. It sends nothing"
-            " to the instrument, enters no remote mode and reserves nothing: the"
-            " unit's next write takes remote and first checks the caps, since the"
-            " panel may have changed them. Beamfind installs a cap only where the bench"
-            " file asks for one. Returns the units reclaimed and those that weren't taken"
-            " back.",
+            "Reclaim instruments taken back",
+            "Ask the user to let Beamfind control the named instruments again."
+            " A panel takeover blocks reservations and changes until the user"
+            " approves bench_reclaim in Claude Code. Name each instrument once."
+            " Call this only when the user wants to give back control. This sends"
+            " nothing to the instruments and reserves nothing. On a Keithley"
+            " supply the next write takes remote control and checks voltage caps"
+            " first. Beamfind installs a cap only where the bench file asks for"
+            " one. The result lists instruments reclaimed and those the user"
+            " hadn't taken back.",
             _bench_reclaim,
             ReclaimArgs,
             ReclaimResult,
@@ -1688,17 +1890,18 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         ),
         spec(
             "bench_safe",
-            "Turn every output off",
-            "Turn every output on the bench off at once, without asking. This skips"
-            " the meter, which has no output-off tool. For instruments with outputs,"
-            " it jumps every queue and goes past any lease. It tries to clear"
+            "Request a stop on all switchable outputs",
+            "Request a stop on every switchable output at once, past any lease."
+            " Check each reading and cannot_switch. Treat Trigger Out as live."
+            " This skips the meter and jumps the queues without asking."
+            " It tries to clear"
             " quarantined or wedged instruments first. If an instrument stops"
             " answering, Beamfind may retry once on the emergency route, only"
             " if time remains and the call isn't already on that route."
             " It checks each instrument separately so one failure doesn't stop"
             " the others. It ends every arming grant. At its commit check, each"
             " worker refuses instrument writes from calls received before the stop."
-            " Reports each output as off, on or unknown, with the readings behind"
+            " Reports each switchable output as off, on or unknown, with the readings behind"
             " it. Unknown is never reported as off. Check every reported output."
             " Use it whenever something looks wrong.",
             _bench_safe,
@@ -1709,17 +1912,17 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_arm",
             "Arm energizing calls",
-            "Ask the user once for an arming grant: for minutes (1 to 60), this"
-            " session's energizing calls through bench_armed_call need no prompt of"
-            " their own, as long as every value they leave on an output is within"
-            " envelope (unit -> channel -> the most volts and amps, each within the"
-            " bench file's limits), on the connection each unit has now. At commit,"
-            " the grant allows timer_s up to the number of seconds it has left."
-            " The user approves this call. A new bench_arm ends"
-            " this session's grant first, even if it is refused; bench_safe, a"
-            " covered unit reconnecting, the"
-            " session ending and a restart end it too. Returns the grant's ID and"
-            " expiry.",
+            "Approve repeated calls for 1 to 60 minutes. For a generator, approve"
+            " the low and high voltages at the declared load. Copy the grant notes"
+            " from either generator preview. For a supply, approve maximum volts"
+            " and amps. Stay within the bench limits. This session can then use"
+            " bench_armed_call within those bounds without another prompt."
+            " At approval the grant allows timer_s up to the number of seconds"
+            " it has left. Sleep counts toward expiry for grants covering a"
+            " generator. A new bench_arm ends this session's grant first, even"
+            " if refused. The grant also ends on expiry, bench_safe, a covered"
+            " instrument reconnecting, session end or service restart."
+            " Returns the grant ID and expiry.",
             _bench_arm,
             ArmArgs,
             ArmResult,
@@ -1729,15 +1932,16 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_armed_call",
             "Energize within the arming grant",
-            "Run a unit's energizing tool (such as supply_output_on, or"
-            " supply_set_live to change a live channel) inside this session's arming"
-            " grant, with no prompt of its own. Use that tool's arguments. At commit,"
-            ' timer_s must fit the time left on the grant ("none" is refused).'
-            " Refused without a grant in force, for a unit the grant doesn't cover,"
-            " and for any other kind of tool. At its point of no return the tool"
-            " checks every final value against the grant (the larger of the value"
-            " asked for and the value the instrument will hold) and refuses what isn't"
-            " covered. Returns the tool's own result, whose approved_via is arming.",
+            "Run an approved tool without another prompt under this session's grant."
+            " Use the tool's own arguments, for example with supply_output_on or"
+            " supply_set_live to change a live channel. The grant must be active"
+            " and cover the instrument. Only eligible tools can run this way."
+            " For a generator the entire approved range must fit the grant at the"
+            " same load. For a supply Beamfind checks the larger of each value"
+            " requested and the value the supply will hold. Beamfind checks the"
+            " grant again before sending the change. At approval timer_s must fit"
+            ' the remaining time ("none" is refused). Returns the tool name,'
+            " grant ID and the tool's own result.",
             _bench_armed_call,
             ArmedCallArgs,
             ArmedCallResult,

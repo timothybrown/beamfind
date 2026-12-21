@@ -489,7 +489,7 @@ async def test_arm_cannot_publish_a_grant_above_a_limit_lowered_while_waiting(
         assert app.drivers["supply"].ceilings("CH1").volts == 5.0
         assert result.is_error
         assert (
-            "the unit's limits changed while the grant was checked: arm again"
+            "the instrument's limits changed while the grant was checked: arm again"
             in text(result)
         )
         assert "Nothing was granted, and" in text(result)

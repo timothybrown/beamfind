@@ -4,6 +4,8 @@ What the driver does, from its source (7.2.15's ``drivers/usb/class/usbtmc.c``):
 - ``write()`` sends one message with EOM set.
 - Every ``read()`` sends a new REQUEST_DEV_DEP_MSG_IN and returns one device transfer,
   of at most the size asked for. ``MSG_IN_ATTR`` then gives that transfer's EOM bit.
+- ``USBTMC_IOCTL_WRITE`` can send just the request, leaving collection to user space.
+- ``USBTMC_IOCTL_READ`` collects bulk-IN data, header included, without a request.
 - A late reply to an earlier request carries an old tag, and ``read()`` returns
   nothing for it. So a zero-length read always means something went wrong.
 - ``READ_STB`` reads the status byte as it is at that moment.
@@ -18,6 +20,7 @@ takes only a UsbtmcTransport over a kernel port this package knows, the real nod
 or the simulator's, since only their paths to the device it can bar.
 """
 
+import ctypes
 import errno
 import fcntl
 import math
@@ -56,6 +59,8 @@ def _ioc(direction: int, nr: int, size: int) -> int:
 
 
 SET_TIMEOUT = _ioc(_IOC_WRITE, 10, 4)  # __u32 milliseconds, per descriptor
+WRITE = _ioc(_IOC_READ | _IOC_WRITE, 13, 12 + struct.calcsize("P"))
+READ = _ioc(_IOC_READ | _IOC_WRITE, 14, 12 + struct.calcsize("P"))
 MSG_IN_ATTR = _ioc(_IOC_READ, 24, 1)  # __u8: the last transfer's attributes
 CLEAR = _ioc(_IOC_NONE, 2, 0)  # INITIATE_CLEAR, then the bulk-OUT halt is cleared
 CLEAR_OUT_HALT = _ioc(_IOC_NONE, 6, 0)
@@ -76,6 +81,10 @@ MAV = 0x10  # bit 4 of the status byte: a reply is waiting
 _GONE_ERRNOS = frozenset({errno.ENODEV, errno.ENOENT, errno.ESHUTDOWN})
 
 
+class RawReadTimeout(TimeoutError):
+    """A raw bulk-IN read timed out after transferring exactly zero bytes."""
+
+
 class KernelPort(Protocol):
     """One open descriptor on the usbtmc driver, as user space sees it."""
 
@@ -85,6 +94,18 @@ class KernelPort(Protocol):
 
     def read(self, size: int) -> bytes:
         """One request: up to ``size`` bytes of one device transfer."""
+        ...
+
+    def request_read(self, size: int) -> None:
+        """Request one transfer without collecting or discarding any reply."""
+        ...
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        """Collect a queued transfer (payload, EOM) without sending a request.
+
+        RawReadTimeout means no transfer arrived. Even an empty payload arrived
+        with a header, so it is a transfer.
+        """
         ...
 
     def transfer_attributes(self) -> int:
@@ -160,6 +181,48 @@ class FdKernelPort(KernelPort):
     def read(self, size: int) -> bytes:
         with _signals_blocked():
             return self._call(os.read, self._fd, size)
+
+    def request_read(self, size: int) -> None:
+        # REQUEST_DEV_DEP_MSG_IN, no termination character. Use the bench's
+        # tag. Recovery collects every tag in order, including older ones.
+        packet = ctypes.create_string_buffer(12)
+        struct.pack_into("<BBBxI4x", packet, 0, 2, 0x55, 0xAA, size)
+        message = bytearray(12 + struct.calcsize("P"))
+        struct.pack_into("=III", message, 0, len(packet), 0, 0)
+        struct.pack_into("P", message, 12, ctypes.addressof(packet))
+        with _signals_blocked():
+            self._call(fcntl.ioctl, self._fd, WRITE, message)
+        if struct.unpack_from("=I", message, 4)[0] != len(packet):
+            raise OSError(errno.EIO, "short USBTMC read request")
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        # linux/usb/tmc.h: packed usbtmc_message. Allow a DEV_DEP_MSG_IN
+        # header and up to three bytes of padding after the payload.
+        capacity = 12 + ((size + 3) & ~3)
+        buffer = ctypes.create_string_buffer(capacity)
+        # Give ioctl a buffer larger than Python's 1024-byte scratch space so
+        # the kernel's transferred count is visible even on error. Require it
+        # to have been filled in before accepting zero.
+        message = bytearray(1025)
+        struct.pack_into("=III", message, 0, capacity, 0xFFFFFFFF, 0)
+        struct.pack_into("P", message, 12, ctypes.addressof(buffer))
+        with _signals_blocked():
+            try:
+                self._call(fcntl.ioctl, self._fd, READ, message)
+            except TimeoutError as error:
+                count = struct.unpack_from("=I", message, 4)[0]
+                if error.errno == errno.ETIMEDOUT and count == 0:
+                    raise RawReadTimeout(error.errno, "no bulk-IN data") from error
+                raise
+        count = struct.unpack_from("=I", message, 4)[0]
+        if not 12 <= count <= capacity:
+            raise OSError(errno.EIO, f"invalid raw transfer size: {count}")
+        kind, tag, inverse, length, attributes = struct.unpack_from("<BBBxIB", buffer)
+        if kind != 2 or not tag or tag ^ inverse != 0xFF:
+            raise OSError(errno.EIO, "invalid DEV_DEP_MSG_IN header")
+        if length > size or not 0 <= count - 12 - length <= (-length % 4):
+            raise OSError(errno.EIO, "raw transfer doesn't match its declared length")
+        return buffer[12 : 12 + length], bool(attributes & EOM)
 
     def transfer_attributes(self) -> int:
         result = bytearray(1)
@@ -261,6 +324,12 @@ class UsbtmcTransport(Transport):
         device this module knows (``_bars_port``): any other is closed without
         anything sent through it, and ForeignTransport raised. Its own close is
         driver code, so it may do I/O of its own."""
+        self._attach_port()
+        self.poisoned = False
+        self._why = ""
+
+    def _attach_port(self) -> None:
+        """Open the port without assuming a fresh descriptor clears the link."""
         if self._port is not None:
             raise TransportError("already open")
         port = self._open_port()
@@ -277,8 +346,6 @@ class UsbtmcTransport(Transport):
                 refusal.add_note(f"closing the port failed too: {e!r}")
             raise refusal
         self._port = port
-        self.poisoned = False
-        self._why = ""
 
     def close(self) -> None:
         port, self._port = self._port, None
@@ -291,7 +358,22 @@ class UsbtmcTransport(Transport):
             message = (command + "\n").encode("ascii")
         except UnicodeEncodeError:
             raise ValueError(f"command is not ASCII: {command!r}") from None
-        port.set_timeout(self._timeout_until(deadline))
+        self._write(port, message, command, deadline)
+
+    def send_bytes(self, message: bytes, deadline: float) -> None:
+        """Send one complete binary message verbatim. Keep its bytes out of errors."""
+        self._write(self._usable(), message, "binary message", deadline)
+
+    def _write(
+        self, port: KernelPort, message: bytes, command: str, deadline: float
+    ) -> None:
+        try:
+            port.set_timeout(self._timeout_until(deadline))
+        except (DeviceGone, OSError) as error:
+            # The same failure during port.write can mean the command arrived.
+            # Keep the original error for the worker's recovery decision.
+            error.write_not_started = True  # type: ignore[attr-defined]
+            raise
         self._command = command
         try:
             written = port.write(message)
@@ -385,7 +467,12 @@ class UsbtmcTransport(Transport):
                 raise self._ambiguous("read", "no reply: MAV never set")
 
     def _read_message(self, port: KernelPort, max_bytes: int, end: float) -> bytes:
-        data = bytearray()
+        return self._read_into(port, bytearray(), max_bytes, end)
+
+    def _read_into(
+        self, port: KernelPort, data: bytearray, max_bytes: int, end: float
+    ) -> bytes:
+        # A transport that can resume a cut reply keeps the partial message.
         while True:
             remaining = end - self._clock()
             if remaining <= 0:
@@ -394,16 +481,20 @@ class UsbtmcTransport(Transport):
             port.set_timeout(_timeout_ms(remaining))
             # One more than the cap allows, so a reply that fits exactly is told
             # apart from one that runs over.
-            chunk = port.read(max_bytes - len(data) + 1)
-            if not chunk:
-                detail = "zero-length read: an empty transfer, or a late reply"
-                raise self._ambiguous("read", detail)
-            data += chunk
-            if port.transfer_attributes() & EOM:
+            if self._read_transfer(port, data, max_bytes - len(data) + 1):
                 return bytes(data)
             if len(data) > max_bytes:
                 detail = f"over {max_bytes} bytes with no end of message"
                 raise self._ambiguous("read", detail)
+
+    def _read_transfer(self, port: KernelPort, data: bytearray, size: int) -> bool:
+        """Issue one request, append the transfer and report EOM."""
+        chunk = port.read(size)
+        if not chunk:
+            detail = "zero-length read: an empty transfer, or a late reply"
+            raise self._ambiguous("read", detail)
+        data += chunk
+        return bool(port.transfer_attributes() & EOM)
 
 
 def _refused(why: str, request: str) -> str:
@@ -521,8 +612,16 @@ def _unwrap(contract: ReplyContract, raw: bytes) -> bytes:
     return raw
 
 
-def _block_payload(raw: bytes) -> bytes:
-    """The payload of ``#<n><len><payload>``, with one optional LF after it."""
+def format_block(payload: bytes) -> bytes:
+    """Frame the payload as a definite-length block, without a terminator."""
+    length = str(len(payload)).encode("ascii")
+    if len(length) > 9:
+        raise ValueError("a definite-length block takes at most nine length digits")
+    return b"#" + str(len(length)).encode("ascii") + length + payload
+
+
+def _block_header(raw: bytes | bytearray) -> tuple[int, int]:
+    """The start and declared length of the payload in a definite-length block."""
     count = raw[1:2]
     if raw[:1] != b"#" or not count.isdigit() or count == b"0":
         raise ContractViolation(f"not a definite-length block: {raw[:16]!r}")
@@ -530,7 +629,12 @@ def _block_payload(raw: bytes) -> bytes:
     length_field = raw[2:start]
     if len(length_field) != int(count) or not length_field.isdigit():
         raise ContractViolation(f"bad block header: {raw[:16]!r}")
-    length = int(length_field)
+    return start, int(length_field)
+
+
+def _block_payload(raw: bytes) -> bytes:
+    """The payload of ``#<n><len><payload>``, with one optional LF after it."""
+    start, length = _block_header(raw)
     payload, rest = raw[start : start + length], raw[start + length :]
     if len(payload) != length or rest not in (b"", b"\n"):
         raise ContractViolation(

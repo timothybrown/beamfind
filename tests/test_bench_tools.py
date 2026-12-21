@@ -323,7 +323,7 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
     for key in ("device node", "USB path", "hub", "kernel log", "next step"):
         assert key in details, key
     assert details["next step"] == NEXT_STEPS[Health.ABSENT]
-    assert "unknown" in details["CH1"]
+    assert "Unknown. Beamfind could not confirm that psa CH1 is off." in details["CH1"]
     assert built.workers["psa"].state.health is Health.ABSENT
     summary = json.loads(text(safe))  # the text carries every unit's outputs too
     assert summary["all_off"] is False
@@ -556,7 +556,7 @@ async def test_bench_safe_with_no_outputs_on_the_bench_isnt_all_off(
     out = safe.structured_content
     assert out["units"] == {}
     assert out["all_off"] is False
-    assert any("no unit with outputs" in note for note in out["notes"])
+    assert any("no instrument with switchable outputs" in note for note in out["notes"])
 
 
 def test_bench_safe_summary_keeps_every_output_when_long():
@@ -582,7 +582,11 @@ def test_bench_safe_summary_keeps_every_output_when_long():
 @pytest.mark.parametrize(
     ("envelope", "minutes", "why"),
     [
-        ({"psb": {"CH1": {"volts": 1.0, "amps": 0.1}}}, 10, "'psb' isn't a unit"),
+        (
+            {"psb": {"CH1": {"volts": 1.0, "amps": 0.1}}},
+            10,
+            "'psb' isn't in the bench file",
+        ),
         ({"supply": {"CH4": {"volts": 1.0, "amps": 0.1}}}, 10, "no channel 'CH4'"),
         (
             {"supply": {"CH1": {"volts": 12.5, "amps": 0.5}}},
@@ -595,7 +599,7 @@ def test_bench_safe_summary_keeps_every_output_when_long():
             "0.2 A is above the bench file's limit of 0.1 A",
         ),
         ({"supply": {}}, 10, "at least one channel of supply"),
-        ({}, 10, "at least one unit"),
+        ({}, 10, "at least one instrument"),
         (CH1_GRANT, 0.5, "1 to 60 minutes"),
         (CH1_GRANT, 61, "1 to 60 minutes"),
     ],
@@ -1560,7 +1564,7 @@ async def test_bench_reserve_and_release(app, session):
         (
             "bench_reserve",
             {"units": ["psb"], "minutes": 10, "purpose": "p", "label": "l"},
-            "'psb' isn't a unit in the bench file",
+            "'psb' isn't in the bench file",
         ),
         (
             "bench_reserve",
@@ -1570,7 +1574,7 @@ async def test_bench_reserve_and_release(app, session):
                 "purpose": "p",
                 "label": "l",
             },
-            "each unit once",
+            "each instrument once",
         ),
         (
             "bench_reserve",
@@ -1592,7 +1596,7 @@ async def test_bench_reserve_and_release(app, session):
             {"units": ["supply"], "minutes": 10, "purpose": "p", "label": "a\nb"},
             "label",
         ),
-        ("bench_release", {"units": ["psb"]}, "'psb' isn't a unit in the bench file"),
+        ("bench_release", {"units": ["psb"]}, "'psb' isn't in the bench file"),
         ("bench_release", {"units": []}, "units"),
     ],
 )
@@ -1890,7 +1894,7 @@ STAND_INS = [
 ]
 UNTESTED_2230 = (
     "Not yet checked on a bench: Beamfind's Keithley 2220/2230 driver has been"
-    " checked only with a 2230-30-1 on firmware 1.15-1.03; this unit is model"
+    " checked only with a 2230-30-1 on firmware 1.15-1.03; this instrument is model"
     " 2230-30-1 on firmware 1.16-1.04. It should work, but watch the first outputs"
     " you turn on. If it works, or if you hit a bug, please say so at"
     " github.com/timothybrown/beamfind/issues."

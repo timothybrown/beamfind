@@ -60,7 +60,7 @@ class Registry:
             )
         if name in self._specs:
             raise ConfigError(
-                f"two tools are named {name}: unit names or drivers' tools collide"
+                f"two tools are named {name}: instrument names or drivers' tools collide"
             )
         if spec.unit is None:
             prefix = name.split("_", 1)[0]
@@ -73,7 +73,7 @@ class Registry:
             parts = " or ".join(sorted(UPFRONT_DRIVER_PARTS))
             raise ConfigError(
                 f"{name} asks to load upfront (alwaysLoad), which only"
-                f" {', '.join(sorted(ALWAYS_LOADED))} and a unit's {parts} tool do"
+                f" {', '.join(sorted(ALWAYS_LOADED))} and an instrument's {parts} tool do"
             )
         for kind, model in (("input", spec.input_model), ("output", spec.output_model)):
             kind_at_root = model.model_json_schema().get("type")

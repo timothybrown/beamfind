@@ -344,9 +344,9 @@ class LeaseManager:
         _text(label, "label")
         _text(purpose, "purpose")
         if len(units) == 0:
-            raise ValueError("a reservation needs at least one unit")
+            raise ValueError("a reservation needs at least one instrument")
         if len(set(units)) != len(units):
-            raise ValueError(f"a reservation names each unit once, not {units!r}")
+            raise ValueError(f"a reservation names each instrument once, not {units!r}")
         if not _is_number(minutes) or not (
             RESERVE_MIN_MINUTES <= minutes <= RESERVE_MAX_MINUTES
         ):
@@ -1056,5 +1056,5 @@ def _unit_list(units: object) -> list[str]:
     if not isinstance(units, (list, tuple)) or not all(
         isinstance(u, str) for u in units
     ):
-        raise ValueError(f"units must be a list of unit names, not {units!r}")
+        raise ValueError(f"units must be a list of instrument names, not {units!r}")
     return list(units)

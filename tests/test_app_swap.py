@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from pathlib import Path
 
 import anyio
@@ -54,6 +55,7 @@ def from_file(path, *, second_serial=None, **options):
         simulate=True,
         sims=sims,
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
@@ -147,7 +149,7 @@ async def test_two_units_swaps_dont_undo_each_other(tmp_path, unit_config):
         units={"supply": unit_config(), "second": unit_config(name="second")},
         state_dir=tmp_path / "state",
     )
-    app = App(config, simulate=True)
+    app = App(config, simulate=True, boot=time.monotonic)
     updates = {}
     for name in config.units:
         old = config.units[name]
@@ -826,7 +828,7 @@ async def test_start_up_syncs_parent_of_state_directory(
         sync_folder(path)
 
     monkeypatch.setattr(benchfile, "_sync_folder", sync)
-    async with running(App(config, simulate=True)):
+    async with running(App(config, simulate=True, boot=time.monotonic)):
         assert tmp_path in synced
 
 

@@ -7,6 +7,7 @@ import json
 import shutil
 import sys
 import threading
+import time
 from pathlib import Path
 
 import anyio
@@ -227,7 +228,9 @@ async def test_app_start_keeps_expired_captures_and_leftovers(tmp_path):
     retired.mkdir(parents=True)
     (retired / "CH1.bin").write_bytes(b"\x01")
 
-    app = App(BenchConfig(units={}, state_dir=tmp_path), wall=clock.wall)
+    app = App(
+        BenchConfig(units={}, state_dir=tmp_path), wall=clock.wall, boot=time.monotonic
+    )
     async with running(app):
         # Opening the store writes nothing: the first stage clears the stages
         # and the next prune the trash.
@@ -242,7 +245,11 @@ async def test_app_start_keeps_expired_captures_and_leftovers(tmp_path):
 
 
 async def test_app_start_creates_no_capture_folder(tmp_path):
-    app = App(BenchConfig(units={}, state_dir=tmp_path), wall=FakeClock().wall)
+    app = App(
+        BenchConfig(units={}, state_dir=tmp_path),
+        wall=FakeClock().wall,
+        boot=time.monotonic,
+    )
     async with running(app):
         assert app.capture_store is not None
         assert app.capture_store.list() == []

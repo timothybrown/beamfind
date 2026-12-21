@@ -136,6 +136,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
 """
 
 import asyncio
+import hashlib
 import logging
 import math
 import queue
@@ -148,6 +149,7 @@ from enum import IntEnum, StrEnum, auto
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal, NoReturn
 
+from beamfind.arming import LevelRange
 from beamfind.catalog.model import Catalog, Entry, Form, for_unit, is_request
 from beamfind.catalog.scpi import CommandRefused, ParsedCommand, render
 from beamfind.config import ChannelLimit, UnitConfig
@@ -175,6 +177,7 @@ from beamfind.transports.discovery import (
     hub_path,
     serial_matches,
 )
+from beamfind.transports.usbtmc import format_block
 
 if TYPE_CHECKING:
     from beamfind.instruments.base import Driver, Identity
@@ -192,7 +195,9 @@ STATUSES: tuple[Status, ...] = ("done", "failed", "unknown")
 IDN_ENTRY = "common.idn"
 RESTARTING = "the service is restarting"
 # What a unit's turn-off that failed adds, unless it already names bench_safe.
-TURN_OFF_FALLBACK = "bench_safe still turns the outputs off"
+TURN_OFF_FALLBACK = (
+    "Try bench_safe to stop all switchable outputs. Check that they read off"
+)
 BENCH_FILE_FROZEN = (
     "a bench-file change couldn't be completed in memory: run beamfind restart"
 )
@@ -205,6 +210,8 @@ NOTHING_SENT = "nothing was sent"
 NOT_APPLIED = "the raise was never applied"
 AFTER_INTENT = f"refused after the intent was written; {NOTHING_SENT}"
 RAISE_NOT_APPLIED = f"refused after the intent was written; {NOT_APPLIED}"
+# Where an armed call's intent keeps its grant's lines for the unit's signed range.
+GRANT_RANGE = "grant_range"
 # What a raise's intent records as its kind (``commit_limits``), and the detail keys
 # the gate fills in itself.
 LIMITS_RAISE = "limits_raise"
@@ -280,7 +287,8 @@ NEXT_STEPS: dict[Health, str] = {
     ),
     Health.INITIALIZING: "wait for start-up to finish, then call again",
     Health.QUARANTINED: (
-        "call bench_safe, which clears it and turns its outputs off; reopening or"
+        "call bench_safe to try to clear the connection and stop all switchable"
+        " outputs. Check each reading. Reopening or"
         " power-cycling it doesn't end the quarantine"
     ),
     Health.WEDGED: (
@@ -338,6 +346,10 @@ class Authority:
     so a bench_safe that began while the call was still on its way to the worker
     refuses it at its commit. It says when the call was made, not who approved it,
     so it doesn't take part in comparing Authorities.
+
+    ``grant_shown`` is an armed call's grant's lines for this unit's signed range,
+    as the user approved them, which the intent keeps apart from the call's own
+    detail; empty for any other call, and for a grant with no range.
     """
 
     session: str | None = field(repr=False)
@@ -345,6 +357,7 @@ class Authority:
     route: Route
     grant_id: str | None = None
     safe_epochs: Mapping[str, int] | None = field(default=None, compare=False)
+    grant_shown: tuple[str, ...] = field(default=(), compare=False)
 
 
 STARTUP = Authority(None, "start-up", "none")
@@ -494,6 +507,10 @@ class _Item:
     # gives up on it. Set once, so the outcome is journaled once.
     outcome_by: Literal["worker", "stop"] | None = None
 
+    @property
+    def turn_off(self) -> bool:
+        return self.priority is Priority.SAFE and not self.startup
+
 
 @dataclass(frozen=True)
 class TransportFault:
@@ -512,7 +529,7 @@ class TransportFault:
     def hub(self) -> str | None:
         return None if self.usb_path is None else hub_path(self.usb_path)
 
-    def lines(self, *, instrument: str = "unit") -> list[str]:
+    def lines(self, *, instrument: str = "instrument") -> list[str]:
         where = self.usb_path or "unknown"
         if self.hub is not None:
             where += f" (hub {self.hub})"
@@ -803,7 +820,7 @@ class SequenceContext:
         has answered, still on the worker's thread and before its next item:
         bench_safe never waits on the leases (ruling R73, M1)."""
         if remote == "held":
-            raise ValueError("a takeover never leaves the unit held in remote")
+            raise ValueError("a takeover never leaves the instrument held in remote")
         self._took_back = True
         self.record_remote(remote)
         log.warning("%s: %s: %s", self.unit.name, TAKEN_BACK, detail)
@@ -842,7 +859,8 @@ class SequenceContext:
         """Send the transport's own clear (such as a serial meter's Ctrl-C), audited
         under the name it gives (``clear_text``), the attempt and its result, a
         failed or unanswered one included. The clear is bounded by the transport's
-        ``clear_budget_s`` within the sequence's deadline. It's the one thing that
+        ``clear_budget_s`` within the sequence's deadline. A recovery or turn-off
+        on a poisoned link gets the full clear budget. It's the one thing that
         may go out before identity is checked, and in recovery; clean-up never
         sends it. A transport that doesn't describe its clear is refused, with
         nothing sent. A clear that fails raises, and an ambiguous one leaves the
@@ -867,7 +885,16 @@ class SequenceContext:
                 f"{self.unit.name}'s transport doesn't describe a clear it sends, so"
                 " nothing was sent"
             )
-        deadline = min(self.deadline, self._worker._clock() + budget)
+        end = self._worker._clock() + budget
+        if (
+            self.deadline < end
+            and transport.poisoned
+            and (self._recovering or self._item.priority is Priority.SAFE)
+        ):
+            # The link may already be poisoned, or a late write may have
+            # just failed. Keep the time left for the stop itself.
+            self.deadline = max(end, self.deadline + budget)
+        deadline = min(self.deadline, end)
         self._sent = True
         self._skip_errors = False
         self._in_flight = text
@@ -1012,8 +1039,32 @@ class SequenceContext:
         item, which can't commit, is refused an ENERGIZE or DESTRUCTIVE form, and so
         is a framing (``_check_not_framed``). Once rendered, a write of the
         caller's (not a framing's) passes the driver's ``before_write``."""
+        self._send(entry_id, args, None)
+
+    def send_block(
+        self, entry_id: str, payload: bytes, args: dict | None = None
+    ) -> None:
+        """Send a set with a final binary argument, framing the bytes here."""
+        if not isinstance(payload, bytes):
+            raise TypeError("send_block takes bytes")
+        if not self._item.writes:
+            raise Refused(
+                "this call was submitted as read-only, so it can't send a block"
+            )
+        self._send(entry_id, args, payload)
+
+    def _send(self, entry_id: str, args: dict | None, block: bytes | None) -> None:
         self._yield_to_turn_off(entry_id, args)
         form = self._form(entry_id, "set")
+        if form.block_arg and block is None:
+            raise Refused(f"{form.wire} needs a block: use send_block")
+        if block is not None:
+            if not form.block_arg:
+                raise Refused(f"{form.wire} takes no block")
+            if self._worker_io or self._framing:
+                raise Refused("a block upload must be the caller's write")
+            if form.effect in MARKED_EFFECTS and self.op_id is None:
+                raise Refused(f"{form.wire} requires a commit before the upload")
         if is_request("set", form):
             raise Refused(
                 f"{form.wire} answers: send it with request, which reads the reply"
@@ -1028,7 +1079,10 @@ class SequenceContext:
         self._check_identity(form, "set")
         text = self._render(form, args)
         self._before_write(form)
-        self._transact(text, kind="set", form=form, expect=self._set_reply(form))
+        if block is None:
+            self._transact(text, kind="set", form=form, expect=self._set_reply(form))
+        else:
+            self._transact(block, kind="set", form=form, expect=None, block_header=text)
 
     def query(
         self,
@@ -1136,6 +1190,8 @@ class SequenceContext:
         for reason in (entry.refused, form.refused, form.internal):
             if reason is not None:
                 raise Refused(for_unit(reason, self.unit.name))
+        if form.block_arg:
+            raise Refused(f"{form.wire} needs a block: only the driver can send it")
         if form.raw or is_request(parsed.kind, form):  # internal once loaded
             raise Refused(
                 f"{form.wire}: only the driver's own sequences send it (a raw form,"
@@ -1325,15 +1381,17 @@ class SequenceContext:
         self,
         effect: Effect,
         detail: dict,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         *,
         timer_s: float | str | None = None,
     ) -> str:
         """The point of no return; returns the op ID. ``values`` are the final values
         per channel: per field, the larger of the stated value and what the instrument
-        will hold. ``timer_s`` is the output timer the call arms, if it has one: an
-        armed call's must end within its grant (ruling R76, D2(a)), and "none" (a
-        call that turns its timer off) no grant allows.
+        will hold. A generator's are its signed range (``LevelRange``), the low
+        and high every state it leaves lies within. ``timer_s`` is the output timer
+        the call arms, if it has one: an armed call's must end within its grant
+        (ruling R76, D2(a)), and "none" (a call that turns its timer off) no grant
+        allows.
 
         It runs ``authorize`` under the item's lock, which a cancelling caller on the
         event loop waits for: ``authorize`` must not wait on the event loop. The
@@ -1522,14 +1580,15 @@ class SequenceContext:
 
     def _transact(
         self,
-        payload: str,
+        payload: str | bytes,
         *,
         kind: Literal["set", "query", "request"],
         form: Form,
         expect: ReplyContract | None,
         deadline_s: float | None = None,
+        block_header: str | None = None,
     ) -> bytes | None:
-        """Send ``payload``, the text rendered from ``form``; read the reply
+        """Send rendered text or a block after its rendered header. Read the reply
         ``expect`` describes, if any, with ``deadline_s`` in place of its read
         deadline if given; audit it once either way. ``kind`` is what it is: a set
         (``send``, a direct set), a query, or a request (a set form that answers).
@@ -1542,19 +1601,37 @@ class SequenceContext:
         (ambiguous: it may have run); one the instrument refused (``?>`` or ``!>``:
         InstrumentRefused, not carried out) doesn't count, isn't a fault, and leaves
         the link usable."""
+        # Keep the bytes out of every diagnostic, including the command in
+        # flight, partial-write reports and failures before the send.
+        if isinstance(payload, bytes):
+            if not form.block_arg or block_header is None:
+                raise Refused("binary data needs a rendered block form")
+            digest = hashlib.sha256(payload).hexdigest()
+            text = f"{block_header} <{len(payload)} bytes, sha256={digest}>"
+        else:
+            text = payload
         if self._closed:
-            raise RuntimeError(f"the sequence has ended; {payload!r} wasn't sent")
+            raise RuntimeError(f"the sequence has ended; {text!r} wasn't sent")
         transport = self.transport
         if transport is None:
-            raise TransportError(f"the transport isn't open; {payload!r} wasn't sent")
+            raise TransportError(f"the transport isn't open; {text!r} wasn't sent")
         if transport.poisoned:  # nothing is sent, so nothing is audited
             if self._cleaning:
-                raise _SkippedCleanup(f"{payload!r} wasn't sent")
+                raise _SkippedCleanup(f"{text!r} wasn't sent")
             raise TransportError(
                 "the transport needs recovery after ambiguous I/O;"
-                f" {payload!r} wasn't sent"
+                f" {text!r} wasn't sent"
             )
-        deadline = self._io_deadline(payload)
+        if isinstance(payload, bytes):
+            send = getattr(transport, "send_bytes", None)
+            if send is None:
+                raise Refused("this transport cannot send binary blocks")
+            separator = "," if " " in block_header else " "
+            message = (block_header + separator).encode("ascii") + format_block(payload)
+        else:
+            send = transport.send
+            message = payload
+        deadline = self._io_deadline(text)
         contract = expect
         if contract is not None and deadline_s is not None:
             contract = replace(contract, deadline_s=deadline_s)
@@ -1562,42 +1639,42 @@ class SequenceContext:
             deadline = min(deadline, self._worker._clock() + contract.deadline_s)
         self._sent = True
         self._skip_errors = False
-        self._in_flight = payload
+        self._in_flight = text
         self._send_wall = self._worker._wall()
         try:
-            transport.send(payload, deadline)
+            send(message, deadline)
             self._sends_returned += 1
         except DeadlineExceeded as error:
             self._in_flight = None
             if self._sent_writes is None:
                 raise
             raise DeadlineExceeded(
-                f"deadline passed before sending {payload!r}"
+                f"deadline passed before sending {text!r}"
             ) from error
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(kind, payload, uncertain=True)
-            self._audit(payload, None, [_describe(e)])
+            self._count_write(kind, text, uncertain=True)
+            self._audit(text, None, [_describe(e)])
             raise
         if contract is None:
-            self._count_write(kind, payload)
+            self._count_write(kind, text)
             self._in_flight = None
-            self._audit(payload, None, [])
+            self._audit(text, None, [])
             return None
         try:
             reply = transport.receive(contract, deadline)
         except InstrumentRefused as e:
             self._in_flight = None
-            self._audit(payload, None, [_describe(e)])
+            self._audit(text, None, [_describe(e)])
             raise
         except BaseException as e:
             self._note_fault(e)
-            self._count_write(kind, payload, uncertain=True)
-            self._audit(payload, None, [_describe(e)])
+            self._count_write(kind, text, uncertain=True)
+            self._audit(text, None, [_describe(e)])
             raise
-        self._count_write(kind, payload)
+        self._count_write(kind, text)
         self._in_flight = None
-        self._audit(payload, reply, [])
+        self._audit(text, reply, [])
         return reply
 
     def _count_write(
@@ -1689,6 +1766,7 @@ class InstrumentWorker:
         # (authority, unit, wrote, *, label, stimulus_wall)
         finished: Callable[..., None],
         on_generation: Callable[[str, int], None],
+        drain_turn_offs: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
         kernel_log: Callable[[str, float], list[str]] = kernel_lines,
@@ -1721,6 +1799,7 @@ class InstrumentWorker:
         )
         self._finished = finished
         self._on_generation = on_generation
+        self._drain_turn_offs = drain_turn_offs
         self._bench_frozen = bench_frozen
         self._frozen_limit_units = frozen_limit_units
         self._frozen_notice = frozen_notice
@@ -1893,7 +1972,8 @@ class InstrumentWorker:
         allow_unhealthy: bool = False,
     ) -> T:
         """Queue ``fn`` and wait for its result. If this wait is cancelled before the
-        sequence commits, the sequence is skipped or stopped; after, it runs on. Its
+        sequence commits, the sequence is skipped or stopped; after, it runs on.
+        A sessionless safe item runs on through a drain even if its wait ends. Its
         commit is refused after any bench_safe begun since the call was received
         (``authority.safe_epochs``), or, without that, since now.
 
@@ -1956,6 +2036,14 @@ class InstrumentWorker:
         try:
             return await item.future
         except asyncio.CancelledError:
+            if (
+                self.draining
+                and authority.route == "safe"
+                and authority.session is None
+            ):
+                # The service stopped waiting. A stop it already queued still
+                # goes before the end-of-queue marker when the worker resumes.
+                raise
             # Never held for long: a commit syncs its intent outside the item's lock
             # (F4, F16). One COMMITTING (writing its intent, or a raise in its
             # recheck) hasn't committed.
@@ -2188,7 +2276,8 @@ class InstrumentWorker:
             when = "an unknown time"
         # A unit with outputs: turning them off still works (the turn-off rule).
         turning_off = (
-            "; turning off still works (bench_safe and the unit's own output-off tool)."
+            ". Stop requests still work through bench_safe and the instrument's own"
+            " output-off tool. Check the readings."
             if self._output_bearing
             else "."
         )
@@ -2263,8 +2352,9 @@ class InstrumentWorker:
     def drain(self) -> None:
         """Refuse new calls and cancel queued ones; a running item's commit refuses.
         bench_safe's items (route ``"safe"``) are kept, and still taken, until
-        stop()'s marker leaves the queue (ruling R36). Background items' schedules
-        end."""
+        the worker stops (ruling R36). With ``drain_turn_offs``, keep every turn-off
+        already queued, with its original admission checks. Background items'
+        schedules end."""
         with self._lock:
             self.draining = True
             self._drop_background(RESTARTING)
@@ -2273,7 +2363,9 @@ class InstrumentWorker:
             pending = [
                 i
                 for i in self._pending
-                if i.authority.route != "safe" and i.authority is not HAND_BACK
+                if i.authority.route != "safe"
+                and i.authority is not HAND_BACK
+                and not (self._drain_turn_offs and i.turn_off)
             ]
         for item in pending:
             with item.lock:
@@ -2287,9 +2379,10 @@ class InstrumentWorker:
             )
 
     async def stop(self, drain_s: float) -> bool:
-        """Drain, then wait up to ``drain_s`` for the running item.
+        """Drain, then wait up to ``drain_s`` for the worker to exit.
 
         True if no committed sequence, and no bench_safe item, was left running.
+        With ``drain_turn_offs``, a queued or running turn-off also prevents success.
         Otherwise that sequence's outcome is journaled as unknown (a bench_safe
         item's outputs are unknown), its caller is told so, it is named in the
         service log, and it returns False; a later stop() returns False again (for a
@@ -2318,7 +2411,7 @@ class InstrumentWorker:
 
     def _run(self) -> None:
         try:
-            while True:
+            while not self._stopped:
                 self._report_drops()
                 timeout, background = self._wait()
                 try:
@@ -2332,10 +2425,9 @@ class InstrumentWorker:
                     self._maybe_hand_back(block=False)
                     continue
                 if item is None:
-                    if priority == _WAKE_PRIORITY:  # a new schedule: wait again
-                        continue
-                    self._end_of_queue()
-                    return
+                    if priority == _STOP_PRIORITY:
+                        self._end_of_queue()
+                    continue
                 try:
                     self._run_item(item, queued=True)
                 except BaseException as e:  # a bug in the worker: keep serving
@@ -2504,12 +2596,16 @@ class InstrumentWorker:
         )
 
     def _end_of_queue(self) -> None:
-        """stop()'s marker has left the queue: refuse what's left. Every item sorts
-        before the marker, so only a submit that raced it can have left one; under
-        the lock, a later submit sees ``_stopped`` and refuses itself."""
+        """Only a safe submission racing the stop marker can still be queued.
+        When draining turn-offs, put the marker back behind it. Check under the
+        submission lock so no accepted turn-off can slip past the last check."""
         self._report_drops()  # the drain's
         left: list[_Item] = []
         with self._lock:
+            if self._drain_turn_offs and not self._queue.empty():
+                self._seq += 1
+                self._queue.put((_STOP_PRIORITY, self._seq, None))
+                return
             self._stopped = True
             while True:
                 try:
@@ -2715,7 +2811,7 @@ class InstrumentWorker:
                     if current and not ready:
                         self._drop_schedule(
                             schedule,
-                            "the unit isn't open, identified, set up and OK on"
+                            "the instrument isn't open, identified, set up and OK on"
                             f" connection {schedule.generation}",
                         )
                 if not ready:
@@ -2857,17 +2953,19 @@ class InstrumentWorker:
 
     def _escalate(self, item: _Item, ctx: SequenceContext, error: AmbiguousIO) -> None:
         """Ruling R76 (D3): the same bench_safe item tries once more, on the
-        emergency route, within what is left of its own deadline. The ordinary
+        emergency route, within what is left of its own deadline plus any
+        extra time needed for the audited clear. The ordinary
         recovery is skipped: the unit is quarantined, as a recovery with no evidence
         would leave it, and the next attempt is delegated, so the driver's
         emergency_off clears the device, identifies it, then turns every output off
         and verifies it. A verified off ends the quarantine, as after any bench_safe
         on a quarantined unit; anything less leaves it quarantined."""
         ctx._escalated = True
+        clear = getattr(self._transport, "clear_text", None) or "a link clear"
         message = (
             f"{item.label} met ambiguous I/O on its healthy route ({_describe(error)}),"
-            " so it escalated once to its emergency route: a USBTMC clear, the"
-            " identity check, then the master off, verified"
+            f" so it escalated once to its emergency route with {clear},"
+            " an identity check, then turn-off and verification"
         )
         log.warning("%s: %s", self.unit.name, message)
         ctx.note(message)
@@ -3039,7 +3137,8 @@ class InstrumentWorker:
                 # A unit with outputs: say what still turns them off (the turn-off
                 # rule); one without has none to turn off.
                 turning_off = (
-                    "; bench_safe still turns the outputs off"
+                    ". Try bench_safe to stop all switchable outputs. Check that they"
+                    " read off. If that fails, stop at the panel."
                     if self._output_bearing
                     else ""
                 )
@@ -3148,9 +3247,9 @@ class InstrumentWorker:
             )
 
     def _startup_wait(self) -> float:
-        """Before the first query after the service started, once (a reopen doesn't
-        wait again), wait for what the earlier run may have left running. Returns the
-        time waited.
+        """After the transport's own opening probes and before the worker's
+        first query, wait once for what the earlier run may have left running.
+        Returns the time waited.
 
         - A busy marker for this unit (``Journal.busy_until``), which a run leaves
           only if it died inside ``SequenceContext.busy`` or couldn't journal the
@@ -3394,6 +3493,7 @@ class InstrumentWorker:
         # The connection that met the fault, for its report: a quarantine
         # incident's probe may open another before the report is made.
         where = (self._node, self._usb_path, self._last_good_wall)
+        generation = self.state.generation
         gone = ctx._gone or _find(error, DeviceGone) or _find(collected, DeviceGone)
         transport = self._transport
         tried: str | None = None
@@ -3422,7 +3522,7 @@ class InstrumentWorker:
                 from beamfind.instruments.base import ToolError
 
                 if isinstance(error, ToolError):
-                    label = getattr(self._driver, "instrument_label", "unit")
+                    label = getattr(self._driver, "instrument_label", "instrument")
                     detail = "\n".join(error.lines(instrument=label))
                     reason = f"{type(error).__name__}: {detail}"
                 else:
@@ -3432,6 +3532,12 @@ class InstrumentWorker:
                 )
                 if tried is None and isinstance(error, TransportError):
                     tried = "closed the transport; the next call opens it again"
+        if not self._identified and (error is not None or tried is not None):
+            # Open can fail before the driver's first call. Let the driver
+            # invalidate readings and give the operator its stop instructions.
+            failed = getattr(self._driver, "on_link_failure", None)
+            if failed is not None:
+                failed(ctx)
         if tried is not None and self._reenumerates:
             with self._lock:
                 begins = (
@@ -3446,7 +3552,7 @@ class InstrumentWorker:
             self._end_quarantine_if_verified(item)
         else:
             fault = self._fault(ctx, command, tried, where)
-            label = getattr(self._driver, "instrument_label", "unit")
+            label = getattr(self._driver, "instrument_label", "instrument")
             ctx._notes.extend(fault.lines(instrument=label))
             if error is not None:
                 _attach(error, fault)
@@ -3466,6 +3572,13 @@ class InstrumentWorker:
             if fault is not None:
                 _attach(unavailable, fault)
             error = unavailable
+        if error is not None and stage in ("open", "identify"):
+            # A caller deciding when to retry may already have heard of a
+            # newer connection by the time it receives this error.
+            try:
+                error.preparation_generation = generation  # type: ignore[attr-defined]
+            except AttributeError:
+                pass
         return error
 
     def _lost(self, item: _Item, error: DeviceGone) -> str:
@@ -3539,7 +3652,7 @@ class InstrumentWorker:
         if health is Health.WEDGED and self._reenumerates:
             # No reopen per call: its quarantine incident resets the link instead.
             health = Health.QUARANTINED
-            tried += "; a unit that comes back by re-enumeration is quarantined instead"
+            tried += "; an instrument that comes back by re-enumeration is quarantined instead"
         reason = f"{_describe(error)} during {item.label}"
         with self._lock:
             current = self.state.health
@@ -3568,8 +3681,8 @@ class InstrumentWorker:
         self._set_health(Health.ABSENT, reason)
 
     def _end_quarantine_if_verified(self, item: _Item) -> None:
-        """A bench_safe item that verified every output off, with no fault, ends a
-        quarantine or a wedge."""
+        """End a quarantine or wedge after bench_safe confirms that every
+        switchable output is off without a fault."""
         if item.authority.route != "safe" or not self.state.off_verified:
             return
         transport = self._transport
@@ -3578,7 +3691,9 @@ class InstrumentWorker:
         with self._lock:
             unhealthy = self.state.health in (Health.QUARANTINED, Health.WEDGED)
         if unhealthy:
-            self._set_health(Health.OK, f"{item.label} verified every output off")
+            self._set_health(
+                Health.OK, f"{item.label} verified every switchable output off"
+            )
 
     # Quarantine incidents: a unit that leaves a quarantine by re-enumeration
 
@@ -4092,9 +4207,7 @@ class InstrumentWorker:
         """Whether a turn-off is queued behind the running item: bench_safe's
         item, or a unit's output-off tool (a SAFE item, not the startup's)."""
         with self._lock:
-            return any(
-                i.priority is Priority.SAFE and not i.startup for i in self._pending
-            )
+            return any(i.turn_off for i in self._pending)
 
     def _fault(
         self,
@@ -4227,7 +4340,7 @@ class InstrumentWorker:
         ctx: SequenceContext,
         effect: Effect,
         detail: dict,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         timer_s: float | str | None = None,
     ) -> str:
         """The point of no return (``SequenceContext.commit``), in three steps (final
@@ -4246,10 +4359,13 @@ class InstrumentWorker:
         """
         item = ctx._item
         for channel, value in values.items():
-            if not isinstance(value, ChannelLimit):
+            if not isinstance(value, (ChannelLimit, LevelRange)):
                 raise TypeError(
-                    f"{channel}'s final values must be a ChannelLimit, not {value!r}"
+                    f"{channel}'s final values must be a ChannelLimit or a"
+                    f" LevelRange, not {value!r}"
                 )
+        if len({type(value) for value in values.values()}) > 1:
+            raise TypeError("one commit's final values are all of one kind")
         with item.lock:
             generation = self._commit_check(ctx, effect, values, timer_s)
             item.state = _ItemState.COMMITTING
@@ -4420,17 +4536,26 @@ class InstrumentWorker:
         generation: int,
         effect: Effect,
         channels: Iterable[str],
-        values: Mapping[str, ChannelLimit],
+        values: Mapping[str, ChannelLimit | LevelRange],
         detail: dict,
     ) -> str:
         """Journal and sync a committing item's intent; return its op ID. A failure,
         sorting the channels and formatting the values included, puts the item back
-        to running (``_uncommit``), and one the journal reports is a refusal."""
+        to running (``_uncommit``), and one the journal reports is a refusal.
+
+        Each kind of value is written by its own fields: a supply's volts and amps,
+        a generator's high and low. An armed call's grant's lines for this unit's
+        range (``Authority.grant_shown``) go in the detail under ``grant_range``,
+        apart from the call's own detail, which may not use that key."""
         authority = item.authority
         op_id: str | None = None
         try:
             # Inside the guarded step, so a failure here can't strand the item as
             # committing (backlog 2's M3).
+            if authority.route == "arming" and authority.grant_shown:
+                if GRANT_RANGE in detail:
+                    raise TypeError(f"a call's own detail can't use {GRANT_RANGE}")
+                detail = {**detail, GRANT_RANGE: list(authority.grant_shown)}
             op_id = self._journal.new_op_id()
             self._journal.intent(
                 op_id,
@@ -4443,7 +4568,11 @@ class InstrumentWorker:
                 grant_id=authority.grant_id,
                 channels=sorted(channels),
                 values={
-                    channel: {"volts": value.volts, "amps": value.amps}
+                    channel: (
+                        {"high": value.high, "low": value.low}
+                        if isinstance(value, LevelRange)
+                        else {"volts": value.volts, "amps": value.amps}
+                    )
                     for channel, value in values.items()
                 },
                 detail=detail,
@@ -4477,7 +4606,7 @@ class InstrumentWorker:
         self,
         ctx: SequenceContext,
         effect: Effect,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         timer_s: float | str | None,
         *,
         written: bool = False,
@@ -4732,7 +4861,10 @@ class InstrumentWorker:
             )
         ):
             # A unit's turn-off that failed: bench_safe still turns it off.
-            notes = [*notes, f"{TURN_OFF_FALLBACK} (it goes past this failure)"]
+            notes = [
+                *notes,
+                f"{TURN_OFF_FALLBACK}. If it cannot confirm off, stop at the panel.",
+            ]
         if notes:
             if cancelled:
                 log.info(
@@ -4799,8 +4931,45 @@ class InstrumentWorker:
                 if left <= 0:
                     break
                 self._sleep(min(STOP_POLL_S, left))
+        item, queued = self._stopping_items()
+        # A committed operation ahead of a turn-off still needs its outcome
+        # recorded and reported. Leave the turn-off for the worker to run.
+        finished = self._finish_current(item, end, drain_s)
+        return self._report_turn_offs(queued) and finished
+
+    def _stopping_items(self) -> tuple[_Item | None, list[str]]:
+        # _run_item moves a turn-off from pending to current under this same
+        # lock, even if it has already taken it out of the queue.
         with self._lock:
-            item = self._current
+            queued = []
+            if self._drain_turn_offs:
+                queued = [i.label for i in self._pending if i.turn_off]
+            return self._current, queued
+
+    def turn_offs_finished(self) -> bool:
+        """Check once more after the App stops submitting turn-offs. A worker
+        whose drain expired may still have accepted one since it reported."""
+        if not self._drain_turn_offs:
+            return True
+        item, queued = self._stopping_items()
+        if item is not None and item.turn_off:
+            queued.append(item.label)
+        return self._report_turn_offs(queued)
+
+    def _report_turn_offs(self, labels: list[str]) -> bool:
+        if not labels:
+            return True
+        message = (
+            f"Unfinished turn-off at the end of the drain ({', '.join(sorted(labels))})."
+            " Outputs are unknown. Call bench_safe once the service is back."
+        )
+        if self.unfinished is None:
+            self.unfinished = message
+        elif message not in self.unfinished:
+            self.unfinished += f" {message}"
+        return False
+
+    def _finish_current(self, item: _Item | None, end: float, drain_s: float) -> bool:
         if item is None:
             self.unfinished = None
             return True
@@ -4817,11 +4986,11 @@ class InstrumentWorker:
             self.unfinished = message
             return False
         try:
-            # bench_safe's items run during a drain (ruling R36) and never commit:
-            # one still turning the unit off hasn't finished.
+            # Turn-offs never commit, but one still running hasn't finished.
             turning_off = (
-                item.authority.route == "safe" and item.state is not _ItemState.FINISHED
-            )
+                item.authority.route == "safe"
+                or (self._drain_turn_offs and item.turn_off)
+            ) and item.state is not _ItemState.FINISHED
             if not turning_off and item.state is not _ItemState.COMMITTED:
                 # It never committed, and its commit refuses now: one COMMITTING
                 # (writing its intent, or a raise in its recheck) checks again

@@ -254,6 +254,10 @@ async def test_raise_commit_refuses_a_stale_before(bench, session):
     refused = await attempt(bench, session, stale, changed(stale, "CH1", volts=20.0))
     assert isinstance(refused, Refused) and NOT_IN_FORCE in refused.reason, refused
     assert "CH1" in refused.reason
+    # A supply shows no signed range, so the message names the channel plainly.
+    assert refused.reason.startswith(
+        "supply CH1: before isn't the limits in force. Read supply_status again"
+    ), refused.reason
     assert bench.journal.operations() == []
     as_written = changed(policies, "CH1", volts=5)
     op_id = await attempt(
@@ -293,7 +297,7 @@ async def test_raise_commit_names_exactly_the_units_channels(bench, session):
     ):
         refused = await attempt(bench, session, before, after)
         assert isinstance(refused, Refused) and NOT_EVERY_CHANNEL in refused.reason
-        assert f"the unit's are {names}" in refused.reason, refused
+        assert f"its channels are {names}" in refused.reason, refused
         assert bench.journal.operations() == []
 
 

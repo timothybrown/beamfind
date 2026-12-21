@@ -1,0 +1,158 @@
+"""The normalized operations a family supplies to the generator sequences."""
+
+from abc import ABC, abstractmethod
+from decimal import Decimal
+
+from beamfind.catalog.model import Catalog
+from beamfind.generator.levels import Load, Setting, Settings
+from beamfind.generator.types import InstrumentError
+from beamfind.instruments.base import OutputState, ToolError
+from beamfind.workers import SequenceContext
+
+
+class GeneratorHooks(ABC):
+    @abstractmethod
+    def read_output(self, ctx: SequenceContext, channel: str) -> OutputState:
+        """On or off as read, else unknown. Never infer it from other state."""
+
+    @abstractmethod
+    def output_entry(self, entry_id: str) -> str | None:
+        """The channel whose output a query of this catalog entry reads, if any."""
+
+    @abstractmethod
+    def output_state(self, reply: str) -> OutputState:
+        """An output query's reply as on or off, else unknown."""
+
+    @abstractmethod
+    def cannot_clear(self, error: BaseException) -> bool:
+        """Whether this one exception (the class walks its causes) says the
+        link couldn't be cleared, so that the panel is the way to stop it."""
+
+    @abstractmethod
+    def send_off(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's turn-off, and nothing else."""
+
+    @abstractmethod
+    def send_on(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's turn-on. Refuse unless the call has committed."""
+
+    @abstractmethod
+    def read_settings(self, ctx: SequenceContext, channel: str) -> Settings:
+        """Include the display basis and a null for each unread setting."""
+
+    @abstractmethod
+    def check_setting(self, catalog: Catalog, name: str, value: Setting) -> Setting:
+        """Preflight the command and return the normalized value that will be sent."""
+
+    @abstractmethod
+    def setting_order(
+        self, changes: dict[str, Setting], current: Settings
+    ) -> list[str]:
+        """Order coupled controls, keeping independent level writes in the given order."""
+
+    def frequency_ceiling(self, shape: Setting) -> float | None:
+        """The highest frequency, in Hz, the generator takes for ``shape`` (as
+        configure names it) where the bench has shown one below the catalog's
+        own bound, else None. A request past it is refused before any write."""
+        return None
+
+    @abstractmethod
+    def setting_matches(self, name: str, value: Setting, after: Settings) -> bool:
+        """Does the fresh readback agree with the value sent, allowing for rounding?"""
+
+    def display_error(self, name: str, settings: Settings) -> Decimal | None:
+        """How far the reading of ``name`` in ``settings`` can lie from the level
+        the generator holds, from the rounding of its display alone, or None if
+        the family gives none. After an endpoint write the generator keeps the
+        other end, so two readings of it may differ by their two errors together
+        and no more."""
+        return None
+
+    @abstractmethod
+    def write_setting(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        name: str,
+        value: Setting,
+        current: Settings,
+    ) -> set[str]:
+        """Write once and name the other settings this write may move."""
+
+    @abstractmethod
+    def set_load(self, ctx: SequenceContext, channel: str, load: Load) -> None: ...
+
+    @abstractmethod
+    def set_vpp(self, ctx: SequenceContext, channel: str) -> None: ...
+
+    @abstractmethod
+    def panel_locked(self, ctx: SequenceContext) -> bool | None: ...
+
+    @abstractmethod
+    def release_panel(self, ctx: SequenceContext) -> None: ...
+
+    @abstractmethod
+    def power_on(self, ctx: SequenceContext) -> str | None: ...
+
+    @abstractmethod
+    def enter_write(self, ctx: SequenceContext, turning_off: bool) -> None: ...
+
+    @abstractmethod
+    def leave_write(self, ctx: SequenceContext) -> None: ...
+
+    @abstractmethod
+    def read_limits(
+        self, ctx: SequenceContext, channel: str
+    ) -> dict[str, float | None]: ...
+
+    @abstractmethod
+    def read_errors(
+        self, ctx: SequenceContext, connecting: bool
+    ) -> list[InstrumentError]:
+        """Drain the queue, omitting ordinary startup events."""
+
+    @abstractmethod
+    def external_inputs(self, settings: Settings) -> dict[str, bool | None]: ...
+
+    @abstractmethod
+    def fixed_outputs(self) -> dict[str, str]:
+        """Each fixed output's wiring key and description, including its wiring."""
+
+    def always_live(self) -> list[str]:
+        """Each fixed output in a few words, with its wiring and no full stop, for
+        a note the user approves, such as a grant's. A family whose descriptions
+        are already that short may keep this default."""
+        return list(self.fixed_outputs().values())
+
+    @abstractmethod
+    def panel_stop(self) -> str: ...
+
+    def send_trigger(self, ctx: SequenceContext, channel: str) -> None:
+        """Send the channel's manual trigger for a burst or sweep, and nothing else.
+        A family with no manual trigger keeps this refusal."""
+        raise ToolError("This generator has no manual trigger.")
+
+
+class WaveformHooks(GeneratorHooks):
+    """Additional operations for families with writable waveform memory."""
+
+    @abstractmethod
+    def selected_waveforms(self, ctx: SequenceContext, channel: str) -> set[str] | None:
+        """Names as in configure, including active modulators, or None if unknown."""
+
+    @abstractmethod
+    def encode_waveform(self, points: list[int]) -> bytes:
+        """Validate the entire waveform before changing edit memory."""
+
+    @abstractmethod
+    def prepare_waveform(self, ctx: SequenceContext, count: int) -> None: ...
+
+    @abstractmethod
+    def upload_waveform(self, ctx: SequenceContext, data: bytes) -> None: ...
+
+    @abstractmethod
+    def slot_locked(self, ctx: SequenceContext, slot: str) -> bool | None:
+        """Validate the destination and read its write protection afresh."""
+
+    @abstractmethod
+    def save_waveform(self, ctx: SequenceContext, slot: str) -> None: ...

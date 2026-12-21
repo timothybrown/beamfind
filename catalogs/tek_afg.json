@@ -1,0 +1,2688 @@
+{
+  "model": "tek_afg",
+  "dialect": "scpi",
+  "queries_require_verification": true,
+  "predicates": ["output_live"],
+  "notes": "Direct sets require the main output to read off. Use <unit>_configure for signal settings. Trigger Out runs at 0 to 3.5 V even with the main output off and stops only in DC mode. Use plain numbers without units and check the display load and amplitude unit.",
+  "entries": [
+    {
+      "id": "common.idn",
+      "header": "*IDN?",
+      "page": "2-24",
+      "group": "System",
+      "description": "Reads the maker, model, serial and firmware. The firmware version follows the FV field marker.",
+      "pattern": "*IDN",
+      "query": {
+        "wire": "*IDN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "abort",
+      "header": "ABORt",
+      "page": "2-17",
+      "group": "Trigger",
+      "description": "Resets the trigger system.",
+      "pattern": "ABORt",
+      "set": {
+        "wire": "ABORt",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "common.cal",
+      "header": "*CAL?",
+      "page": "2-17",
+      "group": "Calibration and Diagnostic",
+      "description": "Runs calibration and reports the result.",
+      "pattern": "*CAL",
+      "refused": "never sent because calibration can keep the generator busy for minutes"
+    },
+    {
+      "id": "calibration",
+      "header": "CALibration[:ALL]",
+      "page": "2-18",
+      "group": "Calibration and Diagnostic",
+      "description": "Runs calibration even in query form.",
+      "pattern": "CALibration[:ALL]",
+      "set": {"wire": "CALibration", "effect": "FORBIDDEN"},
+      "refused": "never sent because calibration can keep the generator busy for minutes"
+    },
+    {
+      "id": "common.cls",
+      "header": "*CLS",
+      "page": "2-19",
+      "group": "Status",
+      "description": "Clears events and queued errors.",
+      "pattern": "*CLS",
+      "set": {
+        "wire": "*CLS",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "diagnostic",
+      "header": "DIAGnostic[:ALL]",
+      "page": "2-19",
+      "group": "Calibration and Diagnostic",
+      "description": "Starts a diagnostic test even in query form.",
+      "pattern": "DIAGnostic[:ALL]",
+      "set": {"wire": "DIAGnostic", "effect": "FORBIDDEN"},
+      "refused": "never sent because a self-test can block other commands"
+    },
+    {
+      "id": "display.brightness",
+      "header": "DISPlay:BRIGhtness",
+      "page": "2-20",
+      "group": "Display",
+      "description": "Controls screen brightness in steps of 0.05.",
+      "pattern": "DISPlay:BRIGhtness",
+      "set": {
+        "wire": "DISPlay:BRIGhtness",
+        "effect": "CONFIGURE",
+        "args": [{"name": "brightness", "type": "number", "unit": "fraction", "min": 0, "max": 1}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "DISPlay:BRIGhtness?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "display.saver.immediate",
+      "header": "DISPlay:SAVer:IMMediate",
+      "page": "2-21",
+      "group": "Display",
+      "description": "Starts the screen saver now.",
+      "pattern": "DISPlay:SAVer:IMMediate",
+      "set": {
+        "wire": "DISPlay:SAVer:IMMediate",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "display.saver",
+      "header": "DISPlay:SAVer[:STATe]",
+      "page": "2-21",
+      "group": "Display",
+      "description": "Controls whether the screen saver starts automatically.",
+      "pattern": "DISPlay:SAVer[:STATe]",
+      "set": {
+        "wire": "DISPlay:SAVer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "DISPlay:SAVer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "display.text",
+      "header": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "page": "2-22",
+      "group": "Display",
+      "description": "Shows a message on the front panel.",
+      "pattern": "DISPlay[:WINDow]:TEXT[:DATA]",
+      "set": {
+        "wire": "DISPlay:TEXT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "text", "type": "string", "max_len": 64}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "display.clear",
+      "header": "DISPlay[:WINDow]:TEXT:CLEar",
+      "page": "2-22",
+      "group": "Display",
+      "description": "Removes the displayed message.",
+      "pattern": "DISPlay[:WINDow]:TEXT:CLEar",
+      "set": {
+        "wire": "DISPlay:TEXT:CLEar",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "common.ese",
+      "header": "*ESE",
+      "page": "2-23",
+      "group": "Status",
+      "description": "Selects which standard events contribute to the status byte.",
+      "pattern": "*ESE",
+      "set": {
+        "wire": "*ESE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "*ESE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.esr",
+      "header": "*ESR?",
+      "page": "2-23",
+      "group": "Status",
+      "description": "Reads and clears the standard event register.",
+      "pattern": "*ESR",
+      "query": {
+        "wire": "*ESR?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9",
+        "internal": "use <unit>_status because reading this register clears it"
+      }
+    },
+    {
+      "id": "hardcopy",
+      "header": "HCOPy:SDUMp[:IMMediate]",
+      "page": "2-24",
+      "group": "Screen copy",
+      "description": "Saves a screen image to USB storage.",
+      "pattern": "HCOPy:SDUMp[:IMMediate]",
+      "set": {
+        "wire": "HCOPy:SDUMp",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "memory.delete",
+      "header": "MEMory:STATe:DELete",
+      "page": "2-25",
+      "group": "Memory",
+      "description": "Erases a saved setup.",
+      "pattern": "MEMory:STATe:DELete",
+      "set": {
+        "wire": "MEMory:STATe:DELete",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}],
+        "refused": "never sent because it deletes a setup"
+      }
+    },
+    {
+      "id": "memory.lock",
+      "header": "MEMory:STATe:LOCK",
+      "page": "2-25",
+      "group": "Memory",
+      "description": "Reads whether a saved setup is protected against changes.",
+      "pattern": "MEMory:STATe:LOCK",
+      "set": {
+        "wire": "MEMory:STATe:LOCK",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}, {"name": "state", "type": "bool"}],
+        "refused": "never sent because setup protection must stay unchanged"
+      },
+      "query": {
+        "wire": "MEMory:STATe:LOCK?",
+        "effect": "PASSIVE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "memory.recall.auto",
+      "header": "MEMory:STATe:RECall:AUTo",
+      "page": "2-26",
+      "group": "Memory",
+      "description": "Reads the power-on choice. On restores the previous settings and off selects defaults. Both started with output off on the bench.",
+      "pattern": "MEMory:STATe:RECall:AUTo",
+      "set": {
+        "wire": "MEMory:STATe:RECall:AUTo",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "state", "type": "bool"}],
+        "refused": "never sent because the power-on choice belongs to the operator"
+      },
+      "query": {
+        "wire": "MEMory:STATe:RECall:AUTo?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "memory.valid",
+      "header": "MEMory:STATe:VALid?",
+      "page": "2-27",
+      "group": "Memory",
+      "description": "Checks whether a setup slot holds saved settings.",
+      "pattern": "MEMory:STATe:VALid",
+      "query": {
+        "wire": "MEMory:STATe:VALid?",
+        "effect": "PASSIVE",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "mass.directory",
+      "header": "MMEMory:CDIRectory",
+      "page": "2-28",
+      "group": "Mass Memory",
+      "description": "Selects or reads the working directory on USB storage.",
+      "pattern": "MMEMory:CDIRectory",
+      "set": {
+        "wire": "MMEMory:CDIRectory",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "directory", "type": "string", "max_len": 256, "optional": true}]
+      },
+      "refused": "never sent because the query gives no reply without USB storage and directory changes are disabled"
+    },
+    {
+      "id": "mass.delete",
+      "header": "MMEMory:DELete",
+      "page": "2-28",
+      "group": "Mass Memory",
+      "description": "Deletes a file from USB storage.",
+      "pattern": "MMEMory:DELete",
+      "set": {
+        "wire": "MMEMory:DELete",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refused": "never sent because it deletes a file"
+      }
+    },
+    {
+      "id": "mass.load.state",
+      "header": "MMEMory:LOAD:STATe",
+      "page": "2-29",
+      "group": "Mass Memory",
+      "description": "Loads a setup file into a setup slot.",
+      "pattern": "MMEMory:LOAD:STATe",
+      "set": {
+        "wire": "MMEMory:LOAD:STATe",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}, {"name": "file", "type": "string", "max_len": 256}],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "mass.load.trace",
+      "header": "MMEMory:LOAD:TRACe",
+      "page": "2-29",
+      "group": "Mass Memory",
+      "description": "Replaces edit memory with waveform data from a file.",
+      "pattern": "MMEMory:LOAD:TRACe",
+      "set": {
+        "wire": "MMEMory:LOAD:TRACe",
+        "effect": "FORBIDDEN",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "file", "type": "string", "max_len": 256}
+        ],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "mass.lock",
+      "header": "MMEMory:LOCK[:STATe]",
+      "page": "2-30",
+      "group": "Mass Memory",
+      "description": "Changes file protection on USB storage.",
+      "pattern": "MMEMory:LOCK[:STATe]",
+      "set": {
+        "wire": "MMEMory:LOCK",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "file", "type": "string", "max_len": 256}, {"name": "state", "type": "bool"}],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "mass.mkdir",
+      "header": "MMEMory:MDIRectory",
+      "page": "2-30",
+      "group": "Mass Memory",
+      "description": "Creates a directory on USB storage.",
+      "pattern": "MMEMory:MDIRectory",
+      "set": {
+        "wire": "MMEMory:MDIRectory",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "directory", "type": "string", "max_len": 256}],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "mass.store.state",
+      "header": "MMEMory:STORe:STATe",
+      "page": "2-31",
+      "group": "Mass Memory",
+      "description": "Writes a saved setup to a file.",
+      "pattern": "MMEMory:STORe:STATe",
+      "set": {
+        "wire": "MMEMory:STORe:STATe",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}, {"name": "file", "type": "string", "max_len": 256}],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "mass.store.trace",
+      "header": "MMEMory:STORe:TRACe",
+      "page": "2-31",
+      "group": "Mass Memory",
+      "description": "Writes edit memory to a waveform file.",
+      "pattern": "MMEMory:STORe:TRACe",
+      "set": {
+        "wire": "MMEMory:STORe:TRACe",
+        "effect": "FORBIDDEN",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "file", "type": "string", "max_len": 256}
+        ],
+        "refused": "never sent because Beamfind does not manage USB storage"
+      }
+    },
+    {
+      "id": "common.opc",
+      "header": "*OPC",
+      "page": "2-32",
+      "group": "Synchronization",
+      "description": "Signals completion with an event bit for a set, or a reply of 1 for a query.",
+      "pattern": "*OPC",
+      "set": {
+        "wire": "*OPC",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "*OPC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.opt",
+      "header": "*OPT?",
+      "page": "2-32",
+      "group": "System",
+      "description": "Lists installed options. The generator tested on the bench returned 0.",
+      "pattern": "*OPT",
+      "query": {
+        "wire": "*OPT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "output.high_z",
+      "header": "OUTPut[1]:IMPedance",
+      "page": "2-33",
+      "group": "Output",
+      "description": "Selects High Z for the level display. With no suffix the AFG uses channel 1 (p. 2-7).",
+      "pattern": "OUTPut:IMPedance",
+      "set": {
+        "wire": "OUTPut:IMPedance",
+        "effect": "CONFIGURE",
+        "args": [{"name": "load", "type": "enum", "values": ["INFinity"]}],
+        "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it"
+      }
+    },
+    {
+      "id": "output.impedance",
+      "header": "OUTPut[1]:IMPedance",
+      "page": "2-33",
+      "group": "Output",
+      "description": "Reads the display load in ohms. Both setters are internal and leave the signal unchanged. OUTPut:IMPedance INFinity selects High Z on channel 1 (pp. 2-7, 2-33). High Z read 99.0E36 on the bench.",
+      "pattern": "OUTPut<x>:IMPedance",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "OUTPut{x}:IMPedance",
+        "effect": "CONFIGURE",
+        "args": [{"name": "ohms", "type": "number", "unit": "ohm", "min": 1, "max": 10000}],
+        "internal": "use <unit>_configure to restore the declared load or <unit>_limits_raise to change it"
+      },
+      "query": {
+        "wire": "OUTPut{x}:IMPedance?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "output.polarity",
+      "header": "OUTPut[1]:POLarity",
+      "page": "2-34",
+      "group": "Output",
+      "description": "Selects normal or inverted output.",
+      "pattern": "OUTPut<x>:POLarity",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "OUTPut{x}:POLarity",
+        "effect": "CONFIGURE",
+        "args": [{"name": "polarity", "type": "enum", "values": ["NORMal", "INVerted"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "OUTPut{x}:POLarity?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "output.state",
+      "header": "OUTPut[1][:STATe]",
+      "page": "2-34",
+      "group": "Output",
+      "description": "Switches the main output or reads its state. On the bench 0 meant off even for DC. Trigger Out is separate.",
+      "pattern": "OUTPut<x>[:STATe]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "OUTPut{x}",
+        "effect": "ENERGIZE",
+        "args": [{"name": "state", "type": "bool"}],
+        "internal": "use <unit>_output_on or <unit>_output_off"
+      },
+      "query": {
+        "wire": "OUTPut{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "output.trigger.mode",
+      "header": "OUTPut:TRIGger:MODE",
+      "page": "2-35",
+      "group": "Output",
+      "description": "Selects the timing of Trigger Out. Neither mode disables it.",
+      "pattern": "OUTPut:TRIGger:MODE",
+      "set": {
+        "wire": "OUTPut:TRIGger:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["TRIGger", "SYNC"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "OUTPut:TRIGger:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.psc",
+      "header": "*PSC",
+      "page": "2-35",
+      "group": "Status",
+      "description": "Selects whether power-up clears the service request and standard event enable registers.",
+      "pattern": "*PSC",
+      "set": {
+        "wire": "*PSC",
+        "effect": "CONFIGURE",
+        "args": [{"name": "clear", "type": "int", "min": 0, "max": 1}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "*PSC?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.rcl",
+      "header": "*RCL",
+      "page": "2-36",
+      "group": "Memory",
+      "description": "Restores a saved setup, including its levels and limits.",
+      "pattern": "*RCL",
+      "set": {
+        "wire": "*RCL",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}],
+        "refused": "never sent because recall can replace levels and limits"
+      }
+    },
+    {
+      "id": "common.rst",
+      "header": "*RST",
+      "page": "2-36",
+      "group": "System",
+      "description": "Restores defaults. On the bench this also reset the load and voltage limits.",
+      "pattern": "*RST",
+      "set": {"wire": "*RST", "effect": "FORBIDDEN", "refused": "never sent because a reset replaces protection settings"}
+    },
+    {
+      "id": "common.sav",
+      "header": "*SAV",
+      "page": "2-37",
+      "group": "Memory",
+      "description": "Stores current settings in a setup slot.",
+      "pattern": "*SAV",
+      "set": {
+        "wire": "*SAV",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "int", "min": 1, "max": 4}],
+        "refused": "never sent because saving can overwrite another setup"
+      }
+    },
+    {
+      "id": "am.depth",
+      "header": "[SOURce[1]]:AM[:DEPTh]",
+      "page": "2-37",
+      "group": "Source",
+      "description": "Controls AM depth as a percentage.",
+      "pattern": "SOURce<x>:AM[:DEPTh]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:DEPTh",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "number", "unit": "%", "min": 0, "max": 120}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:AM:DEPTh?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "am.frequency",
+      "header": "[SOURce[1]]:AM:INTernal:FREQuency",
+      "page": "2-38",
+      "group": "Source",
+      "description": "Controls the internal AM frequency.",
+      "pattern": "SOURce<x>:AM:INTernal:FREQuency",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.002, "max": 50000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:AM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "am.function",
+      "header": "[SOURce[1]]:AM:INTernal:FUNCtion",
+      "page": "2-39",
+      "group": "Source",
+      "description": "Selects the internal AM waveform.",
+      "pattern": "SOURce<x>:AM:INTernal:FUNCtion",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp", "PRNoise", "USER1", "USER2", "USER3", "USER4", "EMEMory", "EFILe"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:AM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "am.file",
+      "header": "[SOURce[1]]:AM:INTernal:FUNCtion:EFILe",
+      "page": "2-39",
+      "group": "Source",
+      "description": "Selects the waveform file used for internal AM.",
+      "pattern": "SOURce<x>:AM:INTernal:FUNCtion:EFILe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:INTernal:FUNCtion:EFILe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "am.source",
+      "header": "[SOURce[1]]:AM:SOURce",
+      "page": "2-40",
+      "group": "Source",
+      "description": "Selects the AM source. Beamfind refuses external modulation.",
+      "pattern": "SOURce<x>:AM:SOURce",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:AM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "am.state",
+      "header": "[SOURce[1]]:AM:STATe",
+      "page": "2-40",
+      "group": "Source",
+      "description": "Enables or disables AM. Changing mode can disable another mode.",
+      "pattern": "SOURce<x>:AM:STATe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:AM:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:AM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "burst.mode",
+      "header": "[SOURce[1]]:BURSt:MODE",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Selects triggered or gated bursts.",
+      "pattern": "SOURce<x>:BURSt:MODE",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:BURSt:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["TRIGgered", "GATed"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:BURSt:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "burst.infinite",
+      "header": "[SOURce[1]]:BURSt:NCYCles",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Selects an infinite cycle count for a triggered burst on the default channel (pp. 2-7, 2-41 to 2-42).",
+      "pattern": "SOURce:BURSt:NCYCles",
+      "set": {
+        "wire": "SOURce:BURSt:NCYCles",
+        "effect": "CONFIGURE",
+        "args": [{"name": "cycles", "type": "enum", "values": ["INFinity"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "burst.cycles",
+      "header": "[SOURce[1]]:BURSt:NCYCles",
+      "page": "2-41",
+      "group": "Source",
+      "description": "Use SOURce1 for a finite triggered burst count or a query. For an infinite burst, send SOURce:BURSt:NCYCles INFinity with the output off (pp. 2-7, 2-41 to 2-42).",
+      "pattern": "SOURce<x>:BURSt:NCYCles",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:BURSt:NCYCles",
+        "effect": "CONFIGURE",
+        "args": [{"name": "cycles", "type": "int", "min": 1, "max": 1000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:BURSt:NCYCles?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "burst.state",
+      "header": "[SOURce[1]]:BURSt[:STATe]",
+      "page": "2-42",
+      "group": "Source",
+      "description": "Enables or disables bursts.",
+      "pattern": "SOURce<x>:BURSt[:STATe]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:BURSt:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:BURSt:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "burst.delay",
+      "header": "[SOURce[1]]:BURSt:TDELay",
+      "page": "2-43",
+      "group": "Source",
+      "description": "Controls the delay between a trigger and its burst.",
+      "pattern": "SOURce<x>:BURSt:TDELay",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:BURSt:TDELay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0, "max": 85, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:BURSt:TDELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "combine.feed",
+      "header": "[SOURce[1]]:COMBine:FEED",
+      "page": "2-43",
+      "group": "Source",
+      "description": "Adds noise with \"NOISe\" or removes it with \"\". Noise halved the measured signal without changing the amplitude readback. External input is refused.",
+      "pattern": "SOURce<x>:COMBine:FEED",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:COMBine:FEED",
+        "effect": "CONFIGURE",
+        "args": [{"name": "feed", "type": "string", "max_len": 5}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:COMBine:FEED?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fm.deviation",
+      "header": "[SOURce[1]]:FM[:DEViation]",
+      "page": "2-44",
+      "group": "Source",
+      "description": "Controls peak FM deviation in Hz. The carrier and shape can narrow the range.",
+      "pattern": "SOURce<x>:FM[:DEViation]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:DEViation",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0, "max": 10000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FM:DEViation?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fm.frequency",
+      "header": "[SOURce[1]]:FM:INTernal:FREQuency",
+      "page": "2-44",
+      "group": "Source",
+      "description": "Controls the internal FM frequency.",
+      "pattern": "SOURce<x>:FM:INTernal:FREQuency",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.002, "max": 50000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fm.function",
+      "header": "[SOURce[1]]:FM:INTernal:FUNCtion",
+      "page": "2-45",
+      "group": "Source",
+      "description": "Selects the internal FM waveform.",
+      "pattern": "SOURce<x>:FM:INTernal:FUNCtion",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp", "PRNoise", "USER1", "USER2", "USER3", "USER4", "EMEMory", "EFILe"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fm.file",
+      "header": "[SOURce[1]]:FM:INTernal:FUNCtion:EFILe",
+      "page": "2-46",
+      "group": "Source",
+      "description": "Selects the waveform file used for internal FM.",
+      "pattern": "SOURce<x>:FM:INTernal:FUNCtion:EFILe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:INTernal:FUNCtion:EFILe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "fm.source",
+      "header": "[SOURce[1]]:FM:SOURce",
+      "page": "2-46",
+      "group": "Source",
+      "description": "Selects the FM source. Beamfind refuses external modulation.",
+      "pattern": "SOURce<x>:FM:SOURce",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fm.state",
+      "header": "[SOURce[1]]:FM:STATe",
+      "page": "2-47",
+      "group": "Source",
+      "description": "Enables or disables FM. Changing mode can disable another mode.",
+      "pattern": "SOURce<x>:FM:STATe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FM:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "frequency.center",
+      "header": "[SOURce[1]]:FREQuency:CENTer",
+      "page": "2-47",
+      "group": "Source",
+      "description": "Controls the midpoint of a sweep in Hz.",
+      "pattern": "SOURce<x>:FREQuency:CENTer",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency:CENTer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.001, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency:CENTer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "source.frequency",
+      "header": "[SOURce[1]]:FREQuency[:CW|:FIXed]",
+      "page": "2-48",
+      "group": "Source",
+      "description": "Controls the carrier frequency in Hz. A shape change can lower it without an error.",
+      "pattern": "SOURce<x>:FREQuency[:CW]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.001, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "frequency.mode",
+      "header": "[SOURce[1]]:FREQuency:MODE",
+      "page": "2-49",
+      "group": "Source",
+      "description": "Selects a fixed frequency or a sweep.",
+      "pattern": "SOURce<x>:FREQuency:MODE",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["CW", "FIXed", "SWEep"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "frequency.span",
+      "header": "[SOURce[1]]:FREQuency:SPAN",
+      "page": "2-50",
+      "group": "Source",
+      "description": "Controls the frequency interval covered by a sweep.",
+      "pattern": "SOURce<x>:FREQuency:SPAN",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency:SPAN",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency:SPAN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "frequency.start",
+      "header": "[SOURce[1]]:FREQuency:STARt",
+      "page": "2-50",
+      "group": "Source",
+      "description": "Controls the initial sweep frequency.",
+      "pattern": "SOURce<x>:FREQuency:STARt",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency:STARt",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.001, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency:STARt?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "frequency.stop",
+      "header": "[SOURce[1]]:FREQuency:STOP",
+      "page": "2-51",
+      "group": "Source",
+      "description": "Controls the final sweep frequency.",
+      "pattern": "SOURce<x>:FREQuency:STOP",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FREQuency:STOP",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.001, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FREQuency:STOP?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fsk.frequency",
+      "header": "[SOURce[1]]:FSKey[:FREQuency]",
+      "page": "2-52",
+      "group": "Source",
+      "description": "Controls the second frequency used for frequency shift keying.",
+      "pattern": "SOURce<x>:FSKey[:FREQuency]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FSKey:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.001, "max": 20000000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FSKey:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fsk.rate",
+      "header": "[SOURce[1]]:FSKey:INTernal:RATE",
+      "page": "2-52",
+      "group": "Source",
+      "description": "Sets or reads the internal FSK switching rate.",
+      "pattern": "SOURce<x>:FSKey:INTernal:RATE",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FSKey:INTernal:RATE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.002, "max": 50000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FSKey:INTernal:RATE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fsk.source",
+      "header": "[SOURce[1]]:FSKey:SOURce",
+      "page": "2-53",
+      "group": "Source",
+      "description": "Selects the FSK source. Beamfind refuses external modulation.",
+      "pattern": "SOURce<x>:FSKey:SOURce",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FSKey:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FSKey:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "fsk.state",
+      "header": "[SOURce[1]]:FSKey:STATe",
+      "page": "2-53",
+      "group": "Source",
+      "description": "Enables or disables FSK. Changing mode can disable another mode.",
+      "pattern": "SOURce<x>:FSKey:STATe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FSKey:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FSKey:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "function.file",
+      "header": "[SOURce[1]]:FUNCtion:EFILe",
+      "page": "2-54",
+      "group": "Source",
+      "description": "Selects the file for a waveform played from USB storage.",
+      "pattern": "SOURce<x>:FUNCtion:EFILe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FUNCtion:EFILe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FUNCtion:EFILe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 1024,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "function.symmetry",
+      "header": "[SOURce[1]]:FUNCtion:RAMP:SYMMetry",
+      "page": "2-54",
+      "group": "Source",
+      "description": "Controls the rising portion of a ramp as a percentage of its period.",
+      "pattern": "SOURce<x>:FUNCtion:RAMP:SYMMetry",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FUNCtion:RAMP:SYMMetry",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "number", "unit": "%", "min": 0, "max": 100}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FUNCtion:RAMP:SYMMetry?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "source.function",
+      "header": "[SOURce[1]]:FUNCtion[:SHAPe]",
+      "page": "2-55",
+      "group": "Source",
+      "description": "Selects the carrier waveform. Changing shape can lower frequency or cancel a run mode.",
+      "pattern": "SOURce<x>:FUNCtion[:SHAPe]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "PULSe", "RAMP", "PRNoise", "DC", "SINC", "GAUSsian", "LORentz", "ERISe", "EDECay", "HAVersine", "USER1", "USER2", "USER3", "USER4", "EMEMory", "EFILe"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "source.phase",
+      "header": "[SOURce[1]]:PHASe[:ADJust]",
+      "page": "2-56",
+      "group": "Source",
+      "description": "Controls phase in radians from minus to plus two pi. Omit units. Readback is in radians even after a degree setting. Unavailable for DC, noise and pulse.",
+      "pattern": "SOURce<x>:PHASe[:ADJust]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PHASe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "phase", "type": "number", "unit": "rad", "min": -6.283185307179586, "max": 6.283185307179586}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PHASe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pm.printed",
+      "header": "[SOURce[1]]:PM[:DEViation]:DCYCle",
+      "page": "2-57",
+      "group": "Source",
+      "description": "The printed PM heading with DCYCle gave no reply.",
+      "pattern": "SOURce<x>:PM[:DEViation]:DCYCle",
+      "infixes": {"x": [1, 1]},
+      "refused": "never sent because this header gave no reply. Use <unit>_configure for PM"
+    },
+    {
+      "id": "pm.deviation",
+      "header": "[SOURce[1]]:PM[:DEViation]:DCYCle",
+      "page": "2-57",
+      "group": "Source",
+      "description": "Peak phase deviation is limited to π radians (p. 2-57). The largest six-decimal setting is 3.141592 rad. The bench answered SOURce1:PM:DEViation? without the printed suffix. SOURce1:PM:DEViation:DCYCle? is never sent because it gave no reply.",
+      "pattern": "SOURce<x>:PM[:DEViation]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:DEViation",
+        "effect": "CONFIGURE",
+        "args": [{"name": "deviation", "type": "number", "unit": "rad", "min": 0, "max": 3.141592}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PM:DEViation?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pm.frequency",
+      "header": "[SOURce[1]]:PM:INTernal:FREQuency",
+      "page": "2-57",
+      "group": "Source",
+      "description": "Controls the internal PM frequency.",
+      "pattern": "SOURce<x>:PM:INTernal:FREQuency",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.002, "max": 50000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pm.function",
+      "header": "[SOURce[1]]:PM:INTernal:FUNCtion",
+      "page": "2-58",
+      "group": "Source",
+      "description": "Selects the internal PM waveform.",
+      "pattern": "SOURce<x>:PM:INTernal:FUNCtion",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp", "PRNoise", "USER1", "USER2", "USER3", "USER4", "EMEMory", "EFILe"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pm.file",
+      "header": "[SOURce[1]]:PM:INTernal:FUNCtion:EFILe",
+      "page": "2-59",
+      "group": "Source",
+      "description": "Selects the waveform file used for internal PM.",
+      "pattern": "SOURce<x>:PM:INTernal:FUNCtion:EFILe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:INTernal:FUNCtion:EFILe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "pm.source",
+      "header": "[SOURce[1]]:PM:SOURce",
+      "page": "2-59",
+      "group": "Source",
+      "description": "Selects the PM source. Beamfind refuses external modulation.",
+      "pattern": "SOURce<x>:PM:SOURce",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pm.state",
+      "header": "[SOURce[1]]:PM:STATe",
+      "page": "2-60",
+      "group": "Source",
+      "description": "Enables or disables PM. Changing mode can disable another mode.",
+      "pattern": "SOURce<x>:PM:STATe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PM:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "noise.power",
+      "header": "SOURce<3>:POWer[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-60",
+      "group": "Source",
+      "description": "Controls added noise relative to the signal amplitude. Source 3 is the noise source.",
+      "pattern": "SOURce<x>:POWer[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"x": [3, 3]},
+      "set": {
+        "wire": "SOURce{x}:POWer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "number", "unit": "%", "min": 0, "max": 50}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:POWer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.duty",
+      "header": "[SOURce[1]]:PULSe:DCYCle",
+      "page": "2-61",
+      "group": "Source",
+      "description": "Controls the fraction of a pulse period spent high, in percent.",
+      "pattern": "SOURce<x>:PULSe:DCYCle",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "number", "unit": "%", "min": 0.001, "max": 99.999}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.delay",
+      "header": "[SOURce[1]]:PULSe:DELay",
+      "page": "2-62",
+      "group": "Source",
+      "description": "Delays the pulse. The period and burst settings constrain the delay.",
+      "pattern": "SOURce<x>:PULSe:DELay",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:DELay",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0, "max": 1000, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:DELay?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.hold",
+      "header": "[SOURce[1]]:PULSe:HOLD",
+      "page": "2-63",
+      "group": "Source",
+      "description": "Chooses whether a period change holds width or duty cycle constant.",
+      "pattern": "SOURce<x>:PULSe:HOLD",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:HOLD",
+        "effect": "CONFIGURE",
+        "args": [{"name": "hold", "type": "enum", "values": ["WIDTh", "DUTY"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:HOLD?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.period",
+      "header": "[SOURce[1]]:PULSe:PERiod",
+      "page": "2-63",
+      "group": "Source",
+      "description": "Controls the time between pulses.",
+      "pattern": "SOURce<x>:PULSe:PERiod",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:PERiod",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1e-07, "max": 1000, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:PERiod?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.leading",
+      "header": "[SOURce[1]]:PULSe:TRANsition[:LEADing]",
+      "page": "2-64",
+      "group": "Source",
+      "description": "Controls the duration of the leading edge.",
+      "pattern": "SOURce<x>:PULSe:TRANsition[:LEADing]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:TRANsition",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1.8e-08, "max": 1, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:TRANsition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.trailing",
+      "header": "[SOURce[1]]:PULSe:TRANsition:TRAiling",
+      "page": "2-64",
+      "group": "Source",
+      "description": "Controls the duration of the trailing edge.",
+      "pattern": "SOURce<x>:PULSe:TRANsition:TRAiling",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:TRANsition:TRAiling",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1.8e-08, "max": 1, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:TRANsition:TRAiling?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pulse.width",
+      "header": "[SOURce[1]]:PULSe:WIDTh",
+      "page": "2-65",
+      "group": "Source",
+      "description": "Controls pulse duration. It must fit inside the period.",
+      "pattern": "SOURce<x>:PULSe:WIDTh",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PULSe:WIDTh",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 3e-08, "max": 1000, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PULSe:WIDTh?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pwm.frequency",
+      "header": "[SOURce[1]]:PWM:INTernal:FREQuency",
+      "page": "2-66",
+      "group": "Source",
+      "description": "Controls the internal PWM frequency.",
+      "pattern": "SOURce<x>:PWM:INTernal:FREQuency",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:INTernal:FREQuency",
+        "effect": "CONFIGURE",
+        "args": [{"name": "frequency", "type": "number", "unit": "Hz", "min": 0.002, "max": 50000}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PWM:INTernal:FREQuency?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pwm.function",
+      "header": "[SOURce[1]]:PWM:INTernal:FUNCtion",
+      "page": "2-66",
+      "group": "Source",
+      "description": "Selects the internal PWM waveform.",
+      "pattern": "SOURce<x>:PWM:INTernal:FUNCtion",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:INTernal:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "shape", "type": "enum", "values": ["SINusoid", "SQUare", "TRIangle", "RAMP", "NRAMp", "PRNoise", "USER1", "USER2", "USER3", "USER4", "EMEMory", "EFILe"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PWM:INTernal:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pwm.file",
+      "header": "[SOURce[1]]:PWM:INTernal:FUNCtion:EFILe",
+      "page": "2-67",
+      "group": "Source",
+      "description": "Selects the waveform file used for internal PWM.",
+      "pattern": "SOURce<x>:PWM:INTernal:FUNCtion:EFILe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:INTernal:FUNCtion:EFILe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "file", "type": "string", "max_len": 256}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "pwm.source",
+      "header": "[SOURce[1]]:PWM:SOURce",
+      "page": "2-68",
+      "group": "Source",
+      "description": "Selects the PWM source. Beamfind refuses external modulation.",
+      "pattern": "SOURce<x>:PWM:SOURce",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PWM:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pwm.state",
+      "header": "[SOURce[1]]:PWM:STATe",
+      "page": "2-68",
+      "group": "Source",
+      "description": "Enables or disables PWM. Changing mode can disable another mode.",
+      "pattern": "SOURce<x>:PWM:STATe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PWM:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "pwm.deviation",
+      "header": "[SOURce[1]]:PWM[:DEViation]:DCYCle",
+      "page": "2-69",
+      "group": "Source",
+      "description": "Controls the duty cycle change for PWM. The pulse timing limits the available deviation.",
+      "pattern": "SOURce<x>:PWM[:DEViation]:DCYCle",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:PWM:DEViation:DCYCle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "percent", "type": "number", "unit": "%", "min": 0, "max": 50}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:PWM:DEViation:DCYCle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "reference.source",
+      "header": "[SOURce]:ROSCillator:SOURce",
+      "page": "2-69",
+      "group": "Source",
+      "description": "Selects the internal or external reference clock.",
+      "pattern": "[SOURce:]ROSCillator:SOURce",
+      "set": {
+        "wire": "SOURce:ROSCillator:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["INTernal", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce:ROSCillator:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "sweep.hold",
+      "header": "[SOURce[1]]:SWEep:HTIMe",
+      "page": "2-70",
+      "group": "Source",
+      "description": "Controls the pause at the end of a sweep.",
+      "pattern": "SOURce<x>:SWEep:HTIMe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:SWEep:HTIMe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0, "max": 300}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:SWEep:HTIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "sweep.mode",
+      "header": "[SOURce[1]]:SWEep:MODE",
+      "page": "2-70",
+      "group": "Source",
+      "description": "Selects automatic or manually triggered sweeps.",
+      "pattern": "SOURce<x>:SWEep:MODE",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:SWEep:MODE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mode", "type": "enum", "values": ["AUTO", "MANual"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:SWEep:MODE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "sweep.return",
+      "header": "[SOURce[1]]:SWEep:RTIMe",
+      "page": "2-71",
+      "group": "Source",
+      "description": "Controls the time taken to return to the start frequency.",
+      "pattern": "SOURce<x>:SWEep:RTIMe",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:SWEep:RTIMe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0, "max": 300}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:SWEep:RTIMe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "sweep.spacing",
+      "header": "[SOURce[1]]:SWEep:SPACing",
+      "page": "2-72",
+      "group": "Source",
+      "description": "Selects linear or logarithmic frequency spacing.",
+      "pattern": "SOURce<x>:SWEep:SPACing",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:SWEep:SPACing",
+        "effect": "CONFIGURE",
+        "args": [{"name": "spacing", "type": "enum", "values": ["LINear", "LOGarithmic"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:SWEep:SPACing?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "sweep.time",
+      "header": "[SOURce[1]]:SWEep:TIME",
+      "page": "2-72",
+      "group": "Source",
+      "description": "Controls the time from the first sweep frequency to the last.",
+      "pattern": "SOURce<x>:SWEep:TIME",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:SWEep:TIME",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 0.001, "max": 300}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:SWEep:TIME?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.high",
+      "header": "[SOURce[1]]:VOLTage[:LEVel][:IMMediate]:HIGH",
+      "page": "2-73",
+      "group": "Source",
+      "description": "Controls the upper signal level in volts at the displayed load.",
+      "pattern": "SOURce<x>:VOLTage[:LEVel][:IMMediate]:HIGH",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:HIGH",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -10, "max": 10, "safety": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:HIGH?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.low",
+      "header": "[SOURce[1]]:VOLTage[:LEVel][:IMMediate]:LOW",
+      "page": "2-74",
+      "group": "Source",
+      "description": "Controls the lower signal level in volts at the displayed load.",
+      "pattern": "SOURce<x>:VOLTage[:LEVel][:IMMediate]:LOW",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:LOW",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -10, "max": 10, "safety": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:LOW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.offset",
+      "header": "[SOURce[1]]:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "page": "2-74",
+      "group": "Source",
+      "description": "Controls the DC offset in volts at the displayed load.",
+      "pattern": "SOURce<x>:VOLTage[:LEVel][:IMMediate]:OFFSet",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:OFFSet",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -10, "max": 10, "safety": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:OFFSet?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "source.voltage",
+      "header": "[SOURce[1]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "page": "2-75",
+      "group": "Source",
+      "description": "Controls amplitude in the selected unit. The class selects Vpp before writing a plain number. Readback follows the last unit selected, including at the panel.",
+      "pattern": "SOURce<x>:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage",
+        "effect": "CONFIGURE",
+        "args": [{"name": "amplitude", "type": "number", "unit": "Vpp", "min": 0, "max": 20, "safety": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.limit.high",
+      "header": "[SOURce[1]]:VOLTage:LIMit:HIGH",
+      "page": "2-76",
+      "group": "Source",
+      "description": "Reads the high voltage limit in volts. The displayed limit scales with load.",
+      "pattern": "SOURce<x>:VOLTage:LIMit:HIGH",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:LIMit:HIGH",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -10, "max": 10, "safety": true}],
+        "refused": "never sent because a limit write can move levels or loosen the other limit"
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:LIMit:HIGH?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.limit.low",
+      "header": "[SOURce[1]]:VOLTage:LIMit:LOW",
+      "page": "2-76",
+      "group": "Source",
+      "description": "Reads the low voltage limit in volts. The displayed limit scales with load.",
+      "pattern": "SOURce<x>:VOLTage:LIMit:LOW",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:LIMit:LOW",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -10, "max": 10, "safety": true}],
+        "refused": "never sent because a limit write can move levels or loosen the other limit"
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:LIMit:LOW?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "voltage.unit",
+      "header": "[SOURce[1]]:VOLTage:UNIT",
+      "page": "2-77",
+      "group": "Source",
+      "description": "Chooses peak-to-peak volts, RMS volts or dBm. High Z rules out dBm.",
+      "pattern": "SOURce<x>:VOLTage:UNIT",
+      "infixes": {"x": [1, 1]},
+      "set": {
+        "wire": "SOURce{x}:VOLTage:UNIT",
+        "effect": "CONFIGURE",
+        "args": [{"name": "unit", "type": "enum", "values": ["VPP", "VRMS", "DBM"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SOURce{x}:VOLTage:UNIT?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.sre",
+      "header": "*SRE",
+      "page": "2-77",
+      "group": "Status",
+      "description": "Selects which status bits can request service.",
+      "pattern": "*SRE",
+      "set": {
+        "wire": "*SRE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 255}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "*SRE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "status.operation.condition",
+      "header": "STATus:OPERation:CONDition?",
+      "page": "2-78",
+      "group": "Status",
+      "description": "Reads current operating conditions.",
+      "pattern": "STATus:OPERation:CONDition",
+      "query": {
+        "wire": "STATus:OPERation:CONDition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "status.operation.enable",
+      "header": "STATus:OPERation:ENABle",
+      "page": "2-79",
+      "group": "Status",
+      "description": "Controls which operation events contribute to the summary bit.",
+      "pattern": "STATus:OPERation:ENABle",
+      "set": {
+        "wire": "STATus:OPERation:ENABle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 65535}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "STATus:OPERation:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "status.preset",
+      "header": "STATus:PRESet",
+      "page": "2-80",
+      "group": "Status",
+      "description": "Restores the status system preset.",
+      "pattern": "STATus:PRESet",
+      "set": {
+        "wire": "STATus:PRESet",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "status.questionable.condition",
+      "header": "STATus:QUEStionable:CONDition?",
+      "page": "2-80",
+      "group": "Status",
+      "description": "Reads current questionable status flags.",
+      "pattern": "STATus:QUEStionable:CONDition",
+      "query": {
+        "wire": "STATus:QUEStionable:CONDition?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "status.questionable.enable",
+      "header": "STATus:QUEStionable:ENABle",
+      "page": "2-80",
+      "group": "Status",
+      "description": "Controls which questionable events contribute to the summary bit.",
+      "pattern": "STATus:QUEStionable:ENABle",
+      "set": {
+        "wire": "STATus:QUEStionable:ENABle",
+        "effect": "CONFIGURE",
+        "args": [{"name": "mask", "type": "int", "min": 0, "max": 65535}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "STATus:QUEStionable:ENABle?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "common.stb",
+      "header": "*STB?",
+      "page": "2-81",
+      "group": "Status",
+      "description": "Reads the status byte.",
+      "pattern": "*STB",
+      "query": {
+        "wire": "*STB?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "system.beep",
+      "header": "SYSTem:BEEPer[:IMMediate]",
+      "page": "2-82",
+      "group": "System",
+      "description": "Sounds the beeper once.",
+      "pattern": "SYSTem:BEEPer[:IMMediate]",
+      "set": {
+        "wire": "SYSTem:BEEPer",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "system.beeper",
+      "header": "SYSTem:BEEPer:STATe",
+      "page": "2-82",
+      "group": "System",
+      "description": "Enables or silences the beeper.",
+      "pattern": "SYSTem:BEEPer:STATe",
+      "set": {
+        "wire": "SYSTem:BEEPer:STATe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SYSTem:BEEPer:STATe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "system.error",
+      "header": "SYSTem:ERRor[:NEXT]?",
+      "page": "2-83",
+      "group": "System",
+      "description": "Removes the oldest queued error and reports its code and message.",
+      "pattern": "SYSTem:ERRor[:NEXT]",
+      "query": {
+        "wire": "SYSTem:ERRor?",
+        "effect": "CONFIGURE",
+        "reply": "line",
+        "max_bytes": 4096,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9",
+        "internal": "use <unit>_status because reading the queue removes an error"
+      }
+    },
+    {
+      "id": "system.click",
+      "header": "SYSTem:KCLick[:STATe]",
+      "page": "2-83",
+      "group": "System",
+      "description": "Controls the sound of key presses.",
+      "pattern": "SYSTem:KCLick[:STATe]",
+      "set": {
+        "wire": "SYSTem:KCLick",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SYSTem:KCLick?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "system.lock",
+      "header": "SYSTem:KLOCk[:STATe]",
+      "page": "2-84",
+      "group": "System",
+      "description": "Reads the key lock or releases it. Beamfind refuses ON because it also locks the output key.",
+      "pattern": "SYSTem:KLOCk[:STATe]",
+      "set": {
+        "wire": "SYSTem:KLOCk",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "bool"}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SYSTem:KLOCk?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "password.disable",
+      "header": "SYSTem:PASSword:CDISable",
+      "page": "2-84",
+      "group": "System",
+      "description": "Blocks protected commands.",
+      "pattern": "SYSTem:PASSword:CDISable",
+      "set": {
+        "wire": "SYSTem:PASSword:CDISable",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "password", "type": "string", "max_len": 12}],
+        "refused": "never sent because Beamfind does not manage passwords"
+      }
+    },
+    {
+      "id": "password.enable",
+      "header": "SYSTem:PASSword[:CENable]",
+      "page": "2-85",
+      "group": "System",
+      "description": "Allows protected commands.",
+      "pattern": "SYSTem:PASSword[:CENable]",
+      "set": {
+        "wire": "SYSTem:PASSword",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "password", "type": "string", "max_len": 12}],
+        "refused": "never sent because Beamfind does not manage passwords"
+      }
+    },
+    {
+      "id": "password.state",
+      "header": "SYSTem:PASSword[:CENable]:STATe?",
+      "page": "2-85",
+      "group": "System",
+      "description": "Checks whether password protection is enabled.",
+      "pattern": "SYSTem:PASSword[:CENable]:STATe",
+      "refused": "never sent because Beamfind does not manage passwords"
+    },
+    {
+      "id": "password.new",
+      "header": "SYSTem:PASSword:NEW",
+      "page": "2-86",
+      "group": "System",
+      "description": "Changes the password.",
+      "pattern": "SYSTem:PASSword:NEW",
+      "set": {
+        "wire": "SYSTem:PASSword:NEW",
+        "effect": "FORBIDDEN",
+        "args": [
+          {"name": "current", "type": "string", "max_len": 12},
+          {"name": "new", "type": "string", "max_len": 12}
+        ],
+        "refused": "never sent because Beamfind does not manage passwords"
+      }
+    },
+    {
+      "id": "system.security",
+      "header": "SYSTem:SECurity:IMMediate",
+      "page": "2-87",
+      "group": "System",
+      "description": "Erases stored information and restores defaults.",
+      "pattern": "SYSTem:SECurity:IMMediate",
+      "set": {
+        "wire": "SYSTem:SECurity:IMMediate",
+        "effect": "FORBIDDEN",
+        "refused": "never sent because it erases saved data"
+      }
+    },
+    {
+      "id": "system.language",
+      "header": "SYSTem:ULANguage",
+      "page": "2-87",
+      "group": "System",
+      "description": "Selects the language of the front panel.",
+      "pattern": "SYSTem:ULANguage",
+      "set": {
+        "wire": "SYSTem:ULANguage",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "language", "type": "enum", "values": ["ENGLish", "FRENch", "GERMan", "JAPanese", "KORean", "SCHinese", "TCHinese", "RUSSian"]}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "SYSTem:ULANguage?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "system.version",
+      "header": "SYSTem:VERSion?",
+      "page": "2-88",
+      "group": "System",
+      "description": "Reads the SCPI version supported by the generator.",
+      "pattern": "SYSTem:VERSion",
+      "query": {
+        "wire": "SYSTem:VERSion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trace.catalog",
+      "header": "TRACe|DATA:CATalog?",
+      "page": "2-88",
+      "group": "Trace",
+      "description": "Lists occupied waveform slots and edit memory.",
+      "pattern": "TRACe:CATalog",
+      "query": {
+        "wire": "TRACe:CATalog?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trace.copy",
+      "header": "TRACe|DATA:COPY",
+      "page": "2-89",
+      "group": "Trace",
+      "description": "Saves edit memory to a user waveform slot, replacing its contents.",
+      "pattern": "TRACe:COPY",
+      "set": {
+        "wire": "TRACe:COPY",
+        "effect": "DESTRUCTIVE",
+        "args": [
+          {"name": "slot", "type": "enum", "values": ["USER1", "USER2", "USER3", "USER4"]},
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]}
+        ],
+        "internal": "use <unit>_arb_save to approve replacing a saved waveform"
+      }
+    },
+    {
+      "id": "trace.data",
+      "header": "TRACe|DATA[:DATA]",
+      "page": "2-89",
+      "group": "Trace",
+      "description": "Loads a binary block of waveform samples into edit memory.",
+      "pattern": "TRACe[:DATA]",
+      "set": {
+        "wire": "TRACe:DATA",
+        "effect": "CONFIGURE",
+        "args": [{"name": "memory", "type": "enum", "values": ["EMEMory"]}],
+        "block_arg": true,
+        "internal": "use <unit>_arb_load to upload a waveform into edit memory"
+      }
+    },
+    {
+      "id": "trace.line",
+      "header": "TRACe|DATA[:DATA]:LINE",
+      "page": "2-90",
+      "group": "Trace",
+      "description": "Interpolates a line between two samples in edit memory.",
+      "pattern": "TRACe[:DATA]:LINE",
+      "set": {
+        "wire": "TRACe:DATA:LINE",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "start", "type": "int", "min": 1, "max": 131072},
+          {"name": "first", "type": "int", "min": 0, "max": 16382},
+          {"name": "end", "type": "int", "min": 1, "max": 131072},
+          {"name": "last", "type": "int", "min": 0, "max": 16382}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "trace.value",
+      "header": "TRACe|DATA[:DATA]:VALue",
+      "page": "2-91",
+      "group": "Trace",
+      "description": "Changes one sample in edit memory.",
+      "pattern": "TRACe[:DATA]:VALue",
+      "set": {
+        "wire": "TRACe:DATA:VALue",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "point", "type": "int", "min": 1, "max": 131072},
+          {"name": "value", "type": "int", "min": 0, "max": 16382}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "trace.define",
+      "header": "TRACe|DATA:DEFine",
+      "page": "2-91",
+      "group": "Trace",
+      "description": "Prepares edit memory for a waveform of the given length.",
+      "pattern": "TRACe:DEFine",
+      "set": {
+        "wire": "TRACe:DEFine",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "points", "type": "int", "min": 2, "max": 131072}
+        ],
+        "internal": "use <unit>_arb_load to prepare edit memory and load samples"
+      }
+    },
+    {
+      "id": "trace.delete",
+      "header": "TRACe|DATA:DELete[:NAME]",
+      "page": "2-92",
+      "group": "Trace",
+      "description": "Erases a saved waveform.",
+      "pattern": "TRACe:DELete[:NAME]",
+      "set": {
+        "wire": "TRACe:DELete",
+        "effect": "FORBIDDEN",
+        "args": [{"name": "slot", "type": "enum", "values": ["USER1", "USER2", "USER3", "USER4"]}],
+        "refused": "never sent because it deletes a waveform"
+      }
+    },
+    {
+      "id": "trace.lock",
+      "header": "TRACe|DATA:LOCK[:STATe]",
+      "page": "2-92",
+      "group": "Trace",
+      "description": "Controls protection of a user waveform slot.",
+      "pattern": "TRACe:LOCK[:STATe]",
+      "set": {
+        "wire": "TRACe:LOCK",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "slot", "type": "enum", "values": ["USER1", "USER2", "USER3", "USER4"]},
+          {"name": "state", "type": "bool"}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "TRACe:LOCK?",
+        "effect": "PASSIVE",
+        "args": [{"name": "slot", "type": "enum", "values": ["USER1", "USER2", "USER3", "USER4"]}],
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trace.points",
+      "header": "TRACe|DATA:POINts",
+      "page": "2-93",
+      "group": "Trace",
+      "description": "Changes the sample count in edit memory.",
+      "pattern": "TRACe:POINts",
+      "set": {
+        "wire": "TRACe:POINts",
+        "effect": "CONFIGURE",
+        "args": [
+          {"name": "memory", "type": "enum", "values": ["EMEMory"]},
+          {"name": "points", "type": "int", "min": 2, "max": 131072}
+        ],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "common.trg",
+      "header": "*TRG",
+      "page": "2-93",
+      "group": "Trigger",
+      "description": "Sends a software trigger.",
+      "pattern": "*TRG",
+      "set": {
+        "wire": "*TRG",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "trigger.slope",
+      "header": "TRIGger:SEQuence:SLOPe",
+      "page": "2-94",
+      "group": "Trigger",
+      "description": "Selects the active edge of the trigger signal.",
+      "pattern": "TRIGger:SEQuence:SLOPe",
+      "set": {
+        "wire": "TRIGger:SEQuence:SLOPe",
+        "effect": "CONFIGURE",
+        "args": [{"name": "slope", "type": "enum", "values": ["POSitive", "NEGative"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "TRIGger:SEQuence:SLOPe?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trigger.source",
+      "header": "TRIGger[:SEQuence]:SOURce",
+      "page": "2-94",
+      "group": "Trigger",
+      "description": "Selects the internal timer or the external trigger input.",
+      "pattern": "TRIGger[:SEQuence]:SOURce",
+      "set": {
+        "wire": "TRIGger:SEQuence:SOURce",
+        "effect": "CONFIGURE",
+        "args": [{"name": "source", "type": "enum", "values": ["TIMer", "EXTernal"]}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "TRIGger:SEQuence:SOURce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trigger.timer",
+      "header": "TRIGger[:SEQuence]:TIMer",
+      "page": "2-95",
+      "group": "Trigger",
+      "description": "Controls the internal trigger interval.",
+      "pattern": "TRIGger[:SEQuence]:TIMer",
+      "set": {
+        "wire": "TRIGger:SEQuence:TIMer",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 1e-06, "max": 500, "nr3": true}],
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      },
+      "query": {
+        "wire": "TRIGger:SEQuence:TIMer?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "deadline_s": 2.0,
+        "verified_on_bench": "2026-12-13 fw 1.1.9"
+      }
+    },
+    {
+      "id": "trigger.immediate",
+      "header": "TRIGger[:SEQuence][:IMMediate]",
+      "page": "2-95",
+      "group": "Trigger",
+      "description": "Generates a trigger event.",
+      "pattern": "TRIGger[:SEQuence][:IMMediate]",
+      "set": {
+        "wire": "TRIGger:SEQuence:IMMediate",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    },
+    {
+      "id": "common.tst",
+      "header": "*TST?",
+      "page": "2-96",
+      "group": "Calibration and Diagnostic",
+      "description": "Starts a self-test and reports the result.",
+      "pattern": "*TST",
+      "refused": "never sent because a self-test can block other commands"
+    },
+    {
+      "id": "common.wai",
+      "header": "*WAI",
+      "page": "2-97",
+      "group": "Synchronization",
+      "description": "Holds later commands until earlier operations finish.",
+      "pattern": "*WAI",
+      "set": {
+        "wire": "*WAI",
+        "effect": "CONFIGURE",
+        "refuse_when": {"output_live": "turn the output off before a direct set or use <unit>_configure for signal settings"}
+      }
+    }
+  ]
+}

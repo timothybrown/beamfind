@@ -530,6 +530,54 @@ _HELD_TAKEOVER = (
     '            if kind in ("setting", "approved"):\n'
 )
 
+# The generator's guards, each caught by the generator check (tests/generator_check.py)
+# in the scope machine, or by a deterministic test.
+_GEN_DRIVER = "src/beamfind/generator/driver.py"
+_GEN_LIVE = "src/beamfind/generator/live.py"
+_GEN_TIMER = "src/beamfind/generator/timer.py"
+_TEK_AFG = "src/beamfind/instruments/tek_afg.py"
+_TEK_AFG_TRANSPORT = "src/beamfind/transports/tek_afg.py"
+_ARMING = "src/beamfind/arming.py"
+_GEN_GRANTS = "tests/test_generator_grants.py"
+_GEN_AFG_TESTS = "tests/instruments/test_tek_afg.py"
+_GEN_COVER_ENDS = (
+    f"{_GEN_AFG_TESTS}::test_a_cover_ends_on_bench_safe_or_a_reconnect_alone"
+)
+_GEN_COMMIT = (
+    "                op_id = ctx.commit(\n"
+    "                    Effect.ENERGIZE, detail, values, timer_s=args.timer_s\n"
+)
+_GEN_SEND_ON = (
+    "        if ctx.op_id is None:\n"
+    '            raise Refused("The output is turned on only after the call\'s commit.")\n'
+    '        ctx.send("output.state", {"x": 1, "state": True})\n'
+)
+_GEN_COVER = (
+    "        cover = self._require_cover(ctx, channel, before.output, arming)\n"
+    "        current = self._live_start(ctx, channel, before)\n"
+    "        bound = self._covered_bound(channel, cover, current)\n"
+)
+_GEN_EACH_STATE = (
+    "            if not state.within(row, bound):\n                break\n"
+)
+_GEN_PREDICTED = (
+    "            if not predict(row, current, {name: value}).within(row, bound):\n"
+)
+_GEN_READ_INSIDE = "            elif not current.within(row, bound):\n"
+_GEN_OFF_READ = (
+    "                    for ch in self.unit.limits:\n"
+    "                        readings[ch] = self.output_now(ctx, ch)\n"
+)
+_GEN_CLAIM = (
+    "                if found is None or found.deadline > now or channel.in_flight:\n"
+)
+_GEN_REPLAY = "            if plan.deadline_wall is not None:\n"
+_GEN_RESYNC = (
+    "        port = self._require_open()\n"
+    '        super().poison("AFG resync did not finish")\n'
+)
+_GEN_EXTERNAL = '            wire.startswith("SOURCE{X}:")\n            and wire.endswith(":SOURCE")\n'
+
 MUTANTS = (
     Mutant(
         "A",
@@ -2644,6 +2692,294 @@ MUTANTS = (
                 + "                raise error\n",
             ),
         ),
+    ),
+    Mutant(
+        "GEN_ON_BEFORE_COMMIT",
+        "the generator's turn-on sends OUTPut1 ON before ctx.commit journals the"
+        " intent",
+        "ScopeNoTrouble",
+        (
+            (
+                _GEN_DRIVER,
+                _GEN_COMMIT,
+                "                for channel in channels:\n"
+                "                    self.send_on(ctx, channel)\n" + _GEN_COMMIT,
+            ),
+            (
+                _TEK_AFG,
+                _GEN_SEND_ON,
+                '        ctx.send("output.state", {"x": 1, "state": True})\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_ON_OUTSIDE_ENVELOPE",
+        "a generator turn-on skips the check that its envelope contains the peaks",
+        "ScopeNoTrouble",
+        (
+            (
+                _GEN_DRIVER,
+                "        if not current.within(row, envelope):\n",
+                "        if False:\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_GRANT_HIGH_ONLY",
+        "a range grant's check compares only its high bound",
+        None,
+        ((_ARMING, "                    if not limit.low <= value.low:\n", _NEVER),),
+        (
+            (
+                f"{_GEN_GRANTS}::"
+                "test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on"
+            ),
+        ),
+        '"below the grant\'s low" in said',
+    ),
+    Mutant(
+        "GEN_LIVE_UNCOVERED",
+        "a live generator configure is accepted with no cover, bounded by the limits"
+        " alone",
+        "ScopeNoTrouble",
+        (
+            (
+                _GEN_DRIVER,
+                _GEN_COVER,
+                (
+                    "        current = self._live_start(ctx, channel, before)\n"
+                    "        bound = self.signed_limits(channel).limits\n"
+                ),
+            ),
+            (
+                _GEN_DRIVER,
+                "            return why or None\n",
+                "            return None\n",
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_LIVE_FINAL_STATE_ONLY",
+        "a live generator configure checks only its final state against the cover",
+        None,
+        (
+            (
+                _GEN_LIVE,
+                _GEN_EACH_STATE,
+                _GEN_EACH_STATE.replace("if not", "if name == order[-1] and not"),
+            ),
+            (
+                _GEN_DRIVER,
+                _GEN_PREDICTED,
+                _GEN_PREDICTED.replace("if not", "if name == order[-1] and not"),
+            ),
+            (
+                _GEN_DRIVER,
+                _GEN_READ_INSIDE,
+                _GEN_READ_INSIDE.replace("elif not", "elif name == order[-1] and not"),
+            ),
+        ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::"
+                "test_a_live_configure_moves_the_offset_before_the_amplitude"
+            ),
+        ),
+        "assert offset < amplitude",
+    ),
+    Mutant(
+        "GEN_OFF_UNREAD",
+        "a generator turn-off reports off without reading the output",
+        "ScopeNoTrouble",
+        (
+            (
+                _GEN_DRIVER,
+                _GEN_OFF_READ,
+                _GEN_OFF_READ.replace("self.output_now(ctx, ch)", '"off"'),
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_TIMER_NEVER_FIRES",
+        "the generator's service timer never claims a due turn-off",
+        "ScopeNoTrouble",
+        ((_GEN_TIMER, _GEN_CLAIM, "                if True:\n"),),
+    ),
+    Mutant(
+        "GEN_REPLAY_DROPS_OVERDUE",
+        "a restart's replay drops an obligation already overdue",
+        None,
+        (
+            (
+                _GEN_TIMER,
+                _GEN_REPLAY,
+                (
+                    "            if plan.deadline_wall is not None"
+                    " and plan.deadline_wall > wall_now:\n"
+                ),
+            ),
+        ),
+        (
+            (
+                "tests/generator/test_timer.py::"
+                "test_a_replay_keeps_an_obligation_already_overdue_at_restart"
+            ),
+        ),
+        'assert standing(book) == ["A"]',
+    ),
+    Mutant(
+        "GEN_NO_RESYNC",
+        "the generator's transport clears without the resync, so it sends again"
+        " after ambiguous I/O or a reopen",
+        "ScopeNoTrouble",
+        (
+            (
+                _TEK_AFG_TRANSPORT,
+                _GEN_RESYNC,
+                (
+                    "        port = self._require_open()\n"
+                    "        self.poisoned = False\n"
+                    "        return\n"
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_EXTERNAL_SOURCE",
+        "a direct set of an external modulation source passes the generator",
+        "ScopeNoTrouble",
+        (
+            (
+                _TEK_AFG,
+                _GEN_EXTERNAL,
+                '            False\n            and wire.endswith(":SOURCE")\n',
+            ),
+        ),
+    ),
+    Mutant(
+        "GEN_LOWER_LOOSENS",
+        "a generator limits lower accepts a field that loosens",
+        None,
+        (
+            (
+                _GEN_DRIVER,
+                "            direction = classify(model, before, proposed)\n",
+                '            direction = "lower"\n',
+            ),
+        ),
+        (
+            (
+                "tests/test_generator_limits.py::"
+                "test_a_lower_never_loosens_by_the_generator_check"
+            ),
+        ),
+        "assert log.check() == []",
+    ),
+    Mutant(
+        "GEN_GRANT_SHOWN",
+        "an armed call passes a range grant whose shown text, as approved, now reads"
+        " differently (the declared load changed)",
+        None,
+        (
+            (
+                _ARMING,
+                "                if now_shown != approved:\n",
+                "                if False:\n",
+            ),
+        ),
+        (f"{_GEN_GRANTS}::test_a_range_grant_must_lie_within_the_signed_limits",),
+        'assert refused.is_error and "declared load changed" in said, said',
+    ),
+    Mutant(
+        "GEN_GRANT_AWAKE_ONLY",
+        "a range grant's time left counts only time awake",
+        None,
+        (
+            (
+                _ARMING,
+                "            left = min(left, boot)\n",
+                "            left = left\n",
+            ),
+        ),
+        (f"{_GEN_GRANTS}::test_a_range_grant_ends_on_a_clock_that_counts_sleep",),
+        'assert entry["seconds_left"] == pytest.approx(100)',
+    ),
+    Mutant(
+        "GEN_GATE_OUTSIDE_LIMITS",
+        "the commit gate lets a signed range outside the limits in force through",
+        None,
+        (
+            (
+                _APP,
+                "                problem = outside_limits(value, limit)\n",
+                "                problem = None\n",
+            ),
+        ),
+        (f"{_GEN_GRANTS}::test_a_range_grant_must_lie_within_the_signed_limits",),
+        '"above the bench file\'s high limit" in said',
+    ),
+    Mutant(
+        "GEN_COVER_AFTER_SAFE",
+        "a generator cover outlives a bench_safe that left the output on",
+        None,
+        (
+            (
+                _GEN_DRIVER,
+                "        elif cover.safe_epoch != ctx.unit.safe_epoch:\n",
+                "        elif False:\n",
+            ),
+        ),
+        (_GEN_COVER_ENDS,),
+        '"bench_safe ran since" in text(result)',
+    ),
+    Mutant(
+        "GEN_COVER_AFTER_RECONNECT",
+        "a generator cover from an older connection is still used",
+        None,
+        (
+            (
+                _GEN_DRIVER,
+                "        if cover.generation != ctx.unit.generation:\n",
+                "        if False:\n",
+            ),
+        ),
+        (_GEN_COVER_ENDS,),
+        '"reconnected since" in text(result)',
+    ),
+    Mutant(
+        "GEN_GRANT_NO_NOTES",
+        "bench_arm grants a generator range without checking its required notes",
+        None,
+        (
+            (
+                "src/beamfind/bench_tools.py",
+                "        problem = _notes_problem(app, args.envelope, args.notes)\n",
+                "        problem = None\n",
+            ),
+        ),
+        (f"{_GEN_GRANTS}::test_bench_arm_needs_the_generator_notes_and_names_them",),
+        "assert refused.is_error, notes",
+    ),
+    # The generator check's own allowance for the AFG's hidden digits.
+    Mutant(
+        "GEN_CHECK_FULL_STEP",
+        "the generator check lets a peak a whole display step past a bound count as"
+        " at it, not half a step",
+        None,
+        (
+            (
+                "tests/generator_check.py",
+                "    return _display_step(state, declared) / 2\n",
+                "    return _display_step(state, declared)\n",
+            ),
+        ),
+        (
+            (
+                "tests/test_generator_check.py::"
+                "test_g2_a_peak_just_beyond_half_a_step_past_the_cover"
+            ),
+        ),
+        "assert story.findings() == [found]",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

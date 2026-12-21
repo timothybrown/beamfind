@@ -29,9 +29,11 @@ App is built once, before the first is accepted (Design 5.1).
   bench_status. Start-up
   builds the workers, lends each driver its services (``Driver.attach``: the
   leases, the stimulus stamps, the wall clock, the state directory and its
-  worker's background schedule), starts the workers, freezes the registry and
-  queues each worker's initialization. It never waits for a device, so the tool
-  list answers while units initialize. A unit without outputs whose driver
+  worker's background schedule), restores generator timers on a thread, starts
+  the workers, freezes the registry and queues each worker's initialization.
+  The timer loops then submit due stops on the safe route. Startup never waits
+  for a device, so the tool list answers while instruments initialize.
+  An instrument without outputs whose driver
   couldn't attach takes no call but bench_safe's (``unattached``).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
@@ -81,7 +83,10 @@ App is built once, before the first is accepted (Design 5.1).
   port. A test's fake clock is then the only clock (Global Constraints). Leases run
   on ``wall``, the wall clock, because they persist across restarts, and so do the
   stimulus stamps below: one wall clock for them and for whatever is compared with
-  them.
+  them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
+  well as on ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit
+  ``boot`` for range grants and generator timers. A test can pass its one fake
+  clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a
@@ -123,6 +128,7 @@ App is built once, before the first is accepted (Design 5.1).
   writes need bench_reclaim.
 """
 
+import asyncio
 import hashlib
 import inspect
 import json
@@ -133,7 +139,7 @@ import threading
 import time
 from annotationlib import Format
 from collections import Counter
-from collections.abc import Awaitable, Callable, Iterator, Mapping
+from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from functools import partial
@@ -144,7 +150,7 @@ import anyio
 import anyio.to_thread
 
 from beamfind import benchfile
-from beamfind.arming import Arming
+from beamfind.arming import Arming, LevelRange, outside_limits
 from beamfind.bench_tools import bench_tool_specs
 from beamfind.benchfile import BenchFile, Candidate, RenamedButUnfinished, Written
 from beamfind.capture_tools import capture_tool_specs
@@ -152,6 +158,14 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.generator.timer import (
+    BOOTTIME_REQUIRED,
+    TimerBook,
+    Wakeup,
+    run_timer,
+    suspend_counting_clock,
+)
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
@@ -247,6 +261,7 @@ class App:
         drivers_dir: Path | None = None,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
+        boot: Callable[[], float] | None = None,
         wall: Callable[[], float] = time.time,
         hand_back_poll_s: float | None = HAND_BACK_POLL_S,
         bench_file: BenchFile | None = None,
@@ -264,6 +279,10 @@ class App:
         for name, value in (("sleep", sleep), ("monotonic", monotonic), ("wall", wall)):
             if not callable(value):
                 raise TypeError(f"{name} must be callable, not {value!r}")
+        if boot is None and monotonic is time.monotonic:
+            boot = _sleep_clock()
+        elif boot is not None and not callable(boot):
+            raise TypeError(f"boot must be callable, not {boot!r}")
         given = dict(sims or {})
         unknown = sorted(given.keys() - config.units.keys())
         if unknown:
@@ -297,6 +316,7 @@ class App:
         self.scan_root: Path | None = None if simulate else Path("/sys")
         self.sleep = sleep
         self.monotonic = monotonic
+        self.boot = boot
         self.wall = wall
         # Set first by stop(), or by the daemon's drain_if_idle, so the server
         # refuses new calls (Task 22).
@@ -309,9 +329,12 @@ class App:
         self.calls: Counter[str] = Counter()
         self.unfinished: dict[str, str] = {}
         self.registry = Registry()
-        self.arming = Arming(monotonic)
+        self.arming = Arming(monotonic, boot)
         # Made by start().
         self.workers: dict[str, InstrumentWorker] = {}
+        self._timer_tasks: list[asyncio.Task[None]] = []
+        self._timer_supervisor: asyncio.Task[None] | None = None
+        self._stopping_timers = False
         # The units whose drivers attached their services (``Driver.attach``), and
         # why calls to each unit without outputs whose driver didn't are refused,
         # or to each scope unit whose opener gave a transport the guard can't bar.
@@ -357,7 +380,7 @@ class App:
             cls = self.driver_classes.get(unit.driver)
             if cls is None:
                 raise ConfigError(
-                    f"unit {name}: there is no driver for {unit.driver!r}; the drivers"
+                    f"instrument {name}: there is no driver for {unit.driver!r}; the drivers"
                     f" are {', '.join(sorted(self.driver_classes)) or 'none'}"
                 )
             driver = cls(unit, sleep=sleep)
@@ -404,7 +427,7 @@ class App:
         build = type(driver).simulator
         if build is None:
             raise ConfigError(
-                f"unit {unit.name}: the {driver.model} driver has no simulator, so it"
+                f"instrument {unit.name}: the {driver.model} driver has no simulator, so it"
                 " can't run simulated"
             )
         state_file = (
@@ -420,9 +443,19 @@ class App:
     # Starting and stopping
 
     async def start(self) -> None:
-        """See the module docstring. Raises RuntimeError if called twice."""
+        """Refuse a second start and check the clocks before opening state."""
         if self._started:
             raise RuntimeError("the App has already started")
+        # Check the clock chosen for arming. With the system clock even a
+        # bench without a generator needs CLOCK_BOOTTIME at start-up.
+        if self.boot is None:
+            if self.monotonic is time.monotonic:
+                raise RuntimeError(BOOTTIME_REQUIRED)
+            if any(isinstance(d, GeneratorDriver) for d in self.drivers.values()):
+                raise RuntimeError(
+                    "A generator timer needs an explicit boot clock with a custom"
+                    " monotonic clock."
+                )
         self._started = True
         await anyio.to_thread.run_sync(self._open_state)
         self.workers = {
@@ -432,6 +465,7 @@ class App:
             self.workers[name].state.notices.extend(notices)
         try:
             self._attach_drivers()
+            timers = await self._restore_timers()
             assert self.leases is not None
             # A takeover from before this start keeps its notice (Task 31), saying
             # why if the lease file couldn't be read (F14).
@@ -444,11 +478,80 @@ class App:
             self.registry.freeze()
             for worker in self.workers.values():
                 worker.initialize()
+            if timers:
+                # start() and stop() can run in different tasks. Give the group
+                # its own parent and register all timers before start returns.
+                self._timer_supervisor = asyncio.create_task(
+                    self._supervise_timers(timers), eager_start=True
+                )
         except BaseException:
             # Nothing is left half-started: every worker started is stopped again.
             with anyio.CancelScope(shield=True):
                 await self.stop(0.0)
             raise
+
+    async def _supervise_timers(
+        self, timers: list[tuple[GeneratorDriver, TimerBook, Wakeup]]
+    ) -> None:
+        async with asyncio.TaskGroup() as group:
+            for driver, book, wakeup in timers:
+                task = group.create_task(
+                    self._run_timer(driver, book, wakeup), eager_start=True
+                )
+                self._timer_tasks.append(task)
+
+    async def _run_timer(
+        self, driver: GeneratorDriver, book: TimerBook, wakeup: Wakeup
+    ) -> None:
+        """Report a lost timer without cancelling any other generator's timer."""
+        try:
+            await run_timer(
+                book,
+                wakeup,
+                submit=self.workers[book.unit].submit,
+                stamps=self,
+                turn_off=driver.turn_off_channel,
+            )
+        except asyncio.CancelledError:
+            if not self._stopping_timers:
+                log.error(
+                    "%s: service timer stopped unexpectedly (cancelled)", book.unit
+                )
+                _report_stopped(book)
+            raise
+        except Exception:
+            log.exception("%s: service timer stopped unexpectedly", book.unit)
+        else:
+            log.error("%s: service timer stopped unexpectedly (returned)", book.unit)
+        _report_stopped(book)
+
+    async def _restore_timers(self) -> list[tuple[GeneratorDriver, TimerBook, Wakeup]]:
+        """Replay before the workers take their first readings. Each generator
+        wakes independently so a slow stop on one never delays another."""
+        assert self.journal is not None
+        timers = []
+        for name, driver in self.drivers.items():
+            if not isinstance(driver, GeneratorDriver):
+                continue
+            wakeup = Wakeup()
+            worker = self.workers[name]
+            book = TimerBook(
+                name,
+                driver.unit.instrument_serial,
+                driver.unit.limits,
+                self.config.state_dir,
+                clock=self.boot,
+                wall=self.wall,
+                edit_notices=worker._edit_notices,
+                on_change=wakeup.set,
+                on_update=partial(driver.refresh_timers, worker.state),
+            )
+            driver.timer = book
+            problems = await anyio.to_thread.run_sync(book.restore_from, self.journal)
+            for problem in problems:
+                self.notices.append(f"{name} service timer reported {problem}")
+            timers.append((driver, book, wakeup))
+        return timers
 
     def _open_state(self) -> None:
         """The state directory, made if missing, with its entry and those of its
@@ -474,7 +577,7 @@ class App:
             # Final review F14 (backlog 3): a takeover the file held may be lost, so
             # every unit is taken back, recorded as at a takeover.
             log.error(
-                "the lease file was set aside (%s): every unit is taken back until"
+                "the lease file was set aside (%s): every instrument is taken back until"
                 " the user approves bench_reclaim",
                 self.leases.set_aside,
             )
@@ -522,7 +625,7 @@ class App:
         else:
             if not isinstance(raw, dict):
                 self._limits_record_problem(
-                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of units"
+                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of instruments"
                 )
                 raw = None
 
@@ -619,9 +722,10 @@ class App:
                     direction = model.direction(key, old[key], new)
                     if direction in ("looser", "changed"):
                         action = "raised" if direction == "looser" else "changed"
+                        shown = _shown_as(self.drivers[unit], channel, policy, "now ")
                         self.hand_raised.setdefault(unit, []).append(
                             f"{channel} {key} {action} by hand:"
-                            f" {json.dumps(old[key])} → {json.dumps(new)}"
+                            f" {json.dumps(old[key])} → {json.dumps(new)}{shown}"
                         )
         return baseline, repaired
 
@@ -832,8 +936,8 @@ class App:
         if reason is None:
             return None
         return (
-            f"{BENCH_FILE_FROZEN}. Until then each unit only reads, turns outputs"
-            f" off and hands back. What failed: {reason}"
+            f"{BENCH_FILE_FROZEN}. Until then Beamfind only reads instruments, requests"
+            f" stops and hands back control. What failed: {reason}"
         )
 
     def _freeze_targets(self, unit: str, old: UnitConfig, candidate: Candidate) -> None:
@@ -845,7 +949,7 @@ class App:
             self.drivers[unit]._check_replacement(new)
         except Exception as e:  # noqa: BLE001 - logged; the running caps stay
             log.warning(
-                "unit %s: the renamed bench file's limits can't be checked against"
+                "instrument %s: the renamed bench file's limits can't be checked against"
                 " the running driver (%s), so its running caps stay the targets"
                 " while frozen",
                 unit,
@@ -885,12 +989,16 @@ class App:
 
     async def stop(self, drain_s: float) -> bool:
         """Set ``draining``, drain every worker, then wait up to ``drain_s`` for them
-        all together. True only if none left a committed item or a bench_safe item
-        running. Each unit whose worker didn't finish is named in the service log and
-        in ``unfinished``, with the worker's own words for why (``unfinished`` on the
-        worker): a committed sequence still running, whose outcome is journaled as
-        unknown (or couldn't be); a bench_safe still running; an item it couldn't
-        check, for which nothing is journaled; or a failure stopping it."""
+        all together. A committed sequence or bench_safe still running, or a
+        generator turn-off queued or running, prevents a clean stop. The service
+        log and ``unfinished`` name each affected instrument and say what could be
+        checked and journaled, including any failure to stop its worker.
+
+        A generator with a service timer gets its stop marker only once every
+        other worker has stopped, in the time left, so a timer that falls due
+        while another instrument drains still finds its worker taking turn-offs.
+        A timer due by the time its loop is cancelled that hasn't read off, for
+        whatever reason, also prevents a clean stop."""
         if (
             not isinstance(drain_s, (int, float))
             or isinstance(drain_s, bool)
@@ -906,8 +1014,14 @@ class App:
         for worker in workers:  # every unit refuses new calls before any waiting
             worker.drain()
         finished: dict[str, bool] = {}
+        began = self.monotonic()
+        timed = self._timed_units()
+        # Only a running timer can still submit: its generator stops last.
+        last = timed if self._timer_supervisor is not None else {}
+        others = [w for w in workers if w.unit.name not in last]
+        generators = [w for w in workers if w.unit.name in last]
 
-        async def stop_one(worker: InstrumentWorker) -> None:
+        async def stop_one(worker: InstrumentWorker, drain_s: float) -> None:
             name = worker.unit.name
             try:
                 finished[name] = await worker.stop(drain_s)
@@ -917,8 +1031,36 @@ class App:
                 self.unfinished[name] = (
                     "its worker couldn't be stopped (the service log has why)"
                 )
-                return
-            if not finished[name]:
+
+        try:
+            async with anyio.create_task_group() as tg:
+                for worker in others:
+                    tg.start_soon(stop_one, worker, drain_s)
+            if generators:
+                # Each generator's worker kept taking turn-offs meanwhile, its
+                # timer still running: now it stops too, within the same bound.
+                left = max(0.0, drain_s - (self.monotonic() - began))
+                async with anyio.create_task_group() as tg:
+                    for worker in generators:
+                        tg.start_soon(stop_one, worker, left)
+        finally:
+            # Keep taking due stops through the drain. A stop already queued
+            # outlives this wait if the drain time ran out.
+            if self._timer_supervisor is not None:
+                self._stopping_timers = True
+                for task in self._timer_tasks:
+                    task.cancel()
+                with anyio.CancelScope(shield=True):
+                    await self._timer_supervisor
+                self._timer_supervisor = None
+                self._timer_tasks.clear()
+        # The timer loops could submit while another worker was still draining.
+        # Check without another wait, now that no timer can queue another OFF.
+        for worker in workers:
+            name = worker.unit.name
+            if name in self.unfinished:
+                continue
+            if not worker.turn_offs_finished() or not finished.get(name, False):
                 why = worker.unfinished or "its worker didn't say why"
                 self.unfinished[name] = why
                 log.error(
@@ -927,11 +1069,29 @@ class App:
                     drain_s,
                     why,
                 )
+        # A timer due by now that hasn't read off: its worker may have exited
+        # before the loop could submit it, or its OFF may have failed.
+        for name, book in timed.items():
+            late = _overdue(book, self.drivers[name].unit.limits)
+            if not late:
+                continue
+            message = (
+                f"The service timer could not confirm a stop on {late} before"
+                " shutdown. The output state is unknown. Check at the panel now."
+                " Use bench_safe when the service returns and verify off."
+            )
+            why = self.unfinished.get(name)
+            self.unfinished[name] = message if why is None else f"{why} {message}"
+            log.error("%s: %s", name, message)
+        return not self.unfinished
 
-        async with anyio.create_task_group() as tg:
-            for worker in workers:
-                tg.start_soon(stop_one, worker)
-        return all(finished.get(worker.unit.name, False) for worker in workers)
+    def _timed_units(self) -> dict[str, TimerBook]:
+        """Each generator with a service timer, by unit name."""
+        return {
+            name: driver.timer
+            for name, driver in self.drivers.items()
+            if isinstance(driver, GeneratorDriver) and driver.timer is not None
+        }
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
@@ -966,6 +1126,7 @@ class App:
             authorize_limits=self.authorize_limits,
             finished=self.finished,
             on_generation=self.on_generation,
+            drain_turn_offs=isinstance(driver, GeneratorDriver),
             clock=self.monotonic,
             sleep=self.sleep,
             hold=self.hold,
@@ -1150,15 +1311,16 @@ class App:
         unit: str,
         generation: int,
         effect: Effect,
-        values: dict[str, ChannelLimit],
+        values: dict[str, ChannelLimit | LevelRange],
         *,
         timer_s: float | str | None = None,
     ) -> None:
         """At an energizing commit, under the item's lock: refuse (Refused) unless
         the call was approved (Claude Code's prompt or an arming grant), every final
         value is within the unit's bench limits, as its driver resolves them
-        (``ceilings``: a "none" is the channel's rating), and an armed call's grant
-        covers them on this connection generation, with its output timer
+        (``ceilings``: a "none" is the channel's rating; a generator's value is a
+        signed range, inside its signed limits, bounds included), and an armed
+        call's grant covers them on this connection generation, with its output timer
         (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
         route: never for a unit an edit removed from the bench file (``retiring``).
         In memory only."""
@@ -1191,6 +1353,22 @@ class App:
                     f"{unit} {channel}: the {driver.model} driver resolves no limits,"
                     " so nothing energizing is sent to it"
                 ) from None
+            if isinstance(limit, LevelRange):
+                problem = outside_limits(value, limit)
+                if problem is not None:
+                    raise Refused(
+                        f"{problem}. Requested {unit} {' '.join(driver.limit_lines(ranges={channel: value}))}."
+                        f" Bench limits for {unit} {' '.join(driver.limit_lines(ranges={channel: limit}))}."
+                        " Choose a range inside these limits."
+                        if isinstance(value, LevelRange)
+                        else f"{unit} {channel}: {problem}"
+                    )
+                continue
+            if isinstance(value, LevelRange):
+                raise Refused(
+                    f"{unit} {channel}: its limits are volts and amps, so a signed"
+                    " range can't be checked against them"
+                )
             for name, symbol in _FIELDS:
                 stated = getattr(value, name, None)
                 most = getattr(limit, name)
@@ -1223,9 +1401,18 @@ class App:
                 generation,
                 values,
                 timer_s=timer_s,
+                show=lambda ranges: driver.limit_lines(ranges=ranges),
             )
             if reason is not None:
-                raise Refused(f"the arming grant doesn't cover this call: {reason}")
+                raise Refused(
+                    f"the arming grant doesn't cover this call: {reason}"
+                    + (
+                        f" Requested {unit} {' '.join(driver.limit_lines(ranges=values))}."
+                        f" Approved {' '.join(authority.grant_shown)}."
+                        if authority.grant_shown
+                        else ""
+                    )
+                )
 
     def authorize_limits(
         self,
@@ -1263,7 +1450,7 @@ class App:
         if not channels or set(before) != channels or set(after) != channels:
             raise Refused(
                 f"{unit}: a raise's before and after each name every channel with"
-                f" limits in the bench file, and no other: the unit's are"
+                f" limits in the bench file, and no other: its channels are"
                 f" {', '.join(sorted(channels)) or 'none'}; before names"
                 f" {', '.join(sorted(before)) or 'none'}, after names"
                 f" {', '.join(sorted(after)) or 'none'}"
@@ -1280,8 +1467,10 @@ class App:
             current = dict(driver.policy(channel))
             if policy != current:
                 raise Refused(
-                    f"{unit} {channel}: before isn't the limits in force, which are"
-                    f" {json.dumps(current)}"
+                    f"{unit} {channel}: before isn't the limits in force"
+                    f"{_shown_as(driver, channel, current, 'now ')}."
+                    f" Read {unit}_status again"
+                    f" and refresh the proposed change. Current settings: {json.dumps(current)}"
                 )
         try:
             kind = classify(model, loaded["before"], loaded["after"])
@@ -1427,6 +1616,9 @@ class App:
         """A new connection to ``unit``: end the grants covering it, and refuse a
         grant later recorded on an older one."""
         self.arming.revoke_unit(unit, generation)
+        driver = self.drivers.get(unit)
+        if isinstance(driver, GeneratorDriver) and driver.timer is not None:
+            driver.timer.on_generation(generation)
 
     # For the server and the tools
 
@@ -1470,6 +1662,57 @@ def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
             f" {cls.model} driver can establish"
             f" ({', '.join(sorted(cls.predicates)) or 'none'})"
         )
+
+
+def _report_stopped(book: TimerBook) -> None:
+    """``book.stopped()``, logged if it fails: a timer task that raised would
+    cancel every other generator's timer in the group."""
+    try:
+        book.stopped()
+    except Exception:
+        log.exception("%s: couldn't mark the service timer stopped", book.unit)
+
+
+def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
+    """Each of ``channels`` whose service timer is due without a confirmed stop, with
+    its deadline, such as "CH1 (due at 12:00:05)"; empty with none."""
+    late = []
+    for channel in sorted(channels):
+        view = book.view(channel)
+        if view is not None and view["overdue"]:
+            late.append(f"{channel} (due at {view['deadline']})")
+    return " and ".join(late)
+
+
+def _sleep_clock() -> Callable[[], float] | None:
+    """Return the clock that counts time asleep, or None without ``CLOCK_BOOTTIME``.
+
+    On the system clocks, ``App.start()`` refuses to start without a boot clock.
+    On hosts without ``CLOCK_BOOTTIME``, the simulated daemon passes
+    ``time.monotonic`` explicitly as its boot clock, bypassing this lookup.
+    """
+    try:
+        return suspend_counting_clock()
+    except RuntimeError:
+        log.warning(
+            "The real service cannot start without CLOCK_BOOTTIME to count time"
+            " asleep. The simulated daemon uses the monotonic clock instead."
+        )
+        return None
+
+
+def _shown_as(
+    driver: Driver, channel: str, policy: Mapping[str, PolicyValue], prefix: str = ""
+) -> str:
+    """``policy`` on ``channel`` as a person is shown it, in brackets after
+    ``prefix``, such as " (CH1 −1 V to +1 V at High Z)", for a driver that shows its
+    limits its own way (``limit_lines``: a generator's signed range); nothing for
+    any other driver, or for a policy that doesn't resolve."""
+    try:
+        lines = driver.limit_lines(policies={channel: policy})
+    except LimitsError, KeyError, TypeError, ValueError:
+        return ""
+    return f" ({prefix}{lines[0]})" if lines else ""
 
 
 def _takes_clock(build: Callable[..., object]) -> bool:
@@ -1544,8 +1787,8 @@ def _sim_opener(
     open, on ``usb_path`` (its simulated USB link's, or None without one): for a
     serial driver, a SerialTransport over a SimSerialPort at the unit's line
     settings (``line_settings_for``), with the family's stream test from its
-    framing, as its own ``open_transport`` passes it; otherwise a UsbtmcTransport
-    over a SimKernelPort with the driver's ``stb_mode``. The simulator is this
+    framing, as its own ``open_transport`` passes it. USB drivers may choose a
+    UsbtmcTransport subclass over the simulated port. The simulator is this
     function's argument, so each unit's opener keeps its own (no loop variable for
     a lambda to capture late)."""
     if cls.transport_kind == "serial":
@@ -1563,9 +1806,10 @@ def _sim_opener(
 
         return open_serial
     stb_mode = cls.stb_mode
+    transport = getattr(cls, "sim_transport", UsbtmcTransport)
 
     def open_transport() -> Transport:
-        return UsbtmcTransport(
+        return transport(
             lambda: SimKernelPort(sim, clock=clock, sleep=sleep),
             stb_mode,
             usb_path=usb_path,

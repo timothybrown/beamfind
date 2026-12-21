@@ -58,17 +58,29 @@ The mutation check passes a plugin to `pytest.main` to inspect exceptions in
 the same process. The automatic worker count is zero for those calls. Leave
 explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
-**Checking a meter change**
+### Checking a meter change
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
 The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test opts in with `meter=True`. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
 
 Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench, meter included, and separates meter traffic from scope commands. One rule drives the meter there, in short random episodes of its calls and of changes at its panel, power switch, lead and link. `tests/meter_check.py` checks the meter's safety rules (K1 to K6) from the simulator's own log and a log of what crossed the link, without using the meter's code. It runs over the scope machine's meter at every step, and over each `meter_rig` and `meter_app` test in `tests/meter/` and `tests/instruments/test_fluke45.py` that finishes without an error. It knows only the Fluke 45 family's identities (DMM4020, 8808A, Fluke 45). `tests/test_meter_check.py` shows it failing each rule on hand-written logs.
 
+### Checking a generator change
+
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_generator_bridge.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
+
+With [`--simulate` and the example bench](README.md#the-simulator), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
+
+Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read `SIM_ASSUMPTIONS` before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
+
+### Clocks and other tools
+
+**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and generator timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
+
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
-- `uv run python tools/build_index.py [--layout tek2000] <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. The default layout reads Keithley's Series 2200 manual; `--layout tek2000` reads Tektronix's MSO2000B/DPO2000B manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).
-- `tools/probe_2230.py` checks which exact catalog queries a Keithley 2220 or 2230 answers, with its outputs off. `--config PATH` defaults to `~/.config/beamfind/bench.toml`. `--unit NAME` defaults to the file's only unit using `keithley2230`. `--firmware VERSION` adds an annotation alongside the version read from `*IDN?`. `--dry-run` prints the plan without opening a device. It uses the bench file's layout when you give `--config` or `--unit`, and shows the three-channel plan otherwise. The JSON report goes to stdout and to a file. Use `--report PATH` to set the file path. The default is `probe-2230-<UTC time>.json` in the working directory. The report and progress blank serials by default, and show the home directory as `~`. `--keep-serials` includes the serials for local use.
+- `uv run python tools/build_index.py [--layout NAME] <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. The default layout reads Keithley's Series 2200 manual. Use `--layout tek2000` for Tektronix's MSO2000B/DPO2000B manual or `--layout tekafg` for the AFG2021 manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).
+- `tools/probe_2230.py` checks which exact catalog queries a Keithley 2220 or 2230 answers, with its outputs off. `--config PATH` defaults to `~/.config/beamfind/bench.toml`. `--unit NAME` defaults to the file's only instrument using `keithley2230`. `--firmware VERSION` adds an annotation alongside the version read from `*IDN?`. `--dry-run` prints the plan without opening a device. It uses the bench file's layout when you give `--config` or `--unit`, and shows the three-channel plan otherwise. The JSON report goes to stdout and to a file. Use `--report PATH` to set the file path. The default is `probe-2230-<UTC time>.json` in the working directory. The report and progress blank serials by default, and show the home directory as `~`. `--keep-serials` includes the serials for local use.
 
 For a live probe, read its docstring, [turn the outputs off](README.md#bench-safety-rules) and leave the panel alone. Stop the service first with `systemctl --user stop beamfind.socket beamfind.service`. Run `systemctl --user start beamfind.socket` afterwards.
 
@@ -120,7 +132,7 @@ git push lab main                        # or HEAD:main from a branch
 
 `bench_file_read` uses `unit_tables` in `src/beamfind/benchfile.py` to show the settings Beamfind last loaded or wrote. Each instrument's name is its table key. `bench_file_edit` uses the same writer as the limits tools. `add_unit` appends the instrument, its limits and its wiring. `set_unit_field` changes a single value and `set_wiring` updates one channel. `remove_unit` leaves an empty `[units]` table when the last instrument goes. The writer checks the proposed file before replacing the original.
 
-A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
+A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every switchable output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
 
 The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
 

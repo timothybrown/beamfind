@@ -229,7 +229,13 @@ def bench_config(tmp_path):
 
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
-    assert set(bench.units) == {"supply", "scope", "meter"}
+    assert set(bench.units) == {"supply", "scope", "meter", "afg"}
+    afg = bench.units["afg"]
+    assert afg.driver == "tek_afg"
+    assert afg.usb_serial == afg.instrument_serial == "1234567"
+    assert afg.wiring_date
+    assert afg.limits == {"CH1": {"high": 1.0, "low": -0.5, "load": "high_z"}}
+    assert afg.wiring == {"CH1": "scope CH1", "TRIGGER_OUT": "scope CH3"}
     meter = bench.units["meter"]
     assert meter.driver == "fluke45" and meter.instrument_serial == "1234567"
     assert (meter.usb_vid, meter.usb_pid, meter.usb_serial) == (
@@ -419,6 +425,8 @@ def test_example_permissions_match_the_unmarked_list(bench_config, capsys):
     assert "bench_scan" in names
     expected = {"permissions": {"allow": [f"mcp__beamfind__{n}" for n in names]}}
     assert captured.out == json.dumps(expected, indent=2) + "\n"
+    example = PERMISSIONS.with_name("permissions.example.json")
+    assert example.read_bytes() == captured.out.encode("utf-8")
 
 
 def test_unit_files_pair():

@@ -770,7 +770,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if cls.output_bearing is not False:
             raise TypeError(
                 f"{name}.output_bearing must be False: a scope has no outputs, and"
-                " a scope's calls are refused, when they must be, only on a unit"
+                " a scope's calls are refused, when they must be, only on an instrument"
                 " without outputs"
             )
         capabilities = getattr(cls, "capabilities", None)

@@ -342,6 +342,7 @@ async def fake_app(tmp_path, monkeypatch, session):
         simulate=True,
         sims={"fake": ScriptedDevice(SCRIPT, clock=clock.monotonic)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -433,7 +434,7 @@ async def test_unknown_unit_refused(app):
     ):
         result = await call(app, name, arguments)
         assert result.is_error, name
-        assert "isn't a unit in the bench file" in text(result), name
+        assert "isn't in the bench file" in text(result), name
         assert "supply" in text(result), name
     assert sim.received[mark:] == []
 
@@ -1296,8 +1297,8 @@ async def test_command_set_refuses_voltage_on_live_channel(app):
     # set_live is the route again (the bench follow-up; R78 routed around it).
     assert "the selected channel is on: use supply_set_live" in text(result)
     assert (
-        "the requested command wasn't sent; supply's status shows its state;"
-        " bench_safe still turns the outputs off"
+        "the requested command wasn't sent; supply's status shows its state."
+        " Try bench_safe to stop all switchable outputs. Check that they read off"
     ) in text(result)
     assert sim.channels["CH1"].volts == 1.0
     sent = sim.received[mark:]
@@ -1678,7 +1679,7 @@ async def test_a_live_state_refusal_names_outputs_only_on_a_unit_with_them(
     refused = await call(fake_app, "command_set", query("fake", "VOLT 5"))
     assert refused.is_error
     assert (
-        "fake's status shows its state; bench_safe still turns the outputs off"
+        "fake's status shows its state. Try bench_safe to stop all switchable outputs. Check that they read off"
         in text(refused)
     )
 

@@ -59,6 +59,7 @@ from beamfind.instruments.keithley2230 import (
     Keithley2230,
 )
 from beamfind.instruments.loader import DROP_IN_PREFIX, load_drivers
+from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.journal import Journal, public_id
 from beamfind.leases import LeaseHeld
 from beamfind.registry import Registry
@@ -275,7 +276,11 @@ REPORTED = {
         lambda: ToolError(
             "CH1 is live", unit="supply", next_step="call supply_output_off first"
         ),
-        ["CH1 is live", "unit: supply", "next step: call supply_output_off first"],
+        [
+            "CH1 is live",
+            "instrument: supply",
+            "next step: call supply_output_off first",
+        ],
     ),
     "lease_held": (
         lambda: LeaseHeld("supply", "session B", "abc123abc123", "a sweep", None),
@@ -490,12 +495,25 @@ async def test_every_tool_is_marked_and_hinted_by_its_effect(
         "supply_setup_save",
     }
     bench = load_bench(ROOT / "deploy" / "bench.example.toml")
+    generator = App(
+        BenchConfig(units={"afg": bench.units["afg"]}, state_dir=tmp_path / "afg")
+    )
+    on_generator = await _listed_by_effect(generator, mode)
     mixed = App(bench.model_copy(update={"state_dir": tmp_path / "mixed"}))
     async with Client(server=build_server(mixed), mode=mode) as client:
         all_tools = {t.name: t for t in (await client.list_tools()).tools}
+    for name, listed in on_generator.items():
+        if name.startswith("afg_"):
+            assert all_tools[name] == listed
     assert {n for n, t in all_tools.items() if (t.meta or {}).get(REQUIRES)} == {
         n for n, t in tools.items() if (t.meta or {}).get(REQUIRES)
-    } | {"meter_current_path"}
+    } | {
+        "meter_current_path",
+        "afg_arb_save",
+        "afg_limits_raise",
+        "afg_output_on",
+        "afg_set_live",
+    }
     assert tools["bench_status"].meta == {ALWAYS: True}
     assert tools["command_search"].meta == {ALWAYS: True}
 
@@ -699,6 +717,23 @@ def test_instructions_join_driver_paragraphs_under_budget(tmp_path):
     assert 0 < len(meter) <= INSTRUCTIONS_PARAGRAPH_LIMIT
     assert "bench_safe" in meter and "current_path" in meter
     assert instructions_for(every).count(meter) == 1
+    assert TekAFGFamily in every
+    generator = TekAFGFamily.instructions_paragraph.strip()
+    assert 0 < len(generator) <= INSTRUCTIONS_PARAGRAPH_LIMIT
+    assert "output_off" in generator
+    assert "bench_safe lists Trigger Out in cannot_switch" in generator
+    assert "still drive 3.5 V with CH1 off" in generator
+    assert (
+        "Live _configure changes and _trigger need this session's approved range"
+        in generator
+    )
+    assert (
+        "Empty _configure() restores the load and Vpp display without that range"
+        in generator
+    )
+    for cue in ("preview_output_on", "approved range", "set_live", "timer", "USB"):
+        assert cue in generator
+    assert instructions_for(every).count(generator) == 1
     assert len(instructions_for(every)) < 4096
 
 
@@ -707,10 +742,10 @@ def test_instructions_route_limit_changes_through_the_tools():
     start = next(i for i, line in enumerate(lines) if "bench_file_edit" in line)
     rules = lines[start : start + 4]
     assert rules == [
-        "- Change the bench file only with bench_file_edit or the unit's limits tools.",
+        "- Change the bench file only with bench_file_edit or limits tools.",
         "- Apply bench_file_edit with bench_restart and report file errors to the user.",
         "- Never edit bench.toml or restart the service another way.",
-        "- With no units, offer /mcp__beamfind__setup.",
+        "- With no instruments, offer /mcp__beamfind__setup.",
     ]
     for line in rules:
         assert line.endswith(".") and ". " not in line
@@ -735,6 +770,17 @@ async def test_setup_prompt_text(app, session):
         assert "bench_file_edit" in guide
         assert "bench_restart" in guide
         assert "never treat the chat as approval" in guide.lower()
+        for cue in (
+            "tek_afg",
+            "CH1 −1 V to +1 V at High Z",
+            "TRIGGER_OUT",
+            "proposed",
+            "shown",
+            "afg_limits_lower",
+            "afg_limits_raise",
+            "lingering",
+        ):
+            assert cue in guide
         with pytest.raises(MCPError, match="unknown prompt"):
             await client.get_prompt("missing")
 
@@ -807,15 +853,16 @@ def test_instructions_cover_the_working_rules():
         "bench_arm, itself approved in that prompt",
         "bench_armed_call runs an energizing tool in it",
         "Approval never comes from the chat",
-        "Don't treat the user's words as approval or ask them to type it",
+        "Never ask for typed approval.",
         # bench_safe.
         "If anything looks wrong, call bench_safe before any status check.",
-        "It turns all outputs off at once without asking.",
+        "It tries to stop all switchable outputs at once without asking.",
+        "Success doesn't isolate the circuit. Check cannot_switch in the summary.",
         # Unknown is not off.
         "Otherwise, unknown isn't off. Check the instrument's status tool.",
         # Reserve.
         "Reserve before multi-step work",
-        "bench_reserve stops other sessions changing held units between calls",
+        "bench_reserve blocks other sessions from changing held instruments",
         "Then use bench_release.",
         # Confirm a stimulus.
         "Start a stimulus and confirm it with its status tool",
@@ -868,10 +915,9 @@ def test_the_takeover_rule_is_instrument_neutral():
     for text in (INSTRUCTIONS, instructions_for([Unwritten])):
         flat = " ".join(text.split())
         for words in (
-            "- If the user takes a held unit back at its panel",
-            "or the service loses track of leases",
-            "its lease ends. Writes need user approval of bench_reclaim.",
-            "Turning outputs off still works",
+            "- Panel takeover or lost lease records end the lease.",
+            "Writes need user approval of bench_reclaim.",
+            "Stop requests still work",
             "Don't reserve or reclaim to bypass this.",
         ):
             assert words in flat, words
@@ -906,11 +952,24 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
         "meter_status",
     }
     assert specs["meter_current_path"].marked
+    assert {n for n in unmarked if n.startswith("afg_")} == {
+        "afg_arb_load",
+        "afg_configure",
+        "afg_limits_lower",
+        "afg_output_off",
+        "afg_preview_output_on",
+        "afg_preview_set_live",
+        "afg_status",
+        "afg_trigger",
+    }
     assert len([name for name in unmarked if name.startswith("scope_")]) == 9
     assert len([name for name in unmarked if name.startswith("capture_")]) == 3
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
+    readme = (ROOT / "README.md").read_text()
+    marks = sum(spec.marked for spec in specs.values())
+    assert f"example bench has {len(specs)} tools and {marks} marks" in readme
 
 
 # Calls
@@ -1430,7 +1489,10 @@ async def test_a_lease_refusing_output_off_names_bench_safe(app, session):
         )
     assert off.is_error and configure.is_error
     assert f"supply is held by session B ({other.public_id})" in text(off)
-    assert "bench_safe still turns every output off, past any lease" in text(off)
+    assert (
+        "bench_safe requests a stop on every switchable output, past any lease"
+        in text(off)
+    )
     assert "bench_safe" not in text(configure)
 
 
@@ -2020,7 +2082,7 @@ async def test_one_sim_per_unit_survives_reopen(mode, app, session):
         status = await c.call_tool("supply_status")
     assert not configured.is_error
     assert gone.is_error
-    assert "unit: supply" in text(gone)  # the fault report (Design 13)
+    assert "instrument: supply" in text(gone)  # the fault report (Design 13)
     assert INTERNAL not in text(gone)
     assert not status.is_error
     assert status.structured_content["channels"]["CH2"]["volts_set"] == 3.3
@@ -2031,7 +2093,9 @@ async def test_one_sim_per_unit_survives_reopen(mode, app, session):
 async def test_discovery_answers_while_a_unit_initializes(session, tmp_path):
     sim = Sim2230(loads={"CH1": 10.0})  # real time: the hold is real
     held = sim.hold_next("*IDN?")
-    built = App(example(tmp_path), simulate=True, sims={"supply": sim})
+    built = App(
+        example(tmp_path), simulate=True, sims={"supply": sim}, boot=time.monotonic
+    )
     try:
         async with running(built, session):
             await wait_for(lambda: "*IDN?" in sim.received)
@@ -2065,7 +2129,7 @@ async def test_a_simulated_unit_answers_with_its_bench_files_serial(tmp_path, se
     # The USB serial differs, so a simulator given it instead would fail the check.
     unit = make_unit_config(usb_serial="USB7654", instrument_serial="7654321")
     config = example(tmp_path).model_copy(update={"units": {"supply": unit}})
-    built = App(config, simulate=True)
+    built = App(config, simulate=True, boot=time.monotonic)
     sim = built.sims["supply"]
     async with running(built, session):
         await settle(built)
@@ -2214,7 +2278,7 @@ async def test_two_units_of_one_model(session, tmp_path):
         },
         state_dir=tmp_path,
     )
-    built = App(config, simulate=True)
+    built = App(config, simulate=True, boot=time.monotonic)
     assert built.sims["psa"] is not built.sims["psb"]
     async with running(built, session):
         await settle(built)
@@ -2364,8 +2428,8 @@ def test_a_bench_whose_instructions_would_be_cut_fails_the_app(tmp_path):
     assert "4,096" in message
     assert f"the neutral text {len(INSTRUCTIONS):,}" in message, message
     paragraph = len(Keithley2230.instructions_paragraph.strip())
-    assert f"keithley2230 (unit supply) {paragraph:,}" in message, message
-    assert f"dropin2230 (unit second) {len(long):,}" in message, message
+    assert f"keithley2230 (instrument supply) {paragraph:,}" in message, message
+    assert f"dropin2230 (instrument second) {len(long):,}" in message, message
     # The same drop-in with the 2230's own paragraph adds nothing: it fits.
     (folder / "bench2230.py").write_text(DROP_IN_2230)
     App(config, drivers_dir=folder)
@@ -2395,7 +2459,7 @@ async def test_a_drop_in_paragraph_over_its_budget_is_a_notice(
         " family's is at most 600"
     )
     with caplog.at_level(logging.WARNING, logger="beamfind.app"):
-        built = App(config, drivers_dir=folder, simulate=True)
+        built = App(config, drivers_dir=folder, simulate=True, boot=time.monotonic)
     assert any(sentence in notice for notice in built.notices), built.notices
     assert sentence in caplog.text
     async with running(built, session):

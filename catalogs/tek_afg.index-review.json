@@ -1,0 +1,53 @@
+{
+  "alphabetical": 138,
+  "group_tables": 135,
+  "corrections": {},
+  "only_in_alphabetical": [
+    "STATus:OPERation:CONDition?",
+    "STATus:OPERation:ENABle",
+    "STATus:OPERation[:EVENt]?"
+  ],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-20",
+  "notes": {
+    "method": "AFG2021 Programmer Manual 077-0587-01, pp. 2-17 to 2-98. Poppler was unavailable. Used the tekafg layout on text reconstructed locally from the PDF's positioned text, with spacing checked against the bookmarks. All 138 headings and page numbers match the bookmarks in order. Each entry has one Group field.",
+    "group_tables": "Tables on pp. 2-11 to 2-16 have 138 rows after joining wrapped headers. Table 2-12 on p. 2-15 repeats the three QUEStionable rows and omits the three OPERation headings on pp. 2-78 and 2-79. All 135 distinct table headers match the index.",
+    "queries": "AFG2021 firmware 1.1.9, 2026-12-13. Of 106 line queries answered, 101 render exactly. Enum arguments render in capitals. The five remaining lines and the separate block read below need verification in that spelling. No other MINimum or MAXimum arguments are enabled.",
+    "refusals": "The directory query gave no reply without storage (p. 2-28). The PM heading on p. 2-57 gave no reply with DCYCle. The bench answered SOURce1:PM:DEViation? instead. Refused headers have no sendable query.",
+    "load": "The grammar takes one argument type per form. Use the default channel spelling for High Z and explicit channel 1 for numeric ohms and the verified query (pp. 2-7, 2-33). Both setters are internal.",
+    "block": "The bare TRACe:DATA? on p. 2-89 is unverified. The bench answered TRACe:DATA? EMEMory, which would render with EMEMORY. The internal trace.data setter sends a binary block to edit memory through <unit>_arb_load (pp. 2-89 to 2-90)."
+  },
+  "unverified_queries": [
+    "DISPlay:TEXT?",
+    "MMEMory:CATalog?",
+    "MMEMory:LOCK? <file_name>",
+    "SOURce1:AM:INTernal:FUNCtion:EFILe?",
+    "SOURce1:FM:INTernal:FUNCtion:EFILe?",
+    "SOURce1:PM:INTernal:FUNCtion:EFILe?",
+    "SOURce1:PWM:INTernal:FUNCtion:EFILe?",
+    "STATus:OPERation:EVENt?",
+    "STATus:QUEStionable:EVENt?",
+    "TRACe:DATA?",
+    "TRACe:DATA:VALue? EMEMory,<point>"
+  ],
+  "refused_queries": [
+    "*CAL?",
+    "CALibration[:ALL]?",
+    "DIAGnostic[:ALL]?",
+    "MMEMory:CDIRectory?",
+    "SOURce1:PM[:DEViation]:DCYCle?",
+    "SYSTem:PASSword[:CENable]:STATe?",
+    "*TST?"
+  ],
+  "unverified_renderings": [
+    "SOURce1:VOLTage? MAXIMUM",
+    "SOURce1:VOLTage? MINIMUM",
+    "SOURce1:VOLTage:LIMit:HIGH? MAXIMUM",
+    "SOURce1:VOLTage:LIMit:LOW? MINIMUM",
+    "TRACe:POINts? EMEMORY",
+    "TRACe:DATA? EMEMORY"
+  ],
+  "deferred_sets": []
+}

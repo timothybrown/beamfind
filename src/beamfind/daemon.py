@@ -245,7 +245,7 @@ def main(argv: list[str] | None = None) -> int:
             _configure_logging()
             release = read_release()
             log.info(
-                "%s %s (release %s), bench file %s: %d unit(s), %d tools%s, on %s",
+                "%s %s (release %s), bench file %s: %d instrument(s), %d tools%s, on %s",
                 PROG,
                 __version__,
                 release,
@@ -302,7 +302,7 @@ def _parser() -> argparse.ArgumentParser:
         help="print Claude Code's permission rules for every unmarked tool and exit",
     )
     parser.add_argument(
-        "--simulate", action="store_true", help="run every unit on its simulator"
+        "--simulate", action="store_true", help="run every instrument on its simulator"
     )
     parser.add_argument(
         "--sim-state",
@@ -338,7 +338,7 @@ def _offline(args: argparse.Namespace) -> int:
     else:
         units = ", ".join(sorted(config.units)) or "none"
         print(
-            f"{len(app.registry.specs())} tools, {len(config.units)} unit(s) ({units}),"
+            f"{len(app.registry.specs())} tools, {len(config.units)} instrument(s) ({units}),"
             f" from {config_path}"
         )
         unbounded = _without_limits(app)
@@ -416,7 +416,19 @@ def build_app(
     on_rename: Callable[[str], None] = lambda op_id: None,
     **app_options,
 ) -> App:
-    """Build the service over one read of its bench file, without starting it."""
+    """Build the service over one read of its bench file, without starting it.
+
+    A simulated service on the system clocks, on a host without
+    ``CLOCK_BOOTTIME`` (a Mac, say), counts grants and generator timers on the
+    monotonic clock, which stops while the computer sleeps: nothing real is
+    energized in simulation. The real service still refuses to start there."""
+    if (
+        simulate
+        and "boot" not in app_options
+        and "monotonic" not in app_options
+        and not hasattr(time, "CLOCK_BOOTTIME")
+    ):
+        app_options["boot"] = time.monotonic
     return _checked(
         path,
         drivers_dir=drivers_dir,
@@ -637,7 +649,7 @@ async def serve_until_stopped(
     async with anyio.create_task_group() as tg:
         control = Control(app, release, stop, tg)
         tg.start_soon(serving, control)
-        log.info("started: units initializing; serving connections")
+        log.info("started: instruments initializing; serving connections")
         await stop.wait()
         control.stopping()  # a drain_if_idle hold ends: this drain is for good
         with anyio.CancelScope(shield=True):
@@ -654,7 +666,7 @@ async def serve_until_stopped(
         log.error(
             "stopped with work unfinished: %s",
             "; ".join(f"{unit}: {why}" for unit, why in sorted(app.unfinished.items()))
-            or "a unit didn't finish (the service log has which)",
+            or "an instrument didn't finish (the service log has which)",
         )
         return EXIT_UNFINISHED
     if failed:

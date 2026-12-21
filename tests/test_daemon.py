@@ -25,6 +25,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
@@ -316,6 +317,7 @@ def bench_app(tmp_path, clock) -> App:
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
 
@@ -340,6 +342,7 @@ def file_app(tmp_path: Path, clock) -> App:
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,
@@ -449,7 +452,7 @@ def test_start_up_errors_keep_their_order_and_context(tmp_path, capsys, monkeypa
     assert daemon.main(["--check", "--config", str(path)]) == 2
     err = capsys.readouterr().err
     ignored = err.index(f"{daemon.KILL_AFTER_ENV} is ignored without --simulate")
-    assert ignored < err.index(f"can't start with {path}: unit supply: ")
+    assert ignored < err.index(f"can't start with {path}: instrument supply: ")
 
 
 def limits_bench(tmp_path: Path, limits: dict[str, dict | None]) -> Path:
@@ -618,7 +621,7 @@ def test_a_drop_in_driver_is_loaded(tmp_path, capsys):
     drop_in(config, "bench2230.py", DROP_IN)
     checked = daemon.main(["--check", "--config", str(config)])
     assert checked == 0, capsys.readouterr().err
-    assert "1 unit(s) (supply)" in capsys.readouterr().out
+    assert "1 instrument(s) (supply)" in capsys.readouterr().out
     assert daemon.main(["--print-permissions", "--config", str(config)]) == 0
     allow = json.loads(capsys.readouterr().out)["permissions"]["allow"]
     assert "mcp__beamfind__supply_status" in allow
@@ -836,6 +839,81 @@ def test_a_socket_in_use_fails_start_up(tmp_path, capsys, short_socket_path):
         assert not (tmp_path / "state").exists()
     finally:
         other.close()
+
+
+async def test_the_real_service_requires_boottime_even_without_a_generator(
+    tmp_path, short_socket_path, monkeypatch, caplog, clock
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+
+    def no_state(app):
+        pytest.fail("the real service opened its state without CLOCK_BOOTTIME")
+
+    path = write_bench(tmp_path)
+    app = daemon.build_app(path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER)
+    assert not app.simulate and set(app.drivers) == {"supply"}
+    assert app.monotonic is time.monotonic and app.boot is None
+    assert "CLOCK_BOOTTIME" in caplog.text and "cannot start" in caplog.text
+    caplog.clear()
+    with monkeypatch.context() as patch:
+        # The refusal comes before any state, scan or device is opened.
+        patch.setattr(App, "_open_state", no_state)
+        async with serving(app, short_socket_path) as served:
+            pass
+    assert served.code == daemon.EXIT_START
+    assert "CLOCK_BOOTTIME" in caplog.text and "suspend" in caplog.text
+    assert not app.workers and not app.config.state_dir.exists()
+
+    # The App's own rule is unchanged: without the daemon's choice, a simulated
+    # App on the system clocks still refuses.
+    state = tmp_path / "without-clock"
+    bare = App(srv.example(state), simulate=True)
+    assert bare.boot is None
+    with pytest.raises(RuntimeError, match="CLOCK_BOOTTIME"):
+        await bare.start()
+    assert not state.exists()
+
+    # The injected test clock still works on hosts without CLOCK_BOOTTIME.
+    fake = file_app(tmp_path, clock)
+    async with serving(fake, short_socket_path) as simulated:
+        await settle(fake)
+        assert fake.boot == clock.monotonic
+    assert simulated.code == daemon.EXIT_OK
+
+
+async def test_a_simulated_daemon_without_boottime_starts_and_arms(
+    tmp_path, short_socket_path, monkeypatch
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    path = write_bench(tmp_path)
+    app = daemon.build_app(
+        path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER, simulate=True
+    )
+    # Nothing real is energized in simulation, so the monotonic clock serves.
+    assert app.monotonic is time.monotonic and app.boot is time.monotonic
+    async with serving(app, short_socket_path) as served:
+        await settle(app)
+        assert app.arming.counts_sleep
+        async with client(short_socket_path, "arming") as c:
+            armed = await c.call_tool("bench_arm", ARM)
+            assert not armed.is_error, text(armed)
+    assert served.code == daemon.EXIT_OK
+
+
+async def test_a_custom_clock_can_start_without_boot_or_a_generator(
+    tmp_path, clock, monkeypatch
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    app = App(
+        srv.example(tmp_path),
+        simulate=True,
+        monotonic=clock.monotonic,
+        boot=None,
+        sleep=clock.sleep,
+        wall=clock.wall,
+    )
+    async with srv.running(app):
+        assert app.boot is None and not app.arming.counts_sleep
 
 
 async def test_a_state_folder_it_cant_use_fails_start_up(
@@ -1163,6 +1241,7 @@ async def test_an_output_left_on_is_busy(tmp_path, clock, short_socket_path):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with serving(app, short_socket_path):
@@ -1434,6 +1513,7 @@ async def test_only_a_held_panel_preserves_cached_off(tmp_path, clock):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         hand_back_poll_s=None,
     )

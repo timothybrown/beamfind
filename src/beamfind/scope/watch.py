@@ -335,7 +335,7 @@ def verdict(
             "triggered",
             None,
             "There was no Beamfind stimulus to compare the trigger against: no"
-            " write to another unit since the arm. A call made in parallel and"
+            " write to another instrument since the arm. A call made in parallel and"
             " not yet admitted isn't counted.",
         )
     _, at, label = stimulus

@@ -408,7 +408,7 @@ def test_tool_error_text_has_all_parts():
     )
     assert str(error).splitlines() == [
         "the 2230 didn't take the channel selection",
-        "unit: supply",
+        "instrument: supply",
         "command: INSTRUMENT:SELECT CH1",
         "tried: read INSTRUMENT:SELECT? back: CH2",
         "instrument errors:",
@@ -699,7 +699,7 @@ def test_a_table_may_have_no_bench_checked_row_or_usb_ids():
 
 ACME_UNTESTED = (
     "Not yet checked on a bench: Beamfind's Acme PSU driver has been checked only"
-    " with a PSU-1 on firmware 2.0; this unit is model PSU-1G on firmware 9.9. It"
+    " with a PSU-1 on firmware 2.0; this instrument is model PSU-1G on firmware 9.9. It"
     " should work, but check its first readings. If it works, or if you hit a bug,"
     " please say so at github.com/timothybrown/beamfind/issues."
 )
@@ -738,7 +738,7 @@ def test_untested_notice_takes_a_model_name():
             "a PSU-1 on firmware 2.0",
             "has been checked only with a PSU-1 on firmware 2.0",
         ),
-        (None, "hasn't been checked on any unit yet"),
+        (None, "hasn't been checked on any instrument yet"),
     ):
         kwargs = {
             "family": "Acme PSU",
@@ -748,11 +748,11 @@ def test_untested_notice_takes_a_model_name():
         }
         named = base.untested_notice(**kwargs, model_name="Acme PSU One")
         assert frame in named
-        assert "this unit is model Acme PSU One on firmware 9.9" in named
-        assert "this unit is model PSU-1G" not in named
+        assert "this instrument is model Acme PSU One on firmware 9.9" in named
+        assert "this instrument is model PSU-1G" not in named
         # Without a model name, the notice names the model the unit's IDN gave.
         plain = base.untested_notice(**kwargs)
-        assert "this unit is model PSU-1G on firmware 9.9" in plain
+        assert "this instrument is model PSU-1G on firmware 9.9" in plain
         assert plain == base.untested_notice(**kwargs, model_name=None)
         assert plain == named.replace("Acme PSU One", "PSU-1G")
 
@@ -761,7 +761,7 @@ def test_untested_notice_for_a_family_with_no_checked_row(unit_config):
     identity = Identity(UncheckedFam.models[1], "1234567", "9.9")
     assert make_fam(unit_config, UncheckedFam).untested(identity) == (
         "Not yet checked on a bench: Beamfind's Acme PSU driver hasn't been checked on"
-        " any unit yet; this unit is model PSU-1G on firmware 9.9. It should work,"
+        " any instrument yet; this instrument is model PSU-1G on firmware 9.9. It should work,"
         " but check its first readings. If it works, or if you hit a bug, please say"
         " so at github.com/timothybrown/beamfind/issues."
     )
@@ -869,7 +869,7 @@ async def test_a_made_up_family_opens_through_its_own_open_transport(
     assert worker.state.identity == Identity(SERIAL_ROWS[1], "1234567", "3.1")
     notice = (
         "Not yet checked on a bench: Beamfind's Acme serial driver hasn't been checked"
-        " on any unit yet; this unit is model SER-2 on firmware 3.1. Watch its"
+        " on any instrument yet; this instrument is model SER-2 on firmware 3.1. Watch its"
         " first readings. If it works, or if you hit a bug, please say so at"
         " github.com/timothybrown/beamfind/issues."
     )
@@ -1301,6 +1301,10 @@ def _declare_twice() -> None:
             "always_load",
         ),
         (
+            lambda: tool(name="x", title="X", effect=Effect.PASSIVE, on_invalid=1),
+            "on_invalid must be callable",
+        ),
+        (
             lambda: tool(name="x", title="X", effect=Effect.PASSIVE)(_undocumented),
             "docstring",
         ),
@@ -1318,6 +1322,7 @@ def _declare_twice() -> None:
         "long name",
         "blank title",
         "always_load not bool",
+        "invalid argument handler",
         "no docstring",
         "extra parameter",
         "not async",
@@ -1586,7 +1591,9 @@ def test_a_driver_without_a_limits_model_resolves_nothing(unit_config):
         lambda: driver.resolve("CH1", {"volts": 1.0, "amps": 1.0}),
         lambda: driver.check_policy("CH1", {"volts": 1.0, "amps": 1.0}),
     ):
-        with pytest.raises(NotImplementedError, match="testpsu driver's units have no"):
+        with pytest.raises(
+            NotImplementedError, match="testpsu driver's instruments have no"
+        ):
             call()
     assert driver.limit_notices() == []
 

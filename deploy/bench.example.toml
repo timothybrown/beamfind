@@ -9,7 +9,7 @@
 # Optional. The default holds the journal, audit log, leases and bench history.
 # state_dir = "~/.local/state/beamfind"
 
-# A unit's name is its table key: 2 to 16 lower-case letters and digits,
+# An instrument's name is its table key: 2 to 16 lower-case letters and digits,
 # starting with a letter, and not bench, capture, command or job.
 [units.supply]
 driver = "keithley2230"
@@ -51,7 +51,7 @@ CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
 CH2 = "nothing"
 CH3 = "nothing"
 
-# Remove this unit if you have no scope. The scope has no controllable outputs
+# Remove this instrument if you have no scope. The scope has no controllable outputs
 # and takes no limits. For the CH2 connection below, first set safe supply
 # limits and update the supply's wiring above before connecting it.
 [units.scope]
@@ -90,3 +90,19 @@ wiring_date = 2026-12-20        # a change of jack or date retires a saved misma
 volts = "Across the 10 Ω load on supply CH1"
 current = "10 A input in series with the CH1 load"
 connector = "USB-serial cable only on the DB-9"
+
+# Remove this table, its limits and wiring if you have no generator. Check
+# the scope input impedance before using these peak limits. Trigger Out
+# can drive the scope even when the generator's CH1 is off.
+[units.afg]
+driver = "tek_afg"
+usb_serial = "1234567"
+instrument_serial = "1234567"
+wiring_date = 2026-12-20
+
+[units.afg.limits]
+CH1 = { high = 1.0, low = -0.5, load = "high_z" }
+
+[units.afg.wiring]
+CH1 = "scope CH1"
+TRIGGER_OUT = "scope CH3"

@@ -436,7 +436,7 @@ OUTPUT_RECALL_NOTE = (
 
 QUARANTINE_NOTICE = (
     "{supply} stopped answering (since {since}, during {call}) while an output"
-    " was on or unknown. An automatic clear needs this unit identified on this"
+    " was on or unknown. An automatic clear needs this supply identified on this"
     " connection and independent mode read in the failing sequence. bench_safe"
     " can clear it and turn the outputs off"
 )
@@ -665,12 +665,12 @@ class SupplyStatus(ToolResult):
     combine: str | None = Field(description="INSTrument:COMbine: NONE when independent")
     channels: dict[ChannelName, ChannelStatus]
     model: str | None = Field(
-        description="The model read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The model read when identifying the supply"
+        " (null if the supply isn't identified on this connection)"
     )
     firmware: str | None = Field(
-        description="The firmware read when identifying the unit"
-        " (null if the unit isn't identified on this connection)"
+        description="The firmware read when identifying the supply"
+        " (null if the supply isn't identified on this connection)"
     )
     notices: list[str]
 
@@ -755,7 +755,7 @@ class PreviewOnResult(ToolResult):
     )
     timer_s: int = Field(
         description=(
-            "The proposed timer: the unit's default, capped under this session's"
+            "The proposed timer: the supply's default, capped under this session's"
             " arming grant so an armed output_on fits it"
         )
     )
@@ -1726,7 +1726,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         extra_wiring = sorted(unit.wiring.keys() - set(layout.channels))
         if extra_wiring:
             raise ConfigError(
-                f"unit {unit.name}: wiring names {', '.join(extra_wiring)}, which a"
+                f"supply {unit.name}: wiring names {', '.join(extra_wiring)}, which a"
                 f" {layout.name} supply doesn't have: use {_listed(layout.channels)}"
             )
 
@@ -1769,7 +1769,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         )
         return (
             f"the bench file's limits name {_listed(layout.channels)} (a {layout.name}"
-            f" supply), but this unit is a {row.idn_model}, which has {has}"
+            f" supply), but this supply is a {row.idn_model}, which has {has}"
         )
 
     def connection_notes(self, identity: Identity) -> list[str]:
@@ -3098,7 +3098,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         when = "Beamfind can retry at the next connection or output_on"
         if ctx.taken_back:
             when = (
-                "Before the first write once the unit is no longer taken back, Beamfind"
+                "Before the first write once the supply is no longer taken back, Beamfind"
                 f" will re-check the cap and install it if needed and safe. {when}"
             )
         self._target_sources[key] = ctx
@@ -4338,7 +4338,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     f" {self._name(ctx)} doesn't check against the bench file's limits",
                     unit=self.unit.name,
                     command=parsed.text,
-                    next_step=f"use the unit's typed tools; {STILL_OFF}",
+                    next_step=f"use the supply's typed tools; {STILL_OFF}",
                 )
             if max(value, quantized(value)) > ceiling:
                 problems.append(f"{channel}: {value:g} {arg.unit} is above {what}")
@@ -4499,9 +4499,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         " may form one output."
                     )
                     result = (
-                        "turned off the whole unit"
+                        "turned off the whole supply"
                         if ctx.unit.off_verified
-                        else "could not verify the whole unit off"
+                        else "could not verify the whole supply off"
                     )
                     ctx.note(
                         f"{reason} A per-channel stop of CH1 can end combined mode."
@@ -5685,7 +5685,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 except Exception as e:  # noqa: BLE001 - keep the original failure
                     master = None
                     parts.append(
-                        f"OUTPUT OFF to the whole unit failed ({_described(e)}):"
+                        f"OUTPUT OFF to the whole supply failed ({_described(e)}):"
                         f" {what} may be live: {keep_enable}"
                     )
                 else:
@@ -5770,7 +5770,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             if unverified:
                 parts.insert(
                     0,
-                    f"Beamfind sent OUTPUT OFF to the whole unit but couldn't verify it"
+                    f"Beamfind sent OUTPUT OFF to the whole supply but couldn't verify it"
                     f" off ({unverified}): {what} may be live: {keep_enable}",
                 )
                 if master is False:
@@ -5778,7 +5778,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             else:
                 parts.insert(
                     0,
-                    f"{what} {pair_state}, and Beamfind turned the whole unit off,"
+                    f"{what} {pair_state}, and Beamfind turned the whole supply off,"
                     f" verified off: {keep_enable}",
                 )
         elif paired and master is False:
@@ -7217,7 +7217,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if result.timer_s <= cap:
             return result
         note = (
-            f"timer_s is {cap} s, not the unit's {result.timer_s} s: this session's"
+            f"timer_s is {cap} s, not the supply's {result.timer_s} s: this session's"
             f" arming grant has {left:.0f} s left, and an armed call's timer must end"
             " within it"
         )

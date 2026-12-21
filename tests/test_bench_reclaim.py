@@ -44,7 +44,7 @@ ARM = remote.ARM
 REMOTE_FIELD = (
     "remote mode as last left or found: local; held (left in remote while a session"
     " holds it); taken_back (the user took the panel back: writes are refused until"
-    " bench_reclaim); or unknown (after a fault). A press of the unit's local key"
+    " bench_reclaim); or unknown (after a fault). A press of the instrument's local key"
     " shows at its next call."
 )
 
@@ -74,7 +74,7 @@ async def test_bench_reclaim_is_marked_and_never_unmarked(mode, app, session):
     allowed = permissions(app)["permissions"]["allow"]
     assert not [rule for rule in allowed if rule.endswith("__bench_reclaim")]
     assert armed.is_error
-    assert "bench_reclaim isn't a unit's energizing tool" in srv.text(armed)
+    assert "bench_reclaim cannot run under an arming grant" in srv.text(armed)
     assert app.leases.taken_back("supply") is None
 
 
@@ -129,12 +129,12 @@ async def test_reclaim_refuses_unknown_units_and_bad_lists(app, session):
         twice = await c.call_tool("bench_reclaim", {"units": ["supply", "supply"]})
         log = await c.call_tool("bench_log", {"limit": 200})
     assert unknown.is_error
-    assert "'nope' isn't a unit in the bench file" in srv.text(unknown)
-    assert "its units are supply" in srv.text(unknown)
+    assert "'nope' isn't in the bench file" in srv.text(unknown)
+    assert "The instruments are supply" in srv.text(unknown)
     for refused in (empty, twice):
         assert refused.is_error
         assert srv.text(refused).startswith("bench_reclaim: invalid arguments: ")
-    assert "name each unit once" in srv.text(twice)
+    assert "name each instrument once" in srv.text(twice)
     assert sim.received[mark:] == []
     records = log.structured_content["records"]
     assert not [r for r in records if r["type"] == "reclaimed"]

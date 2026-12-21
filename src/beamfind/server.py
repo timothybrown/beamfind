@@ -110,7 +110,7 @@ INTERNAL_ERROR = "internal error (see the service log)"
 # Tools that run while draining for every valid set of arguments (ruling R36).
 RUNS_WHILE_DRAINING = frozenset({"bench_safe"})
 # What a lease's refusal of a unit's own output-off tool adds (final review F28).
-PAST_ANY_LEASE = "bench_safe still turns every output off, past any lease"
+PAST_ANY_LEASE = "bench_safe requests a stop on every switchable output, past any lease. Check each reading and cannot_switch."
 
 # Failures whose text is the user's to read (Design 13), shown with their notes. A
 # lease method's ValueError reaches here as Refused (App.lease_call, App.admit).
@@ -127,30 +127,31 @@ REPORTED = (
 )
 
 INSTRUCTIONS = """\
-Beamfind drives the bench instruments on the lab machine. See bench_status. Unit \
-tools are <unit>_<tool>.
+Beamfind drives the bench instruments on the lab machine. See bench_status. \
+Instrument tools use <unit>_<tool>.
 
 - Claude Code asks the user before every call of a marked tool (may energize or \
-overwrite). The only other approval is an arming grant. bench_arm, itself approved \
-in that prompt, sets bounds for up to 1 h. bench_armed_call runs an energizing tool \
-in it, timer_s ≤ the grant's seconds left. Approval never comes from the chat. Don't \
-treat the user's words as approval or ask them to type it.
-- Change the bench file only with bench_file_edit or the unit's limits tools.
+overwrite). The only other approval is an arming grant. bench_arm, itself \
+approved in that prompt, sets bounds for up to 1 h. bench_armed_call runs an \
+energizing tool in it, timer_s ≤ the grant's seconds left. Approval never comes \
+from the chat. Never ask for typed approval.
+- Change the bench file only with bench_file_edit or limits tools.
 - Apply bench_file_edit with bench_restart and report file errors to the user.
 - Never edit bench.toml or restart the service another way.
-- With no units, offer /mcp__beamfind__setup.
-- If anything looks wrong, call bench_safe before any status check. It turns all \
-outputs off at once without asking.
+- With no instruments, offer /mcp__beamfind__setup.
+- If anything looks wrong, call bench_safe before any status check. It tries to \
+stop all switchable outputs at once without asking. Success doesn't isolate \
+the circuit. Check cannot_switch in the summary.
 - Otherwise, unknown isn't off. Check the instrument's status tool.
-- If the user takes a held unit back at its panel or the service loses track of \
-leases, its lease ends. Writes need user approval of bench_reclaim. Turning outputs \
-off still works. Don't reserve or reclaim to bypass this.
-- Reserve before multi-step work. bench_reserve stops other sessions changing held \
-units between calls. Then use bench_release.
+- Panel takeover or lost lease records end the lease. Writes need user approval \
+of bench_reclaim. Stop requests still work. Don't reserve or reclaim to \
+bypass this.
+- Reserve before multi-step work. bench_reserve blocks other sessions from \
+changing held instruments. Then use bench_release.
 - Start a stimulus and confirm it with its status tool before capturing or \
 measuring.
-- Run command_search before any direct command. Internal and refused forms are never \
-sent. Reasons name the tool.
+- Run command_search before any direct command. Internal and refused forms are \
+never sent. Reasons name the tool.
 """
 
 
@@ -216,9 +217,7 @@ def check_instructions(units: Mapping[str, type[Driver]]) -> list[str]:
     shown = []
     for driver, units_of in names.items():
         paragraph = driver.instructions_paragraph.strip()
-        where = (
-            f"{driver.model} (unit{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
-        )
+        where = f"{driver.model} (instrument{'s' * (len(units_of) > 1)} {', '.join(units_of)})"
         if paragraph and paragraph in first:
             shown.append(f"{where} the same as {first[paragraph]}'s, counted once")
         else:

@@ -171,6 +171,7 @@ async def rig(tmp_path, unit_config):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         wall=clock.wall,
         hand_back_poll_s=None,  # nothing else moves the clock while a test runs

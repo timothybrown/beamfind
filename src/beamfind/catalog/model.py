@@ -298,6 +298,9 @@ class Form(_Model):
     # it (internal), and only text it has checked; it changes settings (CONFIGURE)
     # and answers nothing.
     raw: bool = False
+    # A definite-length block follows the rendered arguments. Only send_block
+    # supplies it, so neither the bytes nor their count is a text argument.
+    block_arg: bool = Field(default=False, exclude_if=lambda block: not block)
 
     # What only its entry knows, recorded when the entry is validated, so that
     # scpi.render can check it: the infix ranges, and the entry's own refusal.
@@ -319,6 +322,15 @@ class Form(_Model):
         flags = [arg.optional for arg in self.args]
         if flags != sorted(flags):
             raise ValueError("optional arguments must come after the required ones")
+        return self
+
+    @model_validator(mode="after")
+    def _check_block(self) -> Self:
+        if self.block_arg:
+            if self.internal is None:
+                raise ValueError("a block form must be internal")
+            if self.raw or self.reply is not ReplyKind.NONE:
+                raise ValueError("a block form cannot be raw or have a reply")
         return self
 
     @model_validator(mode="after")

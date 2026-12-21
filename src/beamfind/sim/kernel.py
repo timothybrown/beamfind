@@ -12,6 +12,10 @@ exercise the transport's real logic. What it models, and what it doesn't:
     may define ``on_read_request(size)``, and the port then calls it at the start of
     each read, before it waits, so a device that paces a long reply knows how big a
     transfer the read is waiting for.
+- **Raw bulk-IN:** ``request_read(size)`` sends only a request. ``read_raw(size)``
+  waits for a transfer the device has already been asked for. Only a device
+  with ``raw_transfer(size)`` models this endpoint.
+  A timeout adds no request and leaves the ordinary read's attributes alone.
 - **The 2230's wedge:** a read with no reply ready or coming calls
   ``device.on_unanswered_read()`` and raises TimeoutError. A write while the device is
   stalled raises BrokenPipeError until ``clear()``. That is the 2230's behaviour on
@@ -32,6 +36,9 @@ exercise the transport's real logic. What it models, and what it doesn't:
     a descriptor never drains bulk-IN. So the stale reply is the device's, shared by
     every port around it, and survives a reopen. Only a successful ``clear()`` drops
     it, or a replug.
+  - A device that declares ``tracks_request_tags`` already discards mismatches
+    in ``next_transfer``. Its late transfer can also be collected by a raw read,
+    so the port mustn't mark the next ordinary transfer stale as well.
 - **Timeouts:** each port keeps its own, from ``set_timeout``; it starts at the
   kernel's 5000 ms.
   - Given a ``sleep``, a read waits as the kernel's does. It sleeps in steps of up
@@ -69,7 +76,7 @@ from dataclasses import dataclass
 from typing import Protocol
 
 from beamfind.transports.base import DeviceGone
-from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort
+from beamfind.transports.usbtmc import EOM, MIN_TIMEOUT_MS, KernelPort, RawReadTimeout
 
 DEFAULT_TIMEOUT_MS = 5000  # USBTMC_TIMEOUT: every descriptor starts with it
 _WAIT_STEP_S = 0.01  # how often a waiting read looks for its reply
@@ -164,6 +171,7 @@ class SimKernelPort(KernelPort):
         sleep: Callable[[float], None] | None = None,
     ) -> None:
         self.device = device
+        self._tracks_tags = getattr(device, "tracks_request_tags", False)
         self.clock = clock
         self.sleep = sleep
         self.timeout_ms = DEFAULT_TIMEOUT_MS
@@ -216,6 +224,8 @@ class SimKernelPort(KernelPort):
         transfer = self.device.next_transfer(size)
         if transfer is not None:
             data, eom = transfer
+            if not data and self._tracks_tags:
+                return b""  # discarded by the device, leave MSG_IN_ATTR alone
             if self._data.stale:
                 self._data.stale = not eom
                 discarded = getattr(self.device, "on_stale_discarded", None)
@@ -225,12 +235,34 @@ class SimKernelPort(KernelPort):
             self._attributes = EOM if eom else 0
             return data
         if self.device.reply_pending():
-            self._data.stale = True
+            self._data.stale = not self._tracks_tags
             raise TimeoutError(errno.ETIMEDOUT, "the reply didn't come in time")
         self._data.stale = False
         self._sleep_until(end)
         self.device.on_unanswered_read()
         raise TimeoutError(errno.ETIMEDOUT, "no reply")
+
+    def request_read(self, size: int) -> None:
+        self._check()
+        requested = getattr(self.device, "on_read_request", None)
+        if requested is None or not self._tracks_tags:
+            raise OSError(errno.ENOTSUP, "device does not track read requests")
+        requested(size)
+
+    def read_raw(self, size: int) -> tuple[bytes, bool]:
+        self._check()
+        collect = getattr(self.device, "raw_transfer", None)
+        if collect is None:
+            raise OSError(errno.ENOTSUP, "device has no raw bulk-IN endpoint")
+        end = self.clock() + self.timeout_ms / 1000
+        self._wait_while_coming(end)
+        self._check()
+        transfer = collect(size)
+        if transfer is not None:
+            return transfer
+        self._sleep_until(end)
+        self._check()
+        raise RawReadTimeout(errno.ETIMEDOUT, "no bulk-IN data")
 
     def transfer_attributes(self) -> int:
         self._check()

@@ -565,7 +565,7 @@ def test_serials_are_masked_in_errors(
         assert report["error"] == stderr.strip() == "unavailable report for <serial>"
     else:
         assert stdout == Path("invalid.json").read_text()
-        assert "unit <serial>" in report["error"]
+        assert "scope <serial>" in report["error"]
         assert "limits" in report["error"] and report["error"].count("<serial>") == 2
 
 

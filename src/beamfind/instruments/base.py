@@ -47,6 +47,7 @@ from annotationlib import Format
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping
 from contextlib import contextmanager
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from types import FunctionType
 from typing import TYPE_CHECKING, Any, ClassVar, Literal
@@ -54,6 +55,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, Literal
 from mcp_types import ImageContent
 from pydantic import BaseModel, ConfigDict, PrivateAttr
 
+from beamfind.arming import LevelRange
 from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import (
@@ -150,7 +152,7 @@ class ToolError(Exception):
         self.errors: list[str] = list(errors)
         self.next_step = next_step
 
-    def lines(self, *, instrument: str = "unit") -> list[str]:
+    def lines(self, *, instrument: str = "instrument") -> list[str]:
         lines = [self.what]
         for label, value in (
             (instrument, self.unit),
@@ -220,9 +222,9 @@ OutputState = Literal["off", "on", "unknown"]
 
 
 class SafeReport(ToolResult):
-    """What turning a unit's outputs off found: each output off, on or unknown, the
-    readings behind that in ``details``, and the outputs it can't switch, such as the
-    AFG's Trigger Output."""
+    """Results of a stop request on an instrument's switchable outputs.
+    Each reads off, on or unknown. Check ``details`` for readings and
+    ``cannot_switch`` for fixed outputs such as Trigger Out."""
 
     unit: str
     outputs: dict[str, OutputState]
@@ -279,7 +281,7 @@ def untested_notice(
     identity: Identity,
     sentence: str,
     model_name: str | None = None,
-    instrument: str = "unit",
+    instrument: str = "instrument",
 ) -> str:
     """The notice for a unit whose model and firmware the driver wasn't checked with
     on a bench, one frame for every family: ``family`` is the family's label,
@@ -417,13 +419,13 @@ class ToolSpec:
         if self.unit is not None:
             if not isinstance(self.unit, str):
                 raise TypeError(
-                    f"{name}: unit must be a unit's name, not {self.unit!r}"
+                    f"{name}: unit must be an instrument name, not {self.unit!r}"
                 )
             if not UNIT_NAME.fullmatch(self.unit) or self.unit in RESERVED_UNIT_NAMES:
-                raise ValueError(f"{name}: {self.unit!r} isn't a unit's name")
+                raise ValueError(f"{name}: {self.unit!r} isn't an instrument name")
             if not name.startswith(f"{self.unit}_"):
                 raise ValueError(
-                    f"the tool name {name!r} doesn't start with its unit's {self.unit}_"
+                    f"the tool name {name!r} doesn't start with its instrument's {self.unit}_"
                 )
         for field in ("title", "description"):
             value = getattr(self, field)
@@ -461,8 +463,8 @@ class ToolSpec:
             )
         if self.armable and (self.effect is not Effect.ENERGIZE or self.unit is None):
             raise ValueError(
-                f"{name}: only a unit's ENERGIZE tool is armable, not a"
-                f" {self.effect.name} tool{'' if self.unit else ' with no unit'}"
+                f"{name}: only an instrument's ENERGIZE tool is armable, not a"
+                f" {self.effect.name} tool{'' if self.unit else ' with no instrument'}"
             )
         if not callable(self.handler) or not callable(self.targets):
             raise TypeError(f"{name}: handler and targets must be callable")
@@ -491,6 +493,7 @@ class _Declaration:
     # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
     # opts out. Nothing else passes ``check_driver``.
     armable: bool | None = None
+    on_invalid: Callable[[Driver, SessionInfo], str] | None = None
 
 
 @dataclass(frozen=True)
@@ -510,6 +513,7 @@ def tool[F: Callable[..., Awaitable[Any]]](
     always_load: bool = False,
     read_only: bool | None = None,
     armable: bool | None = None,
+    on_invalid: Callable[[Driver, SessionInfo], str] | None = None,
 ) -> Callable[[F], F]:
     """Declare a driver method as a tool:
     ``async def x(self, call: CallContext, args: In) -> Out``.
@@ -531,6 +535,10 @@ def tool[F: Callable[..., Awaitable[Any]]](
     None, an ENERGIZE tool is armable and no other is; the one override is
     ``armable=False`` on an ENERGIZE tool (one that raises limits: the user approves
     each call in Claude Code's prompt). ``check_driver`` refuses any other.
+
+    ``on_invalid`` adds guidance to an argument refusal, as for ``ToolSpec``. It
+    is called with the unit's driver and the caller's session, so its sentence
+    can use the unit's own settings.
     """
     if (
         not isinstance(name, str)
@@ -563,6 +571,8 @@ def tool[F: Callable[..., Awaitable[Any]]](
         raise TypeError(
             f"tool {name}: armable must be None, True or False, not {armable!r}"
         )
+    if on_invalid is not None and not callable(on_invalid):
+        raise TypeError(f"tool {name}: on_invalid must be callable or None")
 
     def declare(fn: F) -> F:
         where = f"tool {name} ({getattr(fn, '__qualname__', repr(fn))})"
@@ -586,7 +596,15 @@ def tool[F: Callable[..., Awaitable[Any]]](
             fn,
             _MARK,
             _Declaration(
-                name, title, description, effect, always_load, fn, read_only, armable
+                name,
+                title,
+                description,
+                effect,
+                always_load,
+                fn,
+                read_only,
+                armable,
+                on_invalid,
             ),
         )
         return fn
@@ -655,7 +673,7 @@ class Driver:
     idn_padding: ClassVar[str | None] = None
     vid: ClassVar[str | None]
     catalog_file: ClassVar[str]
-    instrument_label: ClassVar[str] = "unit"  # in notices and error reports
+    instrument_label: ClassVar[str] = "instrument"  # in notices and error reports
     family_label: ClassVar[str]
     checked_text: ClassVar[str | None]
     untested_sentence: ClassVar[str]
@@ -706,7 +724,7 @@ class Driver:
         check_driver(type(self))
         if unit.driver != self.model:
             raise ConfigError(
-                f"unit {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
+                f"instrument {unit.name} names the {unit.driver!r} driver, not {self.model!r}"
             )
         if not callable(sleep):
             raise TypeError(f"sleep must be callable, not {sleep!r}")
@@ -778,7 +796,7 @@ class Driver:
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
         if missing:
             raise ConfigError(
-                f"unit {unit.name}: the {cls.model} driver needs the line settings"
+                f"instrument {unit.name}: the {cls.model} driver needs the line settings"
                 f" {', '.join(missing)}"
             )
         assert unit.baud is not None and unit.data_bits is not None
@@ -829,16 +847,18 @@ class Driver:
         for field in ("name", "driver", "usb_serial", "instrument_serial"):
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
-                    f"unit {old.name}: a running unit can't change {field}"
+                    f"instrument {old.name}: a running instrument can't change {field}"
                 )
         # The cable it was opened through, its line settings and its current input.
         for field in OPTIONAL_FIELDS:
             if getattr(unit, field) != getattr(old, field):
                 raise ConfigError(
-                    f"unit {old.name}: a running unit can't change {field}"
+                    f"instrument {old.name}: a running instrument can't change {field}"
                 )
         if unit.limits.keys() != old.limits.keys():
-            raise ConfigError(f"unit {old.name}: a running unit can't change channels")
+            raise ConfigError(
+                f"instrument {old.name}: a running instrument can't change channels"
+            )
         _check_unit(type(self), unit)
         self.validate_unit(unit)
         if self.limits_model is not None:
@@ -870,16 +890,40 @@ class Driver:
         table = unit.limits[channel]
         return model.parse(channel, table)
 
-    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit:
+    def resolve(self, channel: str, policy: ChannelPolicy) -> ChannelLimit | LevelRange:
         """The resolver: the bounds ``policy`` (the policy in force, or a proposed
-        one) sets on ``channel``, numbers only, each "none" the channel's rating. A
-        driver with a ``limits_model`` implements it (``check_driver``); the base
-        has nothing to resolve."""
+        one) sets on ``channel``, numbers only, each "none" the channel's rating:
+        the most volts and amps (``ChannelLimit``), or a signed range at the
+        declared load (``LevelRange``), one kind for every channel of the driver.
+        That kind is also the kind of its arming grants' entries and of its
+        commits' values. A driver with a ``limits_model`` implements it
+        (``check_driver``); the base has nothing to resolve."""
         raise NotImplementedError(self._no_limits())
 
-    def ceilings(self, channel: str) -> ChannelLimit:
+    def ceilings(self, channel: str) -> ChannelLimit | LevelRange:
         """The bounds in force on ``channel``: the resolver on its policy."""
         return self.resolve(channel, self.policy(channel))
+
+    def limit_lines(
+        self,
+        *,
+        policies: Mapping[str, ChannelPolicy] | None = None,
+        ranges: Mapping[str, LevelRange] | None = None,
+    ) -> list[str]:
+        """The lines a person is shown for this instrument's limits, one a channel,
+        without the instrument's name: with no argument, the limits in force; with
+        ``policies``, those candidate policies (already read by ``limits_model``);
+        with ``ranges``, a grant's signed ranges at the declared load. Empty when
+        the driver shows its limits no special way (the base, and a supply, whose
+        volts and amps show as they are). No I/O."""
+        return []
+
+    def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
+        """The lines ``bench_arm`` requires, word for word, for a grant of
+        ``ranges`` on this instrument: what the user must see, since an armed call
+        is never prompted. Empty when a grant needs none (the base, and a supply).
+        No I/O."""
+        return []
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         """Why ``policy``, already read by ``limits_model``, can't be ``channel``'s,
@@ -894,7 +938,7 @@ class Driver:
         return []
 
     def _no_limits(self) -> str:
-        return f"the {self.model} driver's units have no limits"
+        return f"the {self.model} driver's instruments have no limits"
 
     def begin_write(
         self, ctx: SequenceContext, *, turning_off: bool = False
@@ -1036,12 +1080,12 @@ class Driver:
         return Health.QUARANTINED
 
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
-        """Turn every output off and verify it, for bench_safe on a healthy unit."""
+        """Request and verify a stop on each switchable output for bench_safe."""
         raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
 
     def emergency_off(self, ctx: SequenceContext) -> SafeReport:
-        """Clear, identify and turn every output off, for bench_safe on a quarantined
-        or wedged unit, with no on_connect first (ledger ruling R1)."""
+        """Clear the connection, identify the instrument and request a stop on
+        each switchable output without running on_connect first."""
         raise NotImplementedError(f"the {self.model} driver can't turn outputs off")
 
     def live_predicates(
@@ -1063,7 +1107,7 @@ class Driver:
                 " driver doesn't check against the bench file's limits",
                 unit=self.unit.name,
                 command=parsed.text,
-                next_step="use the unit's typed tools",
+                next_step="use the instrument's typed tools",
             )
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
@@ -1215,6 +1259,9 @@ class Driver:
                     unit=unit_name,
                     targets=_writes_nothing if passive else _writes(unit_name),
                     armable=armable,
+                    on_invalid=None
+                    if declared.on_invalid is None
+                    else partial(declared.on_invalid, self),
                 )
             )
         return specs
@@ -1307,7 +1354,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     problems = []
     opener = inspect.getattr_static(cls, "open_transport")
     if opener is vars(Driver)["open_transport"]:
-        problems.append("override open_transport, to open the unit's cable")
+        problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
             "make open_transport a classmethod taking (cls, unit), as the base's is:"
@@ -1317,13 +1364,13 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         problems.append("set line_framing")
     if cls.vid is not None:
         problems.append(
-            f"have vid None, not {cls.vid!r}: the cable's IDs are the unit's"
+            f"have vid None, not {cls.vid!r}: the cable's IDs are the instrument's"
         )
     pids = [row.pid for row in cls.models if row.pid is not None]
     if pids:
         problems.append(
             f"have no row with a pid ({', '.join(pids)}): the cable's IDs are the"
-            " unit's"
+            " instrument's"
         )
     if cls.stb_mode is not StbMode.NONE:
         problems.append(
@@ -1688,7 +1735,7 @@ def _check_quarantine_exit(cls: type[Driver], name: str) -> None:
         if cls.output_bearing:
             raise TypeError(
                 f"{name} is output-bearing, so its quarantine_exit must be 'safe': a"
-                " quarantine on a unit with outputs ends only when bench_safe verifies"
+                " quarantine on an instrument with outputs ends only when bench_safe verifies"
                 " them off"
             )
         return
@@ -1766,6 +1813,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "ceilings": (("channel",), ()),
     "check_policy": (("channel", "policy"), ()),
     "limit_notices": ((), ()),
+    "limit_lines": ((), ("policies", "ranges")),
+    "grant_notes": (("ranges",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
     "end_write": (("ctx",), ()),
     "hand_back": (("ctx",), ()),

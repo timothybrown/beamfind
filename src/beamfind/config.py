@@ -142,7 +142,7 @@ class UnitConfig(_Model):
     def _check_name(cls, name: str) -> str:
         if not UNIT_NAME.fullmatch(name):
             raise ValueError(
-                f"{name!r} isn't a unit name: use 2 to 16 lower-case letters and digits,"
+                f"{name!r} isn't an instrument name: use 2 to 16 lower-case letters and digits,"
                 " starting with a letter"
             )
         if name in RESERVED_UNIT_NAMES:
@@ -173,7 +173,7 @@ class BenchConfig(_Model):
         for key, unit in self.units.items():
             if key != unit.name:
                 raise ValueError(
-                    f"units key {key!r} doesn't match the unit's name {unit.name!r}"
+                    f"units key {key!r} doesn't match the instrument's name {unit.name!r}"
                 )
         return self
 
@@ -204,7 +204,7 @@ def load_bench_bytes(path: Path) -> tuple[BenchConfig, bytes]:
             if isinstance(table, dict):
                 if "name" in table:
                     raise ConfigError(
-                        f"{path}: units.{name}.name: not allowed; a unit's name is its table key"
+                        f"{path}: units.{name}.name: not allowed; an instrument's name is its table key"
                     )
                 table["name"] = name
     data.setdefault("state_dir", Path.home() / ".local" / "state" / "beamfind")

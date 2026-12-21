@@ -163,7 +163,7 @@ def _no_tool(kind: Kind, effect: Effect) -> str:
         )
     if effect is Effect.DESTRUCTIVE:
         return (
-            "no direct-command tool sends it; a unit's typed tool, which the user"
+            "no direct-command tool sends it; an instrument's typed tool, which the user"
             " approves, may do it"
         )
     return "no direct-command tool sends it"
@@ -328,8 +328,8 @@ def _prepared(
 def _unit(app: App, name: str) -> str:
     if name not in app.config.units or name not in app.workers:
         raise Refused(
-            f"{_shown(name)} isn't a unit in the bench file (its units are"
-            f" {', '.join(sorted(app.config.units)) or 'none'})"
+            f"{_shown(name)} isn't in the bench file. The instruments are"
+            f" {', '.join(sorted(app.config.units)) or 'none'}"
         )
     return name
 
@@ -338,7 +338,7 @@ def _unit(app: App, name: str) -> str:
 
 # A unit name (Global Constraints), checked before the server's lease check sees it.
 UNIT_PATTERN = f"^{UNIT_NAME.pattern}$"
-UNIT_DESCRIPTION = "The unit, as bench_status names it"
+UNIT_DESCRIPTION = "The instrument, as bench_status names it"
 
 
 class SearchArgs(ToolInput):
@@ -367,7 +367,7 @@ class CommandArgs(ToolInput):
     command: str = Field(
         max_length=COMMAND_MAX,
         description=(
-            "One command, as the unit's catalog spells it (short or long form, as"
+            "One command, as the instrument's catalog spells it (short or long form, as"
             " command_search's pattern shows): printable ASCII, no ';', and no '\"'"
             " inside a string"
         ),
@@ -414,7 +414,7 @@ class FormHit(BaseModel):
         exclude_if=lambda records: records is None,
         description=(
             "Where the bench verified a query per profile: each profile's exact"
-            " texts that may be sent; only those go out, on the unit's identified"
+            " texts that may be sent; only those go out, on the instrument's identified"
             " profile"
         ),
     )
@@ -450,7 +450,7 @@ class SearchResult(ToolResult):
     words: list[str] = Field(description="The words searched for")
     catalog_notes: str | None = Field(
         description=(
-            "What holds for every direct command on this unit, from its catalog: read"
+            "What holds for every direct command on this instrument, from its catalog: read"
             " it before sending one. Null if the catalog has none or no hit is in it"
         )
     )
@@ -498,7 +498,7 @@ class SetResult(ToolResult):
     reply: str | None = Field(description="null: a set form has no reply")
     errors: list[str] = Field(description="The instrument's errors after the command")
     before: dict[str, Any] | None = Field(
-        description="The unit's state just before the command, as its driver reads it"
+        description="The instrument's state just before the command, as its driver reads it"
     )
     after: dict[str, Any] | None = Field(
         description="Its state just after; null if it couldn't be read (see notes)"
@@ -748,7 +748,7 @@ def _set_sequence(
             if reason is not None:
                 reason = for_unit(reason, unit)
                 still_off = (
-                    "; bench_safe still turns the outputs off"
+                    ". Try bench_safe to stop all switchable outputs. Check that they read off."
                     if driver.output_bearing
                     else ""
                 )
@@ -879,7 +879,7 @@ def _named_unit(args: BaseModel) -> list[str]:
 # its driver's paragraph of the server's instructions (Task 8) and, since Task 13b
 # held that paragraph to a budget, in its catalog's notes and reasons.
 _FRAMED = (
-    " It goes out inside the unit's framing, as its driver's own calls do; on some"
+    " It goes out inside the instrument's framing, as its driver's own calls do; on some"
     " instruments that clears the status event registers and error queue (*CLS), and"
     " errors already queued are then reported as found before this call. Each"
     " instrument's own rules are in the server's instructions, and in its catalog's"
@@ -888,7 +888,7 @@ _FRAMED = (
 
 DESCRIPTIONS = {
     "command_search": (
-        "Find a unit's commands by words (case ignored; words under"
+        "Find an instrument's commands by words (case ignored; words under"
         f" {MIN_WORD} letters or digits are left out) in its manual's index"
         " of commands and in the catalog's descriptions of them. Nothing is parsed or"
         " sent to the instrument. Each hit gives the command's header, page and group"
@@ -899,16 +899,16 @@ DESCRIPTIONS = {
         " or command_live); internal (only the server sends it; the reason names the"
         " tool to use); refused (never sent, and why); or unverified (a query the"
         " bench hasn't verified). catalog_notes says what holds for every direct"
-        " command on the unit. Search before sending a direct command."
+        " command on the instrument. Search before sending a direct command."
     ),
     "command_query": (
-        "Send one query from a unit's catalog and return its reply and the"
+        "Send one query from an instrument's catalog and return its reply and the"
         " instrument's errors; it changes no setting. Only executable PASSIVE query"
         " forms (command_search shows each form's status), one per call, in printable"
         " ASCII." + _FRAMED
     ),
     "command_set": (
-        "Send one CONFIGURE command from a unit's catalog: it changes a setting and"
+        "Send one CONFIGURE command from an instrument's catalog: it changes a setting and"
         " never turns an output on. A meter can pass measuring current."
         " Refused for forms of any other class, while a"
         " live-state condition of its form holds (such as an output being on:"
@@ -916,13 +916,13 @@ DESCRIPTIONS = {
         " instrument's own cap; the reason names the tool to use, if one does it."
         " Arguments that bear on safety take plain decimal numbers in base units only"
         " (no MAX, suffixes or exponents); a string can't hold ';' or '\"'. Reports"
-        " the state before and after, as the unit's driver reads it, and the"
+        " the state before and after, as the instrument's driver reads it, and the"
         " instrument's errors." + _FRAMED
     ),
     "command_live": (
-        "Send one ENERGIZE command from a unit's catalog; the user approves each"
+        "Send one ENERGIZE command from an instrument's catalog; the user approves each"
         " call. Only executable ENERGIZE forms: internal and refused ones are never"
-        " sent (on some instruments every one is, and the unit's own tools do that"
+        " sent (on some instruments every one is, and the instrument's own tools do that"
         " work). Checked as command_set is, against the live state and the limits read"
         " just before; then the operation is journaled, then sent. Reports the state"
         " before and after, the instrument's errors and the operation's ID." + _FRAMED
@@ -961,7 +961,7 @@ def command_tool_specs(app: App) -> list[ToolSpec]:
     return [
         spec(
             "command_search",
-            "Search a unit's commands",
+            "Search an instrument's commands",
             _command_search,
             SearchArgs,
             SearchResult,

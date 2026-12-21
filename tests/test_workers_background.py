@@ -762,7 +762,7 @@ DROP_REASONS = {
     "generation": "a new connection was opened",
     "health": "supply is quarantined",
     "drain": "the service is restarting",
-    "not-ready": "the unit isn't open, identified, set up and OK",
+    "not-ready": "the instrument isn't open, identified, set up and OK",
     "fault": "it raised AmbiguousIO",
     "raised": "it raised RuntimeError: a bug in the poll",
     "absent": "supply is absent",

@@ -450,7 +450,7 @@ def _standing_target(name: str, body: str) -> bool:
     The caller binds the channel and the number with _notice_body."""
     retry = "Beamfind can retry at the next connection or output_on"
     taken_back = (
-        "Before the first write once the unit is no longer taken back, Beamfind"
+        "Before the first write once the supply is no longer taken back, Beamfind"
         f" will re-check the cap and install it if needed and safe. {retry}"
     )
     return body in (
@@ -747,7 +747,8 @@ class Stop:
             and self.submission is None
             and "supply is held by" in self.error
             and f"({self.other_holder})" in self.error
-            and "bench_safe still turns every output off, past any lease" in self.error
+            and "bench_safe requests a stop on every switchable output, past any lease"
+            in self.error
         ):
             return "another session holds the supply at output_off"
         if (
@@ -759,7 +760,7 @@ class Stop:
             and self.unavailable
             and self.unavailable in self.error
             and "supply is quarantined since" in self.error
-            and "call bench_safe, which clears it and turns its outputs off"
+            and "call bench_safe to try to clear the connection and stop all switchable outputs"
             in self.error
         ):
             return "quarantine blocks output_off"

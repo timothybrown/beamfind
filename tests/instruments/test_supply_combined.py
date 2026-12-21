@@ -1211,7 +1211,7 @@ async def test_a_stopped_turn_on_never_clears_the_carriers_enable(bench, rows, c
             assert "V1+V2 is left enabled with the master off" in said, said
             assert sim.channels["CH1"].enabled and not sim.master
         else:
-            assert "whole unit off, verified off" in said, said
+            assert "whole supply off, verified off" in said, said
             assert not sim.master and sim.live() == set()
         assert sim.combine == "SERIES" and not enable_0(sim)
 
@@ -1270,7 +1270,7 @@ async def test_a_failed_ch3_cap_stops_a_pair_enabled_before_preparation(bench, r
         assert result.is_error and "CH3's cap read back" in said, said
         wire = sim.received[mark:]
         assert "OUTPUT OFF" in wire and not sim.master and not sim.live(), said
-        assert "whole unit off, verified off" in said, said
+        assert "whole supply off, verified off" in said, said
         assert sim.combine == "SERIES" and sim.channels["CH1"].enabled
         assert "OUTPUT ON" not in wire and not enable_0(sim)
         assert not app.journal.operations()

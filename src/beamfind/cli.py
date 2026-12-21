@@ -13,9 +13,10 @@
   the service's reasons, and no answer within ``ANSWER_S`` (or a failed service) is
   4, "outputs may be on". A failed service isn't idle, and the CLI never works out
   idleness itself.
-- ``safe`` calls ``bench_safe`` and prints each unit's report: every output off,
-  on or unknown, with the readings behind it. bench_safe is never blocked by a
-  drain, a lease or a quarantine. It exits 0 only if every output read off.
+- ``safe`` calls ``bench_safe`` and prints each instrument's readings. A drain,
+  lease or quarantine never blocks it. Exit 0 requires at least one switchable
+  output and an off reading for each. The report lists fixed outputs such as
+  Trigger Out separately. They can stay live.
 - ``log [-n N]`` prints the newest ``N`` audit records (``bench_log``), oldest
   first, one a line.
 - ``restart [--force]`` promotes ``pending`` if it exists and differs from
@@ -67,9 +68,9 @@
   current release is removed: nothing in it is left to promote. A failed one leaves
   ``pending`` as it was.
 
-**Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't read every output
-off, the deploy lock wasn't free in time, nothing to promote, an incomplete
-release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
+**Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't confirm all
+switchable outputs off, the deploy lock wasn't free in time, nothing to promote,
+an incomplete release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
 named, none there, no answer, the connection closed, or the service refused or
 failed the call); 5 activation failed; 128 + the signal's number when stopped by
 one (130 Ctrl-C, 143 SIGTERM, 129 SIGHUP). Every failure is a message, never a
@@ -290,9 +291,8 @@ def hold_signals() -> None:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
-        description="The Beamfind service's command line: the bench's status,"
-        " turning every output off, the audit log, and restarting or promoting a"
-        " release.",
+        description="Check bench status, request a stop on switchable outputs,"
+        " read the audit log, restart Beamfind or promote a release.",
     )
     where = (
         "the service's socket (default: $BEAMFIND_SOCKET, else"
@@ -310,7 +310,7 @@ def _parser() -> argparse.ArgumentParser:
         "status",
         parents=[common],
         help="print the bench's status",
-        description="Print bench_status: each unit, its outputs as last read, leases,"
+        description="Print bench_status: each instrument, its outputs as last read, leases,"
         " arming grants and unfinished operations. With --idle, say whether the"
         " bench is idle instead, changing nothing: 0 idle, 3 busy, 4 no answer.",
     )
@@ -327,10 +327,11 @@ def _parser() -> argparse.ArgumentParser:
     safe = commands.add_parser(
         "safe",
         parents=[common],
-        help="turn every output off, skipping the meter (bench_safe)",
-        description="Turn every output on the bench off at once (bench_safe) and"
-        " print each report. This skips the meter, which has no output-off tool."
-        " Exits 0 only if every output read off.",
+        help="request a stop on switchable outputs (bench_safe)",
+        description="Request a stop on all switchable outputs at once (bench_safe)."
+        " Check each reading. This skips the meter. Treat Trigger Out as live."
+        " Exits 0 only if at least one switchable output was checked and all"
+        " switchable outputs read off.",
     )
     safe.add_argument("--json", action="store_true", help="print the whole result")
     safe.set_defaults(run=_safe)
@@ -472,14 +473,14 @@ def _safe(args: argparse.Namespace) -> int:
     _out(_shown(result, args.json, render_safe))
     if result.get("all_off") is True:
         if not args.json:
-            _out("every output read off")
+            _out("every switchable output read off")
         return EXIT_OK
     if result.get("units") == {}:
         _error("no outputs were checked")
     else:
         _error(
-            "not every output read off: an output on or unknown is shown above; check"
-            " the bench"
+            "not every switchable output read off. Check the bench for outputs"
+            " marked on or unknown."
         )
     return EXIT_FAILED
 
@@ -782,7 +783,8 @@ def render_status(status: dict) -> str:
     for grant in grants:
         lines.append(
             f"  {grant['id']}: {grant['label']} (session {grant['session_id']}),"
-            f" {grant['seconds_left']:.0f} s left, up to {_envelope(grant['envelope'])}"
+            f" {grant['seconds_left']:.0f} s left, up to"
+            f" {_envelope(grant['envelope'], grant.get('shown') or {})}"
         )
     incomplete = status.get("incomplete") or []
     if incomplete:
@@ -825,6 +827,8 @@ def _unit_lines(unit: dict) -> list[str]:
         lines.append(f"  outputs: {states} ({when})")
     for name in unit.get("no_timer") or []:
         lines.append(f"  {name} on, no timer: it stays on until it is turned off")
+    for line in unit.get("limit_lines") or []:
+        lines.append(f"  limits: {line}")
     if unit.get("found_on"):
         lines.append(
             "  found on, not turned on by this service: " + ", ".join(unit["found_on"])
@@ -849,12 +853,22 @@ def _lease(lease: dict) -> str:
     return text
 
 
-def _envelope(envelope: dict) -> str:
-    return "; ".join(
-        f"{unit} {channel} {limit['volts']:g} V {limit['amps']:g} A"
-        for unit, channels in envelope.items()
-        for channel, limit in channels.items()
-    )
+def _envelope(envelope: dict, shown: dict) -> str:
+    """A grant's envelope: a supply's channels as volts and amps, and an
+    instrument's signed range as the lines the server wrote (``shown``), never as
+    volts and amps."""
+    parts: list[str] = []
+    for unit, channels in envelope.items():
+        if unit in shown:
+            parts += shown[unit]
+            continue
+        parts += [
+            f"{unit} {channel} {limit['volts']:g} V {limit['amps']:g} A"
+            if "volts" in limit
+            else f"{unit} {channel} {limit.get('low')} V to {limit.get('high')} V"
+            for channel, limit in channels.items()
+        ]
+    return "; ".join(parts)
 
 
 def _operation(op: dict) -> str:
@@ -867,7 +881,7 @@ def _operation(op: dict) -> str:
 
 
 def render_safe(result: dict) -> str:
-    """bench_safe's report: each unit's outputs, with the readings behind each, then
+    """bench_safe's report on each instrument's switchable and fixed outputs, then
     what else it found."""
     lines: list[str] = []
     for name, report in sorted(result["units"].items()):

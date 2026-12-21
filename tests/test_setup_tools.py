@@ -311,6 +311,26 @@ async def test_stalled_bench_file_read_allows_a_limits_lower(tmp_path, monkeypat
 
 
 @pytest.mark.anyio
+async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
+    path = example_path(tmp_path)
+    async with served(path) as (app, client):
+        read = await client.call_tool("bench_file_read")
+        assert "shown" not in read.structured_content
+        supply = {"driver": SUPPLY2["driver"], "limits": LIMITS_2220}
+        preview = await client.call_tool("bench_file_read", {"proposed": supply})
+        assert not preview.is_error, text(preview)
+        assert preview.structured_content == read.structured_content
+        args = {"unit": "supply2", "after": SUPPLY2, "reason": REASON}
+        refused = await client.call_tool(
+            "bench_file_edit", {**args, "shown": ["CH1 −1 V to +1 V at High Z"]}
+        )
+        assert refused.is_error and "shown" in text(refused)
+        assert not bench_edits(app)
+        added = edited(await client.call_tool("bench_file_edit", args))
+        assert 'limits.V1+V2: (absent) → {"volts": 0, "amps": 0}' in added["changes"]
+
+
+@pytest.mark.anyio
 async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
     path = example_path(tmp_path)
     async with served(path) as (app, client):
@@ -538,7 +558,7 @@ async def test_edit_needs_the_prompt_route(tmp_path):
             "bench_armed_call", {"tool": "bench_file_edit", "arguments": arguments}
         )
         assert armed.is_error
-        assert "a grant doesn't cover it" in text(armed)
+        assert "bench_file_edit cannot run under an arming grant" in text(armed)
         assert bench_edits(app) == []
     assert path.read_bytes() == original
 
@@ -725,7 +745,9 @@ async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
         whole = await table(client, "supply")
         refused = await edit(client, "supply", before=whole)
         assert refused.is_error
-        assert "can't confirm that every output on supply is off" in text(refused)
+        assert "can't confirm that every switchable output on supply is off" in text(
+            refused
+        )
         assert "beamfind restart" in text(refused)
         assert bench_edits(app) == []
         assert app.retiring == set()
@@ -1014,7 +1036,7 @@ async def test_a_removal_reads_no_file_before_every_output_reads_off(
             assert len(reads) == 1, "the removal read the bench file"
             refused = await removing
             assert refused.is_error
-            assert "must confirm every output is off" in text(refused)
+            assert "must confirm every switchable output is off" in text(refused)
             assert "CH1" in text(refused)
             safe = await asyncio.wait_for(client.call_tool("bench_safe"), WAIT_S)
             assert not safe.is_error, text(safe)
