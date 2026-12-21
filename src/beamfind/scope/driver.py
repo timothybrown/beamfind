@@ -2218,10 +2218,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         after this call returns with the scope waiting for its trigger.
         Refused if the source is already triggering. READY must hold for half
         a second, so a source triggering more than about twice a second is
-        refused. Take the record with <instrument>_fetch. Until then, the only
-        other write allowed on the scope is <instrument>_configure with
-        {"run": false} alone, which cancels the arm. The arm lasts only as
-        long as the session's lease on the scope."""
+        refused. Take the record with <instrument>_fetch. Until then, you can
+        take screenshots with <instrument>_screenshot or cancel the arm with
+        <instrument>_configure and {"run": false} alone. Other writes are
+        refused. The arm lasts only as long as the session's lease on the scope."""
         unit = self.unit.name
         store = call.app.capture_store
         if store is None:
@@ -2384,12 +2384,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         effect=Effect.CONFIGURE,
     )
     async def fetch(self, call: CallContext, args: FetchIn) -> CaptureOut:
-        """Get the recording from the armed scope and leave the scope stopped.
+        """Get the recording from the armed scope.
         Use this session's pending <instrument>_arm. Wait up to timeout_s
         (default 10 s) from this call for its trigger. With no trigger,
-        fail unless if_no_trigger is force. Leaves the scope stopped with its
-        trigger mode put back, and ends the arm, whatever the outcome, except a
-        fetch refused before any I/O for needing over 120 s, which keeps it.
+        fail unless if_no_trigger is force. If the stimulus call is still
+        running or the fetch needs over 120 s, Beamfind refuses the fetch
+        before any I/O and keeps the arm pending. Otherwise, the fetch stops
+        the scope, restores its trigger mode and ends the arm even on failure.
         Returns summaries and previews, as <instrument>_capture does."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
@@ -2545,14 +2546,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @tool(
         name="setup_snapshot",
-        title="Save the scope's setup on the laptop",
+        title="Save the scope's setup on the lab machine",
         effect=Effect.PASSIVE,
         read_only=False,
     )
     async def setup_snapshot(
         self, call: CallContext, args: SetupSnapshotArgs
     ) -> SetupSnapshotOut:
-        """Save a copy of the scope's full setup on the laptop.
+        """Save a copy of the scope's full setup on the lab machine.
         Read it with SET? (about 3 s), save it under a new ID with the reason
         "asked for" and return its record. This writes only to Beamfind's store.
         It changes nothing on the scope, takes no lease and never touches the
@@ -2575,10 +2576,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         effect=Effect.PASSIVE,
     )
     async def setup_list(self, call: CallContext, args: SetupListArgs) -> SetupListOut:
-        """List the setups saved on the laptop for this scope, newest first.
+        """List the setups saved on the lab machine for this scope, newest first.
         Each entry gives the ID, model, firmware, time read, session, size
         and reason ("before the first change" for an automatic save before
-        the first change in a lease, or "asked for"). Reads only the laptop's
+        the first change in a lease, or "asked for"). Reads only Beamfind's
         store, not the scope."""
         unit = self.unit.name
         try:
@@ -2629,19 +2630,21 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def setup_restore(
         self, call: CallContext, args: SetupRestoreArgs
     ) -> SetupRestoreOut:
-        """Save the current setup, restore a saved setup and leave the scope stopped.
+        """Save the current scope setup and restore a saved one, asking the scope to stop.
         Use only a setup saved automatically or by <instrument>_setup_snapshot
         on the same model and firmware. Beamfind saves the current setup
         with the reason "asked for" and returns that record as replaced.
         Restoring the setup puts back earlier settings as far as the
         scope allows. Channel offsets can be clipped. Notes warn when saved
         values differ from the readings after restore. Every header is checked
-        before anything is sent. The setup comes back stopped, the panel unlocked
-        and aliases off; on the bench, a scope already stopped kept the record on
-        screen when the restore sent its run state stopped. The scope is silent
-        about 11 s afterwards. Reports each setting that differs, or that wasn't
-        read, as read before and after ("not read"; "doesn't apply" for one with
-        no value on that side, such as an edge trigger's level on LINE)."""
+        before anything is sent. The setup requests a stop, an unlocked panel
+        and aliases off. Check running after the restore. The scope may still
+        be running or its state may be unknown. On the bench, a scope already
+        stopped kept the record on screen when the restore sent its run state
+        stopped. The scope is silent about 11 s afterwards. Reports each setting
+        that differs, or that wasn't read, as read before and after ("not read",
+        or "doesn't apply" for a setting with no value on that side, such as
+        an edge trigger's level on LINE)."""
         self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
