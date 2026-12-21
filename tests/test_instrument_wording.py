@@ -12,7 +12,7 @@ from beamfind.config import load_bench
 from beamfind.instruments.loader import load_drivers
 from beamfind.server import build_server
 
-_NOT_YET_SWEPT = {"tek_afg"}
+_NOT_YET_SWEPT: set[str] = set()
 
 
 def _objects(value):
