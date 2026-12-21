@@ -41,8 +41,6 @@ from beamfind.generator.types import ChannelStatus
 # The settings whose writes can move a channel's peaks. Every other setting a
 # generator takes leaves the settled peaks where they are.
 LEVEL_SETTINGS = ("shape", "amplitude", "offset", "high", "low")
-# The settings that set the levels, each derived from the others.
-LEVELS = ("amplitude", "offset", "high", "low")
 # The preview's proposed margin around the peaks: a tenth of the larger peak
 # magnitude, and at least this much. Only a proposal: the server accepts any
 # envelope that contains the peaks and lies within the limits.
@@ -90,55 +88,46 @@ def intersect(*bounds: Levels) -> Levels | None:
     return Levels(low, high) if low <= high else None
 
 
-def _after(
-    center: Fraction, amplitude: Fraction, name: str, value: Setting
-) -> tuple[Fraction, Fraction]:
-    """The offset and amplitude after one level write: an endpoint keeps the
-    other end, and an offset or amplitude keeps the other of the two."""
-    if name == "offset":
-        return Fraction(str(value)), amplitude
-    if name == "amplitude":
-        return center, Fraction(str(value))
-    low, high = center - amplitude / 2, center + amplitude / 2
-    if name == "high":
-        high = Fraction(str(value))
-    else:
-        low = Fraction(str(value))
-    return (high + low) / 2, high - low
-
-
-def _levels(center: Fraction, amplitude: Fraction) -> Settings:
-    return {
-        "amplitude": float(amplitude),
-        "offset": float(center),
-        "high": float(center + amplitude / 2),
-        "low": float(center - amplitude / 2),
-    }
-
-
 def _apply(settings: Settings, name: str, value: Setting) -> Settings:
     """The settings after one write, as the class expects them: an endpoint keeps
     the other end, and amplitude, offset, high and low follow one another."""
     after = dict(settings)
     after[name] = value
-    if name not in LEVELS:
+    if name not in ("amplitude", "offset", "high", "low"):
         return after
     amplitude, offset = settings.get("amplitude"), settings.get("offset")
     if not isinstance(amplitude, int | float) or not isinstance(offset, int | float):
         return after
-    center, swing = _after(Fraction(str(offset)), Fraction(str(amplitude)), name, value)
-    after.update(_levels(center, swing))
+    center, half = Fraction(str(offset)), Fraction(str(amplitude)) / 2
+    low, high = center - half, center + half
+    if name == "high":
+        high = Fraction(str(value))
+    elif name == "low":
+        low = Fraction(str(value))
+    else:
+        center = Fraction(str(after["offset"]))
+        half = Fraction(str(after["amplitude"])) / 2
+        low, high = center - half, center + half
+    after.update(
+        amplitude=float(high - low),
+        offset=float((high + low) / 2),
+        high=float(high),
+        low=float(low),
+    )
     return after
 
 
-def _shown(
-    row: GeneratorModelRow,
-    current: ChannelStatus,
-    settings: Settings,
-    changes: Mapping[str, Setting],
+def predict(
+    row: GeneratorModelRow, current: ChannelStatus, changes: Mapping[str, Setting]
 ) -> ChannelStatus:
-    """The reading the generator would give with these settings: rounded as it
-    displays them, with peaks at the declared load."""
+    """Project the display after these writes from a verified reading.
+
+    Apply the settings before rounding. An endpoint setter retains the other
+    end, including any extra digits from an earlier write in this order.
+    """
+    settings = current.settings
+    for name, value in changes.items():
+        settings = _apply(settings, name, value)
     load = current.declared_load
     possible = not {"amplitude", "high", "low"}.intersection(changes) or (
         settings["amplitude"] >= row.minimum_amplitude(load)
@@ -157,131 +146,6 @@ def _shown(
     )
 
 
-def predict(
-    row: GeneratorModelRow, current: ChannelStatus, changes: Mapping[str, Setting]
-) -> ChannelStatus:
-    """Project the display after these writes from a verified reading.
-
-    Apply the settings before rounding. An endpoint setter retains the other
-    end, including any extra digits from an earlier write in this order.
-    """
-    settings = current.settings
-    for name, value in changes.items():
-        settings = _apply(settings, name, value)
-    return _shown(row, current, settings, changes)
-
-
-def _starts(
-    row: GeneratorModelRow, current: ChannelStatus, known: Mapping[str, Setting]
-) -> list[tuple[Fraction, Fraction]] | None:
-    """Offset and amplitude pairs whose hull holds every signal the reading
-    allows: the displayed pair with its rounding either way, narrowed by an
-    endpoint ``known`` exactly because this call wrote it. None if unreadable."""
-    settings = current.settings
-    offset, amplitude = settings.get("offset"), settings.get("amplitude")
-    if not isinstance(amplitude, int | float) or not isinstance(offset, int | float):
-        return None
-    errors = row.readback_errors(settings)
-    if errors is None:
-        return None
-    amp_error, offset_error = Fraction(errors[0]), Fraction(errors[1])
-    center, swing = Fraction(str(offset)), Fraction(str(amplitude))
-    ends = {k: Fraction(str(v)) for k, v in known.items() if k in ("high", "low")}
-    if len(ends) == 2:
-        return [((ends["high"] + ends["low"]) / 2, ends["high"] - ends["low"])]
-    for end, sign in (("high", 1), ("low", -1)):
-        if end in ends:
-            value = ends[end]
-            # The other end as the offset reads, and as the amplitude reads.
-            lowest = max(
-                2 * (center - offset_error) - value, value - sign * swing - amp_error
-            )
-            highest = min(
-                2 * (center + offset_error) - value, value - sign * swing + amp_error
-            )
-            if lowest <= highest:
-                return [
-                    ((value + other) / 2, sign * (value - other))
-                    for other in (lowest, highest)
-                ]
-    return [
-        (center + i * offset_error, max(Fraction(0), swing + j * amp_error))
-        for i in (-1, 1)
-        for j in (-1, 1)
-    ]
-
-
-def predictions(
-    row: GeneratorModelRow,
-    current: ChannelStatus,
-    changes: Mapping[str, Setting],
-    known: Mapping[str, Setting] | None = None,
-) -> list[ChannelStatus]:
-    """Every display these writes could leave, from a verified reading. Judge
-    a write by all of them.
-
-    An amplitude or offset write keeps the other of the two as it is, so its
-    display follows exactly from the reading. An endpoint write keeps the other
-    end as the generator holds it, which can carry digits the display doesn't
-    show: the result is projected for the whole range the reading allows, and
-    the corners of the offsets and amplitudes it can lead to are displayed.
-    Each displayed peak moves one way with the offset and one way with the
-    amplitude, so those corners bound every display in between. ``known``
-    names endpoints this call has already written, which the generator holds
-    exactly.
-    """
-    if not {"high", "low"}.intersection(changes):
-        return [predict(row, current, changes)]
-    starts = _starts(row, current, known or {})
-    if starts is None:
-        return [current.model_copy(update={"peaks": None, "nominal_peaks": None})]
-    settings = dict(current.settings)
-    finals = []
-    for center, swing in starts:
-        for name, value in changes.items():
-            if name in LEVELS:
-                center, swing = _after(center, swing, name, value)
-            else:
-                settings[name] = value
-        finals.append((center, swing))
-    # A swing below the generator's minimum is refused and changes nothing,
-    # so it is no outcome to judge. Whether the write is possible at all
-    # follows the reading, as for every other write.
-    nominal = predict(row, current, changes)
-    if nominal.peaks is None:
-        return [nominal]
-    least = Fraction(str(row.minimum_amplitude(current.declared_load)))
-    centers = [c for c, _ in finals]
-    swings = [max(s, least) for _, s in finals]
-    return [
-        _shown(row, current, settings | _levels(c, s), changes)
-        for c in sorted({min(centers), max(centers)})
-        for s in sorted({min(swings), max(swings)})
-    ]
-
-
-def predicted_within(
-    row: GeneratorModelRow,
-    current: ChannelStatus,
-    changes: Mapping[str, Setting],
-    bound: Levels,
-    known: Mapping[str, Setting] | None = None,
-) -> bool:
-    return all(
-        state.within(row, bound) for state in predictions(row, current, changes, known)
-    )
-
-
-def predicted_peaks(
-    row: GeneratorModelRow, states: Iterable[ChannelStatus]
-) -> Levels | None:
-    """The judged peaks of every state, as one range; None if any is unknown."""
-    found = [state.judged_peaks(row) for state in states]
-    if not found or any(levels is None for levels in found):
-        return None
-    return hull(*[levels for levels in found if levels is not None])
-
-
 def level_order(
     row: GeneratorModelRow,
     current: ChannelStatus,
@@ -297,12 +161,12 @@ def level_order(
         candidate.update(changes)
         order = setting_order(candidate, current.settings)
         written = {}
-        states = [current]
+        state = current
         for name in order:
             if name in LEVEL_SETTINGS:
                 written[name] = changes[name]
-                states = predictions(row, current, written)
-            if not all(state.within(row, bound) for state in states):
+                state = predict(row, current, written)
+            if not state.within(row, bound):
                 break
         else:
             return order

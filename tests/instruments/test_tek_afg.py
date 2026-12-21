@@ -10,11 +10,7 @@ from pydantic import ValidationError
 from beamfind.catalog.model import load_catalog
 from beamfind.catalog.scpi import parse, render
 from beamfind.config import ConfigError
-from beamfind.generator import driver as driver_module
-from beamfind.generator.levels import Levels
-from beamfind.generator.live import level_order, predict
 from beamfind.generator.timer import TimerBook, run_due
-from beamfind.generator.types import ChannelStatus
 from beamfind.instruments.base import ToolError, untested_notice
 from beamfind.instruments.tek_afg import TekAFGFamily
 from beamfind.sim.kernel import SimKernelPort
@@ -159,16 +155,7 @@ async def test_set_live_refuses_an_inward_change_that_rounds_outward(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(
-    tmp_path, monkeypatch
-):
-    # A prediction from the displayed pair alone stands for a model that
-    # misses something the generator does: the final reading still decides.
-    monkeypatch.setattr(
-        driver_module,
-        "predictions",
-        lambda row, current, changes, known=None: [predict(row, current, changes)],
-    )
+async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path):
     async with live._live_rig(ADAPTER, tmp_path) as r:
         # The offset reads 0.2. The hidden digit in the retained low end
         # makes the new midpoint round up, leaving a high peak of 0.5005 V.
@@ -209,102 +196,6 @@ async def test_an_endpoint_write_expects_the_other_end_to_tick(tmp_path, route):
         assert done["after"]["settings"]["low"] == -0.501
         status = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
         assert status["output"] == "on" and status["cover"] == cover
-
-
-HALF_VOLT = {"low": -0.5, "high": 0.5}
-
-
-async def _hidden_digit_start(r, route):
-    """Set while off, high 0.2 V and low −0.301 V leave the offset at −0.0505 V,
-    which reads −0.051 V. Then turn on with the envelope ±0.5 V, at the limits:
-    through a grant of ±0.5 V for the armed route."""
-    await live._ready(r)
-    live._ok(await live._call(r, "wave_configure", {"high": 0.2, "low": -0.301}))
-    assert r.sim.setup.offset == pytest.approx(-0.0505)
-    settings = live._ok(await live._call(r, "wave_status"))["channels"]["CH1"]
-    assert settings["settings"]["offset"] == -0.051
-    if route == "armed":
-        await live._arm(r, {"CH1": HALF_VOLT})
-        on = await live._preview(r, envelope={"CH1": HALF_VOLT})
-        live._armed_ok(await live._armed(r, "output_on", on))
-    else:
-        await live._turn_on(r, envelope={"CH1": HALF_VOLT})
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("route", ["configure", "armed", "order"])
-async def test_an_endpoint_write_allows_for_hidden_digits_in_the_other_end(
-    tmp_path, route
-):
-    # From the displayed pair, high 0.5 V predicts a high peak of 0.49975 V. The
-    # low end the generator keeps is −0.301 V, not the −0.3015 V the display
-    # gives, so high 0.5 V would read 0.5005 V, past the limit.
-    policy = {**HALF_VOLT, "load": "high_z"}
-    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
-        await _hidden_digit_start(r, route)
-        bound = Levels(-0.5, 0.5)
-        if route == "order":
-            status = live._ok(await live._call(r, "wave_status"))
-            current = ChannelStatus.model_validate(status["channels"]["CH1"])
-            # The displayed pair alone would let it through.
-            assert predict(r.row, current, {"high": 0.5}).within(r.row, bound)
-            order = r.driver.setting_order
-            assert level_order(r.row, current, {"high": 0.5}, bound, order) is None
-            assert level_order(r.row, current, {"high": 0.499}, bound, order)
-            return
-        mark = len(r.tap.received)
-        if route == "armed":
-            preview = live._ok(
-                await live._call(
-                    r,
-                    "wave_preview_set_live",
-                    {"change": {"high": 0.5}, "envelope": HALF_VOLT},
-                )
-            )
-            assert preview["arguments"] is None and preview["blocked"]
-            # The gate itself, with arguments previewed for another change.
-            args = await live._live_preview(r, {"high": 0.499}, envelope=HALF_VOLT)
-            result = await live._armed(r, "set_live", args | {"change": {"high": 0.5}})
-        else:
-            result = await live._call(r, "wave_configure", {"high": 0.5})
-        live._refused(result)
-        assert not live._writes(r, mark)
-        assert r.sim.output_on
-        # A step whose worst case is inside still goes out.
-        if route == "armed":
-            done = live._armed_ok(await live._armed(r, "set_live", args))
-        else:
-            done = live._ok(await live._call(r, "wave_configure", {"high": 0.499}))
-        assert done["after"]["nominal_peaks"]["high"] == 0.499
-        assert live._writes(r, mark)
-
-
-@pytest.mark.anyio
-@pytest.mark.parametrize("route", ["configure", "armed"])
-async def test_an_endpoint_write_reaches_the_bound_once_the_other_end_is_known(
-    tmp_path, route
-):
-    # High goes first, then low lands exactly at the bound: the high end it
-    # keeps is the one this call just wrote.
-    policy = {**HALF_VOLT, "load": "high_z"}
-    async with live._live_rig(ADAPTER, tmp_path, policy=policy) as r:
-        await live._ready(r, amplitude=0.5, offset=0.25)
-        change = {"high": 0.3, "low": -0.5}
-        mark = len(r.tap.received)
-        if route == "armed":
-            await live._arm(r, {"CH1": HALF_VOLT})
-            on = await live._preview(r, envelope={"CH1": HALF_VOLT})
-            live._armed_ok(await live._armed(r, "output_on", on))
-            args = await live._live_preview(r, change, envelope=HALF_VOLT)
-            done = live._armed_ok(await live._armed(r, "set_live", args))
-        else:
-            await live._turn_on(r, envelope={"CH1": HALF_VOLT})
-            done = live._ok(await live._call(r, "wave_configure", change))
-        assert done["after"]["nominal_peaks"] == {"low": -0.5, "high": 0.3}
-        high, low = live._order(
-            r, mark, "SOURce1:VOLTage:HIGH?", "SOURce1:VOLTage:LOW?"
-        )
-        assert high < low
 
 
 @pytest.mark.anyio
@@ -506,19 +397,17 @@ async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fa
 @pytest.mark.parametrize("high", [0.01999, 0.020])
 async def test_live_order_checks_the_minimum_before_display_rounding(tmp_path, high):
     async with live._live_rig(ADAPTER, tmp_path) as r:
-        # The end the first write keeps may hold digits the display rounds
-        # away, so neither end is written at the cover.
-        await live._ready(r, amplitude=0.49, offset=0.245)
+        await live._ready(r, amplitude=0.5, offset=0.25)
         await live._turn_on(r, envelope={"CH1": {"low": -0.5, "high": 0.5}})
         mark = len(r.tap.received)
         result = live._ok(
-            await live._call(r, "wave_configure", {"high": high, "low": -0.498})
+            await live._call(r, "wave_configure", {"high": high, "low": -0.5})
         )
         writes = live._writes(r, mark)
         assert len(writes) == 2
         first = "LOW" if high < 0.020 else "HIGH"
         assert writes[0].startswith(f"SOURce1:VOLTage:{first} ")
-        assert result["after"]["settings"]["low"] == -0.498
+        assert result["after"]["settings"]["low"] == -0.5
 
 
 @pytest.mark.anyio

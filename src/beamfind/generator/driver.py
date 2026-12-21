@@ -44,9 +44,7 @@ from beamfind.generator.live import (
     hull,
     intersect,
     level_order,
-    predicted_peaks,
-    predicted_within,
-    predictions,
+    predict,
     proposed_envelope,
 )
 from beamfind.generator.timer import TimerBook
@@ -1557,26 +1555,20 @@ class GeneratorDriver(GeneratorHooks, Driver):
     def _preview_envelope(
         self,
         channel: str,
-        states: list[ChannelStatus],
+        current: ChannelStatus,
         given: LevelRange | None,
         grant: Levels | None,
         blocked: list[str],
         *,
         live: bool = False,
     ) -> Levels | None:
-        """Clip automatic and explicit proposals alike, before writing the notes.
-        ``states`` are every reading the signal may give: the present one for a
-        turn-on, each a live change may leave for set_live."""
+        """Clip automatic and explicit proposals alike, before writing the notes."""
         row = self._configured_row(self.unit)
         limits = self.signed_limits(channel).limits
-
-        def within(bounds: Levels) -> bool:
-            return all(state.within(row, bounds) for state in states)
-
         if given is None:
-            signal = predicted_peaks(row, states)
+            signal = current.judged_peaks(row)
             assert signal is not None
-            if not within(limits):
+            if not current.within(row, limits):
                 unit = self.unit.name
                 way = (
                     "Choose a change that keeps them inside, or raise the limits"
@@ -1596,7 +1588,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if grant is None:
             return envelope
         clipped = intersect(envelope, grant)
-        if clipped is None or not within(grant):
+        if clipped is None or not current.within(row, grant):
             blocked.append(
                 f"{channel}'s requested signal or envelope falls outside the grant"
                 f" {self._show(channel, grant)}. Going beyond the grant needs"
@@ -1630,7 +1622,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             assert judged is not None and current.nominal_peaks is not None
             envelope = self._preview_envelope(
                 channel,
-                [current],
+                current,
                 (args.envelope or {}).get(channel),
                 clips.get(channel),
                 blocked,
@@ -1945,8 +1937,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         side_effects: set[str] = set()
         shown = self._show(channel, bound)
-        # The endpoints this call wrote that the generator still holds exactly.
-        known: dict[str, Setting] = {}
         for name in order:
             value = changes[name]
             if why := stop():
@@ -1955,7 +1945,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     unit=unit,
                     next_step=f"Check {unit}_status.",
                 )
-            if not predicted_within(row, current, {name: value}, bound, known):
+            if not predict(row, current, {name: value}).within(row, bound):
                 raise ToolError(
                     f"From {channel}'s latest reading, {name} would leave {shown},"
                     " so it wasn't sent.",
@@ -2006,10 +1996,6 @@ class GeneratorDriver(GeneratorHooks, Driver):
                     unit=unit,
                     next_step=f"Check {unit}_status.",
                 )
-            if name in ("high", "low"):
-                known[name] = value
-            else:
-                known.clear()
         return current, side_effects
 
     def _live_start(
@@ -2130,9 +2116,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=unit,
                 next_step=f"{unit}_preview_set_live proposes one.",
             )
-        predicted = predictions(row, current, change)
-        if not all(state.within(row, envelope) for state in predicted):
-            new = predicted_peaks(row, predicted)
+        predicted = predict(row, current, change)
+        if not predicted.within(row, envelope):
+            new = predicted.judged_peaks(row)
             shown = "unknown" if new is None else self._show(channel, new)
             raise ToolError(
                 f"The new peaks, {shown}, aren't inside the new envelope"
@@ -2387,8 +2373,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
         else:
             assert current.nominal_peaks is not None
             load = current.declared_load
-            predicted = predictions(row, current, change)
-            new = predicted_peaks(row, predicted)
+            predicted = predict(row, current, change)
+            new = predicted.judged_peaks(row)
             if new is None:
                 envelope = None
                 blocked.append(f"{channel}'s new peaks can't be predicted")

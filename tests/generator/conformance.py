@@ -1711,16 +1711,14 @@ async def live_configure_orders_writes_so_no_state_leaves_the_cover(r):
 
 
 async def live_configure_skips_an_impossible_intermediate_swing(r):
-    # Ten millivolts inside the cover: the high end the first write keeps may
-    # hold digits the display rounds away.
-    await _ready(r, amplitude=0.49, offset=0.245)
+    await _ready(r, amplitude=0.5, offset=0.25)
     await _turn_on(r, envelope={r.channel: {"low": -0.5, "high": 0.5}})
     # High first would collapse the swing to zero. Moving low first gives
     # a full swing inside the cover, then the requested lower half.
     mark = len(r.tap.received)
-    result = _ok(await _call(r, "wave_configure", {"high": 0, "low": -0.49}))
+    result = _ok(await _call(r, "wave_configure", {"high": 0, "low": -0.5}))
     assert len(_writes(r, mark)) == 2
-    assert result["after"]["nominal_peaks"] == {"low": -0.49, "high": 0}
+    assert result["after"]["nominal_peaks"] == {"low": -0.5, "high": 0}
 
 
 async def a_live_write_is_refused_when_the_present_signal_is_outside_the_cover(r):
