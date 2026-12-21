@@ -466,7 +466,9 @@ Each `bench_file_edit` call needs its own approval. Apply edits with `bench_rest
 
 ### Changing limits through Beamfind
 
-**Generator.** Use `afg_limits_lower` to reduce `high` or increase `low`. Give just the changed bounds. Unless CH1 reads off, its peaks must fit the new range. To widen the range or change the load, give `afg_status` the proposed `after` table. Copy its `change` line into `afg_limits_raise` with complete `before` and `after` tables. Every raise prompts. A load change requires every channel to read off. Tightening the limits or changing the load ends grants covering this generator.
+**Generator.** Use `afg_limits_lower` to reduce `high` or increase `low`. Give just the changed bounds. Unless CH1 reads off, its peaks must fit the new range. Widening the range or changing the load counts as a raise. CH1 must read off for a load change. Tightening the limits or changing the load ends grants covering this generator.
+
+If you change the load and tighten either endpoint, split this mixed change into two calls. Use `afg_limits_lower` for the tighter bounds and `afg_limits_raise` for the load, in either order. Choose an order that keeps the intermediate limits valid. For the raise alone, give `afg_status` the proposed `after` table. Copy its `change` line into `afg_limits_raise` with complete, current `before` and proposed `after` tables. Every raise prompts.
 
 **Supply.** Start with the channel's `limits` in `bench_status` or `supply_status`. The tools keep file comments and save the previous file in `bench-history/` in the state directory. Split changes that tighten one field and loosen another into two calls.
 

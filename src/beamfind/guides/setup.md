@@ -125,11 +125,15 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      in step 5, then recheck `bench_status` and the meter's status.
    - Use the instrument's limits tools to change limits without a restart.
      Finish any pending restart first. For a generator named `afg`, use
-     `afg_limits_lower` to narrow the range. To widen it or change the load,
-     preview the complete `after` table with `afg_status`. Copy its `change`
-     line into `afg_limits_raise` with the complete `before` and `after`
-     tables. A load change needs every channel verified off. Check the
-     wiring again before asking for approval.
+     `afg_limits_lower` to narrow the range. Widening the range or changing
+     the load counts as a raise. CH1 must read off for a load change.
+     If the load changes and either endpoint tightens, split the change
+     into two calls. Lower the limits, then raise to change the load, or
+     reverse the order so the intermediate limits are valid.
+     Preview just the raise with `afg_status` and the complete `after` table.
+     Copy its `change` line into `afg_limits_raise` with the complete current
+     `before` and proposed `after` tables. Check the wiring again before
+     asking for approval.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call
