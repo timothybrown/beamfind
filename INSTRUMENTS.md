@@ -98,7 +98,5 @@ Other DMM4020 firmware gets the standard untested notice, as do all 8808A and Fl
 
 The [generator tools](README.md#using-the-generator) use USBTMC. The driver reads the firmware version after `FV:` in the identity reply. Other firmware on this model gets the untested notice. Beamfind checks the configured signal at the [declared load](README.md#generator-wiring-and-limits). It reads the generator's own voltage limits but does not set them. External modulation and the external add input are unavailable through Beamfind.
 
-Leave room for [display rounding](README.md#set-up-a-signal-and-turn-it-on). A true peak can lie about one display step beyond an approved range, limit or grant.
-
 - **CH1** has a [service timer](README.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](README.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.

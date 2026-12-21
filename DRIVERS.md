@@ -143,11 +143,8 @@ side at its own load. The class implements two hooks for the rest of the service
   Without that argument, `grant_notes` is `None` even under an active grant. When
   the preview supplies lines, copy them into `notes` for `bench_arm` to check.
 
-When the display resolves the setting step or better, a displayed peak up to half a
-display step beyond a cover, limit or grant counts as at the bound. Including rounding,
-the true peak can lie about one display step past it in all. Requested values and
-predicted level changes get no allowance. For a coarser display the class compares
-the [bounds including readback rounding](README.md#set-up-a-signal-and-turn-it-on).
+A reading's displayed peak up to half a display step past a cover, limit or grant
+counts as at the bound. Requested values and predicted level changes get no allowance.
 
 The class passes the entire approved envelope per channel to `ctx.commit`. An armed call
 must fit the grant and the limits, including each intermediate state it leaves. Its timer
