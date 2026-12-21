@@ -416,7 +416,19 @@ def build_app(
     on_rename: Callable[[str], None] = lambda op_id: None,
     **app_options,
 ) -> App:
-    """Build the service over one read of its bench file, without starting it."""
+    """Build the service over one read of its bench file, without starting it.
+
+    A simulated service on the system clocks, on a host without
+    ``CLOCK_BOOTTIME`` (a Mac, say), counts grants and generator timers on the
+    monotonic clock, which stops while the computer sleeps: nothing real is
+    energized in simulation. The real service still refuses to start there."""
+    if (
+        simulate
+        and "boot" not in app_options
+        and "monotonic" not in app_options
+        and not hasattr(time, "CLOCK_BOOTTIME")
+    ):
+        app_options["boot"] = time.monotonic
     return _checked(
         path,
         drivers_dir=drivers_dir,

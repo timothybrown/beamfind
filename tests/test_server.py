@@ -2094,7 +2094,7 @@ async def test_a_simulated_unit_answers_with_its_bench_files_serial(tmp_path, se
     # The USB serial differs, so a simulator given it instead would fail the check.
     unit = make_unit_config(usb_serial="USB7654", instrument_serial="7654321")
     config = example(tmp_path).model_copy(update={"units": {"supply": unit}})
-    built = App(config, simulate=True)
+    built = App(config, simulate=True, boot=time.monotonic)
     sim = built.sims["supply"]
     async with running(built, session):
         await settle(built)
@@ -2243,7 +2243,7 @@ async def test_two_units_of_one_model(session, tmp_path):
         },
         state_dir=tmp_path,
     )
-    built = App(config, simulate=True)
+    built = App(config, simulate=True, boot=time.monotonic)
     assert built.sims["psa"] is not built.sims["psb"]
     async with running(built, session):
         await settle(built)

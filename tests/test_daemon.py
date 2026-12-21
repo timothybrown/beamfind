@@ -841,19 +841,35 @@ def test_a_socket_in_use_fails_start_up(tmp_path, capsys, short_socket_path):
         other.close()
 
 
-async def test_startup_requires_boottime_even_without_a_generator(
+async def test_the_real_service_requires_boottime_even_without_a_generator(
     tmp_path, short_socket_path, monkeypatch, caplog, clock
 ):
     monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
-    state = tmp_path / "without-clock"
-    app = App(srv.example(state), simulate=True)
-    assert set(app.drivers) == {"supply"}
+
+    def no_state(app):
+        pytest.fail("the real service opened its state without CLOCK_BOOTTIME")
+
+    path = write_bench(tmp_path)
+    app = daemon.build_app(path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER)
+    assert not app.simulate and set(app.drivers) == {"supply"}
     assert app.monotonic is time.monotonic and app.boot is None
-    async with serving(app, short_socket_path) as served:
-        pass
+    with monkeypatch.context() as patch:
+        # The refusal comes before any state, scan or device is opened.
+        patch.setattr(App, "_open_state", no_state)
+        async with serving(app, short_socket_path) as served:
+            pass
     assert served.code == daemon.EXIT_START
     assert "CLOCK_BOOTTIME" in caplog.text and "suspend" in caplog.text
-    assert not app.workers and not state.exists()
+    assert not app.workers and not app.config.state_dir.exists()
+
+    # The App's own rule is unchanged: without the daemon's choice, a simulated
+    # App on the system clocks still refuses.
+    state = tmp_path / "without-clock"
+    bare = App(srv.example(state), simulate=True)
+    assert bare.boot is None
+    with pytest.raises(RuntimeError, match="CLOCK_BOOTTIME"):
+        await bare.start()
+    assert not state.exists()
 
     # The injected test clock still works on hosts without CLOCK_BOOTTIME.
     fake = file_app(tmp_path, clock)
@@ -861,6 +877,25 @@ async def test_startup_requires_boottime_even_without_a_generator(
         await settle(fake)
         assert fake.boot == clock.monotonic
     assert simulated.code == daemon.EXIT_OK
+
+
+async def test_a_simulated_daemon_without_boottime_starts_and_arms(
+    tmp_path, short_socket_path, monkeypatch
+):
+    monkeypatch.delattr(time, "CLOCK_BOOTTIME", raising=False)
+    path = write_bench(tmp_path)
+    app = daemon.build_app(
+        path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER, simulate=True
+    )
+    # Nothing real is energized in simulation, so the monotonic clock serves.
+    assert app.monotonic is time.monotonic and app.boot is time.monotonic
+    async with serving(app, short_socket_path) as served:
+        await settle(app)
+        assert app.arming.counts_sleep
+        async with client(short_socket_path, "arming") as c:
+            armed = await c.call_tool("bench_arm", ARM)
+            assert not armed.is_error, text(armed)
+    assert served.code == daemon.EXIT_OK
 
 
 async def test_a_custom_clock_can_start_without_boot_or_a_generator(
