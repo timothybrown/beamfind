@@ -853,6 +853,8 @@ async def test_the_real_service_requires_boottime_even_without_a_generator(
     app = daemon.build_app(path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER)
     assert not app.simulate and set(app.drivers) == {"supply"}
     assert app.monotonic is time.monotonic and app.boot is None
+    assert "CLOCK_BOOTTIME" in caplog.text and "cannot start" in caplog.text
+    caplog.clear()
     with monkeypatch.context() as patch:
         # The refusal comes before any state, scan or device is opened.
         patch.setattr(App, "_open_state", no_state)

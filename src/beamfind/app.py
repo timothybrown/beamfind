@@ -1669,16 +1669,18 @@ def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
 
 
 def _sleep_clock() -> Callable[[], float] | None:
-    """The system's clock that counts time asleep (``CLOCK_BOOTTIME``, which Linux
-    has), or None where it has none: never ``time.monotonic`` in its place, which
-    stops while the computer sleeps, so a grant with a range is refused there
-    (``arming.NO_SLEEP_CLOCK``)."""
+    """Return the clock that counts time asleep, or None without ``CLOCK_BOOTTIME``.
+
+    On the system clocks, ``App.start()`` refuses to start without a boot clock.
+    On hosts without ``CLOCK_BOOTTIME``, the simulated daemon passes
+    ``time.monotonic`` explicitly as its boot clock, bypassing this lookup.
+    """
     try:
         return suspend_counting_clock()
     except RuntimeError:
         log.warning(
-            "this system has no clock that counts time asleep, so no generator can"
-            " be armed"
+            "The real service cannot start without CLOCK_BOOTTIME to count time"
+            " asleep. The simulated daemon uses the monotonic clock instead."
         )
         return None
 
