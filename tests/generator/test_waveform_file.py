@@ -50,6 +50,33 @@ async def test_load_full_waveform(tmp_path):
         assert r.sim.edit == points
 
 
+@pytest.mark.parametrize(
+    "prefix,expected",
+    [
+        ("private\n", "Line 1 was skipped as a header. 2 points loaded."),
+        ("0\n", "Line 1 was read as a sample. 3 points loaded."),
+        ("\nprivate\n", "Line 2 was skipped as a header. 2 points loaded."),
+    ],
+)
+async def test_file_note_reports_header_and_count_only(tmp_path, prefix, expected):
+    path = tmp_path / "cycle.csv"
+    path.write_text(f"{prefix}8844\n9273\n")
+    async with waveform_rig(tmp_path) as r:
+        loaded = await r.tool("arb_load", file=str(path))
+        assert expected in loaded.notes
+        assert "private" not in str(loaded.notes)
+        assert "8844" not in str(loaded.notes)
+        assert "9273" not in str(loaded.notes)
+
+
+async def test_inline_points_have_no_file_note(tmp_path):
+    async with waveform_rig(tmp_path) as r:
+        loaded = await r.tool("arb_load", points=[8844, 9273])
+        assert not any(
+            "Line 1" in note or "points loaded" in note for note in loaded.notes
+        )
+
+
 async def test_utf8_bom_preserves_first_sample(tmp_path):
     path = tmp_path / "cycle.txt"
     path.write_text("100\n200\n300\n", encoding="utf-8-sig")

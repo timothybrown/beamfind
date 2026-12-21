@@ -61,7 +61,7 @@ def _fields(raw: bytes, line: int) -> list[str]:
     return [field.strip(" ") for field in text.split(",")]
 
 
-def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
+def read_waveform(path: str, memory: WaveformHooks) -> tuple[list[int], str]:
     low, high = memory.waveform_codes
     max_digits = len(str(max(abs(low), abs(high))))
     minimum, maximum = memory.waveform_length
@@ -83,7 +83,9 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
         if first:
             first = False
             if not all(_NUMBER.fullmatch(field) for field in fields):
+                first_line = f"Line {line} was skipped as a header."
                 continue
+            first_line = f"Line {line} was read as a sample."
         if len(fields) > 2:
             raise ToolError(
                 f"Line {line} has {len(fields)} fields. Give one column of sample codes,"
@@ -123,4 +125,4 @@ def read_waveform(path: str, memory: WaveformHooks) -> list[int]:
         raise ToolError(
             f"The file has {count} {noun}{where}. Give {minimum} to {maximum} points."
         )
-    return points
+    return points, first_line

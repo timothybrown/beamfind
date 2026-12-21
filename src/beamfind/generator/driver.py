@@ -1320,10 +1320,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         name the column or pass header=False."""
         memory = self._waveforms()
         points = args.points
+        file_note = None
         if args.file is not None:
             if "points" in args.model_fields_set:
                 raise ToolError("Give either file or points, not both.")
-            points = await anyio.to_thread.run_sync(
+            points, file_note = await anyio.to_thread.run_sync(
                 read_waveform,
                 args.file,
                 memory,
@@ -1347,13 +1348,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 return ArbLoadResult(points=count, notes=found)
 
         unit = self.unit.name
-        return await call.app.workers[unit].submit(
+        result = await call.app.workers[unit].submit(
             load,
             label=f"{unit}_arb_load",
             authority=call.authority,
             writes=True,
             deadline_s=30,
         )
+        if file_note is not None:
+            result.notes.append(f"{file_note} {count} points loaded.")
+        return result
 
     @tool(
         name="arb_save",
