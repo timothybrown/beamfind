@@ -157,6 +157,8 @@ TABLE = [
     _c("CH<x>:PRObe:GAIN", "_set_gain", "_gain"),
     _c("CH<x>:PRObe:ID:TYPE", None, "_probe_type"),
     _c("CH<x>:SCAle", "_set_scale", "_scale"),
+    _c("D<x>:LABel", "_set_digital_label", "_digital_label"),
+    _c("D<x>:THREshold", "_set_threshold", "_threshold"),
     _c("DATa:COMPosition", "_set_composition", "_composition"),
     _c("DATa:COMPosition:AVAILable", None, "_available"),
     _c("DATa:ENCdg", "_set_encoding", "_encoding"),
@@ -170,17 +172,23 @@ TABLE = [
     _c("HEADer", "_set_header", "_header"),
     _c("HORizontal:DELay:MODe", "_set_delay_mode", "_delay_mode"),
     _c("HORizontal:DELay:TIMe", "_set_delay_time", "_delay_time"),
+    _c("HORizontal:DIGital:RECOrdlength:MAIN", None, "_digital_length"),
+    _c("HORizontal:DIGital:SAMPLERate:MAIN", None, "_digital_rate"),
     _c("HORizontal:RECOrdlength", "_set_record_length", "_record_length"),
     _c("HORizontal:SCAle", "_set_time_scale", "_time_scale"),
     _c("LOCk", "_set_lock", "_lock"),
     _c("SAVe:IMAGe:FILEFormat", "_set_image_format", "_image_format"),
     _c("SELect:CH<x>", "_set_select", "_select"),
+    _c("SELect:CONTROl", "_set_control", "_control"),
+    _c("SELect:D<x>", "_set_line", "_line"),
     _c("SET", None, "_learn"),
     _c("TRIGger", "_set_trigger", None),
     _c("TRIGger:A:EDGE:SLOpe", "_set_slope", "_slope"),
     _c("TRIGger:A:EDGE:SOUrce", "_set_trigger_source", "_trigger_source"),
     _c("TRIGger:A:HOLDoff:TIMe", "_set_holdoff", "_holdoff"),
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
+    _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
+    _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),
     _c("TRIGger:A:MODe", "_set_trigger_mode", "_trigger_mode"),
     _c("TRIGger:A:TYPe", "_set_trigger_type", "_trigger_type"),
     _c("TRIGger:STATE", None, "_trigger_state"),
@@ -289,6 +297,10 @@ class Call:
     @property
     def channel(self) -> str:
         return f"CH{self.suffix}"
+
+    @property
+    def line(self) -> str:
+        return f"D{self.suffix}"
 
     def refuse(self, code: int, message: str) -> Refused:
         return Refused(code, f"{message}; {self.header}")

@@ -2236,6 +2236,9 @@ SETTLED_BY = {
     "Channel limits:": None,
     "Saved channels:": None,
     "Record length:": None,
+    "Digital settings:": "2026-12-21",
+    "Digital defaults:": None,
+    "Digital timebase:": None,
     "Messages:": None,
     "Events:": "2026-12-13 12:52Z, 13:06Z, 13:10Z and 13:13Z",
     "Event details:": None,
@@ -2609,3 +2612,39 @@ def test_refused_learned_offset_cancels_pending_run(scope):
     scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS bad"))
     assert "104," in scope.events()[1]
     assert not scope.sim.running
+
+
+# --- Digital lines (bench 2026-12-21, MSO2024B v1.56) ----------------------------
+
+
+def test_digital_thresholds_share_a_pod_and_round_to_twenty_mv(scope):
+    scope.events()
+    scope.send("D12:THREshold ECL")
+    for command, expected in (
+        ("D3:THREshold 25", "20.0000"),
+        ("D0:THREshold -25", "-20.0000"),
+        ("TRIGger:A:LEVel:D7 2.48", "2.4800"),
+        ("TRIGger:A:LOGIc:THReshold:D0 2.51", "2.5200"),
+        ("D0:THREshold 0.013", "20.0000E-3"),
+        ("D0:THREshold TTL", "1.4000"),
+    ):
+        scope.send(command)
+        for i in range(16):
+            value = expected if i < 8 else "-1.3000"
+            assert scope.ask(f"D{i}:THREshold?") == value
+            assert scope.ask(f"TRIGger:A:LEVel:D{i}?") == value
+            assert scope.ask(f"TRIGger:A:LOGIc:THReshold:D{i}?") == value
+    assert scope.events() == ("0", NO_EVENTS)
+
+    dpo = Scope(model="DPO2012B", channels=2)
+    dpo.events()
+    for target, header in (
+        (scope, "SELect:D16"),
+        (dpo, "D0:THREshold"),
+        (dpo, "SELect:D1"),
+        (dpo, "TRIGger:A:LEVel:D2"),
+        (dpo, "HORizontal:DIGital:RECOrdlength:MAIN"),
+    ):
+        target.send(header + "?")
+        assert target.idle()
+        assert target.events() == ("32", f'113,"Undefined header; {header}"')

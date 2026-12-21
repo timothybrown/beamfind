@@ -185,7 +185,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " (SAM, RUNST, EDG, RIS, AUTO, LINE, RIB, NON), 0 or 1 for a switch,"
         " numbers in the scope's form (500.0000E-3, 0.0E+0, 1.0000, 20.0000E-9),"
         " CH<x>:BANdwidth? as a frequency, PRObe:ID:TYPE? quoted, and"
-        " WFMOutpre:FILTERFreq? and the record lengths as integers. Settled on the"
+        " WFMOutpre:FILTERFreq? and analog record lengths as integers. Settled on the"
         " bench (2026-12-13 12:52Z)."
     ),
     (
@@ -204,8 +204,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " the reverse) does nothing and queues 113, 'Undefined header', or 100,"
         " 'Command not allowed', with the header as received; a query so refused"
         " gets no reply. Not modelled at all: *CLS, *OPC, BUSY?, DESE, *ESE,"
-        " VERBose, CURVe? and every header outside the typed tools' set but the"
-        " channels' labels. Not yet settled on the bench."
+        " VERBose, CURVe? and most headers outside the typed tools"
+        " and the learn string. Not yet settled on the bench."
     ),
     (
         "Arguments: keywords in short or long form; ON, OFF or a number for a"
@@ -213,8 +213,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " for a bus type on 2026-12-09), a non-number 104, a value outside the"
         " manual's set 222 (ACQuire:NUMAVg not a power of two from 2 to 512,"
         " DATa:WIDth other than 1 or 2, a record length other than 100000, 125000,"
-        " 1000000 or 1250000), too many arguments 108 and none 109. Only the values"
-        " the typed tools send are modelled: CH1 to CH4 (and LINE for the trigger),"
+        " 1000000 or 1250000), too many arguments 108 and none 109. The values"
+        " modelled for analog include CH1 to CH4 (and LINE for the trigger),"
         " RIBinary, SAMple and AVErage. Not yet settled on the bench."
     ),
     (
@@ -259,6 +259,34 @@ SIM_ASSUMPTIONS: list[str] = [
         " and then the nominal length. The bench saw 125000 at 40 ms and 1 ms a"
         " division, 1250000 at 1 ms, and 100000 points at 10 us; the rule between"
         " is the sim's. Not yet settled on the bench."
+    ),
+    (
+        "Digital settings: D0 through D15. Each pod of eight shares THRE, TRIG:A:LEV"
+        " and LOGI:THR. TTL reads 1.4000, ECL -1.3000, ±25 clamps silently to ±20,"
+        " 2.48 holds, 2.51 becomes 2.52 and 0.013 becomes 20 mV. Labels of 30 and"
+        " 31 characters, spaces and apostrophes survived (Prog p. 2-145 says 30)."
+        " Stopped, D0 on moved control from CH1 to D0 without starting acquisition."
+        " Off moved it back. Toggling a line kept the trace and NUMACq. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Digital defaults: assume the 2026-12-21 MSO settings on every MSO and"
+        " after reset (lines off, empty labels, TTL). DPO has no lines and rejects"
+        " digital headers with 113. Assume nearest 20 mV with ties away from zero,"
+        " and analog label rules with 151 for embedded quotes or over 31 characters."
+        " Give control to the last enabled input and fall back to the first on"
+        " (CH1 if none). Line selection restarts a run. Threshold writes follow"
+        " analog level changes. Labels and control alone leave acquisition alone. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital timebase: on 2026-12-21 at 100k the bench read 100k at 1 GS/s"
+        " for 10 ns and 1 us/div, at 1M also for 100 us/div, with D0-D7 on."
+        " All sixteen halved both numbers there. Slower settings matched the"
+        " longer analog lengths. Both digital queries gave NR3. Infer the same"
+        " halving whenever both pods have any line on at the 1 GS/s ceiling,"
+        " otherwise keep the full length. No half record was fetched. "
+        "Not yet settled on the bench."
     ),
     (
         "Messages: units chained with ';' follow the compound-header rule (a header"
@@ -773,6 +801,15 @@ class ChannelState:
         )
         limit = self.offset_limit()
         self.offset = min(max(self.offset, -limit), limit)
+
+
+@dataclass
+class LineState:
+    """One digital input. All eight lines of a pod share a threshold."""
+
+    on: bool = False
+    threshold: float = 1.4
+    label: str = ""
 
 
 @dataclass
@@ -1785,6 +1822,12 @@ class SimMSO2000(SimDevice):
         self.record_length = 100_000
         names = self.channel_names
         self.data_source = "CH4" if "CH4" in names else names[0]
+        self.control = self.data_source
+        self.lines = (
+            {f"D{i}": LineState() for i in range(16)}
+            if self.model.upper().startswith("MSO")
+            else {}
+        )
         self.data_composition = "COMPOSITE_YT"
         self.data_resolution = "FULL"
         self.data_encoding = "RIB"
@@ -1894,11 +1937,16 @@ class SimMSO2000(SimDevice):
                     rate = self.transfer_bps
         return replies, delay, rate, applied
 
+    def _has_input(self, pattern: str, suffix: int | None) -> bool:
+        if "D<x>" in pattern:
+            return f"D{suffix}" in self.lines
+        if suffix is not None:
+            return 1 <= suffix <= self.channel_count
+        return ":DIGital:" not in pattern or bool(self.lines)
+
     def _run(self, unit: Unit, *, learned: bool = False) -> bytes | None:
         command = unit.command
-        if command is None or (
-            unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
-        ):
+        if command is None or not self._has_input(command.pattern, unit.suffix):
             raise Refused(113, f"Undefined header; {unit.header.removesuffix('?')}")
         handler = command.query if unit.query else command.set
         if handler is None:
@@ -2311,6 +2359,7 @@ class SimMSO2000(SimDevice):
 
     def _set_select(self, call: Call) -> None:
         on = self.channels[call.channel].on = call.switch()
+        self._move_control(call.channel, on)
         if on:
             self._setting_changed()
 
@@ -2363,13 +2412,17 @@ class SimMSO2000(SimDevice):
         call.none()
         return self.channels[call.channel].coupling
 
-    def _set_label(self, call: Call) -> None:
+    @staticmethod
+    def _label_text(call: Call) -> str:
         given = call.one()
         if not _DOUBLE_QUOTED.fullmatch(given):
             raise call.refuse(104, "Data type error")
         if not all(" " <= c <= "~" for c in given):  # the stricter guess
             raise call.refuse(151, "Invalid string data")
-        self.channels[call.channel].label = given[1:-1].replace('""', '"')
+        return given[1:-1].replace('""', '"')
+
+    def _set_label(self, call: Call) -> None:
+        self.channels[call.channel].label = self._label_text(call)
 
     def _label(self, call: Call) -> str:
         call.none()
@@ -2455,6 +2508,76 @@ class SimMSO2000(SimDevice):
     def _record_length(self, call: Call) -> str:
         call.none()
         return str(self._actual_record())
+
+    # --- Digital lines --------------------------------------------------------
+
+    def _move_control(self, name: str, on: bool) -> None:
+        if on:
+            self.control = name
+        elif self.control == name:
+            inputs = self.channels | self.lines
+            self.control = next((n for n, state in inputs.items() if state.on), "CH1")
+
+    def _set_control(self, call: Call) -> None:
+        self.control = call.keyword(*self.channels, *self.lines)
+
+    def _control(self, call: Call) -> str:
+        call.none()
+        return self.control
+
+    def _set_line(self, call: Call) -> None:
+        line = self.lines[call.line]
+        line.on = call.switch()
+        self._move_control(call.line, line.on)
+        if self._acquiring is not None:
+            self._setting_changed()
+
+    def _line(self, call: Call) -> str:
+        call.none()
+        return str(int(self.lines[call.line].on))
+
+    def _set_digital_label(self, call: Call) -> None:
+        label = self._label_text(call)
+        if len(label) > 31 or '"' in label:
+            raise call.refuse(151, "Invalid string data")
+        self.lines[call.line].label = label
+
+    def _digital_label(self, call: Call) -> str:
+        call.none()
+        return _quoted(self.lines[call.line].label)
+
+    def _set_threshold(self, call: Call) -> None:
+        value = {"TTL": 1.4, "ECL": -1.3}.get(call.one().upper())
+        if value is None:
+            value = min(20, max(-20, call.number()))
+        steps = math.floor(abs(Fraction(str(value))) * 50 + Fraction(1, 2))
+        threshold = math.copysign(steps / 50, value)
+        assert call.suffix is not None
+        first = call.suffix // 8 * 8
+        for i in range(first, first + 8):
+            self.lines[f"D{i}"].threshold = threshold
+        self._setting_changed()
+
+    def _threshold(self, call: Call) -> str:
+        call.none()
+        return nr3(self.lines[call.line].threshold)
+
+    def _digital_grid(self) -> tuple[int, float]:
+        """Points and seconds per point, capped at 1 GS/s or 500 MS/s."""
+        length = self._actual_record()
+        dt = max(1 / MAX_SAMPLE_RATE, 10 * self.time_scale / length)
+        pods = {i // 8 for i, line in enumerate(self.lines.values()) if line.on}
+        if len(pods) == 2 and dt <= 1 / MAX_SAMPLE_RATE:
+            return length // 2, dt * 2
+        return length, dt
+
+    def _digital_length(self, call: Call) -> str:
+        call.none()
+        return nr3(self._digital_grid()[0])
+
+    def _digital_rate(self, call: Call) -> str:
+        call.none()
+        return nr3(1 / self._digital_grid()[1])
 
     # --- Handlers: waveform transfer ---------------------------------------------
 
