@@ -113,6 +113,8 @@ class OwonOELTransport(Transport):
         if self._port is not None:
             raise TransportError("already open")
         self._port = self._open_port()
+        # A write on the previous connection may just have reached the load.
+        self._next_send = self._clock() + WRITE_GAP_S
         self._pending.clear()
         self._quiet_due = False
         self._aside.clear()

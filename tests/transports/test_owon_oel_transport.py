@@ -59,6 +59,12 @@ class Script:
 def opened(answers):
     clock = FakeClock(start=0)
     script = Script(clock, answers)
+    link, port = connect(script)
+    return link, port, script, clock
+
+
+def connect(script):
+    clock = script.clock
     settings = LineSettings(115200, 8, "none", 1, "none", LINE_FRAMING)
     port = SimSerialPort(script, settings, clock=clock.monotonic, sleep=clock.sleep)
     link = OwonOELTransport(
@@ -66,7 +72,7 @@ def opened(answers):
     )
     link.open()
     assert port.writes == []
-    return link, port, script, clock
+    return link, port
 
 
 def query(link, text="INP?", contract=LINE):
@@ -140,15 +146,17 @@ def test_the_port_is_drained_before_every_send():
 
 
 def test_a_tail_without_a_line_ending_waits_for_quiet():
-    link, port, script, _ = opened({b"INP?\n": b"OFF\n"})
+    link, port, script, clock = opened({b"INP?\n": b"OFF\n"})
+    clock.sleep(0.250)  # start the drain after the opening gap
+    start = clock.now
     script.arrive(b"CH1")
     script.arrive(b" Output_Fault_Code ", after=0.03)
     script.arrive(b"16", after=0.06)
     with pytest.raises(DeadlineExceeded):
-        link.send("INP?", deadline=0.04)
+        link.send("INP?", deadline=start + 0.04)
     assert port.writes == []
     assert query(link) == b"OFF"
-    assert script.sent_at[0] >= 0.11
+    assert script.sent_at[0] >= start + 0.11
     assert link.take_unsolicited() == [("tail", "CH1 Output_Fault_Code 16")]
 
 
@@ -161,7 +169,7 @@ def test_a_fault_message_after_a_replys_lf_is_set_aside():
     )
     assert query(link) == b"OFF"
     assert query(link, "CURR?") == b"0.100"
-    assert script.sent_at[1] >= 0.08
+    assert script.sent_at[1] >= script.sent_at[0] + 0.08
     assert link.take_unsolicited() == [("tail", "CH1 Output_Fault_Code 8")]
 
 
@@ -180,7 +188,7 @@ def test_a_reply_that_starts_with_a_fault_message_is_spoiled_and_the_link_stays_
     )
     with pytest.raises(SpoiledReply):
         query(link, command)
-    assert clock.now >= 0.09
+    assert clock.now >= script.sent_at[0] + 0.09
     assert link.take_unsolicited() == [
         ("spoiled", "CH1 Output_Fault_Code 8" + reading.decode()),
         ("line", "more"),
@@ -206,14 +214,15 @@ def test_a_reply_that_starts_with_a_fault_message_is_spoiled_and_the_link_stays_
 def test_writes_are_paced():
     link, port, script, clock = opened({b"INP?\n": [(0.03, b"OFF\n")]})
     link.send("SYST:REM", deadline=10)
+    assert script.sent_at == [0.250]
     with pytest.raises(DeadlineExceeded):
-        link.send("INP 0", deadline=0.1)
+        link.send("INP 0", deadline=clock.now + 0.1)
     assert port.writes == [b"SYST:REM\n"]
     link.send("INP 0", deadline=10)
     assert query(link) == b"OFF"
     received = clock.now
     link.send("SYST:LOC", deadline=10)
-    assert script.sent_at[:3] == pytest.approx([0, 0.250, 0.500])
+    assert script.sent_at[:3] == pytest.approx([0.250, 0.500, 0.750])
     assert script.sent_at[3] == pytest.approx(received + 0.020)
 
     # The load can have received the whole line before the write fails.
@@ -232,6 +241,24 @@ def test_writes_are_paced():
     assert query(link) == b"OFF"
     assert script.sent_at[-1] >= script.sent_at[-2] + 0.250
 
+    # A stop after quarantine opens a fresh transport and checks identity.
+    port.write = interrupted
+    with pytest.raises(AmbiguousIO):
+        link.send("SYST:REM", deadline=10)
+    assert link.poisoned
+    failed_at = script.sent_at[-1]
+    link.close()
+    clock.sleep(0.010)
+    fresh, new_port = connect(script)
+    opened_at = clock.now
+    fresh.clear(deadline=10)
+    assert clock.now == pytest.approx(opened_at + 0.050)
+    script.answers[b"*IDN?\n"] = b"OWON,OEL1520,1234567,FV:V1.5.0\n"
+    assert query(fresh, "*IDN?") == b"OWON,OEL1520,1234567,FV:V1.5.0"
+    assert new_port.writes == [b"*IDN?\n"]
+    assert script.sent_at[-1] >= failed_at + 0.250
+    assert script.sent_at[-1] == pytest.approx(opened_at + 0.250)
+
 
 def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
     link, port, script, clock = opened({b"INP?\n": b"OF"})
@@ -239,7 +266,7 @@ def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
         query(link)
     assert (error.value.phase, error.value.command) == ("read", "INP?")
     assert link.poisoned
-    assert clock.now == pytest.approx(LINE.deadline_s)
+    assert clock.now == pytest.approx(script.sent_at[0] + LINE.deadline_s)
     with pytest.raises(TransportError, match="needs recovery"):
         link.send("INP 0", deadline=10)
     with pytest.raises(TransportError, match="needs recovery"):

@@ -100,6 +100,7 @@ def test_a_hung_up_port_reads_as_gone_not_as_silence():
     link.open()
     with pytest.raises(DeviceGone):
         link.send("INP?", start + 1)
+    assert clock.now == start + 0.250
     assert port.writes == []
     assert link.poisoned
     link.close()
@@ -112,7 +113,7 @@ def test_a_hung_up_port_reads_as_gone_not_as_silence():
         link.receive(ReplyContract(ReplyKind.LINE), start + 1)
     with pytest.raises(DeviceGone):
         link.clear(start + 1)
-    assert clock.now == start
+    assert clock.now == start + 0.500  # only the two opening gaps elapsed
     assert link.poisoned
 
     # pyserial raises this even when a replacement cable already has the old name.
