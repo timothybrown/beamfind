@@ -31,7 +31,6 @@ from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import (
     _BEFORE_SEND,
     _PORT_ERRORS,
-    DRAIN_QUIET_S,
     READ_CHUNK,
     UNSOLICITED_KEPT,
     LineFraming,
@@ -47,6 +46,9 @@ from beamfind.transports.serial import (
 LINE_FRAMING = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
 WRITE_GAP_S = 0.250
 REPLY_GAP_S = 0.020
+# Wait longer than the gap between parts of a split fault message.
+# On the bench that gap was about 21 ms or less.
+FAULT_QUIET_S = 0.050
 _FAULT = b"CH1 Output_Fault_Code"
 _HANG_UP = "device reports readiness to read but returned no data"
 
@@ -276,7 +278,7 @@ class OwonOELTransport(Transport):
                 del self._pending[: lf + 1]
                 self._keep("refusal" if line == b"ERR" else "line", line)
             until = (
-                self._clock() + DRAIN_QUIET_S if self._quiet_due or self._pending else 0
+                self._clock() + FAULT_QUIET_S if self._quiet_due or self._pending else 0
             )
             chunk = self._read(port, min(until, deadline), when)
             if chunk:
