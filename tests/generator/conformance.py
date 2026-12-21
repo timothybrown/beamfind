@@ -1792,6 +1792,41 @@ async def the_cover_ends_at_off_bench_safe_deadline_or_reconnect(r):
     await ended("wave_set_live")
 
 
+async def a_failed_output_read_ends_the_cover_on_the_direct_and_waveform_routes(r):
+    """An output read that fails ends the channel's cover on every route, even
+    one that leaves the link usable, and a later reading of on doesn't bring it
+    back: an unmarked live change is then refused."""
+    await _ready(r)
+
+    def oversized(message):
+        if message == r.adapter.output:
+            return lambda _: b"x" * 256 + b"\n"
+        return None
+
+    query = {"unit": "wave", "command": r.adapter.output}
+    for route in ("direct", "waveform"):
+        await _turn_on(r)
+        # A read of on keeps the cover, on either route.
+        if route == "direct":
+            _ok(await _call(r, "command_query", query))
+        else:
+            _ok(await _call(r, "wave_arb_load", {"points": [1, 2]}))
+        _ok(await _call(r, "wave_configure", {"frequency": 2000}))
+        r.tap.rewrite = oversized
+        if route == "direct":
+            failed = await _call(r, "command_query", query)
+        else:
+            failed = await _call(r, "wave_arb_load", {"points": [1, 2]})
+        r.tap.rewrite = None
+        assert failed.is_error, (route, failed.structured_content)
+        status = _ok(await _call(r, "wave_status"))["channels"][r.channel]
+        assert status["output"] == "on" and status["cover"] is None, (route, status)
+        mark = len(r.tap.received)
+        _refused(await _call(r, "wave_configure", {"frequency": 3000}), "wave_set_live")
+        assert _writes(r, mark) == [], route
+        _ok(await _call(r, "wave_output_off"))
+
+
 async def set_live_never_sends_on_and_replaces_the_timer_and_cover(r):
     await _ready(r)
     ch = r.channel
@@ -1873,6 +1908,7 @@ _LIVE_CHECKS = (
     a_live_write_is_refused_when_the_present_signal_is_outside_the_cover,
     live_configure_outside_the_cover_or_another_sessions_is_refused_naming_set_live,
     the_cover_ends_at_off_bench_safe_deadline_or_reconnect,
+    a_failed_output_read_ends_the_cover_on_the_direct_and_waveform_routes,
     set_live_never_sends_on_and_replaces_the_timer_and_cover,
     set_live_refuses_a_stale_before,
     set_live_can_bring_a_found_on_channel_inside_the_limits,

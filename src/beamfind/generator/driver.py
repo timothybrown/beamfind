@@ -140,6 +140,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
     _quiet_generation: int | None = None
     # Readings and covers held only for this direct identity query.
     _held: tuple[SequenceContext, object, float | None, dict[str, Cover]] | None = None
+    # A channel's cover held only for this direct output query: back on a
+    # reading of on, ended by any other reading or a read that fails.
+    _held_cover: tuple[SequenceContext, Cover] | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -847,9 +850,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         # Every output reading, the class's own and direct ones, is the latest.
         channel = self.output_entry(entry_id)
         if channel in self.unit.limits:
+            held, self._held_cover = self._held_cover, None
             reading = self.output_state(reply)
             if reading != "on":
                 self._end_covers([channel])
+            elif held is not None and held[0] is ctx and held[1].channel == channel:
+                self._covers().setdefault(channel, held[1])
             self._record(ctx, {channel: reading})
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
@@ -865,6 +871,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
             self._end_covers()
             self._record(ctx, {}, whole=True)
         elif (channel := self.output_entry(parsed.entry.id)) in self.unit.limits:
+            # The cover ends unless the reply reads on: a read that fails,
+            # even one that leaves the link usable, leaves it ended.
+            cover = self._covers().get(channel)
+            self._held_cover = None if cover is None else (ctx, cover)
+            self._end_covers([channel])
             self._forget(ctx, channel)
 
     def before_direct(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
@@ -872,7 +883,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def identify(self, ctx: SequenceContext) -> Identity:
         # Until this identity is accepted, nothing read before it stands.
-        self._held = None
+        self._held = self._held_cover = None
         self._end_covers()
         self._record(ctx, {}, whole=True)
         identity = super().identify(ctx)
@@ -1238,7 +1249,8 @@ class GeneratorDriver(GeneratorHooks, Driver):
 
     def _check_edit_memory(self, ctx: SequenceContext) -> None:
         for channel in self.unit.limits:
-            output = self.read_output(ctx, channel)
+            # Through output_now: a read that fails ends the channel's cover.
+            output = self.output_now(ctx, channel)
             if output == "off":
                 continue
             selected = self._waveforms().selected_waveforms(ctx, channel)
