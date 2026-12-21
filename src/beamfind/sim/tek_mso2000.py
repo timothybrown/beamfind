@@ -573,13 +573,13 @@ SIM_ASSUMPTIONS: list[str] = [
         " forces at slow timebases. Not yet settled on the bench."
     ),
     (
-        "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
+        "Auto and roll: an edge Single in Auto at 1 ms a division with nothing to trigger"
         " on waited at READY; at 40 ms a division and slower the running scope"
         " rolled (AUTO), and a Single completed in about 1 s with no trigger."
         " Settled on the bench (2026-12-13 12:55Z)."
     ),
     (
-        "Forces: TRIGger FORCe in READY completed a Single within 0.15 s at 1 ms a"
+        "Forces: with edge triggering, TRIGger FORCe in READY completed a Single within 0.15 s at 1 ms a"
         " division; sent while ARMED, it acted when the fill ended; in Average 4"
         " with nothing to trigger on, four forces took the count through 1, 2, 3"
         " and 4; none queued an event. Settled on the bench (2026-12-13 13:06Z and"
@@ -670,6 +670,26 @@ SIM_ASSUMPTIONS: list[str] = [
         " Auto, READY waits 0.1 s for one before the scope triggers itself (AUTO,"
         " an untriggered record); in Average the scope doesn't roll. Not yet"
         " settled on the bench."
+    ),
+    (
+        "Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON"
+        " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
+        " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
+        " 20 s become 4 s, both silently, and 70 ns hold, unlike the 39.6 ns"
+        " to 10 s range in Prog p. 2-322. No logic Single fired. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Logic triggering: on 2026-12-21 the scope waited at READY without"
+        " the needed signal. Never infer a match. Only script_logic_trigger"
+        " fires, once at the named sample from READY. Suppress roll, Auto and"
+        " forces. Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
+        " 2-321), analog inputs X only, and one time clamped to 2 ns through"
+        " 4 s. Apply the panel rule (user manual p. 68) to remote writes too."
+        " Writing the clock input even as X clears the clock. Treat changes as"
+        " level writes for restarts and counting. Keep the existing edge timings"
+        " for fills and counts. A pending script lasts until it fires or is replaced. "
+        "Not yet settled on the bench."
     ),
     (
         "Other changes: the level, the offset, the coupling and the position zero"
@@ -1248,6 +1268,7 @@ class SimMSO2000(SimDevice):
         self.keep_ready_record = keep_ready_record
         self.trigger_position = trigger_position
         self.seed = seed
+        self._logic_sample: int | None = None
 
         self._default_settings()
         self.header = True
@@ -1554,6 +1575,19 @@ class SimMSO2000(SimDevice):
                 raise ValueError("digital signal samples must increase")
             self.digital_signals[name] = DigitalSignal(steps=changes)
 
+    def script_logic_trigger(self, sample: int) -> None:
+        """Fire once at this digital sample after READY, regardless of pattern."""
+        if not isinstance(sample, int) or sample < 0:
+            raise ValueError("expected a nonnegative digital sample index")
+        with self._mutex:
+            self._advance()
+            run = self._acquiring
+            if run is not None and run.phase == "READY" and self.trigger_type == "LOG":
+                assert run.ready_t is not None
+                if run.ready_t + sample * self._digital_grid()[1] < run.scan_from:
+                    raise ValueError("the scripted trigger sample has passed")
+            self._logic_sample = sample
+
     def acquire(self) -> Acquisition:
         """Test control: one acquisition completes now, of the channels that are on,
         as if triggered now, and the count reads 1 in Sample or the average count in
@@ -1691,11 +1725,17 @@ class SimMSO2000(SimDevice):
             if self._delayed_rearm(run):
                 run.scan_from += 0.09  # fit to the December 19 delayed Average
             run.ready_t = run.scan_from
-            auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
+            auto = (
+                self.trigger_type != "LOG"
+                and self.trigger_mode == "AUTO"
+                and self.stop_after != "SEQ"
+            )
             run.phase_end = t + self.auto_wait_s if auto else math.inf
         elif what == "force":
             self._trigger(run, t, run.pending)
         elif what == "trigger":
+            if self.trigger_type == "LOG":
+                self._logic_sample = None
             self._trigger(run, t, None)
         elif what == "auto":  # running in Auto: it triggers itself
             run.phase, run.phase_end = "AUTO", t + post
@@ -1708,9 +1748,13 @@ class SimMSO2000(SimDevice):
         run.phase_end = t + self._spans()[1]
 
     def _next_trigger(self, run: _Acquiring) -> float | None:
-        """The trigger source's first crossing of its level with the slope after
-        ``after``, or None if it never crosses (SIM_ASSUMPTIONS, Triggering)."""
+        """Next scripted logic event or matching edge from the READY scan."""
         after = run.scan_from
+        if self.trigger_type == "LOG":
+            if self._logic_sample is None:
+                return None
+            assert run.ready_t is not None
+            return run.ready_t + self._logic_sample * self._digital_grid()[1]
         if self.trigger_type != "EDG":
             return None
         source = self.trigger_source
@@ -1770,7 +1814,8 @@ class SimMSO2000(SimDevice):
         now = self.clock()
         restart = self._acquiring is not None
         roll = (
-            self.trigger_mode == "AUTO"
+            self.trigger_type != "LOG"
+            and self.trigger_mode == "AUTO"
             and self.acq_mode == "SAM"
             and self.time_scale >= ROLL_FROM_S * (1 - 1e-9)
         )
@@ -1824,7 +1869,9 @@ class SimMSO2000(SimDevice):
         """TRIGger FORCe or the panel's Force Trig: in READY it triggers
         ``force_lag_s`` later; in ARMED it waits for the fill; else nothing."""
         run = self._acquiring
-        if run is not None and run.phase == "READY" and run.force_at is None:
+        if self.trigger_type == "LOG":
+            outcome = "ignored"
+        elif run is not None and run.phase == "READY" and run.force_at is None:
             run.force_at, run.pending = self.clock() + self.force_lag_s, origin
             outcome = "triggers"
         elif run is not None and run.phase == "ARMED":
@@ -1863,6 +1910,8 @@ class SimMSO2000(SimDevice):
                 run.hide_rearm and run.phase == "ARMED" and not run.done
             ):
                 return run.stale
+            if self.trigger_type == "LOG":
+                return run.phase
             if run.phase in ("ARMED", "READY") and run.between is not None:
                 if (
                     self.acq_mode == "AVE"
@@ -1969,6 +2018,10 @@ class SimMSO2000(SimDevice):
         self.trigger_type = "EDG"
         self.trigger_mode = "AUTO"
         self.trigger_source = "LINE"
+        self.logic_clock = "NON"
+        self.logic_edge = "RIS"
+        self.logic_when = "TRU"
+        self.logic_time = 8e-9
         self.slope = "RIS"
         self.holdoff = 20e-9
         self.time_scale = 40e-3
@@ -1983,6 +2036,7 @@ class SimMSO2000(SimDevice):
             if self.model.upper().startswith("MSO")
             else {}
         )
+        self.logic_inputs = dict.fromkeys(self.lines, "X")
         self.data_composition = "COMPOSITE_YT"
         self.data_resolution = "FULL"
         self.data_encoding = "RIB"
@@ -2093,6 +2147,8 @@ class SimMSO2000(SimDevice):
         return replies, delay, rate, applied
 
     def _has_input(self, pattern: str, suffix: int | None) -> bool:
+        if ":LOGIc:" in pattern and not self.lines:
+            return False
         if "D<x>" in pattern:
             return f"D{suffix}" in self.lines
         if suffix is not None:
@@ -2517,7 +2573,10 @@ class SimMSO2000(SimDevice):
         self._force(self._actor)
 
     def _set_trigger_type(self, call: Call) -> None:
+        previous = self.trigger_type
         self.trigger_type = call.keyword("EDGe", "LOGic", "PULSe", "BUS", "VIDeo")
+        if "LOG" in (previous, self.trigger_type):
+            self._setting_changed()
 
     def _trigger_type(self, call: Call) -> str:
         call.none()
@@ -2575,6 +2634,58 @@ class SimMSO2000(SimDevice):
     def _level(self, call: Call) -> str:
         call.none()
         return nr3(self.channels[call.channel].trigger_level)
+
+    # --- Logic trigger settings -----------------------------------------------
+
+    def _set_logic_constant(self, call: Call, value: str) -> None:
+        call.keyword(value)
+
+    def _logic_constant(self, call: Call, value: str) -> str:
+        call.none()
+        return value
+
+    def _set_logic_input(self, call: Call) -> None:
+        self.logic_inputs[call.line] = call.keyword("HIGH", "LOW", "X")
+        if self.logic_clock == call.line:
+            # Assume the panel behaviour also applies here (user manual p. 68).
+            self.logic_clock = "NON"
+        self._setting_changed()
+
+    def _logic_input(self, call: Call) -> str:
+        call.none()
+        return self.logic_inputs[call.line]
+
+    def _set_clock_source(self, call: Call) -> None:
+        self.logic_clock = call.keyword("NONe", *self.lines)
+        self._setting_changed()
+
+    def _clock_source(self, call: Call) -> str:
+        call.none()
+        return self.logic_clock
+
+    def _set_clock_edge(self, call: Call) -> None:
+        self.logic_edge = call.keyword("RISe", "FALL")
+        self._setting_changed()
+
+    def _clock_edge(self, call: Call) -> str:
+        call.none()
+        return self.logic_edge
+
+    def _set_when(self, call: Call) -> None:
+        self.logic_when = call.keyword("TRUe", "MOREThan", "LESSThan")
+        self._setting_changed()
+
+    def _when(self, call: Call) -> str:
+        call.none()
+        return self.logic_when
+
+    def _set_logic_time(self, call: Call) -> None:
+        self.logic_time = min(4.0, max(2e-9, call.number()))
+        self._setting_changed()
+
+    def _logic_time(self, call: Call) -> str:
+        call.none()
+        return nr3(self.logic_time)
 
     # --- Handlers: channels and the timebase -------------------------------------
 

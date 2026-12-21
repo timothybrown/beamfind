@@ -2280,6 +2280,8 @@ SETTLED_BY = {
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
     "Triggering:": None,
+    "Logic settings:": "2026-12-21",
+    "Logic triggering:": None,
     "Other changes:": None,
     "Stops and runs:": None,
     "Record data:": None,
@@ -2797,3 +2799,51 @@ def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):
     assert scope.ask("WFMOutpre:RECOrdlength?") == "1250000"
     fields, data = fetch(scope, "DIG")
     assert fields[9] == "8.0000E-9" and len(data) == 5000000
+
+
+def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
+    scope.events()
+    scope.send("SELect:D0 ON;:TRIGger:A:TYPe LOGic")
+    assert scope.ask("TRIGger:A:TYPe?") == "LOG"
+    logic = "TRIGger:A:LOGIc:"
+    for path, value, reply in (
+        ("CLAss", "LOGIC", "LOGIC"),
+        ("FUNCtion", "AND", "AND"),
+        ("INPut:CH4", "X", "X"),
+        ("INPut:D0", "HIGH", "HIGH"),
+        ("INPut:CLOCk:SOUrce", "NONE", "NON"),
+        ("PATtern:WHEn", "TRUe", "TRU"),
+        ("PATtern:WHEn", "MOREThan", "MORET"),
+        ("PATtern:WHEn", "LESSThan", "LESST"),
+    ):
+        scope.send(logic + path + " " + value)
+        assert scope.ask(logic + path + "?") == reply
+    limits = [
+        logic + "PATtern:" + path
+        for path in ("DELTatime", "WHEn:LESSLimit", "WHEn:MORELimit")
+    ]
+    assert scope.ask(limits[0] + "?") == "8.0000E-9"
+    for header, value, expected in zip(
+        limits, ("1e-9", "20", "70e-9"), ("2.0000E-9", "4.0000", "70.0000E-9")
+    ):
+        scope.send(f"{header} {value}")
+        assert [scope.ask(h + "?") for h in limits] == [expected] * 3
+    assert scope.events() == ("0", NO_EVENTS)
+    scope.send("ACQ:STOPA SEQ")
+    start = run(scope)
+    scope.sim.press_force()
+    assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 3) == ("1", "READY", "0")
+    scope.send("TRIGger FORCe")
+    assert row_at(scope, start, 6) == ("1", "READY", "0")
+    scope.send("ACQ:STATE STOP")
+    scope.sim.script_logic_trigger(12500)
+    start = run(scope)
+    assert row_at(scope, start, 1.72) == ("1", "READY", "0")
+    assert row_at(scope, start, 1.75) == ("1", "TRIG", "0")
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    record = scope.sim.record
+    assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6)
+    assert not record.forced and not record.untriggered
+    scope.send("ACQ:STOPA RUNST")
+    assert row_at(scope, run(scope), 4) == ("1", "READY", "0")

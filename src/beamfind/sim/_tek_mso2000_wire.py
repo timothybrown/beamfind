@@ -190,6 +190,29 @@ TABLE = [
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
     _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
     _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),
+    _c(
+        "TRIGger:A:LOGIc:CLAss",
+        ("_set_logic_constant", "LOGIC"),
+        ("_logic_constant", "LOGIC"),
+    ),
+    _c(
+        "TRIGger:A:LOGIc:FUNCtion",
+        ("_set_logic_constant", "AND"),
+        ("_logic_constant", "AND"),
+    ),
+    _c(
+        "TRIGger:A:LOGIc:INPut:CH<x>",
+        ("_set_logic_constant", "X"),
+        ("_logic_constant", "X"),
+    ),
+    _c("TRIGger:A:LOGIc:INPut:D<x>", "_set_logic_input", "_logic_input"),
+    _c("TRIGger:A:LOGIc:INPut:CLOCk:SOUrce", "_set_clock_source", "_clock_source"),
+    _c("TRIGger:A:LOGIc:INPut:CLOCk:EDGE", "_set_clock_edge", "_clock_edge"),
+    _c("TRIGger:A:LOGIc:PATtern:WHEn", "_set_when", "_when"),
+    *(
+        _c(f"TRIGger:A:LOGIc:PATtern:{path}", "_set_logic_time", "_logic_time")
+        for path in ("DELTatime", "WHEn:LESSLimit", "WHEn:MORELimit")
+    ),
     _c("TRIGger:A:MODe", "_set_trigger_mode", "_trigger_mode"),
     _c("TRIGger:A:TYPe", "_set_trigger_type", "_trigger_type"),
     _c("TRIGger:STATE", None, "_trigger_state"),
