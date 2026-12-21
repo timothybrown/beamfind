@@ -246,7 +246,16 @@ async def test_invalid_turn_off_arguments_still_name_bench_safe(bench):
             assert "bench_safe" in text(result)
 
 
-@pytest.mark.parametrize("tool", ["afg_status", "afg_configure", "afg_output_off"])
+@pytest.mark.parametrize(
+    "tool",
+    [
+        "afg_status",
+        "afg_configure",
+        "afg_output_off",
+        "afg_trigger",
+        "afg_preview_output_on",
+    ],
+)
 async def test_a_link_error_reaches_the_caller_with_its_notes(bench, monkeypatch, tool):
     app = bench()
     session = new_session()

@@ -1683,13 +1683,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         if args.envelope is not None:
             self._channels_named(list(args.envelope))
         grant_notes = self._checked_grant(args.grant)
-        result = await call.app.workers[unit].submit(
-            lambda ctx: self._preview_on(ctx, call, channels, args),
-            label=f"{unit}_preview_output_on",
-            authority=call.authority,
-            writes=False,
-            deadline_s=30,
-        )
+        try:
+            result = await call.app.workers[unit].submit(
+                lambda ctx: self._preview_on(ctx, call, channels, args),
+                label=f"{unit}_preview_output_on",
+                authority=call.authority,
+                writes=False,
+                deadline_s=30,
+            )
+        except OSError as error:
+            raise self._link_error(error, "the turn-on preview") from error
         result.grant_notes = grant_notes
         return result
 
@@ -1877,13 +1880,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 unit=unit,
                 next_step=f"Copy them from {unit}_preview_output_on.",
             )
-        result = await call.app.workers[unit].submit(
-            lambda ctx: self._output_on(ctx, args),
-            label=f"{unit}_output_on",
-            authority=call.authority,
-            writes=True,
-            deadline_s=30 + 5 * len(channels),
-        )
+        try:
+            result = await call.app.workers[unit].submit(
+                lambda ctx: self._output_on(ctx, args),
+                label=f"{unit}_output_on",
+                authority=call.authority,
+                writes=True,
+                deadline_s=30 + 5 * len(channels),
+            )
+        except OSError as error:
+            raise self._link_error(error, "the turn-on") from error
         if isinstance(result, FailedRaise):
             for note in result.notes:
                 result.error.add_note(note)
@@ -2303,15 +2309,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         channel = self._one_channel(args.channel)
         change = self._checked_change(call, args.change)
-        result = await call.app.workers[unit].submit(
-            lambda ctx: self._set_live(
-                ctx, channel, args, change, getattr(call.app, "arming", None)
-            ),
-            label=f"{unit}_set_live",
-            authority=call.authority,
-            writes=True,
-            deadline_s=30 + 2 * len(change),
-        )
+        try:
+            result = await call.app.workers[unit].submit(
+                lambda ctx: self._set_live(
+                    ctx, channel, args, change, getattr(call.app, "arming", None)
+                ),
+                label=f"{unit}_set_live",
+                authority=call.authority,
+                writes=True,
+                deadline_s=30 + 2 * len(change),
+            )
+        except OSError as error:
+            raise self._link_error(error, "the live change") from error
         if isinstance(result, FailedRaise):
             for note in result.notes:
                 result.error.add_note(note)
@@ -2409,13 +2418,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         channel = self._one_channel(args.channel)
         change = self._checked_change(call, args.change)
         grant_notes = self._checked_grant(args.grant)
-        result = await call.app.workers[unit].submit(
-            lambda ctx: self._preview_set_live(ctx, call, channel, change, args),
-            label=f"{unit}_preview_set_live",
-            authority=call.authority,
-            writes=False,
-            deadline_s=30,
-        )
+        try:
+            result = await call.app.workers[unit].submit(
+                lambda ctx: self._preview_set_live(ctx, call, channel, change, args),
+                label=f"{unit}_preview_set_live",
+                authority=call.authority,
+                writes=False,
+                deadline_s=30,
+            )
+        except OSError as error:
+            raise self._link_error(error, "the live change preview") from error
         result.grant_notes = grant_notes
         return result
 
@@ -2449,13 +2461,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         channel = self._one_channel(args.channel)
         arming = getattr(call.app, "arming", None)
-        return await call.app.workers[unit].submit(
-            lambda ctx: self._trigger(ctx, channel, arming),
-            label=f"{unit}_trigger",
-            authority=call.authority,
-            writes=True,
-            deadline_s=30,
-        )
+        try:
+            return await call.app.workers[unit].submit(
+                lambda ctx: self._trigger(ctx, channel, arming),
+                label=f"{unit}_trigger",
+                authority=call.authority,
+                writes=True,
+                deadline_s=30,
+            )
+        except OSError as error:
+            raise self._link_error(error, "the trigger") from error
 
     def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
         model = self.limits_model
