@@ -1388,6 +1388,18 @@ class GeneratorDriver(GeneratorHooks, Driver):
         self.require_off(channel, output)
         raise ToolError(f"{channel} is off: nothing live to change.", unit=unit)
 
+    def _require_cover(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        output: OutputState,
+        arming: object | None,
+    ) -> Cover:
+        cover, why = self._usable_cover(ctx, channel, arming)
+        if output != "on" or cover is None:
+            self._refuse_live(channel, output, why)
+        return cover
+
     def _require_no_external(self, channel: str, current: ChannelStatus) -> None:
         found = [mode for mode, external in current.external_inputs.items() if external]
         unread = [m for m, e in current.external_inputs.items() if e is None]
@@ -1971,10 +1983,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
     ) -> ConfigureResult:
         """An unmarked change to a live channel, under this session's cover."""
         unit = self.unit.name
-        cover, why = self._usable_cover(ctx, channel, arming)
-        if before.output != "on" or cover is None:
-            self._refuse_live(channel, before.output, why)
-        assert cover is not None
+        cover = self._require_cover(ctx, channel, before.output, arming)
         current = self._live_start(ctx, channel, before)
         bound = self._covered_bound(channel, cover, current)
         order = self._live_order(current, changes, bound)
@@ -2385,12 +2394,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
         with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
             before = self._channel(ctx, channel)
             if before.output != "off":
-                cover, why = self._usable_cover(ctx, channel, arming)
-                if before.output != "on" or cover is None:
-                    self._refuse_live(channel, before.output, why)
-                assert cover is not None
+                cover = self._require_cover(ctx, channel, before.output, arming)
                 current = self._live_start(ctx, channel, before)
                 self._covered_bound(channel, cover, current)
+                # The repair and full reread may have outlasted the cover
+                # or ended it with an off or unknown output reading.
+                self._require_cover(ctx, channel, current.output, arming)
             ctx.check_cancelled()
             self.send_trigger(ctx, channel)
             self._check_errors(ctx)

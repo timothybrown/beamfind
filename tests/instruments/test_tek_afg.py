@@ -173,6 +173,42 @@ async def test_set_live_keeps_the_cover_and_timer_on_a_final_peak_miss(tmp_path)
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["deadline", "grant", "unknown", "off", None])
+async def test_trigger_rechecks_the_live_cover_after_display_repair(tmp_path, fault):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._arm(r, {"CH1": live.PROPOSED})
+        on = await live._preview(r, timer_s=3)
+        live._armed_ok(await live._armed(r, "output_on", on))
+        assert r.sim.panel_set_unit("VRMS")
+
+        def after(message):
+            if message == "SOURce1:VOLTage:UNIT VPP":
+                if fault == "deadline":
+                    r.clock.sleep(4)
+                elif fault == "grant":
+                    r.app.arming.revoke_all("ended during display repair")
+                elif fault == "unknown":
+                    r.tap.rewrite = lambda m: (
+                        (lambda _: b"unreadable\n") if m == ADAPTER.output else None
+                    )
+                elif fault == "off":
+                    ADAPTER.turn_off(r.sim)
+
+        r.tap.after = after
+        mark = len(r.tap.received)
+        result = await live._call(r, "wave_trigger")
+        sent = r.tap.received[mark:]
+        assert "SOURce1:VOLTage:UNIT VPP" in sent and sent.count(ADAPTER.output) >= 2
+        if fault is None:
+            live._ok(result)
+            assert ADAPTER.trigger in sent
+        else:
+            assert ADAPTER.trigger not in sent
+            live._refused(result, fault)
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("high", [0.01999, 0.020])
 async def test_live_order_checks_the_minimum_before_display_rounding(tmp_path, high):
     async with live._live_rig(ADAPTER, tmp_path) as r:
