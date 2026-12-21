@@ -2153,6 +2153,12 @@ class GeneratorDriver(GeneratorHooks, Driver):
             )
         return order, bound
 
+    def _require_on(self, channel: str, output: OutputState) -> None:
+        if output != "on":
+            unit = self.unit.name
+            way = "output_on" if output == "off" else "status"
+            raise ToolError(f"{channel} is {output}. Use {unit}_{way}.", unit=unit)
+
     def _set_live(
         self,
         ctx: SequenceContext,
@@ -2173,12 +2179,11 @@ class GeneratorDriver(GeneratorHooks, Driver):
         try:
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
                 before = self._channel(ctx, channel)
-                if before.output != "on":
-                    way = "output_on" if before.output == "off" else "status"
-                    raise ToolError(
-                        f"{channel} is {before.output}. Use {unit}_{way}.", unit=unit
-                    )
+                self._require_on(channel, before.output)
                 current = self._live_start(ctx, channel, before)
+                # The display repair read the output again: still on, or the
+                # change stops here, before its commit.
+                self._require_on(channel, current.output)
                 load = current.declared_load
                 assert current.nominal_peaks is not None
                 text = describe(row, current.settings, current.nominal_peaks, load)

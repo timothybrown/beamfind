@@ -341,6 +341,41 @@ async def test_output_on_checks_the_second_output_after_display_repair(tmp_path,
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("fault", ["unknown", "off", None])
+async def test_set_live_checks_the_output_again_after_display_repair(tmp_path, fault):
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        args = await live._live_preview(r, {"amplitude": 0.9})
+        assert r.sim.panel_set_unit("VRMS")
+        ops = len(live._ops(r))
+        mark = len(r.tap.received)
+
+        def second_output(message):
+            if message == ADAPTER.output and r.tap.received[mark:].count(message) == 2:
+                if fault == "unknown":
+                    return lambda _: b"unreadable\n"
+                if fault == "off":
+                    return lambda _: b"0\n"
+            return None
+
+        r.tap.rewrite = second_output
+        result = await live._call(r, "wave_set_live", args)
+        r.tap.rewrite = None
+        sent = r.tap.received[mark:]
+        repair = sent.index("SOURce1:VOLTage:UNIT VPP")
+        assert ADAPTER.output in sent[repair:]
+        if fault is None:
+            live._ok(result)
+            assert len(live._ops(r)) == ops + 1
+        else:
+            way = {"unknown": "wave_status", "off": "wave_output_on"}
+            live._refused(result, way[fault])
+            assert len(live._ops(r)) == ops
+            assert not [m for m in live._writes(r, mark) if "VOLTage " in m]
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("fault", ["instrument", "io", None])
 async def test_trigger_reports_off_only_after_readback(tmp_path, fault):
     async with live._live_rig(ADAPTER, tmp_path) as r:
