@@ -1,0 +1,250 @@
+"""Script the bytes at the far end of a simulated serial cable."""
+
+import bisect
+from unittest.mock import Mock
+
+import pytest
+from conftest import FakeClock
+
+from beamfind.sim.serial_port import SimSerialPort
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeadlineExceeded,
+    InstrumentRefused,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
+from beamfind.transports.owon_oel import LINE_FRAMING, OwonOELTransport, SpoiledReply
+from beamfind.transports.serial import LineSettings
+
+LINE = ReplyContract(ReplyKind.LINE, max_bytes=64, deadline_s=0.5)
+
+
+class Script:
+    gone = False
+
+    def __init__(self, clock, answers):
+        self.clock = clock
+        self.answers = answers
+        self.pending = []
+        self.sent_at = []
+
+    def arrive(self, data, after=0):
+        bisect.insort(
+            self.pending, (self.clock.now + after, data), key=lambda item: item[0]
+        )
+
+    def line_settings_match(self, settings):
+        return True
+
+    def receive_bytes(self, data, now):
+        assert not self.pending or self.pending[0][0] > now
+        self.sent_at.append(now)
+        answer = self.answers.get(data, [])
+        if isinstance(answer, bytes):
+            self.arrive(answer)
+        else:
+            for delay, chunk in answer:
+                self.arrive(chunk, delay)
+
+    def output(self, now, settings):
+        data = bytearray()
+        while self.pending and self.pending[0][0] <= now:
+            data += self.pending.pop(0)[1]
+        return bytes(data)
+
+
+def opened(answers):
+    clock = FakeClock(start=0)
+    script = Script(clock, answers)
+    settings = LineSettings(115200, 8, "none", 1, "none", LINE_FRAMING)
+    port = SimSerialPort(script, settings, clock=clock.monotonic, sleep=clock.sleep)
+    link = OwonOELTransport(
+        lambda: port, settings, clock=clock.monotonic, sleep=clock.sleep
+    )
+    link.open()
+    assert port.writes == []
+    return link, port, script, clock
+
+
+def query(link, text="INP?", contract=LINE):
+    link.send(text, deadline=10)
+    return link.receive(contract, deadline=10)
+
+
+def test_a_reply_is_one_line():
+    link, port, script, _ = opened(
+        {
+            b"INP?\n": [(0.01, b"OF"), (0.03, b"F\nON\n")],
+            b"CURR?\n": b"0.100\n",
+            b"QXZ?\n": b"ERR\n",
+        }
+    )
+    assert query(link) == b"OFF"
+    assert query(link, "CURR?") == b"0.100"
+    assert link.take_unsolicited() == [("line", "ON")]
+    with pytest.raises(InstrumentRefused, match="ERR") as refused:
+        query(link, "QXZ?")
+    assert refused.value.command == "QXZ?"
+    assert not link.poisoned
+    assert port.writes == [b"INP?\n", b"CURR?\n", b"QXZ?\n"]
+    script.answers[b"INP?\n"] = b"X" * 80 + b"\n"
+    with pytest.raises(ContractViolation):
+        query(link)
+    assert not link.poisoned
+    assert query(link, "CURR?") == b"0.100"
+
+
+def test_an_empty_line_is_a_reply():
+    link, port, script, clock = opened({b"INP?\n": b"\n"})
+    assert query(link) == b""
+    assert port.writes == [b"INP?\n"]
+    assert not link.poisoned
+    script.answers.clear()
+    link.send("INP?", deadline=10)
+    end = clock.now + 0.1
+    with pytest.raises(AmbiguousIO):
+        link.receive(LINE, deadline=end)
+    assert link.poisoned
+    assert clock.now == pytest.approx(end)
+
+
+def test_err_after_a_set_is_set_aside_and_reported():
+    link, port, _, _ = opened(
+        {
+            b"CURR -1\n": [(0.007, b"ERR\n")],
+            b"CURR?\n": b"0.100\n",
+        }
+    )
+    link.send("CURR -1", deadline=10)
+    assert query(link, "CURR?") == b"0.100"
+    assert link.take_unsolicited() == [("refusal", "ERR")]
+    assert link.take_unsolicited() == []
+    assert port.writes == [b"CURR -1\n", b"CURR?\n"]
+
+
+def test_the_port_is_drained_before_every_send():
+    link, port, script, _ = opened({b"INP?\n": b"ON\n"})
+    script.arrive(b"old\n" * 20)
+    link.send("SYST:REM", deadline=10)
+    assert link.take_unsolicited() == [("line", "old")] * 20
+    script.arrive(b"OFF\n", after=0.2)  # during the delay after the set
+    assert query(link) == b"ON"
+    assert link.take_unsolicited() == [("line", "OFF")]
+    script.arrive(b"\n", after=0.01)  # during the delay after the reply
+    assert query(link) == b"ON"
+    assert link.take_unsolicited() == [("line", "")]
+    assert port.writes == [b"SYST:REM\n", b"INP?\n", b"INP?\n"]
+
+
+def test_a_tail_without_a_line_ending_waits_for_quiet():
+    link, port, script, _ = opened({b"INP?\n": b"OFF\n"})
+    script.arrive(b"CH1")
+    script.arrive(b" Output_Fault_Code ", after=0.03)
+    script.arrive(b"16", after=0.06)
+    with pytest.raises(DeadlineExceeded):
+        link.send("INP?", deadline=0.04)
+    assert port.writes == []
+    assert query(link) == b"OFF"
+    assert script.sent_at[0] >= 0.11
+    assert link.take_unsolicited() == [("tail", "CH1 Output_Fault_Code 16")]
+
+
+def test_a_fault_message_after_a_replys_lf_is_set_aside():
+    link, _, script, _ = opened(
+        {
+            b"INP?\n": [(0, b"OFF\nCH1"), (0.03, b" Output_Fault_Code 8")],
+            b"CURR?\n": b"0.100\n",
+        }
+    )
+    assert query(link) == b"OFF"
+    assert query(link, "CURR?") == b"0.100"
+    assert script.sent_at[1] >= 0.08
+    assert link.take_unsolicited() == [("tail", "CH1 Output_Fault_Code 8")]
+
+
+def test_a_reply_that_starts_with_a_fault_message_is_spoiled_and_the_link_stays_usable():
+    command = "MEAS:ALL:INFO?"
+    wire = b"MEAS:ALL:INFO?\n"
+    reading = b"4.991,0.000,0.000,OFF,ON,OFF"
+    link, port, script, clock = opened(
+        {
+            wire: [
+                (0, b"CH1 Output_"),
+                (0.01, b"Fault_Code 8" + reading + b"\n"),
+                (0.04, b"more\n"),
+            ],
+        }
+    )
+    with pytest.raises(SpoiledReply):
+        query(link, command)
+    assert clock.now >= 0.09
+    assert link.take_unsolicited() == [
+        ("spoiled", "CH1 Output_Fault_Code 8" + reading.decode()),
+        ("line", "more"),
+    ]
+    assert not link.poisoned
+    assert port.writes == [wire]
+    script.answers[wire] = reading + b"\n"
+    assert query(link, command) == reading
+
+    # If the LF just beats the deadline, finish waiting before the next send.
+    script.answers[wire] = b"CH1 Output_Fault_Code 8\n"
+    link.send(command, deadline=10)
+    sent = clock.now
+    with pytest.raises(SpoiledReply):
+        link.receive(LINE, deadline=sent + 0.01)
+    assert not link.poisoned
+    assert link.take_unsolicited() == [("spoiled", "CH1 Output_Fault_Code 8")]
+    script.answers[wire] = reading + b"\n"
+    assert query(link, command) == reading
+    assert script.sent_at[-1] >= sent + 0.05
+
+
+def test_writes_are_paced():
+    link, port, script, clock = opened({b"INP?\n": [(0.03, b"OFF\n")]})
+    link.send("SYST:REM", deadline=10)
+    with pytest.raises(DeadlineExceeded):
+        link.send("INP 0", deadline=0.1)
+    assert port.writes == [b"SYST:REM\n"]
+    link.send("INP 0", deadline=10)
+    assert query(link) == b"OFF"
+    received = clock.now
+    link.send("SYST:LOC", deadline=10)
+    assert script.sent_at[:3] == pytest.approx([0, 0.250, 0.500])
+    assert script.sent_at[3] == pytest.approx(received + 0.020)
+
+
+def test_a_lost_reply_poisons_and_a_clear_waits_for_quiet():
+    link, port, script, clock = opened({b"INP?\n": b"OF"})
+    with pytest.raises(AmbiguousIO) as error:
+        query(link)
+    assert (error.value.phase, error.value.command) == ("read", "INP?")
+    assert link.poisoned
+    assert clock.now == pytest.approx(LINE.deadline_s)
+    with pytest.raises(TransportError, match="needs recovery"):
+        link.send("INP 0", deadline=10)
+    with pytest.raises(TransportError, match="needs recovery"):
+        link.receive(LINE, deadline=10)
+    with pytest.raises(TransportError):
+        link.clear(deadline=clock.now + 0.01)
+    assert link.poisoned
+    script.arrive(b"F\n", after=0.03)
+    start = clock.now
+    link.clear(deadline=start + 1)
+    assert clock.now >= start + 0.08
+    assert not link.poisoned
+    assert port.writes == [b"INP?\n"]
+    assert link.take_unsolicited() == [("line", "OFF")]
+    script.answers[b"INP?\n"] = b"ON\n"
+    assert query(link) == b"ON"
+
+    port.write = Mock(return_value=2)
+    with pytest.raises(AmbiguousIO, match="short write"):
+        link.send("INP 0", deadline=10)
+    assert link.poisoned
+    with pytest.raises(TransportError, match="needs recovery"):
+        link.send("INP 0", deadline=10)
+    port.write.assert_called_once()

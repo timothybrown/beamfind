@@ -11,8 +11,14 @@ import pytest
 from conftest import FakeClock
 
 from beamfind.sim.serial_port import SimSerialPort
-from beamfind.transports.base import TransportError
+from beamfind.transports.base import (
+    DeviceGone,
+    ReplyContract,
+    ReplyKind,
+    TransportError,
+)
 from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.owon_oel import OwonOELTransport
 from beamfind.transports.serial import LineFraming, LineSettings, open_serial_port
 
 FRAMING = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
@@ -57,6 +63,16 @@ def test_the_opener_lowers_dtr_and_rts(monkeypatch):
         port.fileno(), termios.TCSANOW, [0, 0, flags, 0, 0, 0, []]
     )
 
+    # The load opts in on each real open. Building a transport does no I/O.
+    link = OwonOELTransport.for_node(node, LINES)
+    serial.assert_called_once()
+    link.open()
+    assert (link.node, link.usb_path) == (str(node.path), node.usb_path)
+    assert set_attrs.call_count == 2
+    link.close()
+    port.close.assert_called_once()
+    port.close.reset_mock()
+
     set_attrs.side_effect = termios.error(errno.EIO, "I/O error")
     with pytest.raises(TransportError, match="EIO"):
         open_serial_port(node, LINES, lower_dtr_rts=True)
@@ -75,3 +91,32 @@ def test_a_hung_up_port_reads_as_gone_not_as_silence():
     assert port.read(1) == b""
     assert port.in_waiting > 0
     assert clock.now == start
+
+    link = OwonOELTransport(
+        lambda: port, LINES, clock=clock.monotonic, sleep=clock.sleep
+    )
+    link.open()
+    with pytest.raises(DeviceGone):
+        link.send("INP?", start + 1)
+    assert port.writes == []
+    assert link.poisoned
+    link.close()
+
+    port = SimSerialPort(device, LINES, clock=clock.monotonic, sleep=clock.sleep)
+    link.open()
+    link.send("INP?", start + 1)
+    port.hung_up = True
+    with pytest.raises(DeviceGone):
+        link.receive(ReplyContract(ReplyKind.LINE), start + 1)
+    with pytest.raises(DeviceGone):
+        link.clear(start + 1)
+    assert clock.now == start
+    assert link.poisoned
+
+    # pyserial raises this even when a replacement cable already has the old name.
+    port.hung_up = False
+    port.read = Mock(
+        side_effect=OSError("device reports readiness to read but returned no data")
+    )
+    with pytest.raises(DeviceGone):
+        link.clear(start + 1)

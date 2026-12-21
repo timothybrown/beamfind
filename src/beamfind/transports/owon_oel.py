@@ -1,0 +1,288 @@
+"""The OWON OEL serial link (OEL1520 over USB, bench 2026-12-21).
+
+Queries answer with one LF-terminated line, empty in local except for *IDN?.
+A set is silent unless refused. A trip can send a fault message without LF,
+even starting in the same read as the end of a reply. Only a drain can take
+bytes past that LF. Nothing found by a drain can become part of a reply.
+"""
+
+import time
+from collections import deque
+from collections.abc import Callable
+from typing import Literal, Self
+
+from beamfind.transports.base import (
+    AmbiguousIO,
+    ContractViolation,
+    DeadlineExceeded,
+    DeviceGone,
+    InstrumentRefused,
+    ReplyContract,
+    ReplyKind,
+    Transport,
+    TransportError,
+)
+from beamfind.transports.discovery import DeviceNode
+from beamfind.transports.serial import (
+    _PORT_ERRORS,
+    DRAIN_QUIET_S,
+    READ_CHUNK,
+    UNSOLICITED_KEPT,
+    LineFraming,
+    LineSettings,
+    SerialPort,
+    _as_oserror,
+    _encode_line,
+    _port_failure,
+    _text,
+    open_serial_port,
+)
+
+LINE_FRAMING = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
+WRITE_GAP_S = 0.250
+REPLY_GAP_S = 0.020
+_FAULT = b"CH1 Output_Fault_Code"
+_HANG_UP = "device reports readiness to read but returned no data"
+
+type SetAside = Literal["line", "refusal", "tail", "spoiled"]
+
+
+class SpoiledReply(ContractViolation):
+    """A fault message ran into the reply. Only the caller can repeat the query."""
+
+
+class OELRefused(InstrumentRefused):
+    """The worker handles a complete ERR line like a refusal at a meter prompt."""
+
+    def __init__(self, command: str):
+        self.command = command
+        self.prompt = "ERR"
+        self.kind = "command error"
+        self.lines = ()
+        TransportError.__init__(self, f"the load refused {command!r} with ERR")
+
+
+class OwonOELTransport(Transport):
+    """An LF link. Open sends nothing and an explicit clear only waits for quiet."""
+
+    clear_text = "wait for the load's serial port to go quiet"
+    clear_budget_s = 1.0
+
+    def __init__(
+        self,
+        open_port: Callable[[], SerialPort],
+        settings: LineSettings,
+        *,
+        clock: Callable[[], float],
+        sleep: Callable[[float], None],
+        node: str | None = None,
+        usb_path: str | None = None,
+    ) -> None:
+        if settings != LineSettings(115200, 8, "none", 1, "none", LINE_FRAMING):
+            raise TransportError(
+                "the load needs 115200 8N1 without flow control and LF lines"
+            )
+        self.node = node
+        self.usb_path = usb_path
+        self._open_port = open_port
+        self._port: SerialPort | None = None
+        self._clock = clock
+        self._sleep = sleep
+        self._next_send = 0.0
+        self._command = ""
+        self.poisoned = False
+        self._why = ""
+        self._pending = bytearray()  # for the next drain only
+        self._quiet_due = False
+        self._aside: deque[tuple[SetAside, str]] = deque(maxlen=UNSOLICITED_KEPT)
+        self.unsolicited_dropped = 0
+
+    @classmethod
+    def for_node(cls, node: DeviceNode, settings: LineSettings) -> Self:
+        """Use the bench file's line settings on the cable found for this open."""
+        return cls(
+            lambda: open_serial_port(node, settings, lower_dtr_rts=True),
+            settings,
+            clock=time.monotonic,
+            sleep=time.sleep,
+            node=str(node.path),
+            usb_path=node.usb_path,
+        )
+
+    def open(self) -> None:
+        if self._port is not None:
+            raise TransportError("already open")
+        self._port = self._open_port()
+        self._pending.clear()
+        self._quiet_due = False
+        self._aside.clear()
+        self.unsolicited_dropped = 0
+        self.poisoned = False
+
+    def close(self) -> None:
+        port, self._port = self._port, None
+        if port is not None:
+            port.close()
+
+    def poison(self, reason: str) -> None:
+        self.poisoned = True
+        self._why = reason
+
+    def _usable(self) -> SerialPort:
+        if self._port is None:
+            raise TransportError("not open")
+        if self.poisoned:
+            raise TransportError(f"needs recovery: {self._why}")
+        return self._port
+
+    def read_stb(self, deadline: float) -> int:
+        raise TransportError("the load has no serial status byte")
+
+    def send(self, command: str, deadline: float) -> None:
+        port = self._usable()
+        line = _encode_line(command, LINE_FRAMING)
+        if self._next_send >= deadline:
+            raise DeadlineExceeded("no time for the gap before the next command")
+        gap = self._next_send - self._clock()
+        if gap > 0:
+            self._sleep(gap)
+        self._command = command
+        self.poison(f"sending {command!r} broke off")
+        try:
+            # The timeout setter can reconfigure the tty. Check for bytes even
+            # after it returns, right up to the write.
+            while self._drain(port, deadline):
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    break
+                port.write_timeout = remaining
+                if self._clock() >= deadline:
+                    break
+                if port.in_waiting:
+                    continue
+                if self._clock() >= deadline:
+                    break
+                written = port.write(line)
+                if written != len(line):
+                    raise AmbiguousIO(
+                        "write", command, f"short write: {written} of {len(line)} bytes"
+                    )
+                self._next_send = self._clock() + WRITE_GAP_S
+                self.poisoned = False
+                return
+        except _PORT_ERRORS as error:
+            raise _port_failure(
+                self.node, "write", command, _as_oserror(error)
+            ) from error
+        self.poisoned = False  # the drain can continue on the next send
+        raise DeadlineExceeded("deadline passed before sending the command")
+
+    def receive(self, contract: ReplyContract, deadline: float) -> bytes:
+        port = self._usable()
+        if contract.kind is not ReplyKind.LINE:
+            raise ValueError("the load answers with one line")
+        end = min(deadline, self._clock() + contract.deadline_s)
+        self.poison(f"reading the reply to {self._command!r} broke off")
+        line = self._read_line(port, end)
+        self._next_send = self._clock() + REPLY_GAP_S
+        if line.startswith(_FAULT):
+            self._keep("spoiled", line)
+            # The LF accounted for the reply. If the deadline cuts the
+            # quiet wait short, the next send must finish it.
+            self._drain(port, end, quiet=True)
+            self.poisoned = False
+            raise SpoiledReply(
+                f"a load fault message spoiled the reply to {self._command!r}"
+            )
+        self.poisoned = False
+        if line == b"ERR":
+            raise OELRefused(self._command)
+        if len(line) + 1 > contract.max_bytes:
+            raise ContractViolation(f"reply is over its {contract.max_bytes}-byte cap")
+        if not line.isascii():
+            raise ContractViolation(f"reply isn't ASCII: {line[:32]!r}")
+        return line
+
+    def _read_line(self, port: SerialPort, end: float) -> bytes:
+        """Read through LF even for an oversized reply, keeping any suffix apart."""
+        reply = bytearray()
+        while self._clock() < end:
+            chunk = self._read(port, end)
+            reply += chunk
+            if self._clock() > end or not chunk:
+                break
+            if b"\n" in chunk:
+                line, _, rest = bytes(reply).partition(b"\n")
+                self._pending += rest
+                return line
+        self._pending += reply
+        raise AmbiguousIO("read", self._command, "no LF by the deadline")
+
+    def clear(self, deadline: float) -> None:
+        if self._port is None:
+            raise TransportError("not open")
+        now = self._clock()
+        if now >= deadline:
+            raise DeadlineExceeded("deadline passed before the clear")
+        self.poison("the serial port did not go quiet")
+        self._command = self.clear_text
+        end = min(deadline, now + self.clear_budget_s)
+        if not self._drain(self._port, end, quiet=True):
+            raise AmbiguousIO("read", self.clear_text, self._why)
+        self.poisoned = False
+
+    def _read(self, port: SerialPort, end: float) -> bytes:
+        """Take available bytes or wait for one. A ready but empty read is EOF."""
+        try:
+            waiting = port.in_waiting
+            timeout = 0 if waiting else max(0, end - self._clock())
+            if port.timeout != timeout:
+                port.timeout = timeout
+            data = port.read(min(waiting, READ_CHUNK) if waiting else 1)
+            if not data and (waiting or self._clock() < end):
+                raise DeviceGone("the load's serial port hung up")
+            return data
+        except _PORT_ERRORS as error:
+            if _HANG_UP in str(error):
+                raise DeviceGone("the load's serial port hung up") from error
+            raise _port_failure(
+                self.node, "read", self._command, _as_oserror(error)
+            ) from error
+
+    def _drain(self, port: SerialPort, deadline: float, *, quiet: bool = False) -> bool:
+        """Keep complete lines and wait out a tail. Never send on a short wait."""
+        self._quiet_due |= quiet
+        while self._clock() < deadline:
+            while (lf := self._pending.find(b"\n")) >= 0:
+                line = self._pending[:lf]
+                del self._pending[: lf + 1]
+                self._keep("refusal" if line == b"ERR" else "line", line)
+            until = (
+                self._clock() + DRAIN_QUIET_S if self._quiet_due or self._pending else 0
+            )
+            chunk = self._read(port, min(until, deadline))
+            if chunk:
+                self._pending += chunk
+                continue
+            if until > deadline or self._clock() > deadline:
+                return False
+            if self._pending:
+                self._keep("tail", self._pending)
+                self._pending.clear()
+            self._quiet_due = False
+            return True
+        return False
+
+    def _keep(self, kind: SetAside, data: bytes | bytearray) -> None:
+        if len(self._aside) == UNSOLICITED_KEPT:
+            self.unsolicited_dropped += 1
+        self._aside.append((kind, _text(data)))
+
+    def take_unsolicited(self) -> list[tuple[SetAside, str]]:
+        """Take the lines, refusals and unterminated tails drained since last time.
+
+        A spoiled reply is kept whole. Its digits cannot identify a fault code.
+        """
+        taken = list(self._aside)
+        self._aside.clear()
+        return taken
