@@ -142,6 +142,10 @@ def test_the_port_is_drained_before_every_send():
     script.arrive(b"\n", after=0.01)  # during the delay after the reply
     assert query(link) == b"ON"
     assert link.take_unsolicited() == [("line", "")]
+    port.read = Mock(side_effect=OSError("read failed"))
+    with pytest.raises(AmbiguousIO, match="emptying the port before sending it"):
+        link.send("INP 0", deadline=10)
+    assert link.poisoned
     assert port.writes == [b"SYST:REM\n", b"INP?\n", b"INP?\n"]
 
 

@@ -29,6 +29,7 @@ from beamfind.transports.base import (
 )
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import (
+    _BEFORE_SEND,
     _PORT_ERRORS,
     DRAIN_QUIET_S,
     READ_CHUNK,
@@ -155,20 +156,24 @@ class OwonOELTransport(Transport):
             self._sleep(gap)
         self._command = command
         self.poison(f"sending {command!r} broke off")
+        when = _BEFORE_SEND
         try:
             # The timeout setter can reconfigure the tty. Check for bytes even
             # after it returns, right up to the write.
-            while self._drain(port, deadline):
+            while self._drain(port, deadline, when=_BEFORE_SEND):
                 remaining = deadline - self._clock()
                 if remaining <= 0:
                     break
+                when = "setting the write timeout before sending it: "
                 port.write_timeout = remaining
                 if self._clock() >= deadline:
                     break
+                when = "checking for waiting bytes before sending it: "
                 if port.in_waiting:
                     continue
                 if self._clock() >= deadline:
                     break
+                when = ""
                 try:
                     written = port.write(line)
                 finally:
@@ -183,7 +188,7 @@ class OwonOELTransport(Transport):
                 return
         except _PORT_ERRORS as error:
             raise _port_failure(
-                self.node, "write", command, _as_oserror(error)
+                self.node, "write", command, _as_oserror(error), when
             ) from error
         self.poisoned = False  # the drain can continue on the next send
         raise DeadlineExceeded("deadline passed before sending the command")
@@ -242,7 +247,7 @@ class OwonOELTransport(Transport):
             raise AmbiguousIO("read", self.clear_text, self._why)
         self.poisoned = False
 
-    def _read(self, port: SerialPort, end: float) -> bytes:
+    def _read(self, port: SerialPort, end: float, when: str = "") -> bytes:
         """Take available bytes or wait for one. A ready but empty read is EOF."""
         try:
             waiting = port.in_waiting
@@ -257,10 +262,12 @@ class OwonOELTransport(Transport):
             if _HANG_UP in str(error):
                 raise DeviceGone("the load's serial port hung up") from error
             raise _port_failure(
-                self.node, "read", self._command, _as_oserror(error)
+                self.node, "read", self._command, _as_oserror(error), when
             ) from error
 
-    def _drain(self, port: SerialPort, deadline: float, *, quiet: bool = False) -> bool:
+    def _drain(
+        self, port: SerialPort, deadline: float, *, quiet: bool = False, when: str = ""
+    ) -> bool:
         """Keep complete lines and wait out a tail. Never send on a short wait."""
         self._quiet_due |= quiet
         while self._clock() < deadline:
@@ -271,7 +278,7 @@ class OwonOELTransport(Transport):
             until = (
                 self._clock() + DRAIN_QUIET_S if self._quiet_due or self._pending else 0
             )
-            chunk = self._read(port, min(until, deadline))
+            chunk = self._read(port, min(until, deadline), when)
             if chunk:
                 self._pending += chunk
                 continue
