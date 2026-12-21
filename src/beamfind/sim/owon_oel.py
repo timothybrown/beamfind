@@ -519,7 +519,9 @@ class SimOwonOEL:
     def _wake_samples(self, now: float) -> None:
         """Skip idle ticks but keep the 100 ms grid fixed from power-up."""
         if self._sample_at == math.inf:
-            tick = math.floor(round((now - self._epoch) * 10, 8)) + 1
+            tick = round((now - self._epoch) * 10)
+            if self._epoch + tick / 10 <= now:
+                tick += 1
             self._sample_at = self._epoch + tick / 10
 
     def _transient(

@@ -12,8 +12,8 @@ IDN = b"OWON,OEL1520,1234567,FV:V1.5.0\n"
 
 
 class Load:
-    def __init__(self, **kwargs):
-        self.clock = FakeClock()
+    def __init__(self, start=1000.0, **kwargs):
+        self.clock = FakeClock(start=start)
         self.sim = SimOwonOEL(clock=self.clock.monotonic, **kwargs)
         self.reopen()
 
@@ -287,6 +287,16 @@ def test_only_inp_0_or_a_trip_turns_the_input_off():
     assert 0 < trip.t - start <= 0.101
     assert trip.t == round(trip.t, 1)
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
+
+    # At long host uptimes, rounding must not put two samples on one tick.
+    load = Load(start=10_000_000)
+    load.send("SYST:REM")
+    load.clock.sleep(0.400)
+    load.sim.set_source(5, 0.2)
+    load.clock.sleep(0.080)
+    assert 0 < float(load.exchange("MEAS:VOLT?")) < 5
+    load.clock.sleep(0.050)
+    assert load.exchange("MEAS:VOLT?") == b"5.000\n"
 
 
 def test_a_trip_latches_and_only_inp_1_clears_it():
