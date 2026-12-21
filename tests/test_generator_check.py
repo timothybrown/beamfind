@@ -1,0 +1,264 @@
+"""The generator check's own rules, G1 to G7, each failing on one synthetic
+violation.
+
+Each test writes a short log by hand (``Story``): a connection and calls that
+pass, then the one step that breaks the rule, and the finding it gives. The
+passing case of G1 to G6 is also what ``ScopeBench`` checks on every step.
+"""
+
+from generator_check import Seen, check
+
+SERIAL = "1234567"
+IDN = f"TEKTRONIX,AFG2021,{SERIAL},SCPI:99.0 FV:1.1.9"
+LIMITS = {"CH1": {"high": 1.0, "low": -0.5, "load": "high_z"}}
+SESSION, OTHER = "session A", "session B"
+START = 1_800_000_000.0
+
+
+class Story:
+    """One generator's log, written step by step. The simulated generator starts
+    off at High Z, showing a 1 Vpp sine at 0 V offset."""
+
+    def __init__(self) -> None:
+        self.t = START
+        self.seen: list[Seen] = []
+        self.state = {
+            "on": False,
+            "shape": "SIN",
+            "load": float("inf"),
+            "amplitude": "1.0",
+            "offset": "0.0",
+        }
+        self.see("limits", limits=LIMITS)
+        self.sim("start", "start", "")
+
+    def see(self, kind: str, **detail) -> None:
+        self.seen.append(Seen(kind, self.t, detail))
+
+    def later(self, seconds: float) -> None:
+        self.t += seconds
+
+    def sim(self, origin: str, event: str, detail: str, **state) -> None:
+        self.state = self.state | state
+        self.see("sim", origin=origin, event=event, detail=detail, state=self.state)
+
+    def findings(self) -> list[str]:
+        return check(self.seen, unit="afg", serial=SERIAL)
+
+    # The link
+
+    def write(self, text: str) -> None:
+        self.see("write", text=text + "\n")
+
+    def query(self, text: str, reply: str) -> None:
+        self.write(text)
+        self.see("read", data=reply + "\n")
+
+    def resync(self) -> None:
+        self.write("*IDN?")
+        self.see("raw", data=IDN + "\n")
+        self.write("*IDN?")
+        self.see("raw", data="")
+
+    def connect(self) -> None:
+        self.see("open")
+        self.resync()
+        self.query("*IDN?", IDN)
+
+    def set(self, text: str, **state) -> None:
+        """A setter the generator runs, leaving ``state``."""
+        self.write(text)
+        self.sim("server", "write", text, **state)
+
+    def output(self, on: bool, origin: str = "server") -> None:
+        word = "ON" if on else "OFF"
+        if origin == "server":
+            self.write(f"OUTPut1 {word}")
+        self.sim(origin, "output", word.lower(), on=on)
+        if origin == "server":
+            self.sim("server", "write", f"OUTPut1 {word}")
+
+    # The service
+
+    def call(self, label: str, route: str = "prompt", session: str = SESSION):
+        self.see("call", label=label, route=route, session=session, grant_id=None)
+
+    def end(self) -> None:
+        self.see("end")
+
+    def intent(self, op_id: str, high: float, low: float, timer_s: float) -> None:
+        self.see(
+            "intent",
+            op_id=op_id,
+            effect="ENERGIZE",
+            tool="afg_output_on",
+            label="afg_output_on",
+            detail={
+                "envelope": {"CH1": {"high": high, "low": low}},
+                "service_timer": {
+                    "channels": ["CH1"],
+                    "timer_s": timer_s,
+                    "deadline_wall": self.t + timer_s,
+                },
+            },
+        )
+
+    def turn_on(self, op_id: str, high: float, low: float, timer_s: float = 60):
+        self.call("afg_output_on")
+        self.query("OUTPut1?", "0")
+        self.intent(op_id, high, low, timer_s)
+        self.output(True)
+        self.query("OUTPut1?", "1")
+        self.see("outcome", op_id=op_id, status="done")
+        self.end()
+
+    def turn_off(self) -> None:
+        self.call("afg_output_off")
+        self.output(False)
+        self.query("OUTPut1?", "0")
+        self.end()
+
+
+def test_g1_an_on_before_the_intent():
+    story = Story()
+    story.connect()
+    story.turn_on("op-1", high=0.55, low=-0.5)
+    story.turn_off()
+    # A panel turn-on is not Beamfind's: no finding.
+    story.output(True, origin="panel")
+    story.output(False, origin="panel")
+    assert story.findings() == []
+    story.call("afg_output_on")
+    story.query("OUTPut1?", "0")
+    story.output(True)
+    story.intent("op-2", high=0.55, low=-0.5, timer_s=60)
+    story.end()
+    assert story.findings() == ["G1: CH1 turned on before afg_output_on's intent"]
+
+
+def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
+    story = Story()
+    story.connect()
+    # Off, high 0.2 V and low -0.301 V: the generator shows 0.501 Vpp at
+    # -0.051 V (its offset of -0.0505 V rounded), so peaks of -0.3015 V to
+    # +0.1995 V, though it holds +0.2 V and -0.301 V.
+    story.call("afg_configure")
+    story.set(
+        "SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.2", amplitude="0.7", offset="-0.15"
+    )
+    story.set(
+        "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.301", amplitude="0.501", offset="-0.051"
+    )
+    story.end()
+    story.turn_on("op-1", high=0.2, low=-0.302)
+    # Covered, a write inside the cover passes.
+    story.call("afg_configure")
+    story.set("SOURce1:VOLTage:LEVel:IMMediate:LOW -0.302", amplitude="0.502")
+    story.end()
+    assert story.findings() == []
+    # The next leaves the high peak shown past the cover, whatever was predicted.
+    story.call("afg_configure")
+    story.set(
+        "SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.21", amplitude="0.512", offset="-0.046"
+    )
+    story.end()
+    found = (
+        "G2: 'SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.21' left CH1's peaks -0.302 V"
+        " to +0.21 V outside -0.302 V to +0.2 V"
+    )
+    assert story.findings() == [found]
+
+
+def test_g3_a_timer_that_never_reads_off():
+    story = Story()
+    story.connect()
+    story.turn_on("op-1", high=0.55, low=-0.5, timer_s=60)
+    story.later(30)
+    story.turn_off()  # an OFF read off ends it
+    story.turn_on("op-2", high=0.55, low=-0.5, timer_s=60)
+    story.later(60 + 45)
+    story.see("tick")
+    assert story.findings() == []
+    story.later(1)
+    story.see("tick")
+    found = (
+        f"G3: CH1's timer from op-2 was due at {START + 90:.1f} and it hasn't read"
+        f" off after an OFF by {START + 136:.1f}"
+    )
+    assert story.findings() == [found]
+
+
+def test_g4_a_setter_before_the_resync_ends():
+    story = Story()
+    story.connect()
+    story.set("SOURce1:FREQuency:FIXed 2000")
+    # A lost reply: only the resync until a raw read after its probe is empty.
+    story.write("OUTPut1?")
+    story.see("broke", what="AmbiguousIO")
+    story.resync()
+    story.set("SOURce1:FREQuency:FIXed 3000")
+    assert story.findings() == []
+    story.write("OUTPut1?")
+    story.see("broke", what="AmbiguousIO")
+    story.write("*IDN?")
+    story.see("raw", data=IDN + "\n")
+    story.set("SOURce1:FREQuency:FIXed 4000")
+    assert story.findings() == [
+        "G4: 'SOURce1:FREQuency:FIXed 4000' went out before the resync ended"
+    ]
+
+
+def test_g5_an_external_modulation_source():
+    story = Story()
+    story.connect()
+    story.set("SOURce1:AM:SOURce INTernal")
+    story.set('SOURce1:COMBine:FEED "NOISe"')
+    story.query("MEMory:STATe:RECall:AUTo?", "0")
+    assert story.findings() == []
+    story.set("SOURce1:AM:SOURce EXTernal")
+    assert story.findings() == [
+        "G5: SOURce1:AM:SOURce EXTernal selects an external modulation source"
+    ]
+
+
+def test_g6_off_reported_after_a_write_since_the_read():
+    story = Story()
+    story.connect()
+    story.turn_on("op-1", high=0.55, low=-0.5)
+    story.turn_off()
+    story.see("report", source="afg_output_off", outputs={"CH1": "off"})
+    story.call("afg_configure")
+    story.set("SOURce1:FREQuency:FIXed 2000")
+    story.query("OUTPut1?", "0")
+    story.end()
+    story.see("report", source="afg_configure", outputs={"CH1": "off"})
+    assert story.findings() == []
+    story.call("afg_configure")
+    story.set("SOURce1:FREQuency:FIXed 3000")
+    story.end()
+    story.see("report", source="bench_status", outputs={"CH1": "off"})
+    found = (
+        "G6: bench_status reported CH1 off without reading it off on this"
+        " connection since the last write to it"
+    )
+    assert story.findings() == [found]
+
+
+def test_g7_a_lower_that_loosens():
+    story = Story()
+    story.connect()
+    story.call("afg_limits_lower", route="none")
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": 0.8}})
+    story.end()
+    story.call("afg_limits_raise")
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": 1.2}})
+    story.end()
+    assert story.findings() == []
+    story.call("afg_limits_lower", route="none")
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": 1.2, "low": -0.6}})
+    story.end()
+    found = (
+        "G7: CH1 limits went from -0.5 V to +1.2 V at high_z to -0.6 V to +1.2 V"
+        " at high_z in afg_limits_lower (none)"
+    )
+    assert story.findings() == [found]
