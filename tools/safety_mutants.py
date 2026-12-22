@@ -3075,10 +3075,13 @@ MUTANTS = (
                 "        if wrong := None:\n",
             ),
         ),
-        _load_check(
-            "a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved",
-            "mode",
-            "volts",
+        tuple(
+            _load_check(
+                "a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense"
+                "_moved",
+                case,
+            )
+            for case in ("mode", "volts")
         ),
         'assert refused.is_error and "the approval has ended" in text(refused)',
     ),
