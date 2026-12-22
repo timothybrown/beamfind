@@ -2,6 +2,7 @@
 
 import hashlib
 import logging
+import math
 import os
 import re
 import secrets
@@ -288,6 +289,12 @@ class CaptureStaging:
 
         lines = DigitalLines(tuple(asked), tuple(on))
         _check_lines(lines, labels)
+        if not math.isfinite(dt_s) or dt_s <= 0:
+            raise CaptureRefused(
+                "The digital sample interval must be finite and positive."
+            )
+        if not math.isfinite(t0_s):
+            raise CaptureRefused("The first digital sample time must be finite.")
         if type(points) is not int or points < 1:
             raise CaptureRefused("A digital record needs at least one sample.")
         if record_length != points:

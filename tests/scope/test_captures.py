@@ -784,6 +784,27 @@ def test_digital_refuses_invalid_samples_or_lines(tmp_path, facts, reason):
     assert list((store.root / ".staging").iterdir()) == []
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "reason"),
+    [
+        ("dt_s", 0.0, "positive"),
+        ("dt_s", -8e-9, "positive"),
+        ("dt_s", float("nan"), "finite"),
+        ("dt_s", float("inf"), "finite"),
+        ("dt_s", -float("inf"), "finite"),
+        ("t0_s", float("nan"), "finite"),
+        ("t0_s", float("inf"), "finite"),
+        ("t0_s", -float("inf"), "finite"),
+    ],
+)
+def test_digital_refuses_invalid_timing_before_writing(tmp_path, field, value, reason):
+    store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
+    with store.stage() as stage:
+        with pytest.raises(CaptureRefused, match=reason):
+            add_digital(stage, b"\x00\x00\x01\x00", **{field: value})
+        assert list(stage._staging.path.iterdir()) == []
+
+
 def test_digital_needs_a_first_sample(tmp_path):
     store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
     with (
