@@ -42,11 +42,6 @@ GRANT_SLACK_S: Final = 30
 # A source below this reads as no source: a level near zero would trip as it comes up.
 SOURCE_V: Final = Decimal("0.5")
 NO_VOLTAGE: Final = "The source's voltage couldn't be read."
-# What to do about a load that shut itself off: nothing sent to it is sure to clear
-# that.
-SWITCH_IT: Final = (
-    "Switch the load off and on at its power switch before you turn its input on again."
-)
 # The preview's margins: a tenth, and at least this much.
 _MARGIN: Final = Decimal("0.1")
 _MIN_MARGIN: Final = {"volts": Decimal("0.5"), "amps": Decimal("0.01")}

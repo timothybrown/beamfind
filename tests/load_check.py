@@ -32,8 +32,8 @@ What the check keeps from it:
   has the load in remote, and a whole line that answers nothing, which casts doubt on
   what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
-  same call. It ends on any other answer, doubt, ``INP 0``, a lost reply, another
-  identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
+  same call. It ends on any other answer, any reading that shows a trip flag set,
+  doubt, ``INP 0``, a lost reply, another identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
   takeover: a call whose first command finds the load in local, though Beamfind left
   it in remote, or an empty answer to a stop's ``INP?``. A stop that asks first shows
   one only by that answer, since the reply can be lost.
@@ -187,6 +187,7 @@ class _Call:
     panel_on: bool = False  # whether someone has turned the input on, unread so far
     off_at: int | None = None  # where in the log its last INP 0 is
     untripped: bool = False  # whether it read all three trip flags clear
+    tripped: bool = False  # whether it has read one set
     wrote: bool = False
     read: bool = False  # whether INP? was answered in it
     reading: str = "unknown"  # the reading as it ended
@@ -468,7 +469,11 @@ class _Checker:
                 self._taken_back()
             if self.reading != "on":
                 self.cover = None
-            elif call is not None and call.turned_on is not None and not self.doubt:
+            elif (
+                call is not None
+                and call.turned_on is not None
+                and not (call.tripped or self.doubt)
+            ):
                 assert call.asked is not None
                 self.cover = _Cover(
                     call.session,
@@ -483,8 +488,13 @@ class _Checker:
                     if owed.at < call.off_at and not owed.met:
                         owed.met = True
                         self._judge_time(owed)
-        elif query == MEASURE and self.call is not None:
-            self.call.untripped = line.split(",")[3:] == ["OFF"] * 3
+        elif query == MEASURE:
+            flags = line.split(",")[3:]
+            if "ON" in flags:
+                self.cover = None
+            if self.call is not None:
+                self.call.untripped = flags == ["OFF"] * 3
+                self.call.tripped |= "ON" in flags
 
     def on_write(self, detail: dict) -> None:
         self._unanswered()

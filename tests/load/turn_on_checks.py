@@ -265,6 +265,10 @@ async def input_on_refuses_notes_that_differ_naming_the_right_lines(
 
 
 SWITCH = "Switch it off and on at its power switch, then try again."
+AGAIN = (
+    "To use it again, turn INPUT off with load_input_off, switch the load off and on at"
+    " its power switch, then start again with load_preview_input_on."
+)
 
 
 @cases(
@@ -388,7 +392,7 @@ async def input_on_accepts_values_exactly_at_the_bounds(
     data = result.structured_content
     assert data["outputs"] == {"INPUT": "on"}
     assert tuple(data["levels"].values()) == held
-    op = r.app.journal.operations()[-1]
+    [op] = [o for o in r.app.journal.operations() if o["effect"] == "ENERGIZE"]
     assert op["values"] == {"INPUT": {"volts": held[0], "amps": held[1]}}
     r.clock.sleep(5)
     assert r.sim.input_on
@@ -596,6 +600,14 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
         },
         "says": "The load reported high current at turn-on.",
     },
+    waiting_turn_off={
+        "timer_s": "none",
+        "live": "on",
+        "status": "unknown",
+        "pending": ["older"],
+        "older": True,
+        "waiting": True,
+    },
     tripped_after_an_older_timer={
         "timer_s": 300,
         "live": "on",
@@ -614,7 +626,16 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
     },
 )
 async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
-    r, timer_s, live, status, pending, *, older=False, replies=None, says=""
+    r,
+    timer_s,
+    live,
+    status,
+    pending,
+    *,
+    older=False,
+    replies=None,
+    says="",
+    waiting=False,
 ):
     a = r.adapter
     ops = {}
@@ -622,9 +643,13 @@ async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
         ops["older"] = (await r.input_on())["op_id"]
         r.toggle()  # off at the panel, so its timer still stands
     call = await r.arguments(timer_s=timer_s)
+    r.mark()
     if replies is not None:
         r.tap.after[a.on] = lambda sim: r.tap.answers.update(replies(a))
-    data = (await r.tool("load_input_on", **call)).structured_content
+    with patch.object(
+        r.worker, "_turn_off_waiting", lambda: waiting and a.on in r.sent
+    ):
+        data = (await r.tool("load_input_on", **call)).structured_content
     r.tap.answers.clear()
     op = r.app.journal.operations()[-1]
     assert data["outputs"] == {"INPUT": live} and op["status"] == status
@@ -668,57 +693,38 @@ async def _shuts_off(r, change, reads, third_read=None):
 
 
 @cases(
-    turn_on={
-        "says": "The load reported high current at turn-on. INPUT reads off after the"
-        " turn-on. Switch the load off and on at its power switch before you turn its"
-        " input on again. The approval has ended.",
-    },
+    turn_on={"ends": "INPUT reads off after the turn-on. The approval has ended."},
     change={
         "change": True,
-        "says": "The load reported high current. INPUT reads off after the change. Switch"
-        " the load off and on at its power switch",
+        "ends": "INPUT reads off after the change. The approval has ended.",
     },
     turn_on_never_off={
         "live": "on",
-        "says": "The load reported high current at turn-on. INPUT still reads on. The"
-        " approval has ended: turn it off with load_input_off",
+        "ends": "INPUT still reads on after the turn-on. The approval has ended.",
     },
     change_never_off={
         "live": "on",
         "change": True,
-        "says": "The load reported high current. The approval has ended: turn it off with"
-        " load_input_off",
+        "ends": "INPUT still reads on after the change. The approval has ended.",
     },
-    turn_on_link_lost={
-        "live": "lost",
-        "says": "The load reported high current at turn-on.",
-    },
-    change_link_lost={
-        "live": "lost",
-        "change": True,
-        "says": "The load reported high current.",
-    },
-    turn_on_simulated={"real": True, "says": "INPUT reads off after the turn-on."},
-    change_simulated={
-        "real": True,
-        "change": True,
-        "says": "INPUT reads off after the change.",
-    },
+    turn_on_link_lost={"live": "lost"},
+    change_link_lost={"live": "lost", "change": True},
+    turn_on_simulated={"real": True},
+    change_simulated={"real": True, "change": True},
 )
 async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
-    r, says, live="off", change=False, real=False
+    r, live="off", change=False, real=False, ends=""
 ):
     a = r.adapter
     last = {"off": [a.off_reply], "on": [], "lost": [b""]}[live]
     reads = None if real else [a.on_reply] * 3 + last
     found, said = await _shuts_off(r, change, reads)
-    assert found == live and says in said, said
-    if live == "lost":
+    what = f"high {'voltage' if real else 'current'}{'' if change else ' at turn-on'}"
+    assert found == live and f"The load reported {what}. {AGAIN}" in said, said
+    assert "get a new approval" not in said and ends in said, said
+    if real or live == "lost":
         return
     assert r.live == live
-    if real:
-        assert "The load reported high voltage" in said
-        return
     warned = max(i for i, sent in enumerate(r.sent) if sent == a.measure)
     waited = r.tap.times[-1] - r.tap.times[warned]
     assert live == "off" or 0 <= waited - r.driver.off_lag_s < 0.2, waited
@@ -763,11 +769,11 @@ async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(
     third = None if between else stop
     found, said = await _shuts_off(r, change, [a.on_reply], third_read=third)
     stopped = await asyncio.wrap_future(stops[0])
-    assert found == "on" and "The load reported high current" in said
+    assert found == "on" and AGAIN in said, said
     assert stopped.structured_content["outputs"] == {"INPUT": "off"}
     sent, at = came
     assert r.sent[sent:] == [a.input, a.off, a.input, a.measure]
-    assert r.tap.times[sent + 1] - at < 0.12 and not r.sim.input_on
+    assert r.tap.times[sent + 1] - at < 0.1 and not r.sim.input_on
 
 
 @cases(
@@ -894,8 +900,8 @@ async def _lower_the_limits(r):
     program={"answers": lambda a: {a.program: [a.program_reply]}},
     tripped={
         "answers": lambda a: {a.measure: [a.trip_reply]},
-        "says": "The load reported high current. Switch the load off and on at its power"
-        " switch before you turn its input on again. No setting was sent",
+        "notice": "load last reported high current (OCP).",
+        "says": "next step: turn INPUT off with load_input_off, switch the load off and on",
     },
     input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
     limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
@@ -982,6 +988,19 @@ async def _changed(r, amps, live, says):
     assert says in " ".join(data["notes"]), data["notes"]
 
 
+async def _shut_off_by_a_change(r):
+    await r.tool("load_input_off")
+    await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
+    await r.input_on(setpoint=0.05, max_amps=0.11)
+    await _changed(r, 0.1, "off", f"The load reported high power. {AGAIN}")
+    # Ended by that alone. What follows only lets the input come on again.
+    assert not r.driver._cover_book().covers
+    r.adapter.restart(r.sim)
+    r.clock.sleep(3)
+    r.adapter.set_source(r.sim, 0, 0.2)
+    r.toggle()
+
+
 async def _overtaken_by_a_turn_off(r):
     change = r.adapter.set_number["cc"].format("0.05")
     r.worker._turn_off_waiting = lambda: change in r.sent
@@ -1047,24 +1066,7 @@ async def _taken_back_during_a_status(r):
     reconnect={"ends": lambda r: r.unplug()},
     failed_identity={"ends": _identity_fails},
     takeover={"ends": _taken_back},
-    shut_off_by_a_change={
-        "ends": partial(
-            _with_replies,
-            replies=lambda a: {
-                a.input: [a.on_reply] * 3 + [a.off_reply],
-                a.measure: [a.clear_reply, a.trip_reply],
-            },
-            call=partial(
-                _changed,
-                amps=0.05,
-                live="off",
-                says="The load reported high current. INPUT reads off after the change."
-                " Switch the load off and on at its power switch before you turn its"
-                " input on again. The approval has ended. To turn it on again, start"
-                " with load_preview_input_on.",
-            ),
-        )
-    },
+    shut_off_by_a_change={"ends": _shut_off_by_a_change},
     unreadable_after_a_change={
         "ends": partial(
             _with_replies,
@@ -1086,8 +1088,7 @@ async def _taken_back_during_a_status(r):
                 _changed,
                 amps=0.05,
                 live="on",
-                says="The load reported high current. The approval has ended: turn it off"
-                " with load_input_off",
+                says="INPUT still reads on after the change. The approval has ended.",
             ),
         )
     },
