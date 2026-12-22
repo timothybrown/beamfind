@@ -580,6 +580,31 @@ _GEN_RESYNC = (
 )
 _GEN_EXTERNAL = '            wire.startswith("SOURCE{X}:")\n            and wire.endswith(":SOURCE")\n'
 
+
+# The load's guards, in its class, its family and the search for its cable.
+_LOAD_DRIVER = "src/beamfind/load/driver.py"
+_OWON_OEL = "src/beamfind/instruments/owon_oel.py"
+_LOAD_FAMILY = "tests/instruments/test_owon_oel.py"
+
+
+def _load_check(check: str, *cases: str) -> tuple[str, ...]:
+    """The node IDs of one of the load's conformance checks, by its cases if any."""
+    names = [f"{check}[{case}]" for case in cases] or [check]
+    return tuple(f"{_LOAD_FAMILY}::test_conformance[{name}]" for name in names)
+
+
+_LOAD_STOP = (
+    "            live = report.outputs[INPUT]\n"
+    "            return report\n"
+    "        finally:\n"
+)
+_LOAD_CABLE_IDS = (
+    "        if (\n"
+    "            found_vid.lower() != vid.strip().lower()\n"
+    "            or found_pid.lower() != pid.strip().lower()\n"
+    "            or len(nodes) != 1\n"
+    "        ):\n"
+)
 MUTANTS = (
     Mutant(
         "A",
@@ -2982,6 +3007,161 @@ MUTANTS = (
             ),
         ),
         "assert story.findings() == [found]",
+    ),
+    Mutant(
+        "LOAD_SETPOINT_UNCOMPARED",
+        "a load's turn-on doesn't compare the setpoint it reads back with the one it"
+        " sent",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if readback is None or not matches(value, readback, step):\n",
+                "        if False:\n",
+            ),
+        ),
+        _load_check("a_readback_that_differs_stops_before_inp_1", "setpoint"),
+        'assert refused.is_error and f"Sent before that: {sent}." in text(refused)',
+    ),
+    Mutant(
+        "LOAD_ON_AFTER_SAFE",
+        "a load's turn-on sends INP 1 though bench_safe ran since its commit",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if ctx.unit.safe_epoch != epoch:\n",
+                "        if False:\n",
+            ),
+        ),
+        _load_check(
+            "input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped",
+            "bench_safe",
+        ),
+        "assert refused.is_error and says in text(refused), text(refused)",
+    ),
+    Mutant(
+        "LOAD_ARMED_TRIP",
+        "an armed load turn-on goes on with a trip flag set, or one it couldn't read",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                '        if (clears or unread) and ctx.authority.route != "prompt":\n',
+                "        if False:\n",
+            ),
+        ),
+        tuple(
+            "tests/test_load_arming.py::"
+            f"test_an_armed_input_on_is_refused_while_a_trip_is_latched[{flag}]"
+            for flag in ("set", "unreadable")
+        ),
+        "assert refused.is_error and says in text(refused), text(refused)",
+    ),
+    Mutant(
+        "LOAD_LIVE_UNCOMPARED",
+        "a live load change doesn't compare the mode and trip levels it reads with the"
+        " approved ones",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if mode != approved.mode:\n",
+                "        if False:\n",
+            ),
+            (
+                _LOAD_DRIVER,
+                "        if wrong := self._level_problem(levels, approved.levels):\n",
+                "        if wrong := None:\n",
+            ),
+        ),
+        _load_check(
+            "a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved",
+            "mode",
+            "volts",
+        ),
+        'assert refused.is_error and "the approval has ended" in text(refused)',
+    ),
+    Mutant(
+        "LOAD_EMPTY_IS_OFF",
+        "an empty reply to INP?, which a load in local gives, reads as off",
+        None,
+        (
+            (
+                _OWON_OEL,
+                '        return {"ON": "on", "OFF": "off"}.get(reply, "unknown")\n',
+                (
+                    '        return {"ON": "on", "OFF": "off", "": "off"}.get(\n'
+                    '            reply, "unknown"\n'
+                    "        )\n"
+                ),
+            ),
+        ),
+        (f"{_LOAD_FAMILY}::test_a_strange_inp_reply_is_unknown",),
+        'assert status.structured_content["input"] == r.live == "unknown"',
+    ),
+    Mutant(
+        "LOAD_LEFT_ON_AT_STOP",
+        "a clean stop of the service leaves a timed load on, as it does a generator",
+        None,
+        ((_LOAD_DRIVER, "            clean_stop=self._clean_stop,\n", ""),),
+        (
+            (
+                "tests/test_load_app.py::"
+                "test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead"
+                "[alone]"
+            ),
+        ),
+        'assert r.sent == [*off, "end", "save", ASK, LOCAL]',
+    ),
+    Mutant(
+        "LOAD_OTHER_CABLE",
+        "a cable in the load's USB port is taken whatever its USB IDs",
+        None,
+        ((_DISCOVERY, _LOAD_CABLE_IDS, "        if len(nodes) != 1:\n"),),
+        (
+            "tests/test_load_check.py::test_another_cable_in_the_loads_port_is_not_the_load",
+        ),
+        "assert found is None",
+    ),
+    Mutant(
+        "LOAD_STOP_NO_LOOK",
+        "a stop takes a held load to remote without asking first, which hides that the"
+        " user took its panel back, so their grant stands",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "                self._look_first(ctx)\n",
+                '                ctx.record_remote("unknown")\n',
+            ),
+        ),
+        _load_check("a_stop_that_finds_a_takeover_reports_it_and_still_turns_off"),
+        "assert r.sent == [a.input, a.remote, a.off, a.input, a.measure, a.local]",
+    ),
+    Mutant(
+        "LOAD_SILENCE_IS_OFF",
+        "a load's turn-off reports off when the reply to its read is lost",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_STOP,
+                _LOAD_STOP.replace(
+                    "        finally:\n",
+                    "        except AmbiguousIO:\n"
+                    '            live = "off"\n'
+                    "            return SafeReport(\n"
+                    "                unit=self.unit.name,\n"
+                    "                outputs={INPUT: live},\n"
+                    '                details={INPUT: "off: it no longer answers"},\n'
+                    "            )\n"
+                    "        finally:\n",
+                ),
+            ),
+        ),
+        _load_check("a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way"),
+        "assert result.is_error and a.off in r.sent",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
