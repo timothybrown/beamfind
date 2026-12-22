@@ -1,5 +1,6 @@
 """The AFG2021 adapter, bench replies and command guards."""
 
+import asyncio
 import errno
 import math
 import re
@@ -174,6 +175,19 @@ async def test_a_cover_ends_on_bench_safe_or_a_reconnect_alone(tmp_path):
         covers[r.channel] = replace(cover, generation=cover.generation - 1)
         result = await live._call(r, "wave_configure", {"frequency": 2000})
         assert result.is_error and "reconnected since" in text(result), text(result)
+
+
+@pytest.mark.anyio
+async def test_a_live_configure_nobody_approved_sends_nothing(tmp_path):
+    # Turned on at the panel, so no approval covers it. The change keeps the
+    # peaks inside the limits: only the missing approval can refuse it.
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        ADAPTER.turn_on(r.sim)
+        mark = len(r.tap.received)
+        result = await live._call(r, "wave_configure", {"frequency": 2000})
+        assert live._writes(r, mark) == [], text(result)
+        live._refused(result, "no current approval")
 
 
 @pytest.mark.anyio
@@ -1554,8 +1568,9 @@ async def test_lock_and_external_values_are_refused_on_every_route(tmp_path, com
     async with generator_rig(ADAPTER, tmp_path) as r:
         parsed = parse(r.catalog, command)
         reason = "lock" if "KLOC" in command else "external"
-        with pytest.raises(ToolError, match=reason):
-            await r.direct(command)
+        [refused] = await asyncio.gather(r.direct(command), return_exceptions=True)
+        assert r.writes == [], refused
+        assert isinstance(refused, ToolError) and reason in str(refused)
         assert not r.tap.received
         with pytest.raises(ToolError, match=reason):
             await r.run(lambda ctx: ctx.send(parsed.entry.id, parsed.args))
