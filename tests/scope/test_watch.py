@@ -31,8 +31,8 @@ ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
 NO_STIMULUS = "no Beamfind stimulus to compare"
 # What a fetch's note can't know: it looked for a stimulus before it waited.
 LATER = (
-    "A timer turning an output off while this fetch waited could also be the cause."
-    " Beamfind didn't check."
+    "A timer turning an output or a load's input off while this fetch waited could also"
+    " be the cause. Beamfind didn't check."
 )
 STOPPED_NOTICE = "the scope was sent a STOP and its trigger mode"
 
