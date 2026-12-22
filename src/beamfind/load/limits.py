@@ -61,9 +61,16 @@ _SETTINGS = {
 
 
 def checked_setpoint(
-    row: LoadModelRow, policy: ChannelPolicy, mode: str, value: float | str
+    row: LoadModelRow,
+    policy: ChannelPolicy,
+    mode: str,
+    value: float | str,
+    *,
+    highest: float | None = None,
+    why: str = "",
 ) -> tuple[float, float]:
-    """Validate before changing mode. Return the setting and the step for read-back."""
+    """Validate before changing mode. Return the setting and the step for read-back.
+    An approval can allow less than the bench limits: ``highest``, and ``why``."""
     field, symbol = _SETTINGS[mode]
     step = getattr(row, f"{field}_step")
     if step is None or (mode == "cr" and row.ohms_range is None):
@@ -72,12 +79,13 @@ def checked_setpoint(
         low, high = row.ohms_range
     else:
         low, high = 0, min(bound(policy, field, row), getattr(row, field))
+        high = high if highest is None else min(high, highest)
 
     def refused() -> ToolError:
         return ToolError(
             f"Refused {mode} setpoint {value!r}. The bench limits and {row.idn_model}"
             f" allow a plain decimal from {_exact(low)} to {_exact(high)} {symbol}"
-            f" in steps of {_exact(step)} {symbol}."
+            f" in steps of {_exact(step)} {symbol}.{why}"
         )
 
     if isinstance(value, str) and not re.fullmatch(
