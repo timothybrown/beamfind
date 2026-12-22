@@ -639,11 +639,12 @@ def unchanged(ctx: SequenceContext) -> str:
 #   settle interval.
 # - A restore. Establishes: the count kept (no change to either watch); a
 #   zero still to come may be cancelled, so a pending zero is dropped
-#   (the stricter guess). The restore watch, from the count read after it if
-#   that read began a settle interval after the write, else from the first
-#   settled read: channels it turned on (or may have) and, if it found the
-#   scope running or couldn't read its run state, every channel and digital
-#   line. A Single it stopped is a stop record as above.
+#   (the stricter guess). An offset sent again after it may zero the count, so
+#   the count is read again once settled. The restore watch, from the count read
+#   after the last write if that read began a settle interval after it, else
+#   from the first settled read: channels it turned on (or may have) and, if it
+#   found the scope running or couldn't read its run state, every channel and
+#   digital line. A Single it stopped is a stop record as above.
 # - A digital line turned on, by a restore or anything else. Establishes nothing:
 #   every acquisition records all sixteen, on or off (bench, 2026-12-22).
 # - A reconnect. The same maker, model and serial can still have the stopped
@@ -2729,9 +2730,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         on the same model and firmware. Beamfind saves the current setup
         with the reason "asked for" and returns that record as replaced.
         Restoring the setup puts back earlier settings as far as the
-        scope allows. Channel offsets can be clipped. Notes warn when saved
-        values differ from the readings after restore. Every header is checked
-        before anything is sent. The setup requests a stop, an unlocked panel
+        scope allows. The scope can clip a channel's offset as it loads the
+        setup. If it reads stopped and time allows, Beamfind then sends that
+        offset once more, and a note says so. Notes warn when saved values
+        still differ from the last readings. Every header is checked before
+        anything is sent. The setup requests a stop, an unlocked panel
         and aliases off. Check running after the restore. The scope may still
         be running or its state may be unknown. On the bench, a scope already
         stopped kept the record on screen when the restore sent its run state
@@ -2826,6 +2829,14 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ),
             )
 
+    def _resend_offsets(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        """Send once more each saved offset that read back different, now that the
+        channel's gain and scale are in place, and name the channels sent. One not
+        read, or that a check refuses, is left as it is."""
+        return []
+
     def _restore_warnings(
         self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
     ) -> list[str]:
@@ -2863,9 +2874,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._prepare_write(ctx, text)
         undo = (
             f"Setup {record.id} may have been sent, and {unit}'s settings weren't"
-            f" read back after it (not read). Setup {replaced.id} holds what it"
-            " replaced. Replaying it puts the earlier settings back as far as the"
-            " scope allows. Channel offsets can be clipped."
+            " read back after it (not read), so a channel offset the scope clipped may"
+            f" still be wrong. Setup {replaced.id} holds what it replaced. Replaying"
+            " it puts the earlier settings back as far as the scope allows."
         )
         at_stop = _StopObservation()
         # A restore can cancel a zero still to come (the evidence table).
@@ -2877,7 +2888,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # (the bench's restore silence is far longer than that).
             settled = ctx.clock() >= at_stop.at + COUNT_SETTLE_S
             after = self._status(ctx, restoring=True)
+            resent = []
+            # A run could start over at the write, so only on a stopped scope.
+            left = ctx.remaining_s()
+            if after.running is False and left >= COUNT_SETTLE_S + STATUS_SEQUENCE_S:
+                resent = self._resend_offsets(ctx, check, after)
+            if resent:
+                # The write may zero the count or leave it. Read it settled, so
+                # the watches below start from whichever it did.
+                self.sleep(COUNT_SETTLE_S)
+                settled = True
+                after = self._status(ctx, restoring=True)
             warnings = self._restore_warnings(ctx, check, after)
+            if resent:
+                warnings.insert(
+                    0,
+                    f"The saved offset of {', '.join(resent)} was sent again after the"
+                    " setup, with the gain and scale in place. Beamfind assumes this"
+                    " doesn't change the record on screen.",
+                )
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)
         except BaseException as e:
