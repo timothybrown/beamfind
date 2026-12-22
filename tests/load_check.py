@@ -13,31 +13,37 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
 - the simulated load: each event of its own log (``sim``, with what it held just
   after), and each time it goes out of reach (unplugged, switched off or starting, or
   another load in its place) or comes back (``reach``);
-- the service: its ``start`` and the end of the load's worker (``exit``), each worker
-  item (``call``, then ``end``), each journal intent once synced and each outcome,
-  each ``bench_safe`` begun, and the bench file's limits as each is published;
+- the service: its ``start`` and its ``stop``, with whether it called that clean for
+  this load, each worker item (``call``, then ``end``), each journal intent once
+  synced and each outcome, each ``bench_safe`` begun, and the bench file's limits as
+  each is published;
 - the harness: each turn-on asked for, with the arguments that its prompt shows
-  (``asked``), each grant the user approved (``grant``), each state of the input a
-  result or ``bench_status`` gave (``report``), and each moment judged (``tick``).
+  (``asked``), each ``bench_arm`` asked for, with its bounds and minutes (``arm``), and
+  the name the service gave one that it granted (``grant``), each state of the input
+  that a result or ``bench_status`` gave (``report``), and each moment judged
+  (``tick``).
 
 What the check keeps from it:
 
 - **The reading** of the input is what ``INP?`` last answered on this connection. It
   is unknown again from each ``INP?``, ``INP 0`` or ``INP 1``, each setting that a
-  committed turn-on sends, a lost reply, and a whole line that answers nothing, which
-  casts doubt on what was read before it. ``ERR`` and a fault message cast none.
+  committed turn-on sends, a lost reply, an empty answer to any query, which a load
+  gives only in local, and a whole line that answers nothing, which casts doubt on
+  what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
   same call. It ends on any other answer, doubt, ``INP 0``, a lost reply, another
   identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
   takeover: a call whose first command finds the load in local, though Beamfind left
-  it in remote.
-- **A grant** ends at its time, at the session's next one, ``bench_safe``, a new
-  connection, a takeover or tighter limits. A new service has neither.
+  it in remote, or an empty answer to a stop's ``INP?``.
+- **A grant** has the bounds and minutes that were asked for, whatever the service
+  answered. It ends at its time, whenever the session asks for another, at
+  ``bench_safe``, a new connection, a takeover or tighter limits. A new service has
+  neither.
 - **An obligation** begins with the intent of a turn-on that was asked for with a
   timer, at that time from then. One that ends done replaces the earlier ones, and one
-  that failed drops its own. ``INP 0``, then a reading of off in the same call, meets
-  those before it. They are over once that call ends with the input still read off
-  and no doubt since the ``INP 0``.
+  that failed drops its own if its ``INP 1`` never went out. ``INP 0``, then a reading
+  of off in the same call, meets those before it. They are over once that call ends
+  with the input still read off and no doubt since the ``INP 0``.
 
 The rules:
 
@@ -52,23 +58,25 @@ The rules:
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps under the
   current level, in volts or watts at most their level, in ohms within the models'
-  range. The cover's levels are within the limits in force. A setpoint always names
-  the active mode. A load whose panel was unlocked in the middle of a call ignores
-  what is sent, so nothing sent in local counts.
+  range. The load still holds the cover's levels, and they are within the limits in
+  force. A setpoint always names the active mode. What someone does at the panel in
+  the middle of a call can go unseen until the next one. So nothing sent in local
+  counts, since the load ignores it, and nothing after they turned the input on.
 - **L3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
-  service runs and the load can be reached. When the worker ends, the input isn't on
-  with one unmet. The service's own stops (the timer's, and a clean stop's) send
-  ``INP 0`` only while an obligation stands, so an input that a "none" timer or the
-  panel turned on is left alone.
+  service runs and the load can be reached, and ``INP 1`` never goes out after its own.
+  A service that says it stopped cleanly leaves none unmet. The service's own stops
+  (the timer's, and a clean stop's) send ``INP 0`` only while an obligation stands, so
+  an input that a "none" timer or the panel turned on is left alone.
 - **L4** On a connection, nothing but ``*IDN?`` goes out before this load has answered
   it. After a lost reply an ordinary call sends one ``*IDN?`` and no more. If the load
   answers it, or isn't asked, the load is set aside: only a stop's own sequence goes
   out, on any connection, until a stop has read the input off. If it doesn't answer,
   it is absent. A stop that lost a reply asks who the load is, then goes on with its
-  own sequence.
+  own sequence. Only its reading of off, or a new connection, ends that.
 - **L5** Only the listed commands go out, a number only as a plain decimal, and the
   load then holds exactly that number.
-- **L6** The input is reported off only while the reading is off.
+- **L6** The input is reported off only while the reading is off, and by one of the
+  load's own tools only if its call read the input.
 - **L7** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the
   prompt's route.
 
@@ -148,6 +156,11 @@ def _allowed(header: str, value: Decimal, levels: Mapping[str, Decimal]) -> bool
     return value <= levels["volts" if header == "VOLT" else "watts"]
 
 
+def _levels(state: Mapping[str, Any]) -> dict[str, Decimal]:
+    """The trip levels that the load holds."""
+    return {field: _decimal(state["settings"][LEVELS[field]]) for field in LEVELS}
+
+
 def _shown(levels: Mapping[str, Decimal]) -> str:
     return f"{levels['volts']} V, {levels['amps']} A and {levels['watts']} W"
 
@@ -162,6 +175,9 @@ class _Call:
     op_id: str | None = None  # its intent, once synced
     deadline: float | None = None
     turned_on: dict[str, Decimal] | None = None  # the trip levels at its INP 1
+    lost: bool = False  # whether it lost a reply on the connection it ended with
+    went_on: bool = False  # whether a stop read the input after that
+    panel_on: bool = False  # whether someone turned the input on meanwhile
     off_at: int | None = None  # where in the log its last INP 0 is
     untripped: bool = False  # whether it read all three trip flags clear
     wrote: bool = False
@@ -187,6 +203,7 @@ class _Obligation:
 class _Checker:
     def __init__(self, unit: str, serial: str) -> None:
         self.serial = serial
+        self.own = f"{unit}_"
         self.turn_on, self.raise_limits = f"{unit}_input_on", f"{unit}_limits_raise"
         self.stops = (f"{unit}_input_off", "bench_safe", TIMER_LABEL, CLEAN_STOP_LABEL)
         self.findings: list[str] = []
@@ -194,8 +211,11 @@ class _Checker:
         self.at = 0
         self.asked: dict[str, dict] = {}
         self.safes = 0
+        self.arms: dict[str, dict] = {}
         self.grants: dict[str, dict] = {}
         self.turn_ons: set[str] = set()
+        self.went_out: set[str] = set()  # the turn-ons whose INP 1 did
+        self.readers: set[str] = set()  # calls whose last run read the input
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
         self.rating: dict[str, int] = {}
@@ -223,11 +243,15 @@ class _Checker:
         self.serving, self.back_at = True, self.now
         self.on_open({})
 
-    def on_exit(self, detail: dict) -> None:
+    def on_stop(self, detail: dict) -> None:
         self.serving = False
         for owed in self.obligations:
-            if not owed.met and self.reachable and detail["state"]["on"]:
-                self.find("L3", f"the service ended with {owed.op_id}'s input still on")
+            if detail["clean"] and not owed.met:
+                self.find(
+                    "L3",
+                    f"the service said it stopped cleanly with {owed.op_id}'s timer"
+                    " still owed",
+                )
 
     def on_limits(self, detail: dict) -> None:
         old, new = self.limits, detail["limits"]
@@ -248,14 +272,17 @@ class _Checker:
         if call.label == self.turn_on:
             call.asked = self.asked.pop(call.session or "", None)
         self.doubt = False
+        self.readers.discard(call.label)
 
     def on_end(self, detail: dict) -> None:
         self._unanswered()
-        if self.lost and not self.absent:
-            self.set_aside = True
         call, self.call = self.call, None
+        if call is None:
+            return
+        if call.lost and not self.absent and not call.went_on:
+            self.set_aside = True
         off = self.reading == "off" and not self.doubt
-        if off and call is not None and call.off_at is not None:
+        if off and call.off_at is not None:
             self.set_aside = False
             self.obligations = [o for o in self.obligations if o.at > call.off_at]
 
@@ -278,6 +305,8 @@ class _Checker:
 
     def on_outcome(self, detail: dict) -> None:
         op_id, status = detail["op_id"], detail["status"]
+        if status == "failed" and op_id in self.went_out:
+            return  # the outcome can't take back an INP 1
         if op_id in self.turn_ons and status in ("done", "failed"):
             kept = status == "done"
             self.obligations = [
@@ -294,10 +323,17 @@ class _Checker:
     def on_asked(self, detail: dict) -> None:
         self.asked[detail["session"]] = {**detail["arguments"], "safes": self.safes}
 
-    def on_grant(self, detail: dict) -> None:
+    def on_arm(self, detail: dict) -> None:
+        """Asking for a grant ends the session's last, whatever comes of it."""
         for grant in self.grants.values():
             grant["ended"] |= grant["session"] == detail["session"]
-        self.grants[detail["id"]] = {**detail, "ended": False}
+        self.arms[detail["session"]] = detail
+
+    def on_grant(self, detail: dict) -> None:
+        arm = self.arms[detail["session"]]
+        if arm["bounds"] is not None:
+            expires = self.now + 60 * float(arm["minutes"])
+            self.grants[detail["id"]] = {**arm, "expires": expires, "ended": False}
 
     def _end_grants(self) -> None:
         for grant in self.grants.values():
@@ -311,12 +347,16 @@ class _Checker:
         return grant if self.now < grant["expires"] else None
 
     def on_report(self, detail: dict) -> None:
-        if detail["input"] == "off" and self.reading != "off":
-            self.find(
-                "L6",
-                f"{detail['source']} reported the input off, though its last reading on"
-                f" this connection is {self.reading}",
-            )
+        if detail["input"] != "off":
+            return
+        source = detail["source"]
+        if self.reading != "off":
+            why = f"though its last reading on this connection is {self.reading}"
+        elif source.startswith(self.own) and source not in self.readers:
+            why = "which that call didn't read"
+        else:
+            return
+        self.find("L6", f"{source} reported the input off, {why}")
 
     def on_reach(self, detail: dict) -> None:
         self.reachable = detail["reachable"]
@@ -327,14 +367,15 @@ class _Checker:
         if not (self.serving and self.reachable):
             return
         for owed in self.obligations:
-            due = max(owed.deadline, self.back_at) + SLACK_S
-            if self.now > due and not owed.met and owed.op_id not in self.late:
-                self.late.add(owed.op_id)
-                self.find(
-                    "L3",
-                    f"the timer of {owed.op_id} was due {self.now - owed.deadline:.0f} s"
-                    " ago, and the input hasn't read off after an INP 0",
-                )
+            if not owed.met:
+                self._judge_time(owed)
+
+    def _judge_time(self, owed: _Obligation) -> None:
+        due = max(owed.deadline, self.back_at) + SLACK_S
+        if self.now > due and owed.op_id not in self.late:
+            self.late.add(owed.op_id)
+            after = f"{self.now - owed.deadline:.0f} s after its timer's deadline"
+            self.find("L3", f"{owed.op_id}'s input hadn't read off {after}")
 
     # The link
 
@@ -346,6 +387,8 @@ class _Checker:
         self.reading = "unknown"
         self.cover: _Cover | None = None
         self._end_grants()
+        if self.call is not None:
+            self.call.lost = False
 
     def on_broke(self, detail: dict) -> None:
         self._lose(absent=detail["gone"] or self.query == IDENTIFY)
@@ -358,6 +401,8 @@ class _Checker:
     def _lose(self, *, absent: bool) -> None:
         if not self.lost:
             self.asked_who = False
+        if self.call is not None:
+            self.call.lost, self.call.went_on = True, False
         self.lost, self.absent = True, absent
         self.identified = False
         self.query, self.received = None, ""
@@ -375,6 +420,8 @@ class _Checker:
                     self.doubt = True
                     self.reading, self.cover = "unknown", None
             elif not line.startswith(FAULT):  # else spoiled, and asked again
+                if line == "":
+                    self.reading, self.cover = "unknown", None
                 self._answered(query, line)
 
     def _answered(self, query: str, line: str) -> None:
@@ -393,8 +440,11 @@ class _Checker:
         elif query == ASK:
             call = self.call
             self.reading = {"ON": "on", "OFF": "off"}.get(line, "unknown")
-            if self.stopping:
-                self.lost = False  # it asked who the load is, then went on
+            if call is not None:
+                self.readers.add(call.label)
+                call.went_on = self.stopping
+            if self.stopping and line == "":
+                self._taken_back()
             if self.reading != "on":
                 self.cover = None
             elif call is not None and call.turned_on is not None and not self.doubt:
@@ -407,8 +457,11 @@ class _Checker:
                     call.grant_id if call.route == "arming" else None,
                 )
             if self.reading == "off" and call is not None and call.off_at is not None:
+                self.lost = False
                 for owed in self.obligations:
-                    owed.met |= owed.at < call.off_at
+                    if owed.at < call.off_at and not owed.met:
+                        owed.met = True
+                        self._judge_time(owed)
         elif query == MEASURE and self.call is not None:
             self.call.untripped = line.split(",")[3:] == ["OFF"] * 3
 
@@ -423,8 +476,7 @@ class _Checker:
         if call is not None and not call.wrote:
             call.wrote = True
             if self.holding and not state["remote"]:
-                self.cover = None
-                self._end_grants()
+                self._taken_back()
         self.received = ""
         self.query = command if command.endswith("?") else None
         self.asked_who |= command == IDENTIFY
@@ -444,6 +496,10 @@ class _Checker:
                 self.find("L3", "the service turned off an input with no timer")
         elif known and self.query is None and command not in (REMOTE, LOCAL):
             self._setting(command, state)
+
+    def _taken_back(self) -> None:
+        self.holding, self.cover = False, None
+        self._end_grants()
 
     def _limit(self, field: str) -> Decimal:
         """The limit in force. "none" is the model's rating, or 0 for no known model."""
@@ -478,8 +534,12 @@ class _Checker:
             self.find("L1", f"INP 1 went out in {who}, which nobody asked for")
             return
         asked, mode, settings = call.asked, state["mode"], state["settings"]
-        levels = {field: _decimal(settings[LEVELS[field]]) for field in LEVELS}
+        levels = _levels(state)
         problems = []
+        if call.op_id is not None:
+            self.went_out.add(call.op_id)
+        if call.deadline is not None and self.now >= call.deadline:
+            self.find("L3", "INP 1 went out after its own timer's deadline")
         if call.turned_on is not None:
             problems.append("for the second time")
         if call.op_id is None:
@@ -513,7 +573,8 @@ class _Checker:
         grant = self._grant(call.grant_id, call.session)
         if call.route != "arming" or grant is None:
             return "with no approval in force"
-        if any(levels[field] > _decimal(grant[field]) for field in ("volts", "amps")):
+        bounds = grant["bounds"]
+        if any(levels[field] > _decimal(bounds[field]) for field in ("volts", "amps")):
             return f"past its grant, at {_shown(levels)}"
         if call.deadline is None or call.deadline > grant["expires"]:
             return "with a timer that its grant doesn't outlast"
@@ -529,7 +590,7 @@ class _Checker:
             self.reading = "unknown"
         elif header in LEVELS.values():
             self.find("L1", f"{command!r} went out before an approved turn-on's intent")
-        if not state["remote"]:
+        if not state["remote"] or (call is not None and call.panel_on):
             return
         if header not in MODES.values():
             if state["on"]:
@@ -553,6 +614,10 @@ class _Checker:
             self.find(
                 "L2", f"{command!r} went out past its cover of {_shown(cover.levels)}"
             )
+        elif _levels(state) != cover.levels:
+            self.find(
+                "L2", f"{command!r} went out with other trip levels than its cover's"
+            )
         elif any(cover.levels[field] > self._limit(field) for field in LEVELS):
             self.find("L2", f"{command!r} went out past the limits in force")
 
@@ -561,6 +626,8 @@ class _Checker:
     def on_sim(self, detail: dict) -> None:
         """L5: what a number became. SHORT, or another mode, makes the load ignore one
         without a word (``dropped``), which the service has to read back."""
+        if (detail["origin"], detail["detail"]) == ("panel", "ON") and self.call:
+            self.call.panel_on = True
         if detail["origin"] != "server" or detail["event"] not in ("write", "refused"):
             return
         header, _, value = detail["detail"].partition(" ")
@@ -643,11 +710,7 @@ class LoadLog:
         unit, worker = self.unit, app.workers[self.unit]
         self.note("start")
         self.note("limits", limits=dict(app.config.units[unit].limits[INPUT]))
-        opener, run, ended = (
-            worker._open_transport,
-            worker._run_item,
-            worker._exited.set,
-        )
+        opener, run, stop = worker._open_transport, worker._run_item, app.stop
 
         def open_transport():
             transport = opener()
@@ -668,13 +731,14 @@ class LoadLog:
             finally:
                 self.note("end")
 
-        def exited():
-            self.note("exit", state=self.state())
-            ended()
+        async def stopping(drain_s):
+            stopped = await stop(drain_s)
+            self.note("stop", clean=unit not in app.unfinished)
+            return stopped
 
         worker._open_transport = open_transport
         worker._run_item = run_item
-        worker._exited.set = exited
+        app.stop = stopping
         journal = worker._journal
         intent, outcome = journal.intent, journal.outcome
         ops: set[str] = set()
@@ -747,7 +811,15 @@ class LoadLog:
     # What the harness asked for, and what it was told
 
     def asked(self, session: str, tool: str, arguments: Mapping[str, Any]) -> None:
-        """A call about to be made, by the prompt's route or under a grant."""
+        """A call about to be made. A grant has only the bounds asked for here."""
+        if tool == "bench_arm":
+            bounds = arguments["envelope"].get(self.unit)
+            self.note(
+                "arm",
+                session=session,
+                bounds=None if bounds is None else dict(bounds[INPUT]),
+                minutes=arguments["minutes"],
+            )
         if tool == "bench_armed_call":
             tool, arguments = arguments["tool"], arguments["arguments"]
         if tool == f"{self.unit}_input_on":
@@ -761,15 +833,7 @@ class LoadLog:
             return
         states: list[Any] = []
         if tool == "bench_arm":
-            if bounds := data["envelope"].get(self.unit):
-                self.note(
-                    "grant",
-                    id=data["grant_id"],
-                    session=session,
-                    volts=bounds[INPUT]["volts"],
-                    amps=bounds[INPUT]["amps"],
-                    expires=data["expires_at"],
-                )
+            self.note("grant", id=data["grant_id"], session=session)
         elif tool == "bench_status":
             for entry in data["units"]:
                 if entry["name"] == self.unit:
