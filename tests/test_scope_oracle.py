@@ -308,6 +308,58 @@ def test_03_a_trigger_straddling_the_other_units_write(catalog, fault):
     )
 
 
+# The sessionless turn-off as the observer logs it, under the session it counts for,
+# and two of the session's own writes.
+TIMER = ("afg", "A", "service timer")
+OUTPUT_ON, OUTPUT_OFF = ("afg", "A", "afg_output_on"), ("afg", "A", "afg_output_off")
+
+
+@pytest.mark.parametrize(
+    ("began", "writes", "reported", "reason"),
+    [
+        (1.4, [(3.8, *TIMER)], None, None),
+        (1.4, [(1.2, *OUTPUT_ON), (3.8, *TIMER)], (1.2, *OUTPUT_ON), None),
+        (1.4, [(3.8, *OUTPUT_OFF)], None, "labelled a trigger too far before"),
+        (
+            1.4,
+            [(1.2, *OUTPUT_ON), (1.7, *TIMER)],
+            (1.2, *OUTPUT_ON),
+            "reported a stimulus other than its newest observed write",
+        ),
+        (2.4, [(2.4, *TIMER)], None, "omitted the note for a straddling trigger"),
+    ],
+    ids=[
+        "timer_after_trigger",
+        "timer_after_trigger_and_stimulus",
+        "own_write_after_trigger",
+        "timer_before_trigger",
+        "timer_as_the_fetch_begins",
+    ],
+)
+def test_03_a_timer_turn_off_during_a_fetch(catalog, began, writes, reported, reason):
+    transcript = Transcript(catalog)
+    arm = transcript.sequence("arm", "scope_arm")
+    fetch = transcript.sequence("fetch", "scope_fetch", arm=arm, end_wall=4.0)
+    transcript.settings(arm)
+    run = transcript.run(arm)
+    transcript.observed.arms.append(ArmWindow(arm, run, 4.0))
+    transcript.command(fetch, "TRIGger:A:MODe?", "NORM", t=began)
+    record = transcript.record()  # triggered at 2.0
+    transcript.command(fetch, "TRIGger:A:MODe?", "NORM", t=2.5)
+    transcript.transfer(fetch)
+    transcript.busy()
+    transcript.observed.other_writes.extend(writes)
+    transcript.outcome(
+        fetch,
+        label="triggered",
+        capture_id="capture",
+        samples={"CH1": record.codes["CH1"]},
+        bracket=(1.9, 2.1),
+        stimulus=reported,
+    )
+    transcript.judge(3, reason is not None, reason)
+
+
 @pytest.mark.parametrize(
     ("action", "note", "refused", "broken"),
     [
