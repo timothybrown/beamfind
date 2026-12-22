@@ -1762,13 +1762,6 @@ class TekMSO2000Family(ScopeDriver):
 
     def _direct_channels(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         """Check the model's inputs before a direct query or a set's snapshot."""
-        if parsed.entry.id in {"horizontal.digital_record", "horizontal.digital_rate"}:
-            row = self._row(ctx)
-            if not row.digital_channels:
-                raise ToolError(
-                    f"{self.unit.name} ({row.idn_model}) has no digital lines",
-                    unit=self.unit.name,
-                )
         for name in WIRE_INFIX.findall(parsed.form.wire):
             if f"CH{{{name}}}" in parsed.form.wire and name in parsed.args:
                 self._channel(ctx, f"CH{parsed.args[name]}")
@@ -1783,10 +1776,24 @@ class TekMSO2000Family(ScopeDriver):
                 self._channel(ctx, value)
             elif re.fullmatch(r"D\d+", value):
                 self._direct_line(ctx, value)
+        # Logic headers without a D infix can also hang a DPO.
+        if (
+            parsed.entry.id.startswith("logic.")
+            or parsed.entry.id
+            in {"horizontal.digital_record", "horizontal.digital_rate"}
+            or parsed.args.get("type") == "LOGIC"
+            or parsed.args.get("source") == "DIGITAL"
+        ):
+            row = self._row(ctx)
+            if not row.digital_channels:
+                raise ToolError(
+                    f"{self.unit.name} ({row.idn_model}) has no digital lines",
+                    unit=self.unit.name,
+                )
 
     def _direct_line(self, ctx: SequenceContext, line: str) -> None:
         row = self._row(ctx)
-        if not 0 <= int(line[1:]) < row.digital_channels:
+        if row.source_number(line) is None:
             raise ToolError(
                 f"{self.unit.name} ({row.idn_model}) has no digital line {line}",
                 unit=self.unit.name,

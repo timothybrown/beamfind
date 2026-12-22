@@ -969,3 +969,18 @@ async def test_filter_above_model_bandwidth_is_unread_even_if_repeated(tmp_path)
         r.tap.rewrite = rewrite
         raw = await r.call("waveform_read", "CH1", width=1)
         assert raw.filter_hz is None and len(raw.codes) == 125_000
+
+
+@pytest.mark.parametrize(
+    "text", ["TRIG:A:LOGI:CLA?", "TRIG:A:LOGI:INP:CH1 X", "TRIG:A:TYP LOG"]
+)
+def test_direct_logic_without_a_line_refused_on_dpo(text):
+    driver = FAMILY(scope_unit(FAMILY))
+    parsed = parse(load_catalog(FAMILY.catalog_path()), text)
+    row = FAMILY.row_for("TEKTRONIX", "DPO2024B")
+    ctx = SimpleNamespace(unit=SimpleNamespace(identity=Identity(row, SERIAL, "v1.56")))
+    with pytest.raises(ToolError, match="DPO2024B"):
+        if parsed.kind == "query":
+            driver.before_query(ctx, parsed)
+        else:
+            driver.direct_snapshot(ctx, parsed)
