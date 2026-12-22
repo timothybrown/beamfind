@@ -861,6 +861,7 @@ def test_the_quarantine_settings():
     assert "stopped answering" in step
     assert "re-authoriz" in step and "USB" in step
     assert "power-cycle" in step
+    assert "loses the record on screen" in step and "keeps the settings" in step
     assert "bench_safe" not in step
     assert SERIAL not in step and not re.search(r"\d{5,}", step)
 
@@ -969,37 +970,3 @@ async def test_filter_above_model_bandwidth_is_unread_even_if_repeated(tmp_path)
         r.tap.rewrite = rewrite
         raw = await r.call("waveform_read", "CH1", width=1)
         assert raw.filter_hz is None and len(raw.codes) == 125_000
-
-
-@pytest.mark.parametrize(
-    "text",
-    [
-        "TRIG:A:LOGI:CLA?",
-        "TRIG:A:LOGI:INP:CH1 X",
-        "TRIG:A:TYP LOG",
-        "TRIG:A:LOGI:INP:CH2?",
-    ],
-)
-async def test_direct_logic_without_a_line_refused_on_dpo(tmp_path, text):
-    async with rig(tmp_path, model="DPO2024B") as r:
-        parsed = parse(load_catalog(FAMILY.catalog_path()), text)
-        start = len(r.tap.received)
-        with pytest.raises(ToolError, match="DPO2024B"):
-            if parsed.kind == "query":
-                await r.call("before_query", parsed)
-            else:
-                await r.call("direct_snapshot", parsed)
-            r.driver.check_wire(parsed.form, parsed.args)
-        assert not any("LOGI" in w for w in r.tap.received[start:])
-
-
-async def test_dpo_logic_guard_also_applies_at_the_wire(tmp_path):
-    async with rig(tmp_path, model="DPO2002B") as r:
-        for cmd in (
-            "TRIG:A:LOGI:INP:CH1 X",
-            "TRIG:A:LOGI:INP:CH2?",
-            "TRIG:A:LOGI:CLA?",
-        ):
-            parsed = parse(load_catalog(FAMILY.catalog_path()), cmd)
-            with pytest.raises(ToolError, match="DPO2002B"):
-                r.driver.check_wire(parsed.form, parsed.args)

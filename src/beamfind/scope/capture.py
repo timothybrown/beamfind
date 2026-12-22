@@ -1891,7 +1891,8 @@ def arm_new(
         lines = _line_settings(driver, ctx, plan.asked)
         _stop(driver, ctx)
         restore = original
-        if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
+        conditions = driver.trigger_set(ctx, TriggerChange(mode="normal"))
+        if conditions.mode != "normal":
             raise ToolError("couldn't confirm Normal trigger mode", unit=unit)
         driver.arm_single(ctx)
         seq = CaptureSequence(
@@ -1942,6 +1943,7 @@ def arm_new(
         settings_at_arm={
             "acquisition_mode": mode,
             "timebase": asdict(base),
+            "trigger": asdict(conditions),
             "channels": channels,
             "lines": {line: lines[line] for line in plan.asked.lines},
         },
@@ -1975,17 +1977,26 @@ _SETTING_LABELS = {
     "delay_on": "delay mode",
     "record_length_nominal": "record length",
     "record_length_actual": "acquired record length",
+    "level_v": "level",
+    "holdoff_s": "holdoff",
 }
 
 
 def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
-    """Refuse a record taken with other timebase or channel settings than the
-    arm's: a change at the panel while armed starts a new acquisition."""
+    """Refuse a record taken with other timebase, channel or trigger settings than
+    the arm's: a change at the panel while armed starts a new acquisition."""
     pairs = [("the timebase", at_arm["timebase"], read["timebase"])]
     pairs += [
         (ch, settings, read["channels"].get(ch, {}))
         for ch, settings in at_arm.get("channels", {}).items()
     ]
+    was, now = at_arm["trigger"], read["trigger"]
+    # Another type or source has other conditions, so what it leaves empty wasn't
+    # unread: the change that was read says enough.
+    changes = {
+        k: v for k, v in was.items() if None not in (v, now.get(k)) and now[k] != v
+    }
+    pairs.append(("the trigger", changes or was, now))
     for what, before, after in pairs:
         # A setting read at the arm but not now: no evidence either way.
         unread = [

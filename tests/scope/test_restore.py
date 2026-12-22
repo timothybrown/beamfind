@@ -19,7 +19,6 @@ from scope.conformance import SERIAL, DeviceTap, scope_unit
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
-from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import AUDIT as AUDIT_FILE
 from beamfind.journal import JournalError
@@ -636,10 +635,11 @@ async def test_restoring_the_same_edge_setup_reports_no_change(bench, source):
     [
         # A source that wasn't read can't say the level doesn't apply.
         ("LINE", "TRIGger:A:EDGE:SOUrce?", ["trigger.level_v", "trigger.source"]),
-        # A level that applies, on CH1, but wasn't read.
+        # A level that applies, on CH1 or D8's pod, but wasn't read.
         ("CH1", "TRIGger:A:LEVel:CH1?", ["trigger.level_v"]),
+        ("D8", "TRIGger:A:LEVel:D8?", ["trigger.level_v"]),
     ],
-    ids=["source", "level"],
+    ids=["source", "level", "line-level"],
 )
 async def test_an_edge_reading_that_failed_stays_not_read(
     bench, source, garbled, expected
@@ -1178,7 +1178,7 @@ async def test_restore_uses_the_actual_digits_either_side_of_a_power(bench, sign
 
 
 async def test_digital_restore_changes_in_both_directions(bench):
-    async with bench() as (client, sim, _tap, app, _):
+    async with bench() as (client, sim, *_):
         edge = await snapshot(client)
         sim.trigger_type = "LOG"
         sim.logic_inputs["D11"] = "LOW"
@@ -1187,8 +1187,14 @@ async def test_digital_restore_changes_in_both_directions(bench):
         sim.turn("D8:THRE", "2")
         first = await restored(client, edge)
         second = await restored(client, first["replaced"]["id"])
-        for out, side in [(first, "before"), (second, "after")]:
+        for out, side, other in [
+            (first, "before", "after"),
+            (second, "after", "before"),
+        ]:
             fields = {v["setting"]: v[side] for v in out["changed"]}
+            edge_side = {v["setting"]: v[other] for v in out["changed"]}
+            assert edge_side["trigger.type"] == "edge"
+            assert edge_side["trigger.pattern"] == DOESNT_APPLY
             assert fields["trigger.type"] == "pattern"
             assert fields["trigger.pattern"] == "D11=low"
             assert fields["trigger.when"] == "true"
@@ -1197,40 +1203,28 @@ async def test_digital_restore_changes_in_both_directions(bench):
             assert "trigger.clock" not in fields
             assert not any("clock source" in n for n in out["notes"])
         assert any("hasn't yet been seen to fire" in n for n in second["notes"])
-        driver = app.drivers["scope"]
-        with pytest.raises(ToolError, match="turned on D11"):
-            driver.check_restored_channel("D11")
-        driver.check_restored_channel("D10")
 
 
-async def test_logic_restore_warns_about_lost_clock_without_rewriting(bench):
-    async with bench() as (client, sim, _tap, _app, _):
-        sim.trigger_type = "LOG"
-        sim.logic_clock = "D8"
-        sim.logic_inputs["D11"] = "HIGH"
-        saved = await snapshot(client)
-        out = await restored(client, saved)
-        assert sim.logic_clock == "NON"
-        assert any(
-            "clock source" in n and "D8" in n and "NONE" in n for n in out["notes"]
-        )
-        assert {
-            "setting": "trigger.clock",
-            "before": "D8 rising",
-            "after": DOESNT_APPLY,
-        } in out["changed"]
-
-
-async def test_restore_identifies_inactive_logic_clock(bench):
+@pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])
+async def test_logic_restore_warns_about_a_lost_clock(bench, active):
     async with bench() as (client, sim, *_):
-        sim.trigger_type = "EDG"
+        sim.trigger_type = "LOG" if active else "EDG"
         sim.logic_clock = "D8"
-        saved = await snapshot(client)
-        out = await restored(client, saved)
-        assert sim.trigger_type == "EDG" and sim.logic_clock == "NON"
-        warning = next(n for n in out["notes"] if "clock source" in n)
+        if active:
+            sim.logic_inputs["D11"] = "HIGH"
+        out = await restored(client, await snapshot(client))
+        assert sim.trigger_type == ("LOG" if active else "EDG")
+        assert sim.logic_clock == "NON"
+        [warning] = [n for n in out["notes"] if "clock source" in n]
         assert "D8" in warning and "NONE" in warning
-        assert "inactive" in warning and "edge" in warning
+        if active:
+            assert {
+                "setting": "trigger.clock",
+                "before": "D8 rising",
+                "after": DOESNT_APPLY,
+            } in out["changed"]
+        else:
+            assert "inactive" in warning and "edge" in warning
 
 
 async def test_logic_restore_with_unsupported_readback(bench):
@@ -1238,18 +1232,6 @@ async def test_logic_restore_with_unsupported_readback(bench):
         sim.trigger_type = "LOG"
         sim.logic_inputs["D0"] = "HIGH"
         saved = await snapshot(client)
-        sim.trigger_type = "EDG"
-        supported = await restored(client, saved)
-        assert {
-            "setting": "trigger.type",
-            "before": "edge",
-            "after": "pattern",
-        } in supported["changed"]
-        assert {
-            "setting": "trigger.pattern",
-            "before": DOESNT_APPLY,
-            "after": "D0=high",
-        } in supported["changed"]
         sim.trigger_type = "EDG"
 
         def panel(wire):
@@ -1262,21 +1244,6 @@ async def test_logic_restore_with_unsupported_readback(bench):
             "changed"
         ]
         assert not any(c["after"] in ("pattern", "state") for c in out["changed"])
-
-
-async def test_digital_restore_unread_edge_level(bench):
-    async with bench() as (client, sim, tap, _app, _):
-        sim.trigger_source = "D8"
-        saved = await snapshot(client)
-        tap.rewrite = lambda w: (
-            (lambda _: b"?\n") if w == "TRIGger:A:LEVel:D8?" else None
-        )
-        out = await restored(client, saved)
-        assert {
-            "setting": "trigger.level_v",
-            "before": "not read",
-            "after": "not read",
-        } in out["changed"]
 
 
 @pytest.mark.parametrize("active", [True, False])

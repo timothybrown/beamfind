@@ -1280,17 +1280,42 @@ async def turn_on_d0(r, **options):
     await tool(r, "scope_configure", digital={"lines": lines}, **options)
 
 
-@pytest.mark.parametrize("path", ["configure", "capture", "arm", "restore"])
-async def test_lines_beamfind_turned_on_after_the_record_are_refused(bench, path):
+RESTORED = "every digital line was off until a setup restore turned on D0"
+MAYBE_RESTORED = RESTORED.replace("turned", "may have turned")
+
+
+@pytest.mark.parametrize(
+    ("path", "names", "why"),
+    [
+        ("configure", ["D0"], FIRST_LINE),
+        ("capture", ["D0"], FIRST_LINE),
+        ("arm", ["D0"], FIRST_LINE),
+        ("restore", ["D0"], RESTORED),
+        # One transfer sends every line, so one turned on after the restore is no newer.
+        ("restore", ["CH4", "D8"], RESTORED),
+        ("restore_unread", ["CH4", "D8"], MAYBE_RESTORED),
+    ],
+)
+async def test_lines_beamfind_turned_on_after_the_record_are_refused(
+    bench, path, names, why
+):
+    restored = path.startswith("restore")
     async with bench() as r:
-        r.sim.lines["D0"].on = path == "restore"
+        r.sim.lines["D0"].on = restored
         snap = await tool(r, "scope_setup_snapshot")
         r.sim.lines["D0"].on = False
         panel_single(r)
         if path == "configure":
             await turn_on_d0(r)
-        elif path == "restore":
+        elif restored:
+            if path == "restore_unread":
+                sent = r.tap.received
+                r.reply("SELect:D0?", b"?", when=lambda: "*RST;" in "".join(sent))
             await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+            r.tap.rewrite = None
+            if "D8" in names:
+                lines = {"D8": {"enabled": True}}
+                await tool(r, "scope_configure", digital={"lines": lines})
         elif path == "capture":
             r.quiet()
             await r.call(channels=["D0"], timeout_s=0, refusal="no trigger")
@@ -1299,27 +1324,43 @@ async def test_lines_beamfind_turned_on_after_the_record_are_refused(bench, path
             await tool(r, "scope_arm", channels=["D0"])
             await tool(r, "scope_configure", run=False)
         assert r.sim.lines["D0"].on
-        why = "a setup restore turned on D0" if path == "restore" else FIRST_LINE
-        message = await screen(r, "D0", refusal=why)
+        message = await screen(r, *names, refusal=why)
         assert "take a new capture" in message
-        assert ("channels can still be read" in message) == (path != "restore")
+        assert ("channels can still be read" in message) != restored
         read_only(r)
 
 
 @pytest.mark.parametrize(
-    "case", ["completed", "another_on", "one_unread", "running", "run_too", "single"]
+    "case",
+    [
+        "completed",
+        "another_on",
+        "restored",
+        "one_unread",
+        "running",
+        "run_too",
+        "single",
+    ],
 )
 async def test_lines_that_may_be_in_the_record_are_read(bench, case):
     async with bench() as r:
         r.sim.time_scale = 0.001  # no rolling, which leaves the count at 1
-        r.sim.lines["D1"].on = case == "another_on"
+        r.sim.lines["D1"].on = case in ("another_on", "restored")
+        if case == "restored":
+            r.sim.lines["D0"].on = True
+            snap = await tool(r, "scope_setup_snapshot")
+            r.sim.lines["D0"].on = False
         if case != "single":  # one after a count of 0
             panel_single(r)
         if case == "one_unread":
             r.reply("SELect:D5?", b"?")
         elif case == "running":
             r.sim.press_run()
-        await turn_on_d0(r, **({"run": True} if case == "run_too" else {}))
+        if case == "restored":
+            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+            await screen(r, "D0", refusal="a setup restore turned on D0")
+        else:
+            await turn_on_d0(r, **({"run": True} if case == "run_too" else {}))
         r.tap.rewrite = None
         if case == "completed":
             await screen(r, "D0", refusal=FIRST_LINE)
@@ -1329,4 +1370,5 @@ async def test_lines_that_may_be_in_the_record_are_read(bench, case):
         elif r.sim.running:
             r.clock.sleep(4)
             r.sim.press_stop()
-        assert LINES_REUSED in (await screen(r, "D0"))["notes"]
+        line = "D1" if case == "restored" else "D0"
+        assert LINES_REUSED in (await screen(r, line))["notes"]

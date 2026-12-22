@@ -403,7 +403,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " redundant SETH group to keep :SET out of the text. The bench included"
         " it even then. Expect the clock input write to turn a saved state"
         " trigger back into a pattern (user manual p. 68). Check by restoring a"
-        " setup clocked on D8 and reading its clock back. "
+        " setup clocked on D8 and reading its clock back. The bench never sent SET?"
+        " with the data source on DIGital, nor replayed a setup that holds it."
+        " Assume both go as with a channel. Check by doing both after a digital"
+        " transfer. "
         "Not yet settled on the bench."
     ),
     (
@@ -725,7 +728,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " 4 s. Apply the panel rule (user manual p. 68) to remote writes too."
         " Writing the clock input even as X clears the clock. Treat changes as"
         " level writes for restarts and counting. Keep the existing edge timings"
-        " for fills and counts. A pending script lasts until it fires or is replaced. "
+        " for fills and counts. A pending script lasts until it fires or is replaced."
+        " The steps of the time limit and of the holdoff aren't known, so apply none"
+        " and keep a time as sent. Check by setting each to 25 ns and reading it back. "
         "Not yet settled on the bench."
     ),
     (

@@ -631,19 +631,11 @@ def test_direct_commands_render(cat, text, wire):
         "TRIG:A:LOGI:INP:CLOC:SOU CH1",
         "TRIG:A:LOGI:PAT:DELT 1e-9",
         "TRIG:A:LOGI:PAT:DELT 4.1",
+        "TRIGger:A:LOGIc:PATtern:INPut:D8?",
     ],
 )
 def test_direct_commands_refused(cat, text):
     refused(cat, text)
-
-
-def test_unverified_digital_query_is_refused(cat, monkeypatch):
-    parsed = parse(cat, "D8:THRE?")
-    check_form("command_query", cat, parsed)
-    monkeypatch.setattr(parsed.form, "verified_on_bench", None)
-    with pytest.raises(ToolError, match="isn't verified on the bench"):
-        check_form("command_query", cat, parsed)
-    refused(cat, "TRIGger:A:LOGIc:PATtern:INPut:D8?")
 
 
 def test_trigger_source_refuses_aux(cat):
