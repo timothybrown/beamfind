@@ -276,7 +276,7 @@ async def test_a_simulated_scope_gets_the_simulated_usb_link(tmp_path):
         assert worker._usb.serial == SERIAL
         assert worker._usb._clock == clock.monotonic  # the App's clock
         assert worker._usb_path == SIM_USB_PATH
-        assert worker._link == worker._usb.current  # read as it opened
+        assert worker._recovery.link == worker._usb.current  # read as it opened
         assert worker._kernel_log is sim_usb.kernel_lines
         supply = app.workers["supply"]
         assert supply._usb is None

@@ -439,6 +439,7 @@ _USBTMC = "src/beamfind/transports/usbtmc.py"
 _CAPTURE = "src/beamfind/scope/capture.py"
 _SCOPE_DRIVER = "src/beamfind/scope/driver.py"
 _WATCH = "src/beamfind/scope/watch.py"
+_INCIDENT = "src/beamfind/scope/incident.py"
 _DISCOVERY = "src/beamfind/transports/discovery.py"
 _JOURNAL = "src/beamfind/journal.py"
 _GUARDS = "tests/scope/test_safety_guards.py"
@@ -2477,7 +2478,7 @@ MUTANTS = (
         None,
         (
             (
-                _WORKERS,
+                _INCIDENT,
                 "return incident.reset_by_reauthorization and device == dead",
                 "return device == dead",
             ),

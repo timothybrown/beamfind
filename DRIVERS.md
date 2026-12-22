@@ -403,7 +403,8 @@ Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724
 clear hung a busy scope on the bench. The scope class requires `clear_safe_when_busy=False` and
 `stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
 USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
-`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine.
+`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
+(`src/beamfind/scope/incident.py`).
 
 ## 4. Classify each tool and command form
 

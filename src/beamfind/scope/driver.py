@@ -31,8 +31,8 @@ implements the hooks.
   a scope unit's worker uses, so that neither request reaches the device
   (``bar_class_requests``); a family's own ``open_transport`` must return a
   UsbtmcTransport over the real node's port, or the unit fails closed. A scope has
-  no outputs, so its quarantine ends by re-enumeration (the worker's quarantine
-  incident).
+  no outputs, so its quarantine ends by re-enumeration (a quarantine incident,
+  ``beamfind.scope.incident``).
 - **Services.** The App attaches the driver's ``DriverServices`` once as it starts
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them. A scope whose attach

@@ -29,14 +29,16 @@ from beamfind.instruments.base import Driver, ModelRow, ToolError, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.leases import UNUSABLE_FILE
+from beamfind.scope.incident import (
+    REENUMERATION_NEXT_STEP,
+    REENUMERATION_POLL_S,
+    REENUMERATION_WAIT_S,
+)
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DiscoveryError, SysfsUsb, find_usbtmc
 from beamfind.workers import (
     NEXT_STEPS,
-    REENUMERATION_NEXT_STEP,
-    REENUMERATION_POLL_S,
-    REENUMERATION_WAIT_S,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Authority,
