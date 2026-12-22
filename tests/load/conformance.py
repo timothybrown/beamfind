@@ -223,6 +223,9 @@ class Rig:
         """What every stop that found the panel taken back must leave: the input read
         off, the panel handed back, and one takeover with its usual consequences."""
         assert not result.is_error, text(result)
+        report = result.structured_content
+        report = report["units"]["load"] if "units" in report else report
+        assert report["outputs"] == {"INPUT": "off"}
         assert self.live == "off" and not self.sim.input_on
         assert self.state.remote == "local" and not self.adapter.is_remote(self.sim)
         assert FOUND_LOCAL in text(result) and TAKEN_BACK not in text(result)
