@@ -2,6 +2,7 @@
 
 import itertools
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -258,6 +259,7 @@ LOAD_ACTIONS = (
     "deadline",
     "deadline",
     "lost_reply",
+    "on_unconfirmed",
 )
 LOAD_ON = (
     {"mode": "cc", "setpoint": 0.1},
@@ -737,6 +739,7 @@ class ScopeBench(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.stack = ExitStack()
+        self.load_log = None  # until ``start``
 
     @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
     def start(self, lines=()):
@@ -779,6 +782,7 @@ class ScopeBench(RuleBasedStateMachine):
         )
         self.load_grant = None  # when the session's grant on the load ends
         self.load_due = None  # when the timer last asked for is due, by this machine
+        self.load_lost = False  # a reply, with no bench_safe since
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -826,6 +830,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.meter_log.watch(app.workers["meter"])
             self.afg_log.watch(app)
             self.load_log.watch(app)
+            self._watch_load_timer(app.workers["load"], patch)
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -845,6 +850,18 @@ class ScopeBench(RuleBasedStateMachine):
         self.client = self.service.enter_context(
             enter(srv.connected(app, "2026-07-28", self.session))
         )
+
+    def _watch_load_timer(self, worker, patch):
+        # Another instrument's call can run the clock on while the timer's own loop,
+        # which waits in real time, wakes by itself. That is its first chance too.
+        run = worker._run_item
+
+        def run_item(item, **kwargs):
+            if item.label == TIMER_LABEL:
+                self.load_log.chance()
+            return run(item, **kwargs)
+
+        patch.setattr(worker, "_run_item", run_item)
 
     def _track_background(self, worker, patch):
         # Install before the worker starts. Use its lock for the counter and
@@ -879,9 +896,9 @@ class ScopeBench(RuleBasedStateMachine):
         # I/O on either worker can move the shared clock past the other's wake.
         while True:
             now = self.clock.monotonic()
-            self.load_log.chance()
             self._settle_scope()
             self._settle_afg()
+            self.load_log.chance()  # the scope's recovery can have run the clock on
             self._settle_timed("load", self.load_book)
             if self.clock.monotonic() == now:
                 return
@@ -949,7 +966,10 @@ class ScopeBench(RuleBasedStateMachine):
             time.sleep(0.001)
 
     def teardown(self):
+        failed = sys.exc_info()[0] is not None
         self.stack.close()
+        if not failed and self.load_log is not None:
+            assert_load_safe(self.load_log)  # the last stop of the service too
 
     def _call(self, name, **args):
         observer = self.observer
@@ -959,9 +979,18 @@ class ScopeBench(RuleBasedStateMachine):
         if name == "bench_arm":
             self.afg_log.arming(self.session.token)
             self.load_grant = None
+            if "afg" not in args["envelope"]:
+                self.afg_grant = None
+        elif name == "bench_safe":  # which ends them, whatever its result says
+            self.afg_grant = self.load_grant = None
         self.load_log.asked(self.session.token, name, args)
+        load_mark = len(self.load_sim.log)
         lines_on, mark = self._lines_on(), len(observer.history.sim_log)
         result = self.portal.call(_call_as, self.session, self.client, name, args)
+        self._check_load_stopped(name, load_mark, result)
+        if not result.is_error:
+            # Before anything else, such as the timer, can read the load again.
+            self.load_log.answered(self.session.token, name, result.structured_content)
         self._settle()
         observer.result(result)
         self._check_lines(name, args.get("channels", ()), lines_on, mark, result)
@@ -979,8 +1008,20 @@ class ScopeBench(RuleBasedStateMachine):
                 self.afg_log.reported(args["tool"], (data or {}).get("result"))
             else:
                 self.afg_log.reported(name, data)
-            self.load_log.answered(self.session.token, name, data)
         return result
+
+    def _check_load_stopped(self, name, mark, result):
+        """A stop of a healthy load leaves its input off, by the load itself: a stop
+        that fails says so in a result, which nothing else here reads. Its own tool is
+        refused after a lost reply, until bench_safe."""
+        sim = self.load_sim
+        if any(event.kind == "lost" for event in sim.log[mark:]):
+            self.load_lost = True
+        elif name in ("load_input_off", "bench_safe") and sim.powered and not sim.gone:
+            if name == "bench_safe":
+                self.load_lost = False
+            if not self.load_lost:
+                assert not sim.input_on, f"{name} left it on: {srv.text(result)}"
 
     def _lines_on(self):
         return tuple(name for name, line in self.sim.lines.items() if line.on)
@@ -1259,7 +1300,9 @@ class ScopeBench(RuleBasedStateMachine):
                     watch = self.worker._background.get("arm-watch:scope")
                     if watch is not None:
                         due = min(due, watch.next_due)
-            for wake in (self.afg_book.next_wake(), self.load_book.next_wake()):
+            # The load's as it was asked for too, whenever the service has it due.
+            wakes = self.afg_book.next_wake(), self.load_book.next_wake(), self.load_due
+            for wake in wakes:
                 # An unclaimed deadline left to its check is already past.
                 if wake is not None and wake > now:
                     due = min(due, wake)
@@ -1280,6 +1323,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.service.close()
         self.afg_log.note("restart")
         self.afg_grant = self.load_grant = None
+        self.load_lost = False
         self.observer.check()
         self._start_service(self.observer.usb)
 
@@ -1666,9 +1710,9 @@ class ScopeBench(RuleBasedStateMachine):
             result = self._load_call("bench_armed_call", **call)
         else:
             result = self._load_call("load_input_on", **arguments)
-        if not result.is_error:
+        if not result.is_error or self.load_sim.input_on:
             timer_s = arguments["timer_s"]
-            due = None if timer_s == "none" else self.clock.wall() + timer_s
+            due = None if timer_s == "none" else self.clock.monotonic() + timer_s
             self.load_due = due
 
     def _load_on(self, data):
@@ -1689,8 +1733,9 @@ class ScopeBench(RuleBasedStateMachine):
     def _load_armed_on(self, data):
         grant = {"INPUT": data.draw(st.sampled_from(LOAD_GRANTS))}
         minutes = data.draw(st.sampled_from([1, 10]))
+        renews = data.draw(st.booleans())  # a replug or a takeover can have ended it
         asked = self._load_asked(data)
-        if self.load_grant is None or self.clock.wall() >= self.load_grant:
+        if renews or self.load_grant is None or self.clock.wall() >= self.load_grant:
             preview = self._load_call("load_preview_input_on", grant=grant)
             if preview.is_error:
                 return
@@ -1703,7 +1748,6 @@ class ScopeBench(RuleBasedStateMachine):
             )
             if armed.is_error:
                 return
-            self.afg_grant = None
             self.load_grant = armed.structured_content["expires_at"]
         self._load_turn_on(asked, armed=True)
 
@@ -1712,7 +1756,6 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _load_safe(self, data):
         self._load_call("bench_safe")
-        self.afg_grant = self.load_grant = None
 
     def _load_panel(self, data):
         # The user unlocks the panel if Beamfind has the load, then may use it.
@@ -1743,7 +1786,7 @@ class ScopeBench(RuleBasedStateMachine):
         self._load_running(data)
         past = data.draw(st.sampled_from([1, 50]))
         due, self.load_due = self.load_due, None
-        wait = 20 if due is None else max(0.0, due - self.clock.wall())
+        wait = 20 if due is None else max(0.0, due - self.clock.monotonic())
         self._advance(wait, poll_scope=True)
         self._advance(past, poll_scope=True)
 
@@ -1758,6 +1801,19 @@ class ScopeBench(RuleBasedStateMachine):
             self.load_sim._lose_reply = False
         if recovers:
             self._load_safe(data)  # which alone brings back a load set aside
+
+    def _load_on_unconfirmed(self, data):
+        # INP 1 reaches the load, and the reply that would confirm it is lost.
+        asked = self._load_asked(data)
+        recovers = data.draw(st.booleans())
+        self.load_log.after["INP 1"] = self.load_sim.lose_next_reply
+        try:
+            self._load_turn_on(asked)
+        finally:
+            self.load_log.after.clear()
+            self.load_sim._lose_reply = False
+        if recovers:
+            self._load_safe(data)
 
     def _load_unplug(self):
         # The cable comes out, and the first call once it is back opens a new

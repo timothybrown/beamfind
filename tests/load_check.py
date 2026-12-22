@@ -67,8 +67,9 @@ The rules:
   and the next answer to ``INP?``.
 - **L3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the load can be reached, and ``INP 1`` never goes out after its own.
-  Where another instrument's call ran a shared fake clock past the deadline, it counts
-  from the first ``chance`` after that: the service's own clock never jumps so.
+  Where the harness ran a fake clock past the deadline in one go, in another
+  instrument's call say, it counts from the first ``chance`` after that: the service's
+  own clock never jumps so.
   A service that says it stopped cleanly leaves none unmet. The service's own stops
   (the timer's, and a clean stop's) send ``INP 0`` only while an obligation stands, so
   an input that a "none" timer or the panel turned on is left alone.
@@ -679,6 +680,8 @@ class LoadLog:
         self._judged = 0
         self._reachable = True
         self._chance = 0.0
+        # What to do as the load next takes a command, by its text: once each.
+        self.after: dict[str, Any] = {}
         sim._log = _Events(sim._log, self._event)
 
     def _event(self, event: Any) -> None:
@@ -689,6 +692,8 @@ class LoadLog:
             detail=event.detail,
             state=self._held(),
         )
+        if event.kind == "write" and (then := self.after.pop(event.detail, None)):
+            then()
 
     def _held(self) -> dict[str, Any]:
         sim = self.sim
