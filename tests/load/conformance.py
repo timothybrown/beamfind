@@ -11,16 +11,23 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from hashlib import sha256
 from unittest.mock import patch
 
 import anyio
 import pytest
 
+from beamfind.config import load_bench
 from beamfind.daemon import build_app
 from beamfind.instruments.base import ToolError
 from beamfind.load.driver import LoadDriver
 from beamfind.transports.base import DeviceGone, TransportError
-from beamfind.workers import TAKEN_BACK, TREATED_AS_TAKEN_BACK, Authority, Health
+from beamfind.workers import (
+    TAKEN_BACK,
+    TREATED_AS_TAKEN_BACK,
+    Authority,
+    Health,
+)
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
@@ -1316,9 +1323,185 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
     assert r.worker.takeovers() == takeovers and a.is_remote(r.sim)
 
 
+async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
+    a = r.adapter
+    path = r.app.bench_file.path
+    original = path.read_bytes()
+    before = r.driver.unit.limits
+    await r.arm()  # Even this grant, inside the new limits, must end.
+    r.mark()
+    for fields, reason in (
+        ({"volts": 31}, "load_limits_raise"),
+        ({"amps": "none"}, "load_limits_raise"),
+        ({"watts": 30, "amps": 3}, "split"),
+        ({"watts": 30, "volts": 30}, "unchanged"),
+        ({"amps": 2}, "unchanged"),
+        ({}, "unchanged"),
+        ({"watts": 0}, "above 0"),
+        ({"volts": -1}, "above 0"),
+        ({"watts": r.driver.row.watts + 1}, "rating"),
+        ({"ohms": 1}, "unknown"),
+    ):
+        refused = await r.tool("load_limits_lower", limits={"INPUT": fields})
+        assert refused.is_error and reason in text(refused), text(refused)
+    assert not r.sent and not r.app.journal.operations()
+    assert path.read_bytes() == original and r.app.arming.active(r.session.token)
+
+    changes = {"watts": 30}
+    after = {"INPUT": before["INPUT"] | changes}
+    store = r.app.arming
+    with patch.object(store, "revoke_unit", wraps=store.revoke_unit) as revoke:
+        result = await r.tool("load_limits_lower", limits={"INPUT": changes})
+    assert not result.is_error, text(result)
+    assert r.sent == [a.remote, a.input, a.local] and not r.sim.input_on
+    revoke.assert_called_once_with("load", reason="limits lowered")
+    assert store.active(r.session.token) is None
+    assert path.read_bytes() == original.replace(b'watts = "none"', b"watts = 30.0")
+    assert (
+        load_bench(path).units["load"].limits
+        == r.app.config.units["load"].limits
+        == after
+    )
+    assert r.driver.policy("INPUT") == after["INPUT"]
+    assert r.app.limits_revision["load"] == 1
+    data = result.structured_content
+    assert data["before"] == before and data["after"] == after
+    assert data["change"] == (
+        f"load INPUT up to 30 V, 2 A and 300 W (the {r.driver.row.idn_model}'s rating)"
+        " → up to 30 V, 2 A and 30 W"
+    )
+    [op] = r.app.journal.operations()
+    assert (op["effect"], op["route"], op["status"]) == ("CONFIGURE", "none", "done")
+    assert op["op_id"] == data["op_id"] and op["outcome_detail"]["file"] == "written"
+    assert op["detail"]["sha256_before"] == sha256(original).hexdigest()
+    assert op["detail"]["sha256_after"] == sha256(path.read_bytes()).hexdigest()
+
+    # A failure after publication still leaves the new limits in force.
+    await r.arm()
+    with patch.object(r.app, "_write_limits_record", side_effect=OSError("disk full")):
+        failed = await r.tool("load_limits_lower", limits={"INPUT": {"amps": 1.5}})
+    assert failed.is_error and "disk full" in text(failed)
+    assert "INPUT up to 30 V, 1.5 A and 30 W" in text(failed)
+    assert r.driver.policy("INPUT")["amps"] == 1.5
+    assert store.active(r.session.token) is None
+    op = r.app.journal.operations()[-1]
+    assert op["status"] == "unknown" and op["outcome_detail"]["file"] == "renamed"
+
+
+async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
+    a = r.adapter
+    path = r.app.bench_file.path
+    original = path.read_bytes()
+    await r.arm()
+    assert r.live == "off"
+    r.turn_on()
+    # All three levels matter, including the two limits the call leaves alone.
+    safe = {query: [a.low_level] for query in a.levels.values()}
+    limits = {"INPUT": {"amps": 1}}
+    for query in a.levels.values():
+        for answer, why in (
+            (None, "above"),  # the load's factory setting
+            (a.refused, "unknown"),
+            (a.zero_level, "no protection"),
+        ):
+            r.tap.answers = safe | {query: [answer]}
+            r.mark()
+            result = await r.tool("load_limits_lower", limits=limits)
+            assert result.is_error and why in text(result), text(result)
+            assert "load_input_off" in text(result)
+            assert r.sent[0:2] == [a.remote, a.input] and r.sent[-1] == a.local
+            assert set(r.sent[2:-1]) == set(a.levels.values()) and r.sim.input_on
+    # The level fits the old limit. A fraction below it is already too low.
+    r.tap.answers = safe
+    below = await r.tool("load_limits_lower", limits={"INPUT": {"amps": 0.9999999}})
+    assert below.is_error and "above" in text(below) and "load_input_off" in text(below)
+    # Even if every level fits, no reply of uncertain origin establishes off.
+    for reply in (a.not_off[0], a.off_reply + a.on_reply):
+        r.tap.answers = safe | {a.input: [reply]}
+        result = await r.tool("load_limits_lower", limits=limits)
+        assert (
+            result.is_error
+            and "unknown" in text(result)
+            and "load_input_off" in text(result)
+        )
+        assert r.live == "unknown"
+    assert path.read_bytes() == original and not r.app.journal.operations()
+    assert r.app.arming.active(r.session.token)
+
+    # Equality counts, and a good live reading doesn't require a turn-off.
+    r.tap.answers = safe
+    good = await r.tool("load_limits_lower", limits=limits)
+    assert not good.is_error and r.sim.input_on, text(good)
+    assert r.driver.policy("INPUT")["amps"] == 1
+    # Off, even factory levels above the new limits don't stand in the way.
+    r.tap.answers.clear()
+    a.on_off(r.sim)
+    off = await r.tool("load_limits_lower", limits={"INPUT": {"volts": 5}})
+    assert not off.is_error and not r.sim.input_on, text(off)
+    assert r.driver.policy("INPUT")["volts"] == 5
+
+
+async def _waiting_turn_off(r, name, **arguments):
+    file = r.app.bench_file
+    original = file.path.read_bytes()
+    steps = [
+        (file, "unchanged"),
+        (file, "prepare"),
+        (r.app.journal, "intent"),
+        (file, "commit"),
+    ]
+    calls = []
+
+    def track(obj, method):
+        original_method = getattr(obj, method)
+
+        def record(*args, **kwargs):
+            calls.append(method)
+            return original_method(*args, **kwargs)
+
+        return record
+
+    with pytest.MonkeyPatch.context() as patcher:
+        for obj, method in steps:
+            patcher.setattr(obj, method, track(obj, method))
+        for index, (_, method) in enumerate(steps):
+            calls.clear()
+            r.mark()
+
+            def waiting(index=index):
+                # For a lower, queue the second stop just after the input read
+                # and hand-back, so a yield during the read can't hide a missing one.
+                if (
+                    name == "load_limits_lower"
+                    and index == 1
+                    and r.adapter.local not in r.sent
+                ):
+                    return False
+                return len(calls) >= index
+
+            patcher.setattr(r.worker, "_turn_off_waiting", waiting)
+            result = await r.tool(name, **arguments)
+            assert calls == [step for _, step in steps[:index]], method
+            assert result.is_error and "a turn-off was waiting" in text(result), text(
+                result
+            )
+            assert (
+                file.path.read_bytes() == original and not r.app.limits_revision["load"]
+            )
+    [op] = r.app.journal.operations()
+    assert op["status"] == "failed" and op["outcome_detail"]["file"] == "unchanged"
+
+
+async def a_lower_yields_to_a_waiting_turn_off_before_disk_work(r):
+    await _waiting_turn_off(r, "load_limits_lower", limits={"INPUT": {"amps": 1}})
+
+
 CHECKS = {
     check.__name__: check
     for check in (
+        limits_lower_tightens_publishes_and_ends_the_loads_grants,
+        limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
+        a_lower_yields_to_a_waiting_turn_off_before_disk_work,
         configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back,
         configure_refuses_a_setpoint_past_the_bench_limits,
         an_err_after_a_set_is_reported_and_nothing_is_assumed,

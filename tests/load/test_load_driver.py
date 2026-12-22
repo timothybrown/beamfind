@@ -334,3 +334,20 @@ def test_the_change_line_shows_all_three_limits(load_unit):
         with pytest.raises(ToolError, match=reason):
             driver._proposed_change(proposal)
     assert driver.policy("INPUT") == before
+
+
+def test_a_lower_takes_none_to_a_number_and_a_raise_takes_it_back(load_unit):
+    driver = ExampleFamily(load_unit())
+    driver.row = ROW
+    before, after = driver._lower_policies({"INPUT": {"watts": 30}})
+    assert before == {"INPUT": LIMITS}
+    assert after == {"INPUT": LIMITS | {"watts": 30}}
+    driver.replace_unit(load_unit(limits=after))
+    assert driver._proposed_change(before) == (
+        "load INPUT up to 30 V, 2 A and 30 W"
+        " → up to 30 V, 2 A and 300 W (the L1's rating)"
+    )
+    for field in LIMITS:
+        with pytest.raises(ToolError, match="load_limits_raise"):
+            driver._lower_policies({"INPUT": {field: "none"}})
+    assert driver.policy("INPUT") == after["INPUT"]

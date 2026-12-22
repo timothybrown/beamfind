@@ -62,6 +62,17 @@ class ConfigureResult(ToolResult):
     setpoint: float | None
 
 
+class LowerArgs(ToolInput):
+    limits: LimitTables = Field(min_length=1)
+
+
+class LoadLimitsResult(ToolResult):
+    op_id: str
+    change: str
+    before: LimitTables
+    after: LimitTables
+
+
 class NoArgs(ToolInput):
     """No arguments."""
 

@@ -23,7 +23,13 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limit_changes import complete_policies
+from beamfind.limit_changes import (
+    Policies,
+    complete_policies,
+    lower_policies,
+    prepare_limits,
+    yield_to_turn_off,
+)
 from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
@@ -39,12 +45,15 @@ from beamfind.load.limits import (
 )
 from beamfind.load.types import (
     MODES,
+    QUANTITIES,
     TRIPS,
     ConfigureArgs,
     ConfigureResult,
     InputOffArgs,
     LimitTables,
+    LoadLimitsResult,
     LoadStatus,
+    LowerArgs,
     NoArgs,
     StatusArgs,
 )
@@ -59,6 +68,7 @@ from beamfind.workers import (
     STARTUP,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
+    Cancelled,
     Health,
     Priority,
     SequenceContext,
@@ -1011,12 +1021,109 @@ class LoadDriver(LoadHooks, Driver):
         # was never committed.
         self._not_yet("input_on")
 
+    # Limits changes
+
+    def _lower_policies(self, limits: LimitTables) -> tuple[Policies, Policies]:
+        return lower_policies(self, limits, LIMITS_WORDS)
+
+    def _check_lower(self, ctx: SequenceContext, policy: ChannelPolicy) -> None:
+        """Off, the next turn-on sets protection. On, each level must already fit."""
+        unit = self.unit.name
+        if self.read_problem() or ctx.remote_hold() == "taken_back":
+            self._record(ctx, "unknown")
+            self._require_off("unknown")
+        try:
+            with self._sequence(ctx, "read"), ctx.optional_io([]):
+                live = self._read_in_frame(ctx)
+                if live == "on":
+                    levels = self.read_levels(ctx)
+        except TurnOffFirst:
+            raise ToolError(
+                "A turn-off is waiting. The limits are unchanged."
+            ) from None
+        except TransportError as e:
+            e.add_note(
+                f"Use {unit}_input_off to turn the input off before lowering limits."
+            )
+            raise
+        if self._heard_reply(ctx):
+            self._record(ctx, "unknown")
+            live = "unknown"
+        if live != "on":
+            self._require_off(live)
+            return
+        for field in QUANTITIES:
+            level = levels[field]
+            self._record_level(ctx, field, level)
+            if level is None:
+                reason = "is unknown"
+            elif level <= 0:
+                reason = "may mean no protection"
+            elif level > bound(policy, field, self._rated()):
+                reason = "is above the proposed limit"
+            else:
+                continue
+            raise ToolError(
+                f"{unit} {INPUT} is on and its protection level in {field} {reason}.",
+                next_step=f"Turn the input off with {unit}_input_off first.",
+            )
+
+    def _lower(
+        self, ctx: SequenceContext, call: CallContext, args: LowerArgs
+    ) -> LoadLimitsResult:
+        # Keep the disk work and yields in GeneratorDriver._lower's order.
+        yield_to_turn_off(ctx)
+        call.app.check_writable_bench()
+        unit = self.unit.name
+        before, after = self._lower_policies(args.limits)
+        change = self._change_line(before, after)
+        self._check_lower(ctx, after[INPUT])
+        yield_to_turn_off(ctx)
+        pending = prepare_limits(call, unit, "limits_lower", before, after, change)
+        yield_to_turn_off(ctx)
+        op_id = ctx.record_change("limits_lower", pending.record())
+        outcome = {"file": "unchanged"}
+        status = "unknown"
+        try:
+            ctx.check_cancelled()
+            result = pending.publish(
+                ctx,
+                call,
+                op_id,
+                outcome,
+                revoke="limits lowered",
+                result=LoadLimitsResult,
+            )
+            status = "done"
+            return result
+        except (Cancelled, ToolError) as e:
+            if outcome["file"] == "unchanged":
+                status = "failed"
+            outcome["reason"] = str(e)
+            ctx.note(f"Limits in force for {unit} {self.limit_lines()[0]}.")
+            raise
+        finally:
+            ctx.record_outcome(op_id, status, outcome)
+
     @tool(name="limits_lower", title="Lower the load's limits", effect=Effect.CONFIGURE)
-    async def limits_lower(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def limits_lower(
+        self, call: CallContext, args: LowerArgs
+    ) -> LoadLimitsResult:
         """Tighten the load's voltage, current and power limits.
-        Not available yet. It takes remote control, which can interrupt someone at the
-        panel."""
-        self._not_yet("limits_lower")
+        This updates the bench file, applies at once and ends grants covering
+        the load. For INPUT give only the volts, amps or watts to lower.
+        A number can replace "none". The input must read off or read on with
+        all protection levels within the new limits. Reading takes remote
+        control, which can interrupt someone at the panel."""
+        self._rated()
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._lower(ctx, call, args),
+            label=f"{unit}_limits_lower",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
 
     @tool(
         name="limits_raise",
