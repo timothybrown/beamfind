@@ -107,8 +107,9 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    - A load needs three limits for `INPUT`. Each is a number above 0 or `"none"`,
      which uses the model's own rating. `volts` is the most the source may show
      at the input. `amps` is the most the load may draw. `watts` is the most
-     power it may take in. Suggest `volts` a little above the source's highest
-     voltage, and `amps` no higher than the source and wiring can safely give.
+     power it may take in. Values round down to 1 mV, 1 mA and 1 mW, and each
+     must be at least that. Suggest `volts` a little above the source's highest
+     voltage, at least 1 mV, and `amps` no higher than the source and wiring can safely give.
    - If the source is a battery, tell the user that Beamfind doesn't stop a
      discharge at a low voltage, and that the load shouldn't run unattended.
    - The lingering check above applies to a load too. Its timer can turn the
@@ -164,7 +165,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
 
    - For a load, show the user how to stop it at the panel. If the lock icon
      shows, press SHIFT, then On/Off. Then press On/Off once if the screen shows
-     ON (the same manual, pp. 5 and 17). If unsure, disconnect the source.
+     ON (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17). If
+     unsure, disconnect the source.
    - To load a waveform file into a generator from another computer, copy
      it to the machine running Beamfind first, for example with `scp` over
      the same ssh connection. For a generator named `afg`, pass the file's
@@ -192,13 +194,20 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    - If a load has moved to another USB port, suggest moving it back. To keep
      the new port, run `bench_scan` and change `usb_port` with
      `bench_file_edit`. `bench_restart` then refuses, since it can't read the
-     load at the old port. `--force` skips the check on every instrument. So
-     first finish other calls, release every hold, verify that every other
-     output reads off and have the user check at the load's panel that its input
-     is off. Then ask the user to run `beamfind restart --force` on the lab
-     machine, and check the bench again.
-   - If a load doesn't answer, ask the user whether it's switched on, then call
-     its status tool again.
+     load at the old port. `beamfind restart --force` can restart a busy bench.
+     So first finish other calls, run `bench_safe` to end every grant, verify
+     that every other output reads off and release every hold. Have the user
+     check at the load's panel that its input is off. Go through any other
+     reason for the refusal, then ask the user to run the command on the lab
+     machine. Check the bench again.
+   - If a load doesn't answer, ask the user whether it's switched on. If it is,
+     treat its input as on and have the user stop it at the panel. If it was
+     off, have them switch it on, then call its status tool.
+   - If a load blocks a restart, read the refusal. If the load was set aside,
+     run `bench_safe` and verify off. If its panel was taken back, ask the user
+     to approve `bench_reclaim` when they're ready. If it's on or its timer is
+     pending, call its `input_off` tool and verify off. Then call
+     `bench_release` and try `bench_restart` again.
    - For a load named `load`, use `load_limits_lower` to tighten limits. To
      loosen them, preview with `load_status` and the complete `after` table.
      Copy its `change` line into `load_limits_raise` with complete `before`

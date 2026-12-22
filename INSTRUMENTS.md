@@ -2,7 +2,7 @@
 
 Beamfind drives instruments by class, then by model family. Each family below has one driver, named by the `driver` key in the bench file.
 
-- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
+- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind, or with test scripts where the table says so. Neither gets the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
 - **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
 - **To add a family,** see [DRIVERS.md](DRIVERS.md).

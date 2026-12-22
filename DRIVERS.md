@@ -198,7 +198,7 @@ Implement the synchronous hooks in `src/beamfind/load/hooks.py`. Four are option
 | Identity | `read_identity` returns the `*IDN?` reply. `read_problem` says why a model it can identify can't be driven. `unit_problem` returns why it can't use a bench file entry, such as other line settings, or `None`. |
 | The input | `read_input` asks once and returns the reply, or `None` if no reply counts. Keep a reply that means local for `found_local`, and raise only for a broken link. `input_state` reads the reply as on, off or unknown. `reads_input(entry_id)` says whether that catalog entry reads the input. `send_off` and `send_on` each send one command. `send_on` refuses without a commit. |
 | Remote and panel | `enter_remote` and `leave_remote` each send one command. `found_local` recognizes the reply that a load gives while its panel has control. `panel_stop` gives the physical stop, even before the model is known. |
-| Settings | `read_mode` and `set_mode`, `read_setpoint` and `set_setpoint`, `read_levels` and `set_level`. `check_set` runs after each read-back and raises if the load refused the setting. |
+| Settings | `read_mode` and `set_mode`, `read_setpoint` and `set_setpoint`, `read_levels` and `set_level`. `check_set` runs after a mode or setpoint is read back, and once after all three shutoff settings are. It raises if the load refused a setting. |
 | What blocks a turn-on | `read_short`, `read_remote_sense` and `read_test_program`. |
 | Measurements and shutoffs | `read_measurements` returns volts, amps, watts and the three trip flags together. `observe_protection` records flags and levels seen in other replies. |
 | Unasked messages | `read_messages` puts them in words and says whether any of them could be a reply. `restarted` says whether a restart was seen since the last call. Report each one once: a stale one would hide a later takeover. |
@@ -310,7 +310,9 @@ accepts, so setup can show proposed limits.
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
 inherits `begin_write`, `snapshot` and the class's other policy methods unchanged, and
-`ScopeDriver.check_class` refuses an override. Implement the rest. Submit each sequence to the instrument's worker
+`ScopeDriver.check_class` refuses an override. A load family likewise inherits every connection, write,
+stop and limits method that `LoadDriver` defines, and supplies only the [load hooks](#load-families).
+Implement the rest. Submit each sequence to the instrument's worker
 with the caller's authority. Use `SequenceContext` for I/O (`src/beamfind/workers.py`) and the supplied `sleep` for
 waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
 
@@ -641,7 +643,8 @@ examples below use supply limits.
 4. Implement `resolve(channel, policy)` to return a numeric `ChannelLimit`. Substitute ratings for
    `"none"` in volts and amps. Read `policy(channel)` and `ceilings(channel)` afresh each time. A
    cache could bypass a lower. Use `limit_notices()` for standing warnings about missing limits
-   and their ratings. All of this must work before the first connection.
+   and their ratings. All of this must work before the first connection, except a load's `resolve`,
+   which needs the model identified.
 5. Follow `SupplyLimitsTools` in `src/beamfind/instruments/_supply_limits.py`. For a lower, use
    `parse_partial`, compare complete policies with `classify` and validate the merged result. For
    a raise, use `parse_complete` on `before` and `after` for **every** row, including supported
