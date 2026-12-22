@@ -1,8 +1,88 @@
-"""Statistics and extrema for calibrated scope waveforms."""
+"""Statistics for saved logic levels and calibrated scope waveforms."""
 
 from dataclasses import dataclass
+from itertools import islice
+from typing import TYPE_CHECKING, Literal
 
+from beamfind.scope.captures import DigitalRecord, digital_changes, digital_time
 from beamfind.scope.waveform import Waveform, signed_rails
+
+if TYPE_CHECKING:
+    import numpy as np
+
+
+@dataclass(frozen=True)
+class DigitalEdge:
+    time_s: float
+    direction: Literal["rising", "falling"]
+
+
+@dataclass(frozen=True)
+class LineSummary:
+    line: str
+    label: str | None
+    transitions: int
+    fraction_high: float
+    first_edge: DigitalEdge | None
+
+
+@dataclass(frozen=True)
+class DigitalChange:
+    index: int
+    time_s: float
+    word: str
+    changed: str
+
+
+@dataclass(frozen=True)
+class DigitalSummary:
+    span_s: float
+    dt_s: float
+    rate_hz: float
+    points: int
+    lines: list[LineSummary]
+    first_changes: list[DigitalChange]
+
+
+def digital_summary(words: np.ndarray, digital: DigitalRecord) -> DigitalSummary:
+    """Count each requested line's edges and high samples over the whole record."""
+    import numpy as np
+
+    sample_time = digital_time(digital.t0_s, digital.dt_s)
+    lines = []
+    for line in digital.lines.asked:
+        high = (words & (1 << int(line[1:]))) != 0
+        edges = high[1:] != high[:-1]
+        transitions = int(np.count_nonzero(edges))
+        first_edge = None
+        if transitions:
+            index = int(edges.argmax()) + 1
+            first_edge = DigitalEdge(
+                sample_time(index), "rising" if high[index] else "falling"
+            )
+        lines.append(
+            LineSummary(
+                line=line,
+                label=digital.labels.get(line),
+                transitions=transitions,
+                fraction_high=np.count_nonzero(high) / len(words),
+                first_edge=first_edge,
+            )
+        )
+    changes = digital_changes(words, digital.lines.mask)
+    return DigitalSummary(
+        span_s=(len(words) - 1) * digital.dt_s,
+        dt_s=digital.dt_s,
+        rate_hz=1 / digital.dt_s,
+        points=len(words),
+        lines=lines,
+        first_changes=[
+            DigitalChange(
+                index, sample_time(index), f"0x{word:04x}", f"0x{changed:04x}"
+            )
+            for index, word, changed in islice(changes, 1, 17)
+        ],
+    )
 
 
 @dataclass(frozen=True)
