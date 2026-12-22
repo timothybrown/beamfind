@@ -122,9 +122,10 @@ class OwonOELFamily(LoadDriver):
         " turns on."
     )
     instructions_paragraph = (
-        "Electronic load: a call that takes remote control, a read included, returns"
-        " the panel to its home screen and cancels an edit there. If someone may be"
-        " working at the panel, ask first. A stop never waits for that."
+        "The load's input keeps drawing if Beamfind or the link stops. Only its"
+        " input_off tool, bench_safe or the panel stops it. Beamfind clears a latched"
+        " trip only through the input_on prompt. Taking control returns the panel to"
+        " its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"

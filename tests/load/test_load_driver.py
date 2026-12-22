@@ -230,3 +230,26 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
     unlimited = dict.fromkeys(LIMITS, "none")
     limit = driver.resolve("INPUT", unlimited)
     assert (limit.volts, limit.amps, driver.resolve_watts(unlimited)) == (150, 20, 300)
+
+
+def test_opening_sentences_fit_and_never_say_unit(load_unit):
+    from beamfind.instruments.loader import load_drivers
+    from beamfind.server import INSTRUCTIONS_LIMIT, instructions_for
+
+    families = set(load_drivers(None).values())
+    assert len(instructions_for(families)) < INSTRUCTIONS_LIMIT
+    for spec in ExampleFamily(load_unit()).tool_specs("load"):
+        assert len(spec.description.splitlines()[0]) <= 100
+        assert "unit" not in spec.description.lower()
+    for family in families:
+        if issubclass(family, LoadDriver):
+            words = family.instructions_paragraph
+            assert "unit" not in words.lower()
+            assert words.index("keeps drawing") < words.index("input_off")
+            assert words.index("input_off") < words.index("bench_safe")
+            assert words.index("bench_safe") < words.index("latched trip")
+            assert (
+                words.index("latched trip")
+                < words.index("input_on")
+                < words.index("prompt")
+            )
