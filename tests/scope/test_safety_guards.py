@@ -1,5 +1,7 @@
 """Deterministic cases for scope mutations, each with its own observable failure."""
 
+import contextlib
+
 import pytest
 import test_server as srv
 import test_workers_reenumeration
@@ -144,9 +146,14 @@ def test_identity_before_deauthorization(tmp_path):
     wrong = UsbDevice(
         usb_path="3-2.1", vid="0699", pid="0399", serial="C000000", devnum=7
     )
-    with pytest.raises(DiscoveryError) as caught:
-        reauthorize(wrong, sysfs_root=usb.root, sleep=lambda s: None)
-    assert "nothing was written" in str(caught.value)
+    paused = []  # what it says once the 0 is written
+    with contextlib.suppress(DiscoveryError):
+        reauthorize(
+            wrong,
+            sysfs_root=usb.root,
+            sleep=lambda s: paused.append(usb.attribute("3-2.1", "authorized")),
+        )
+    assert paused == []
 
 
 def test_timeout_ends_reads():

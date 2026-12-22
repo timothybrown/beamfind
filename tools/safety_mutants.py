@@ -2414,12 +2414,12 @@ MUTANTS = (
         (
             (
                 _DISCOVERY,
-                'if problem is not None:\n            raise DiscoveryError(\n                f"refused to re-authorize',
-                'if False:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+                'directory = _checked_directory(device, sysfs_root, "re-authorize")',
+                "directory = _usb_directory(sysfs_root, device)",
             ),
         ),
         tests=(f"{_GUARDS}::test_identity_before_deauthorization",),
-        expect='assert "nothing was written" in str(caught.value)',
+        expect="assert paused == []",
     ),
     Mutant(
         "SCOPE_DRAIN",

@@ -32,7 +32,6 @@ import errno
 import os
 import time
 from collections.abc import Callable, Iterable, Iterator
-from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
@@ -368,63 +367,30 @@ def reauthorize(
     """Deauthorize the device, pause ``REAUTHORIZE_PAUSE_S``, and authorize it again,
     which resets its link: the kernel re-creates its interfaces and usbtmc node.
 
-    It opens the device's sysfs directory once and reads and writes only through
-    it, so every write reaches the device it checked: another device that takes the
-    USB path meanwhile has a directory of its own. First the device must still be
-    ``device`` (its vendor, product, serial and devnum): otherwise DiscoveryError,
-    with nothing written. After the pause it must still be: if it vanished or was
-    replaced, DiscoveryError, and ``authorized`` is still written back to 1 if it's
-    there. So is it if the pause, or the check after it, fails. A write that fails
-    raises DiscoveryError naming its errno; if it was the 1 (or the write back),
-    ``deauthorized`` says the device may be left deauthorized.
+    The device at its USB path must still be ``device`` (its vendor, product, serial
+    and devnum): otherwise DiscoveryError, with nothing written. Once the 0 is
+    written the 1 follows, even if the pause fails. A write that fails raises
+    DiscoveryError naming its errno; if it was the 1, ``deauthorized`` says the
+    device may be left deauthorized.
+
+    It isn't checked again after the pause. A device plugged in meanwhile starts
+    authorized, so a 1 written to it changes nothing, and the worker looks for its
+    own device before it opens anything.
     """
-    with _opened(sysfs_root, device) as directory:
-        problem = _not_the_device(device, directory)
-        if problem is not None:
-            raise DiscoveryError(
-                f"refused to re-authorize {device.usb_path}: {problem}; nothing was"
-                " written"
-            )
-        assert directory is not None
-        _write_authorized(directory, "0")
-        try:
-            sleep(REAUTHORIZE_PAUSE_S)
-            problem = _not_the_device(device, directory)
-        except Exception as error:
-            back, restored = _write_back(directory)
-            raise DiscoveryError(
-                f"{device.usb_path} couldn't be checked after the pause ({error});"
-                f" {back}",
-                deauthorized=not restored,
-            ) from error
-        except BaseException:
-            _write_back(directory)
-            raise
-        if problem is None:
-            _write_one(directory, device)
-            return
-        back, restored = _write_back(directory)
-        raise DiscoveryError(
-            f"{device.usb_path} changed while deauthorized: {problem}; {back}",
-            deauthorized=not restored,
-        )
+    directory = _checked_directory(device, sysfs_root, "re-authorize")
+    _write_authorized(directory, "0")
+    try:
+        sleep(REAUTHORIZE_PAUSE_S)
+    finally:
+        _write_one(directory)
 
 
 def authorize(device: UsbDevice, *, sysfs_root: Path = Path("/sys")) -> None:
     """Write 1 to the device's ``authorized`` file, after the identity check
-    ``reauthorize`` makes first, through the same held directory: a
-    re-authorization the last run started and didn't finish. DiscoveryError, with
-    nothing written, if the device there isn't ``device``; or naming its errno, if
-    the write fails, with ``deauthorized`` set."""
-    with _opened(sysfs_root, device) as directory:
-        problem = _not_the_device(device, directory)
-        if problem is not None:
-            raise DiscoveryError(
-                f"refused to authorize {device.usb_path}: {problem}; nothing was"
-                " written"
-            )
-        assert directory is not None
-        _write_one(directory, device)
+    ``reauthorize`` makes first: a re-authorization the last run started and didn't
+    finish. DiscoveryError, with nothing written, if the device there isn't
+    ``device``; or naming its errno, if the write fails, as ``reauthorize`` does."""
+    _write_one(_checked_directory(device, sysfs_root, "authorize"))
 
 
 class UsbAccess(Protocol):
@@ -481,39 +447,6 @@ class SysfsUsb:
         authorize(device, sysfs_root=self.root)
 
 
-@dataclass(frozen=True)
-class _DeviceDirectory:
-    """A USB device's sysfs directory, held open (``_opened``). Reads and writes
-    through ``fd`` reach the device that was there when it was opened, even after
-    another takes its USB path: a new device gets a new directory. ``name`` is the
-    USB path."""
-
-    path: Path
-    fd: int
-
-    @property
-    def name(self) -> str:
-        return self.path.name
-
-
-@contextmanager
-def _opened(sysfs_root: Path, device: UsbDevice) -> Iterator[_DeviceDirectory | None]:
-    """The device's sysfs directory, held open while the block runs; None if
-    nothing is at its USB path."""
-    path = _usb_directory(sysfs_root, device)
-    try:
-        fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    except OSError as error:
-        if error.errno in (errno.ENOENT, errno.ENODEV, errno.ENOTDIR):
-            yield None
-            return
-        raise
-    try:
-        yield _DeviceDirectory(path, fd)
-    finally:
-        os.close(fd)
-
-
 def _usb_directory(sysfs_root: Path, device: UsbDevice) -> Path:
     return sysfs_root / "bus" / "usb" / "devices" / device.usb_path
 
@@ -521,73 +454,49 @@ def _usb_directory(sysfs_root: Path, device: UsbDevice) -> Path:
 def _read_usb_device(directory: Path) -> UsbDevice | None:
     """The USB device whose sysfs directory this is, or None if it has no vendor,
     product or devnum, or vanished mid-read."""
-    return _usb_device(directory.name, lambda name: _read_attribute(directory / name))
-
-
-def _usb_device(usb_path: str, read: Callable[[str], str | None]) -> UsbDevice | None:
-    """The USB device on ``usb_path`` from its attributes, as ``read`` gives them
-    (None for one that's absent): None if it has no vendor, product or devnum."""
-    vid = read("idVendor")
-    pid = read("idProduct")
-    devnum = read("devnum")
+    vid = _read_attribute(directory / "idVendor")
+    pid = _read_attribute(directory / "idProduct")
+    devnum = _read_attribute(directory / "devnum")
     if vid is None or pid is None or devnum is None:
         return None
-    serial = read("serial")
     return UsbDevice(
-        usb_path=usb_path,
+        usb_path=directory.name,
         vid=vid,
         pid=pid,
-        serial=serial or "",
+        serial=_read_attribute(directory / "serial") or "",
         devnum=int(devnum, 10),
     )
 
 
-def _read_at(directory: _DeviceDirectory, name: str) -> str | None:
-    """An attribute in a held directory, stripped; None if it's absent, or the
-    device has gone."""
-    try:
-        fd = os.open(name, os.O_RDONLY, dir_fd=directory.fd)
-        try:
-            data = os.read(fd, 4096)
-        finally:
-            os.close(fd)
-    except OSError as error:
-        if error.errno in (errno.ENOENT, errno.ENODEV):
-            return None
-        raise
-    return data.decode("utf-8", "replace").strip()
-
-
-def _not_the_device(
-    device: UsbDevice, directory: _DeviceDirectory | None
-) -> str | None:
-    """Why the device in the held ``directory`` isn't ``device`` now, or None if it
-    is."""
-    found = None
-    if directory is not None:
-        found = _usb_device(directory.name, lambda name: _read_at(directory, name))
-    if found is None:
-        where = (
-            directory.path if directory is not None else f"USB path {device.usb_path}"
+def _checked_directory(device: UsbDevice, sysfs_root: Path, action: str) -> Path:
+    """The sysfs directory at the device's USB path, if ``device`` is what's there
+    now; otherwise DiscoveryError, refusing ``action``."""
+    directory = _usb_directory(sysfs_root, device)
+    found = _read_usb_device(directory)
+    if found == device:
+        return directory
+    problem = f"it is gone from USB path {device.usb_path}"
+    if found is not None:
+        problem = next(
+            f"its {what} is {now!r}, not {wanted!r}"
+            for what, wanted, now in (
+                ("vendor ID", device.vid, found.vid),
+                ("product ID", device.pid, found.pid),
+                ("serial", device.serial, found.serial),
+                ("devnum", device.devnum, found.devnum),
+            )
+            if now != wanted
         )
-        return f"it is gone from {where}"
-    for what, wanted, now in (
-        ("vendor ID", device.vid.lower(), found.vid.lower()),
-        ("product ID", device.pid.lower(), found.pid.lower()),
-        ("serial", device.serial, found.serial),
-        ("devnum", device.devnum, found.devnum),
-    ):
-        if now != wanted:
-            return f"its {what} is {now!r}, not {wanted!r}"
-    return None
+    raise DiscoveryError(
+        f"refused to {action} {device.usb_path}: {problem}; nothing was written"
+    )
 
 
-def _write_authorized(directory: _DeviceDirectory, value: str) -> None:
-    """Write ``value`` to the held device's ``authorized`` file, never creating
-    it."""
-    path = directory.path / "authorized"
+def _write_authorized(directory: Path, value: str) -> None:
+    """Write ``value`` to the device's ``authorized`` file, never creating it."""
+    path = directory / "authorized"
     try:
-        fd = os.open("authorized", os.O_WRONLY, dir_fd=directory.fd)
+        fd = os.open(path, os.O_WRONLY)
         try:
             os.write(fd, value.encode())
         finally:
@@ -605,36 +514,20 @@ def _write_authorized(directory: _DeviceDirectory, value: str) -> None:
         ) from error
 
 
-def _write_one(directory: _DeviceDirectory, device: UsbDevice) -> None:
-    """Authorize the held device; a failure says it may still be deauthorized."""
+def _write_one(directory: Path) -> None:
+    """Authorize the device. If the write fails, the device may still be
+    deauthorized, unless it's gone: plugged in again, it starts authorized."""
     try:
         _write_authorized(directory, "1")
     except DiscoveryError as error:
+        cause = error.__cause__
+        if isinstance(cause, OSError) and cause.errno in (errno.ENOENT, errno.ENODEV):
+            raise DiscoveryError(
+                f"{directory.name} is gone, so 1 wasn't written to its authorized file"
+            ) from error
         raise DiscoveryError(
-            f"{error}; {device.usb_path} may still be deauthorized",
-            deauthorized=True,
+            f"{error}; {directory.name} may still be deauthorized", deauthorized=True
         ) from error
-
-
-def _write_back(directory: _DeviceDirectory) -> tuple[str, bool]:
-    """Authorize the held device again if its file is there, as the clean-up of a
-    re-authorization that went wrong: what happened, in words, and whether the
-    device is authorized or gone (False: it may still be deauthorized)."""
-    try:
-        os.stat("authorized", dir_fd=directory.fd)
-    except FileNotFoundError:
-        return "its authorized file is gone, so nothing was written back", True
-    except OSError:
-        pass  # try the write, which says what is wrong
-    try:
-        _write_authorized(directory, "1")
-    except DiscoveryError as error:
-        text = (
-            f"writing 1 back failed too: {error}; {directory.name} may still be"
-            " deauthorized"
-        )
-        return text, False
-    return "authorized was written back to 1", True
 
 
 def _read_attribute(path: Path) -> str | None:

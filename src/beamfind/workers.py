@@ -317,8 +317,8 @@ class QuarantineIncident:
     the incident began), then each probed link's. A link is reset when a usbtmc node
     is on the device and either its USB path and devnum differ from ``device``'s,
     or ``reset_by_reauthorization``: this incident's re-authorization completed
-    (identity checked before and after, 0 and 1 both written) on ``device``, and no
-    probe has used it yet. With no ``device`` known, the first device a poll finds
+    (identity checked, then 0 and 1 both written) on ``device``, and no probe has
+    used it yet. With no ``device`` known, the first device a poll finds
     is taken as the dead link, since it may be the hung one: only a later change
     of USB path or devnum is a reset. ``reauthorized`` says the incident made its
     one attempt, and ``reauthorization`` how it went, in words. ``outcome`` is
