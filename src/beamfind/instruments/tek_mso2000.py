@@ -93,6 +93,7 @@ from beamfind.scope.driver import (
 from beamfind.scope.types import (
     PNG_SIGNATURE,
     AcquisitionChange,
+    AcquisitionMode,
     AcquisitionSettings,
     Bounds,
     ChannelChange,
@@ -181,7 +182,7 @@ TEK_ROWS: tuple[ScopeModelRow, ...] = tuple(
 SENTINELS: Mapping[float, str] = {9.9e37: "infinite", 9.91e37: "not a number"}
 
 # The scope's words, short and long (headers off), and the class's word for each.
-_ACQ_MODES = {
+_ACQ_MODES: dict[str, AcquisitionMode] = {
     "SAM": "sample",
     "SAMPLE": "sample",
     "AVE": "average",
@@ -1036,16 +1037,7 @@ class TekMSO2000Family(ScopeDriver):
         text = _upper(reply)
         if text == "LINE":
             return "line"
-        row = self._row(ctx)
-        if (match := re.fullmatch(r"CH([1-9])", text)) and int(
-            match[1]
-        ) <= row.analog_channels:
-            return text
-        if (match := re.fullmatch(r"D([0-9]|1[0-5])", text)) and int(
-            match[1]
-        ) < row.digital_channels:
-            return text
-        return None
+        return text if self._row(ctx).source_number(text) is not None else None
 
     def level_channel(self, ctx: SequenceContext) -> str:
         # Even under a panel trigger such as video, the stored edge source
@@ -1437,7 +1429,7 @@ class TekMSO2000Family(ScopeDriver):
         # Filter frequency is optional metadata, independent of the codes.
         if _setting_number(preamble["FILTERFREQ"]) != filter_hz:
             filter_hz = None
-        return RawWaveform(ch, preamble, codes, width, filter_hz)
+        return RawWaveform(ch, preamble, codes, width, filter_hz, mode=mode)
 
     def _refuse_ascii(
         self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes

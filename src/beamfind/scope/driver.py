@@ -159,11 +159,14 @@ from beamfind.scope.types import (
     TRIGGER_STATES,
     AcquisitionChange,
     AcquisitionSettings,
+    Channel,
     ChannelChange,
     ChannelSettings,
     LearnCheck,
+    Line,
     RawWaveform,
     ScreenImage,
+    Source,
     Timebase,
     TimebaseChange,
     TriggerChange,
@@ -283,6 +286,16 @@ class ScopeModelRow(ModelRow):
                 f" {span!r}"
             )
         object.__setattr__(self, "seconds_per_div", (float(span[0]), float(span[1])))
+
+    def source_number(self, source: Source) -> int | None:
+        """A physical input on this model. The collection has no single number."""
+        if source in get_args(Channel):
+            n = int(source[2:])
+            return n if n <= self.analog_channels else None
+        if source in get_args(Line):
+            n = int(source[1:])
+            return n if n < self.digital_channels else None
+        return None
 
 
 # What each choice-valued capability may be.
@@ -2488,7 +2501,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 raise ToolError(f"{unit} hasn't been identified", unit=unit)
             row = identity.row
             for ch in channels:
-                if int(ch[2:]) > row.analog_channels:
+                if row.source_number(ch) is None:
                     raise ToolError(f"{row.idn_model} has no {ch}", unit=unit)
 
         return check_model

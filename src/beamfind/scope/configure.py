@@ -18,7 +18,9 @@ from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.types import (
     AcquisitionChange,
+    AcquisitionMode,
     AcquisitionSettings,
+    Channel,
     ChannelChange,
     ChannelSettings,
     TimebaseChange,
@@ -29,7 +31,6 @@ if TYPE_CHECKING:
     from beamfind.scope.driver import ScopeDriver, ScopeModelRow
     from beamfind.workers import SequenceContext
 
-Channel = Literal["CH1", "CH2", "CH3", "CH4"]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 LENGTHS = {"100k": 100_000, "1m": 1_000_000}
 LABELS = {points: label for label, points in LENGTHS.items()}
@@ -69,7 +70,7 @@ class TriggerIn(ToolInput):
 
 
 class AcquisitionIn(ToolInput):
-    mode: Literal["sample", "average"] | None = None
+    mode: AcquisitionMode | None = None
     averages: StrictInt | None = None
 
 
@@ -262,7 +263,7 @@ def check_models(
     unit = driver.unit.name
     rows = driver.models if row is None else (row,)
     for ch in channels:
-        rows = tuple(r for r in rows if int(ch[2:]) <= r.analog_channels)
+        rows = tuple(r for r in rows if r.source_number(ch) is not None)
         if not rows:
             why = (
                 f"this model has {row.analog_channels} channels"

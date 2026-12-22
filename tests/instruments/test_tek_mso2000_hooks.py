@@ -1572,3 +1572,12 @@ async def test_channel_set_uses_the_reported_offset_band(tmp_path, set_basis):
         assert not any(w.startswith("CH1:OFFSet ") for w in r.sent)
         result = await r.call("channel_set", "CH1", ChannelChange(offset_v=10))
         assert result.offset_v == 10
+
+
+async def test_waveform_keeps_acquisition_mode_independently_of_width(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        raw = await r.call("waveform_read", "CH1", width=1)
+        assert raw.mode == "sample"
+        assert dataclasses.replace(raw, width=2).mode == "sample"

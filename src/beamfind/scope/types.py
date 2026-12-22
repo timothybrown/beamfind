@@ -21,6 +21,29 @@ from typing import Literal, get_args
 
 from pydantic.json_schema import SkipJsonSchema
 
+Channel = Literal["CH1", "CH2", "CH3", "CH4"]
+Line = Literal[
+    "D0",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5",
+    "D6",
+    "D7",
+    "D8",
+    "D9",
+    "D10",
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+]
+Source = Channel | Line | Literal["digital"]
+AcquisitionMode = Literal["sample", "average"]
+
+
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
 # pre-trigger data), READY, TRIGGER, AUTO and SAVE (not acquiring) (Prog 2-347);
 # "unknown" for a reply in none of the family's known forms.
@@ -384,8 +407,12 @@ class RawWaveform:
     codes: bytes
     width: int
     filter_hz: float | None
+    # A live mode reading, independent of the transfer format.
+    mode: AcquisitionMode | None = None
 
     def __post_init__(self) -> None:
+        if self.mode is not None and self.mode not in get_args(AcquisitionMode):
+            raise ValueError(f"unknown acquisition mode {self.mode!r}")
         if not _word(self.channel):
             raise ValueError(
                 f"RawWaveform.channel must be its name, not {self.channel!r}"
