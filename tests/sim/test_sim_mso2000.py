@@ -481,7 +481,7 @@ def test_set_is_a_short_form_learn_string(scope):
     paths = resolve(learn)
     assert {":HEAD", ":LOC", ":ALI", ":ACQ:STATE"} <= set(paths)
     assert ";:HEAD 0;:LOC NON;" in learn and ";:ALI 0;" in learn
-    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:PRO:GAIN " in learn
+    assert ";:CH3:POS -2.0000;:CH4:POS -60.0000E-3;:CH1:SCA " in learn
     assert ":SET" not in learn
 
 
@@ -495,11 +495,12 @@ def test_a_headed_set_query_is_not_modelled(scope):
 @pytest.mark.skipif(not BENCH.is_dir(), reason="research/bench-results/ is absent")
 def test_the_learn_strings_headers_are_the_bench_scopes():
     report = json.loads((BENCH / "scope-bench-2026-12-12.json").read_text())
-    bench_headers = set(
-        report["experiments"]["learn_string"]["read_stopped"]["headers"]
-    )
-    learn = Scope().ask("SET?")
-    assert set(resolve(learn)) <= bench_headers
+    bench_headers = report["experiments"]["learn_string"]["read_stopped"]["headers"]
+    paths = resolve(Scope().ask("SET?"))
+    assert set(paths) <= set(bench_headers)
+    # Their order decides what clips: a channel's gain comes before its offset.
+    channels = [path for path in paths if path.startswith(":CH")]
+    assert channels == [path for path in bench_headers if path in set(channels)]
 
 
 LABELS = [f":CH{n}:LAB" for n in (1, 2, 3, 4)]
@@ -571,7 +572,7 @@ def test_a_saved_offset_clips_at_the_reset_scale_wherever_labels_sit(
     scope, where, offset
 ):
     # CH2 at 1 V/div takes an offset up to 25 V (Prog 2-102, 2-105), the reset
-    # input scale only 1 V. OFFS comes before SCA (bench 2026-12-19).
+    # input scale only 1 V. OFFS comes before SCA (bench 2026-12-19 and 2026-12-22).
     scope.send(f"CH2:SCA 1;OFFS {offset}")
     text = moved_labels(scope.ask("SET?"), where)
     scope.send("*RST")
@@ -2364,8 +2365,8 @@ def test_reset_uses_the_input_scale_from_the_restore_experiment(scope):
     assert float(scope.ask("CH1:SCA?")) == 0.1
 
 
-def test_restore_applies_offset_before_probe_gain_and_scale(scope):
-    # Bench 2026-12-19. The offset hits the reset band's input limit first.
+def test_restore_applies_offset_after_probe_gain_and_before_scale(scope):
+    # Bench 2026-12-19. The offset hits the reset band's limit at the saved gain.
     scope.port.set_timeout(30000)
     scope.events()
     scope.send("CH1:PRO:GAIN 0.5;:CH1:SCA 1;:CH1:OFFS 20")
@@ -2378,7 +2379,7 @@ def test_restore_applies_offset_before_probe_gain_and_scale(scope):
     assert float(scope.ask("CH1:OFFS?")) == 2
     assert scope.events() == ("0", NO_EVENTS)
     paths = resolve(learn)
-    order = [paths.index(f":CH1:{node}") for node in ("OFFS", "POS", "PRO:GAIN", "SCA")]
+    order = [paths.index(f":CH1:{node}") for node in ("PRO:GAIN", "OFFS", "POS", "SCA")]
     assert order == sorted(order)
 
 
@@ -2444,7 +2445,7 @@ def test_learn_offsets_clip_before_a_malformed_scale(scope):
     assert scope.events()[0] != "0"
     ch = scope.sim.channels["CH2"]
     assert ch.scale == 0.02 and ch.offset == 10
-    # A malformed scale fails at its own place after OFFS and PRO:GAIN.
+    # A malformed scale fails at its own place after PRO:GAIN and OFFS.
     scope.send(learn.replace(":CH2:SCA 3.0000", ":CH2:SCA bad"))
     assert "104," in scope.events()[1]
     ch = scope.sim.channels["CH2"]
@@ -2509,7 +2510,7 @@ def test_only_an_actual_gain_change_restarts_acquisition(scope):
         (True, "5.882353E-02", 0.05, 20),  # Positive clip at the reset limit.
         (True, "0.6666667", 0.5, -1.499999),  # Fine negative offset after reset.
         (False, "0.6666667", 0.5, -1.499999),  # Same fine offset without reset.
-        (False, "3", 2, 0.25),  # In range, gain above one halves the offset.
+        (False, "3", 2, 0.25),  # In range at a gain above one.
     ],
 )
 def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offset):
@@ -2522,7 +2523,7 @@ def test_saved_offset_follows_snapped_gain(scope, with_rst, gain, accepted, offs
     assert scope.events() == ("0", NO_EVENTS)
     ch = scope.sim.channels["CH1"]
     assert ch.gain == accepted
-    assert ch.offset == pytest.approx(max(-1, min(offset, 1)) / accepted)
+    assert ch.offset == pytest.approx(max(-1 / accepted, min(offset, 1 / accepted)))
     assert ch.scale == 0.1
     scope.send(f"CH1:OFFS {1 / accepted + 0.001}")
     assert "222," in scope.events()[1]

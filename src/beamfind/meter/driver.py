@@ -33,8 +33,8 @@ while a session held the meter in remote before the sequence, a difference
 Beamfind didn't make is a takeover, and a write is refused.
 """
 
-import inspect
 import time
+from abc import ABCMeta, abstractmethod
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from typing import Annotated, ClassVar, Literal, Self
@@ -50,6 +50,8 @@ from beamfind.instruments.base import (
     Driver,
     DriverServices,
     ToolInput,
+    check_hooks,
+    check_kept,
     equipment_class,
     tool,
 )
@@ -57,6 +59,7 @@ from beamfind.meter.effects import CurrentPath
 from beamfind.meter.readings import take_readings
 from beamfind.meter.types import (
     Display,
+    JackStatus,
     MeterConfiguration,
     MeterModelRow,
     MeterResult,
@@ -239,20 +242,10 @@ class CurrentPathResult(MeterResult):
 
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = ("validate_unit", "status", "read", "configure", "current_path")
-# What the four tools call, which every family supplies: a sample (both displays in
-# one transaction), the status details its protocol can read, and the sequences
-# that ``configure`` and ``current_path`` run.
-_FAMILY_HOOKS = (
-    "read_sample",
-    "status_details",
-    "jack_status",
-    "configure_in",
-    "current_path_in",
-)
 
 
 @equipment_class
-class MeterDriver(Driver):
+class MeterDriver(Driver, metaclass=ABCMeta):
     """The meter class. See the module docstring.
 
     A family sets, beside ``Driver``'s attributes: ``models``, ``MeterModelRow``
@@ -365,15 +358,48 @@ class MeterDriver(Driver):
                 f"{name}.current_jacks must be a non-empty frozenset of words: what"
                 f" the bench file's current_jack may say, not {jacks!r}"
             )
-        for hook in _FAMILY_HOOKS:
-            if not callable(getattr(cls, hook, None)):
-                raise TypeError(f"{name} must implement {hook}, which the tools call")
-        for method in _CLASS_LAYER:
-            if inspect.getattr_static(cls, method) is not vars(MeterDriver)[method]:
-                raise TypeError(
-                    f"{name} overrides {method}, the meter class's own, which a"
-                    " family doesn't change"
-                )
+        check_hooks(cls, MeterDriver, MeterDriver.__abstractmethods__)
+        check_kept(
+            cls,
+            MeterDriver,
+            _CLASS_LAYER,
+            "the meter class's own, which a family doesn't change",
+        )
+
+    # What the four tools call, which every family supplies.
+
+    @abstractmethod
+    def read_sample(
+        self,
+        ctx: SequenceContext,
+        before: MeterConfiguration,
+        latest: bool,
+        index: int,
+        wall: Callable[[], float],
+    ) -> tuple[list[Reading], MeterConfiguration]:
+        """Both displays in one transaction, and the settings read with them."""
+
+    @abstractmethod
+    def status_details(
+        self, ctx: SequenceContext
+    ) -> tuple[MeterConfiguration, int | None, str | None]:
+        """The settings, the event status register and the panel's local key."""
+
+    @abstractmethod
+    def jack_status(self, ctx: SequenceContext) -> JackStatus:
+        """The declared current jack, its last probe and any recorded mismatch."""
+
+    @abstractmethod
+    def configure_in(
+        self, ctx: SequenceContext, args: ConfigureArgs
+    ) -> ConfigureResult:
+        """``configure``'s sequence."""
+
+    @abstractmethod
+    def current_path_in(
+        self, ctx: SequenceContext, args: CurrentPathArgs
+    ) -> CurrentPathResult:
+        """``current_path``'s sequence."""
 
     # The bench file
 
