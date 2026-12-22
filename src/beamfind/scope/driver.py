@@ -2321,10 +2321,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         after the pre-trigger fill. With no trigger, fail unless if_no_trigger
         is force. Use timeout_s=0 with force to sample now. Returns summaries
         and previews. Use capture_window for samples. Digital lines are saved
-        together in digital.bin, one 16-bit word per sample with Dn as bit n, and
-        their changes in digital-changes.csv. The result gives both paths on the
-        machine running Beamfind. With record="on_screen", read already enabled
-        channels or lines on a stopped scope."""
+        together in digital.bin, one little-endian 16-bit word per sample with Dn
+        as bit n, and their changes in digital-changes.csv. The bits of lines not
+        asked for mean nothing. The result gives both paths on the machine
+        running Beamfind. With record="on_screen", read already enabled channels
+        or lines on a stopped scope."""
         unit = self.unit.name
         on_screen = args.record == "on_screen"
         if on_screen and (args.timeout_s is not None or args.if_no_trigger is not None):
