@@ -1949,13 +1949,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Set channels, digital lines, timebase, trigger and acquisition, then
         optionally run continuously (true) or stop (false). An edge source,
         slope or level selects edge. Mode and holdoff alone keep the type.
-        A D0–D15 level sets the threshold for its whole pod of eight inputs.
+        With a digital source, level_v sets the threshold for all eight lines in
+        its group, D0-D7 or D8-D15.
         For pattern or state, give type and a pattern of high or low D lines.
-        Lines left out are ignored. Pattern takes when ("true" by default, or
-        longer_than_s or shorter_than_s).
+        Lines left out are ignored. Pattern takes when: "true" (the default),
+        {"longer_than_s": 1e-6} or {"shorter_than_s": 1e-6}, from 2 ns to 4 s.
         State takes a clock with a separate line and rising or falling edge.
         Use digital.lines to turn lines on or off and label them, and
-        digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl = 1.4 V or ecl = -1.3 V).
+        digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
+        In one call, set a group's threshold there or with level_v, not both.
         Probe ratio is attenuation (10 for a 10× probe). The first change in
         a lease saves the setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.
