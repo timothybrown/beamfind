@@ -796,6 +796,10 @@ async def test_bye_with_another_token_is_ignored(app, short_socket_path, caplog)
             _, listed_too = await anonymous.request("tools/list")
         await r.send(b'{"beamfind_bye": "not a goodbye"}\n')
         _, still = await r.request("tools/list")
+        # Another session's own goodbye ends that session, and only that one.
+        async with raw(path, first=hello_line(other, "bridge")) as second:
+            await second.send(bye_line(other))
+            assert await second.line() is None
         assert app.arming.active(token) is not None
         assert [h["holder_id"] for h in app.leases.snapshot()] == [public_id(token)]
     assert "result" in listed and "result" in listed_too and "result" in still
