@@ -68,14 +68,45 @@ async def _trip_under_a_short_grant(r):
         "source": 0,
         "max_volts": 30,
         "max_amps": 2,
-        "explains": "V, below 0.5 V. The preview uses the highest allowed max_volts.",
+        "explains": "reads 0 V, below 0.5 V. The preview uses the highest allowed"
+        " max_volts and max_amps.",
+    },
+    no_source_in_cv={
+        "asked": {"mode": "cv", "setpoint": 4},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 2,
+        "explains": "uses the highest allowed max_volts and max_amps.",
+    },
+    no_source_in_cc={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 0.11,
+        "explains": "uses the highest allowed max_volts.",
+    },
+    no_source_with_amps_given={
+        "asked": {"mode": "cr", "setpoint": 50, "max_amps": 1},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 1,
+        "explains": "uses the highest allowed max_volts.",
+    },
+    no_source_under_a_grant={
+        "asked": {"mode": "cr", "setpoint": 50, "grant": GRANT},
+        "source": 0,
+        "max_volts": 6,
+        "max_amps": 0.2,
+        "explains": "uses the highest allowed max_volts. The grant holds max_volts to"
+        " 6 V. The grant holds max_amps to 0.2 A.",
     },
     hardly_a_source={
         "asked": {"mode": "cr", "setpoint": 50},
         "source": 0.4,
         "max_volts": 30,
         "max_amps": 2,
-        "explains": "V, below 0.5 V. The preview uses the highest allowed max_volts.",
+        "explains": "reads 0.4 V, below 0.5 V. The preview uses the highest allowed"
+        " max_volts and max_amps.",
     },
     held_by_a_grant={
         "asked": {"mode": "cv", "setpoint": 4, "grant": GRANT},
@@ -131,7 +162,7 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     a_grant={
         "asked": {"mode": "cv", "setpoint": 7, "grant": GRANT},
         "says": "The grant allows up to 6 V. Choose a setting within the grant and preview"
-        " again.",
+        " again. For more, request a new grant with bench_arm.",
     },
     the_bench_limits={
         "asked": {"mode": "cc", "setpoint": 2},

@@ -867,7 +867,10 @@ class LoadDriver(LoadHooks, Driver):
         self, ctx: SequenceContext, *, for_limits: bool = False
     ) -> NoReturn:
         unit = self.unit.name
-        way = "approve bench_reclaim before reading or changing settings"
+        way = (
+            "use bench_reclaim, which the user approves, before reading or changing"
+            " settings"
+        )
         if not for_limits:
             way += f". {unit}_input_off still works"
         raise ToolError(
@@ -1305,10 +1308,10 @@ class LoadDriver(LoadHooks, Driver):
         settings, and trip_flags its shutoff warnings. timer is the pending turn-off:
         its deadline, the seconds left and whether it is overdue. cover is this
         session's approval to change the setting without asking: its mode and the
-        shutoff settings that bound it. To preview a limits raise, give after with
-        volts, amps and watts for INPUT, and copy the returned change line exactly
-        into the raise. Reading takes remote control, which can interrupt someone at
-        the panel."""
+        shutoff settings it was approved with. To preview a limits raise, give after
+        with volts, amps and watts for INPUT, and copy the returned change line
+        exactly into the raise. Reading takes remote control, which can interrupt
+        someone at the panel."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
             lambda ctx: self._status(ctx, args.after, call.app.arming),
@@ -1481,7 +1484,8 @@ class LoadDriver(LoadHooks, Driver):
             f"No setting was sent. {who} up to {shown}.{why}",
             next_step=f"choose {shown} or less. For more, {more}"
             if more
-            else "choose a setting within the grant and preview again",
+            else "choose a setting within the grant and preview again. For more, request a"
+            " new grant with bench_arm",
         )
 
     def _way_back_on(self) -> str:
@@ -2050,9 +2054,14 @@ class LoadDriver(LoadHooks, Driver):
             "amps": proposed_amps(mode, value, source),
         }
         if args.max_volts is None and implied["volts"] is None:
+            # The amps too, where nothing implies them. A grant that holds them has its
+            # own line.
+            free = args.max_amps is None and implied["amps"] is None
+            held = grant is not None and grant.amps < limits.amps
+            also = " and max_amps" if free and not held else ""
             notes.append(
                 f"The source reads {_exact(source)} V, below {SOURCE_V} V. The preview"
-                " uses the highest allowed max_volts."
+                f" uses the highest allowed max_volts{also}."
             )
         chosen = {"volts": args.max_volts, "amps": args.max_amps}
         for quantity, asked in chosen.items():

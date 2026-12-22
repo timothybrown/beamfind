@@ -64,7 +64,7 @@ class LoadStatus(ToolResult):
     cover: dict | None = Field(
         None,
         description="This session's approval to change the setting without asking:"
-        " its mode and the shutoff settings that bound it",
+        " its mode and the shutoff settings it was approved with",
     )
 
 
