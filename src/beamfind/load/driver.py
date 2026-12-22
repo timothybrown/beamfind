@@ -149,9 +149,13 @@ PANEL_HAS_CONTROL = (
 NOT_SENT = "Beamfind didn't send the turn-on."
 AFTER_STOP = "try again once the turn-off has finished"
 CHECK_IT = "Check it at the panel."
-# How long the class sleeps between two readings of an input that should read off soon
-# (``_wait_for_off``). A turn-off that comes up then waits for the sleep.
-OFF_POLL_S = 0.05
+# How often the class reads an input that should read off soon (``_wait_for_off``). A
+# tripped load took 0.5 to 1.2 s to answer off (the bench, 2026-12-22), so this is soon
+# enough, and it leaves few reads for a turn-off to find under way.
+OFF_READ_S = 0.2
+# How often it looks for a waiting turn-off between those reads, so that none waits
+# longer for the wait than for a read (2026-12-22).
+STOP_LOOK_S = 0.05
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -2001,13 +2005,15 @@ class LoadDriver(LoadHooks, Driver):
     ) -> tuple[OutputState, bool]:
         """After a trip flag has read set, read the input again until it reads off, for
         up to ``off_lag_s``: by then the current has stopped, but the load goes on
-        answering on. Return what ``_ask`` last did. A waiting turn-off goes before
-        each reading, and ends this."""
+        answering on. Return what ``_ask`` last did. A waiting turn-off ends this,
+        between two readings too."""
         end = ctx.clock() + self.off_lag_s
         while live != "off" and not local and ctx.clock() < end:
-            if ctx.turn_off_waiting:
-                break
-            self.sleep(OFF_POLL_S)
+            due = min(ctx.clock() + OFF_READ_S, end)
+            while (left := due - ctx.clock()) > 0:
+                if ctx.turn_off_waiting:
+                    return live, local
+                self.sleep(min(STOP_LOOK_S, left))
             try:
                 with ctx.optional_io([]):
                     live, local = self._ask(ctx)

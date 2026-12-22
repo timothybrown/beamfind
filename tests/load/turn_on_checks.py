@@ -709,6 +709,8 @@ async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
     warned = max(i for i, sent in enumerate(r.sent) if sent == a.measure)
     waited = r.tap.times[-1] - r.tap.times[warned]
     assert live == "off" or 0 <= waited - r.driver.off_lag_s < 0.2, waited
+    # About five reads a second, each of which a stop could have to wait for.
+    assert r.sent[warned:].count(a.input) <= 1 + waited / 0.2 + 1
     # The simulated input stayed on, so only the want of an approval refuses this.
     r.mark()
     again = await r.tool("load_configure", setpoint=0.04)
@@ -716,24 +718,43 @@ async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
     assert changes(r) == []
 
 
-@cases(turn_on={"change": False}, change={"change": True})
-async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(r, change):
+@cases(
+    turn_on={},
+    change={"change": True},
+    turn_on_between_reads={"between": True},
+    change_between_reads={"change": True, "between": True},
+)
+async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(
+    r, change=False, between=False
+):
     a, loop, stops = r.adapter, asyncio.get_running_loop(), []
+    sleep = r.driver.sleep
 
-    def stop(sim):
-        # On the worker's thread, with the read that it found under way.
+    def stop(sim=None):
+        # On the worker's thread, with a read or a sleep of the wait under way.
         r.tap.answers.clear()
+        came.extend([len(r.sent), r.clock.monotonic()])
         stops.append(asyncio.run_coroutine_threadsafe(r.tool("load_input_off"), loop))
         until = time.monotonic() + 10
         while not r.worker._turn_off_waiting() and time.monotonic() < until:
             time.sleep(0.001)
 
-    found, said = await _shuts_off(r, change, [a.on_reply], third_read=stop)
+    def stop_then_sleep(seconds):
+        r.driver.sleep = sleep
+        stop()
+        sleep(seconds)
+
+    came = []
+    if between:
+        r.driver.sleep = stop_then_sleep
+    third = None if between else stop
+    found, said = await _shuts_off(r, change, [a.on_reply], third_read=third)
     stopped = await asyncio.wrap_future(stops[0])
     assert found == "on" and "The load reported high current" in said
     assert stopped.structured_content["outputs"] == {"INPUT": "off"}
-    assert r.sent[-5:] == [a.input, a.input, a.off, a.input, a.measure]
-    assert r.tap.times[-3] - r.tap.times[-5] < 0.1 and not r.sim.input_on
+    sent, at = came
+    assert r.sent[sent:] == [a.input, a.off, a.input, a.measure]
+    assert r.tap.times[sent + 1] - at < 0.12 and not r.sim.input_on
 
 
 @cases(
