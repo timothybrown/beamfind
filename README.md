@@ -817,7 +817,7 @@ Beamfind doesn't watch the load between calls. Call `load_status` and check `tri
 
 **The load can draw past its deadline.** Beamfind can't turn it off after a crash, while the lab machine sleeps or while the USB link is down. It tries again every 10 seconds, when the load reconnects and after a restart. If the timer itself stops, or can't be restored after a restart, a notice says so, as for [the generator's](#the-generator-timer). Turn the input off yourself then.
 
-**Only a turn-off by Beamfind that reads off ends the timer,** or a confirmed new turn-on, which replaces it. After an uncertain turn-on, the earliest pending deadline applies. After a shutoff or a panel stop, call `load_input_off`, since a pending timer blocks a restart.
+**Only a turn-off by Beamfind that reads off ends the timer,** or a confirmed new turn-on, which replaces it. After an uncertain turn-on, or one that made the load shut itself off, the earliest pending deadline applies. After a shutoff or a panel stop, call `load_input_off`, since a pending timer blocks a restart.
 
 **When the service stops,** it tries at once to turn off a load whose timer is pending. A load with no timer is left as it is, and so is a generator unless its own timer comes due first. If the service log says off wasn't confirmed, check the panel at once, then run `bench_safe` when the service is back.
 

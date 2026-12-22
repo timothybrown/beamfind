@@ -1943,9 +1943,10 @@ class LoadDriver(LoadHooks, Driver):
         levels: Levels,
         op_id: str,
         epoch: int,
-    ) -> InputOnResult:
-        """Read what the turn-on did. Only a reading of on leaves a cover, and not
-        beside a trip flag: a change to a tripped load has crashed one (the bench)."""
+    ) -> tuple[InputOnResult, Literal["done", "unknown"]]:
+        """Read what the turn-on did, and say how it settles. Only a reading of on
+        leaves a cover and is done, and not beside a trip flag: a change to a tripped
+        load has crashed one (the bench), and its earlier timers still stand."""
         ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
         self._on_for = ctx.authority.session
         try:
@@ -1977,7 +1978,8 @@ class LoadDriver(LoadHooks, Driver):
             result.readings = sample.values()
         if tripped and live == "on":
             ctx.note(f"{INPUT} still reads on.")
-        if live == "on" and not tripped:
+        done = live == "on" and not tripped
+        if done:
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
                 channel=INPUT,
@@ -1992,7 +1994,7 @@ class LoadDriver(LoadHooks, Driver):
         self._note_unless_on(ctx, live, "turn-on", tripped=bool(tripped))
         if tripped:
             self._note_cover_ended(ctx, live)
-        return result
+        return result, "done" if done else "unknown"
 
     def _wait_for_off(
         self, ctx: SequenceContext, live: OutputState, local: bool
@@ -2075,8 +2077,7 @@ class LoadDriver(LoadHooks, Driver):
                 if isinstance(levels, FailedRaise):
                     status, result = "failed", levels
                 else:
-                    result = self._confirm_on(ctx, on, levels, op_id, epoch)
-                    status = "done" if result.outputs[INPUT] == "on" else "unknown"
+                    result, status = self._confirm_on(ctx, on, levels, op_id, epoch)
                     ctx.set_outcome(status, {"outputs": result.outputs})
             return result
         except BaseException:

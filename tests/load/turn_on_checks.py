@@ -556,40 +556,57 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
 
 
 @cases(
-    done={"timer_s": 60, "live": "on", "status": "done", "pending": True},
-    none={"timer_s": "none", "live": "on", "status": "done", "pending": False},
+    done={"timer_s": 60, "live": "on", "status": "done", "pending": ["own"]},
+    none={"timer_s": "none", "live": "on", "status": "done", "pending": []},
     none_after_an_older_timer={
         "timer_s": "none",
         "live": "on",
         "status": "done",
-        "pending": False,
+        "pending": [],
         "older": True,
     },
     unreadable={
         "timer_s": 60,
         "live": "unknown",
         "status": "unknown",
-        "pending": True,
+        "pending": ["own"],
         "replies": lambda a: {a.input: [a.not_off[0]]},
     },
     tripped_at_once={
         "timer_s": 60,
         "live": "off",
         "status": "unknown",
-        "pending": True,
+        "pending": ["own"],
         "replies": lambda a: {
             a.input: [a.on_reply, a.off_reply],
             a.measure: [a.trip_reply],
         },
         "says": "The load reported high current at turn-on.",
     },
+    tripped_after_an_older_timer={
+        "timer_s": 300,
+        "live": "on",
+        "status": "unknown",
+        "pending": ["older", "own"],
+        "older": True,
+        "replies": lambda a: {a.input: [a.on_reply], a.measure: [a.trip_reply]},
+    },
+    tripped_with_none_after_one={
+        "timer_s": "none",
+        "live": "on",
+        "status": "unknown",
+        "pending": ["older"],
+        "older": True,
+        "replies": lambda a: {a.input: [a.on_reply], a.measure: [a.trip_reply]},
+    },
 )
 async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
     r, timer_s, live, status, pending, *, older=False, replies=None, says=""
 ):
     a = r.adapter
+    ops = {}
     if older:
-        await r.input_on()
+        ops["older"] = (await r.input_on())["op_id"]
         r.toggle()  # off at the panel, so its timer still stands
     call = await r.arguments(timer_s=timer_s)
     if replies is not None:
@@ -599,8 +616,9 @@ async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
     op = r.app.journal.operations()[-1]
     assert data["outputs"] == {"INPUT": live} and op["status"] == status
     assert op["detail"]["service_timer"]["timer_s"] == timer_s
-    expected = data["op_id"] if pending else None
-    assert r.driver.timer.pending_op("INPUT") == expected
+    ops["own"] = data["op_id"]
+    standing = [owed.op_id for owed in r.driver.timer.obligations("INPUT")]
+    assert standing == [ops[name] for name in pending]
     by = {} if live == "off" else {"INPUT": data["op_id"]}
     assert r.state.turned_on_by == by and says in " ".join(data["notes"])
     assert not any("was found on" in notice for notice in r.state.notices)
