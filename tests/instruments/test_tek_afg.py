@@ -177,6 +177,34 @@ async def test_a_cover_ends_on_bench_safe_or_a_reconnect_alone(tmp_path):
 
 
 @pytest.mark.anyio
+async def test_set_live_sends_no_second_write_past_its_timer_deadline(
+    tmp_path, monkeypatch
+):
+    # The first write takes 21 s: past the change's own 20 s timer but inside the
+    # call's 34 s, so only the check of the timer can stop the second.
+    async with live._live_rig(ADAPTER, tmp_path) as r:
+        await live._ready(r)
+        await live._turn_on(r)
+        change = {"amplitude": 1.05, "offset": 0.025}
+        args = await live._live_preview(r, change, timer_s=20)
+        write = r.driver.write_setting
+
+        def slow(ctx, channel, name, value, current):
+            moved = write(ctx, channel, name, value, current)
+            if name == "offset":
+                r.clock.sleep(21)
+            return moved
+
+        monkeypatch.setattr(r.driver, "write_setting", slow)
+        mark = len(r.tap.received)
+        result = await live._call(r, "wave_set_live", args)
+        written = [m.split(" ")[0] + "?" for m in live._writes(r, mark)]
+        assert ADAPTER.offset in written
+        assert ADAPTER.amplitude not in written, text(result)
+        live._refused(result, "timer deadline has passed", "amplitude wasn't sent")
+
+
+@pytest.mark.anyio
 async def test_set_live_refuses_an_inward_change_that_rounds_outward(tmp_path):
     async with live._live_rig(ADAPTER, tmp_path) as r:
         await live._ready(r, amplitude=0.799, offset=0.2)
