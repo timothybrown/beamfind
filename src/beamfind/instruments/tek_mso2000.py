@@ -1929,10 +1929,15 @@ class TekMSO2000Family(ScopeDriver):
             else:
                 return warnings
             if saved != actual:
-                warnings.append(
+                warning = (
                     f"Restore warning for logic clock source, saved as {saved}"
                     f" and read back as {actual or 'not read'}."
                 )
+                if trigger.type is None:
+                    warning += " The active trigger type wasn't read."
+                elif trigger.type not in ("logic", "pattern", "state"):
+                    warning += f" The logic trigger is inactive. The active trigger is {trigger.type}."
+                warnings.append(warning)
         return warnings
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:

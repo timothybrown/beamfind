@@ -1221,6 +1221,18 @@ async def test_logic_restore_warns_about_lost_clock_without_rewriting(bench):
         } in out["changed"]
 
 
+async def test_restore_identifies_inactive_logic_clock(bench):
+    async with bench() as (client, sim, *_):
+        sim.trigger_type = "EDG"
+        sim.logic_clock = "D8"
+        saved = await snapshot(client)
+        out = await restored(client, saved)
+        assert sim.trigger_type == "EDG" and sim.logic_clock == "NON"
+        warning = next(n for n in out["notes"] if "clock source" in n)
+        assert "D8" in warning and "NONE" in warning
+        assert "inactive" in warning and "edge" in warning
+
+
 async def test_logic_restore_with_unsupported_readback(bench):
     async with bench() as (client, sim, tap, _app, _):
         sim.trigger_type = "LOG"
