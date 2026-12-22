@@ -804,10 +804,11 @@ A request past the approved range is refused, and the approval stays. **The inpu
 
 The panel calls this a trip: OVP for voltage, OCP for current and OPP for power. On the OEL1520 we tested, voltage and current shut the input off at the setting itself. Power held at its setting for 5 s, in constant current and in constant power, so Beamfind expects a shutoff only above it. **Shutting off took up to about half a second, and more current can flow until then.** So limit the source too.
 
-Beamfind doesn't watch the load between calls. Call `load_status` and check `trip_flags`. A null flag couldn't be read. The input can go on reading on for about a second after a shutoff has stopped the current. So when a turn-on or a change sets a flag, Beamfind reads the input again for up to 1.5 s, and its result names the shutoff.
+Beamfind doesn't watch the load between calls. Call `load_status` and check `trip_flags`. A null flag couldn't be read. The input can go on reading on for about a second after a shutoff has stopped the current. So when a turn-on or a change sets a flag, Beamfind reads the input again for up to 1.5 s, and its result names the shutoff. A turn-off sent within about a second of a shutoff can read on for the same reason. Call it again a second later.
 
 - **Find the cause, then switch the load off and on at its power switch.** Until you do, Beamfind refuses to turn the input on, by prompt or under a grant, and the preview says why. `load_status`, `load_input_off` and `bench_safe` still work.
 - **If Beamfind can't read whether the load shut itself off,** it refuses that call too. Try again.
+- **If it shuts itself off again as soon as it's back on,** the source may be above a shutoff setting that the load kept. Turn the source off, then switch the load off and on. Turn its input on from a preview, and bring the source back last. That preview can't see the source's voltage, so give `max_volts` and `max_amps` yourself, with room for what the source will show.
 - **Nothing else is sure to clear a shutoff.** On the OEL1520 we tested, the power switch cleared one for high current every time. Turning the input on again seldom did: in nine of ten tries the load came back shut off. Turning the input off didn't clear it, nor did the ENTER key that the manual gives (p. 21). We haven't tried the power switch after a shutoff for voltage or power.
 - **Don't cause another shutoff before you've switched it off and on.** A test that did crashed the load's firmware once.
 

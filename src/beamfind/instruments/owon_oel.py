@@ -176,8 +176,8 @@ class OwonOELFamily(LoadDriver):
     checked_text = "an OEL1520 on firmware V1.5.0"
     # On the bench (2026-12-21, an OEL1520 on V1.5.0, one try each), current and
     # voltage tripped at their level, in up to half a second. Power held at its level
-    # for 5 s, tried in constant current only, so a constant power setpoint may sit
-    # at its cap.
+    # for 5 s in constant current, and in constant power the next day, so a constant
+    # power setpoint may sit at its cap.
     trip_time = "about half a second"
     trips_at_level = frozenset({"volts", "amps"})
     # On the bench (2026-12-22, an OEL1520 on V1.5.0) the current was 0 and the flag

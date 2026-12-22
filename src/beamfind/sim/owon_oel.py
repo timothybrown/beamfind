@@ -236,10 +236,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " shows until 0.5 s after the turn-on." + _OPEN_LATER
     ),
     (
-        "Assume a zero level gives no protection. Outside short, check only"
-        " while on. Check voltage first, then current and power. Require one"
-        " qualifying voltage sample or two consecutive qualifying current or"
-        " power samples." + _OPEN
+        "Assume a zero level gives no protection. Outside short, check voltage"
+        " first, then current and power. Require one qualifying voltage sample or"
+        " two consecutive qualifying current or power samples." + _OPEN
+    ),
+    (
+        "Check every level, voltage included, only while the input is on. For voltage"
+        " this is a guess and not the stricter one, which is that a source above the"
+        " level also trips the load with its input off." + _OPEN_LATER
     ),
     (
         "Send the fault with the first reply 600 to 850 ms after the trip or"
