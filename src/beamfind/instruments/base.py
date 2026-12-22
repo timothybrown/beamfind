@@ -1227,8 +1227,10 @@ class Driver:
         driver whose outputs Beamfind turns off at a deadline: the App asks every
         driver, makes each such driver's book at start-up, runs its timer loop,
         tells the book of each new connection, keeps the worker's turn-offs
-        through a drain and, while its timer runs, stops that worker last. The
-        base has none: no book, no timer and an ordinary drain."""
+        through a drain and, while its timer runs, stops that worker last. With
+        a ``clean_stop`` in the hooks, the App also runs it on the worker as soon
+        as the service begins to stop, to turn off what a pending timer covers.
+        The base has none: no book, no timer and an ordinary drain."""
         return None
 
     # Write sequences

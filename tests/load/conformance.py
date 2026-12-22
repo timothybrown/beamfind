@@ -300,18 +300,6 @@ class Rig:
         assert self.state.health is Health.QUARANTINED
 
 
-def drain_in_real_time(worker, clock, first=lambda: None):
-    """Let ``worker`` run between the polls of a stop. They count fake time, which
-    would otherwise run out before the worker had its turn."""
-
-    def poll(seconds):
-        first()
-        if not worker._exited.wait(seconds):
-            clock.sleep(seconds)
-
-    worker._sleep = poll
-
-
 @asynccontextmanager
 async def load_rig(adapter, tmp_path, *, switched_off=False):
     rig = Rig(adapter, tmp_path)
@@ -319,10 +307,7 @@ async def load_rig(adapter, tmp_path, *, switched_off=False):
         adapter.switch_off(rig.sim)
     async with running(rig.app, rig.session, rig.other):
         await settle(rig.app)
-        try:
-            yield rig
-        finally:
-            drain_in_real_time(rig.worker, rig.clock)
+        yield rig
 
 
 async def connect_identifies_before_any_write(r):
