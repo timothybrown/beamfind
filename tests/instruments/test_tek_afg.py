@@ -1554,9 +1554,12 @@ async def test_lock_and_external_values_are_refused_on_every_route(tmp_path, com
     async with generator_rig(ADAPTER, tmp_path) as r:
         parsed = parse(r.catalog, command)
         reason = "lock" if "KLOC" in command else "external"
-        with pytest.raises(ToolError, match=reason):
+        said = ""
+        try:
             await r.direct(command)
-        assert not r.tap.received
+        except ToolError as refused:
+            said = str(refused)
+        assert reason in said and not r.tap.received
         with pytest.raises(ToolError, match=reason):
             await r.run(lambda ctx: ctx.send(parsed.entry.id, parsed.args))
         with pytest.raises(ToolError, match=reason):
