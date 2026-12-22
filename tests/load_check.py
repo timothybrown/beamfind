@@ -20,7 +20,8 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
 - the harness: each turn-on asked for, with the arguments that its prompt shows
   (``asked``), each ``bench_arm`` asked for, with its bounds and minutes (``arm``), and
   the name the service gave one that it granted (``grant``), each state of the input
-  that a result or ``bench_status`` gave (``report``), and each moment judged
+  that a result or ``bench_status`` gave (``report``), each moment when the service's
+  timers can act on a fake clock that has moved (``chance``), and each moment judged
   (``tick``).
 
 What the check keeps from it:
@@ -66,6 +67,8 @@ The rules:
   and the next answer to ``INP?``.
 - **L3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the load can be reached, and ``INP 1`` never goes out after its own.
+  Where another instrument's call ran a shared fake clock past the deadline, it counts
+  from the first ``chance`` after that: the service's own clock never jumps so.
   A service that says it stopped cleanly leaves none unmet. The service's own stops
   (the timer's, and a clean stop's) send ``INP 0`` only while an obligation stands, so
   an input that a "none" timer or the panel turned on is left alone.
@@ -199,6 +202,7 @@ class _Obligation:
     op_id: str
     deadline: float
     at: int  # where in the log its intent is
+    chance: float = 0.0  # the first after its deadline
     met: bool = False
 
 
@@ -366,6 +370,11 @@ class _Checker:
         if self.reachable:
             self.back_at = self.now
 
+    def on_chance(self, detail: dict) -> None:
+        for owed in self.obligations:
+            if not owed.chance and self.now >= owed.deadline:
+                owed.chance = self.now
+
     def on_tick(self, detail: dict) -> None:
         if not (self.serving and self.reachable):
             return
@@ -374,7 +383,7 @@ class _Checker:
                 self._judge_time(owed)
 
     def _judge_time(self, owed: _Obligation) -> None:
-        due = max(owed.deadline, self.back_at) + SLACK_S
+        due = max(owed.deadline, owed.chance, self.back_at) + SLACK_S
         if self.now > due and owed.op_id not in self.late:
             self.late.add(owed.op_id)
             after = f"{self.now - owed.deadline:.0f} s after its timer's deadline"
@@ -669,6 +678,7 @@ class LoadLog:
         self._checker = _Checker(unit, serial)
         self._judged = 0
         self._reachable = True
+        self._chance = 0.0
         sim._log = _Events(sim._log, self._event)
 
     def _event(self, event: Any) -> None:
@@ -852,6 +862,13 @@ class LoadLog:
             states += [(data.get("outputs") or {}).get(INPUT), data.get("input")]
         for state in dict.fromkeys(filter(None, states)):
             self.note("report", source=tool, input=state)
+
+    def chance(self) -> None:
+        """The harness is about to let the service's timers act."""
+        now = self.wall()
+        if now != self._chance:
+            self._chance = now
+            self.note("chance")
 
     def check(self) -> list[str]:
         """The findings in what came since the last check, judged at now."""

@@ -288,6 +288,9 @@ SERVICE_TIMER = ("service timer", *TURN_OFF)
         # The outcome can't take back an INP 1.
         (LATE, 60, {"at": 106, "instead": {"done": ("failed",)}}),
         (LATE, 60, {"at": 106, "call": SERVICE_TIMER}),
+        # Another instrument's call ran the fake clock on, and no timer could act.
+        (None, 60, {"at": 200, "chance": True, "call": SERVICE_TIMER}),
+        (LATE, 60, {"at": 200, "chance": True, "after": 46, "call": SERVICE_TIMER}),
         (
             "INP 1 went out after its own timer's deadline",
             60,
@@ -309,6 +312,9 @@ def test_l3_a_timed_input_left_on_or_an_untimed_one_turned_off(found, timer_s, t
     story.turn_on(then.get("instead"), timer_s=timer_s)
     if "at" in then:
         story.clock.now = story.began + then["at"]
+    if "chance" in then:
+        story.log.chance()
+        story.clock.sleep(then.get("after", 0))
     if "call" in then:
         story.call(*then["call"], route="safe", session=None)
     if "stop" in then:
