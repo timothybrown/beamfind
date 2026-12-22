@@ -68,16 +68,16 @@ On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose)
 
 #### Digital lines on the MSO models
 
-The nine MSO models have sixteen digital lines, `D0` to `D15`, on the P6316 probe. The DPO models have none, and Beamfind refuses a line on them. Only the MSO2024B on firmware v1.56 has been tried ([what the bench has shown](#what-the-bench-has-shown)).
+The nine MSO models have sixteen digital lines, `D0` to `D15`, on the P6316 probe. The DPO models have none, and Beamfind refuses a line on them. The commands were tried on an MSO2024B with firmware v1.56. Beamfind's own digital captures have run only against the simulator so far ([what the bench has shown](#what-the-bench-has-shown)).
 
 The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0724-00, p. 6). Its ground leads connect to the circuit's ground (p. 59).
 
 | To do this | Use |
 |---|---|
-| Turn lines on or off, or name them | `scope_configure` with `digital.lines`. A label holds up to 31 printable ASCII characters, without `"` or `;`. |
+| Turn lines on or off, or name them | `scope_configure(digital={"lines": {"D8": {"enabled": true, "label": "DAV"}}})`. Set `enabled` to `false` to turn a line off. A label holds up to 31 printable ASCII characters, without `"` or `;`. |
 | Set the voltage between low and high | `digital.thresholds`, from -20 to 20 V, or `"ttl"` (1.4 V) or `"ecl"` (-1.3 V). D0 to D7 share one threshold and D8 to D15 another (programmer manual, p. 2-317). The scope rounds to 20 mV steps, and `accepted` shows what it kept. |
-| Trigger on one line's edge | `trigger.source`, such as `"D8"`. `trigger.level_v` then sets the threshold of all eight lines in that group. |
-| Trigger on a pattern | `trigger.type` `"pattern"`, with each line that must be `"high"` or `"low"`. Other lines are ignored. `when` is `"true"` (the default), `longer_than_s` or `shorter_than_s`, from 2 ns to 4 s. |
+| Trigger on one line's edge | `trigger.source`, such as `"D8"`. `trigger.level_v` then sets the threshold of all eight lines in that group. In one call, give a group's threshold there or in `digital.thresholds`, not both. |
+| Trigger on a pattern | `trigger.type` `"pattern"`, with each line that must be `"high"` or `"low"`. Other lines are ignored. `when` is `"true"` by default. To limit how long the pattern must match, use `{"longer_than_s": 1e-6}` or `{"shorter_than_s": 1e-6}`, from 2 ns to 4 s. |
 | Trigger on a clocked state | `trigger.type` `"state"`, with a pattern and a `clock`: a line outside the pattern, and its `"rising"` or `"falling"` edge. |
 | Save a record | `scope_capture`, or `scope_arm` then `scope_fetch`. Name lines and analog channels together, such as `["D0", "D8", "CH1"]`. Lines you name are turned on. `"digital"` means every line that is on when the call starts. |
 | Save the record on screen | `scope_capture` with `record="on_screen"`. The scope must be stopped and the lines already on. |
@@ -87,7 +87,7 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 **In a capture of digital lines:**
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
-- **An on-screen record can hold older digital data.** Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. The labels and thresholds are also the ones set now. If every line was off until Beamfind turned one on, it refuses the read until a new acquisition.
+- **An on-screen record can hold older digital data.** Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read.
 
 #### The digital record's files
 
@@ -101,7 +101,7 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 
 **Only `digital.bin` is unmasked.** It holds all sixteen bits as the scope sent them, even for lines that are off. Use only the bits of the lines in `lines.asked`. In the change list and in `capture_window`, a line you didn't ask for always reads 0. That 0 says nothing about its level.
 
-**Times.** Sample *i*, counting from 0, is at `t0_s + i × dt_s` seconds. Time 0 is the trigger. `digital.bin` has no times in it: `t0_s` and `dt_s` are in the manifest.
+**Times.** Sample *i*, counting from 0, is at `t0_s + i × dt_s` seconds. Time 0 is the trigger. `digital.bin` has no times in it. `t0_s` and `dt_s` are in the manifest, and in `digital.summary` in the results of `scope_capture`, `scope_fetch` and `capture_info`.
 
 **`digital-changes.csv`** has a header row and four columns:
 
@@ -132,14 +132,15 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 }
 ```
 
-- `lines.on` lists every line that was on. `labels` covers only the lines you asked for.
+- `lines.on` lists every line that is on. `labels` covers only the lines you asked for.
+- `lines.on`, `labels`, `thresholds_v` and `trigger` are read when Beamfind takes the record from the scope. For an on-screen record, they may have changed since it was acquired.
 - `rows` includes the first sample, so 43 rows are 42 changes.
 - `trigger` has `pattern` and `when` for a pattern trigger, and `pattern` and `clock` for a state trigger, such as `"D11=low"` and `"D8 falling"`.
 - A label or threshold that couldn't be read is left out, and a note in the result says so.
 
 **Lining up with an analog channel.** Match samples by time, never by sample number: the two records can differ in length and sample interval. In the same manifest, `channels.CH1.preamble` has that channel's start time (`XZERO`) and sample interval (`XINCR`), as text in seconds. Its sample *i* is at `XZERO + i × XINCR`.
 
-**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`.
+**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step. No capture with both has been checked on the bench.
 
 **In `capture_window`:**
 
@@ -169,7 +170,7 @@ scope_configure(
     trigger={"type": "state", "pattern": {"D11": "low"}, "clock": {"line": "D8", "edge": "falling"}})
 ```
 
-State triggers haven't yet been seen to fire. If this one doesn't, use `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, which takes the first byte of any kind. If the bus pauses for milliseconds between bytes, use a longer `seconds_per_div`. The samples are then further apart.
+**Turn the lines on in an earlier call,** with `digital={"lines": {"D0": {"enabled": true}, …}}` for D0 to D15, and wait a few seconds before you arm. The scope [hung once](#what-the-bench-has-shown) when a Single started right after all sixteen were turned on. Whether the timing caused it isn't known.
 
 **Arm first, then start the transfer on the bus, then fetch.** Ask for all sixteen lines. GPIB signals are true when low, so a line you didn't ask for would look true.
 
@@ -180,13 +181,16 @@ scope_arm(channels=["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
 scope_fetch()
 ```
 
-**Copy the capture's folder** from the machine running Beamfind. It is the folder that holds `digital.bin` in the result's paths.
+- **No trigger?** State triggers haven't yet been seen to fire. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
+- **Transfer cut short?** The record ends 5 ms after the trigger. If the last byte printed below isn't marked `last byte`, the transfer may have run past it. Use a longer `seconds_per_div`. The samples are then further apart.
+
+**Copy the capture's folder** from the machine running Beamfind. It is the folder that holds `digital.bin` in the result's paths. Copy it soon: Beamfind deletes captures after 7 days, or sooner when they pass 2 GiB in total.
 
 ```sh
 scp -r <beamfind-host>:<capture-folder> ./
 ```
 
-**Decode it.** A byte is valid when DAV falls. This script runs in the copied folder and prints each one:
+**Decode it.** A byte is valid when DAV falls. This script reads `digital-changes.csv` in the copied folder and prints each byte. If `changes.state` is `"too busy"`, there is no such file. Compare consecutive samples in `digital.bin` to find where D8 falls instead, and take the times from `t0_s` and `dt_s`.
 
 ```python
 import csv
@@ -227,7 +231,7 @@ The script prints:
 0.000220000 0x0a data, last byte
 ```
 
-Check your first decode against bytes you know were sent, such as the instrument's own address command. If DAV was already low when the record began, that byte is missed.
+Check your first decode against bytes you know were sent, such as the instrument's own address command. The bench has told only D0 and D8 apart, so this is also the first check of the other lines' order. If DAV was already low when the record began, that byte is missed.
 
 #### What isn't supported yet
 
@@ -235,7 +239,7 @@ Beamfind can't trigger on a bus, or on setup-and-hold, pulse width or runts on a
 
 #### What the bench has shown
 
-These come from test scripts on an MSO2024B with firmware v1.56 on 2026-12-21. Beamfind's own digital captures have run only against the simulator so far.
+These come from test scripts on an MSO2024B with firmware v1.56 on 2026-12-21.
 
 - **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took about 9 s to transfer.
 - **Pattern and state triggers haven't yet been seen to fire.** The scope accepted their settings.
@@ -244,7 +248,7 @@ These come from test scripts on an MSO2024B with firmware v1.56 on 2026-12-21. B
 - **D0 and D8 are the only bits told apart.** The others follow the programmer manual (p. 2-131).
 - **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
 - **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322).
-- **The scope hung once,** during a Single with all sixteen lines on, and needed a power cycle. The cause isn't known.
+- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Whether the timing caused it isn't known. A power cycle loses the record on screen.
 
 ## Meters
 
