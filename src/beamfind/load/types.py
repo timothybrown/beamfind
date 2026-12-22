@@ -84,7 +84,11 @@ class ConfigureResult(ToolResult):
 
     mode: Mode
     setpoint: float | None
-    input: OutputState = Field(description="The input as this call read it")
+    input: OutputState = Field(
+        description="The input as read after a live change, or before one made with it"
+        " off. The load can still take about half a second to shut off, so check its"
+        " status a second later."
+    )
 
 
 # The same help for the preview's arguments and the call's: it may be all that shows

@@ -617,7 +617,10 @@ async def _lower_the_limits(r):
     volts={"answers": lambda a: {a.levels["volts"]: [a.low_level]}},
     amps={"answers": lambda a: {a.levels["amps"]: [a.low_level]}},
     watts={"answers": lambda a: {a.levels["watts"]: [a.low_level]}},
-    zero_level={"answers": lambda a: {a.levels["amps"]: [a.zero_level]}},
+    zero_level={
+        "answers": lambda a: {a.levels["amps"]: [a.zero_level]},
+        "notice": "load's current shutoff last read 0 A",
+    },
     unread_level={"answers": lambda a: {a.levels["amps"]: [a.local_reply]}},
     short={"answers": lambda a: {a.short: [a.on_reply]}},
     sense={"answers": lambda a: {a.sense: [a.on_reply]}},
@@ -626,7 +629,7 @@ async def _lower_the_limits(r):
     limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
 )
 async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved(
-    r, answers, before=None
+    r, answers, before=None, notice=""
 ):
     await r.input_on(max_amps=1.5)
     if before is not None:
@@ -636,6 +639,7 @@ async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense
     refused = await r.tool("load_configure", setpoint=0.05)
     assert refused.is_error and "the approval has ended" in text(refused)
     assert "load_input_off" in text(refused)
+    assert notice in " ".join(r.state.notices)
     r.tap.answers.clear()
     again = await r.tool("load_configure", setpoint=0.05)
     assert again.is_error and "no approval in force" in text(again)
@@ -698,6 +702,49 @@ async def _taken_back(r):
     await r.tool("bench_reclaim", instruments=["load"])
 
 
+async def _changed(r, amps, live, says):
+    result = await r.tool("load_configure", setpoint=amps)
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert (data["setpoint"], data["input"], r.live) == (amps, live, live)
+    assert says in " ".join(data["notes"]), data["notes"]
+
+
+async def _shut_off_by_a_change(r):
+    await r.tool("load_input_off")
+    await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
+    await r.input_on(setpoint=0.05, max_amps=0.11)
+    says = (
+        "The load reported high power. INPUT reads off after the change. The approval has"
+        " ended. To turn it on again, start with load_preview_input_on."
+    )
+    await _changed(r, 0.1, "off", says)
+    r.toggle()
+
+
+async def _overtaken_by_a_turn_off(r):
+    change = r.adapter.set_number["cc"].format("0.05")
+    r.worker._turn_off_waiting = lambda: change in r.sent
+    says = "A turn-off is waiting, so the input wasn't read after the change."
+    await _changed(r, 0.05, "unknown", says)
+    assert r.sent[-1] == r.adapter.setpoints["cc"]
+
+
+async def _status_reads_off(r):
+    assert (await r.tool("load_status")).structured_content["input"] == "off"
+
+
+async def _taken_back_during_a_status(r):
+    r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
+    r.tap.after[r.adapter.measure] = r.adapter.take_panel
+    data = (await r.tool("load_status")).structured_content
+    r.tap.answers.clear()
+    assert data["input"] == "unknown"
+    assert "The panel has control" in data["input_reason"]
+    assert r.worker.takeovers() == 1
+    await r.tool("bench_reclaim", instruments=["load"])
+
+
 @cases(
     read_off={"ends": _read_off},
     failed_read={
@@ -734,6 +781,45 @@ async def _taken_back(r):
     reconnect={"ends": lambda r: r.unplug()},
     failed_identity={"ends": _identity_fails},
     takeover={"ends": _taken_back},
+    shut_off_by_a_change={"ends": _shut_off_by_a_change},
+    unreadable_after_a_change={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.input: [a.on_reply, a.on_reply, a.not_off[0]]},
+            call=partial(
+                _changed,
+                amps=0.05,
+                live="unknown",
+                says="INPUT is unknown after the change and may be on. Turn it off with"
+                " load_input_off",
+            ),
+        )
+    },
+    warning_with_the_input_still_on={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.measure: [a.clear_reply, a.trip_reply]},
+            call=partial(
+                _changed,
+                amps=0.05,
+                live="on",
+                says="The load reported high current. The approval has ended: turn it off"
+                " with load_input_off",
+            ),
+        )
+    },
+    turn_off_waiting_after_a_change={"ends": _overtaken_by_a_turn_off},
+    shut_off_during_a_status={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {
+                a.input: [a.on_reply, a.off_reply],
+                a.measure: [a.trip_reply],
+            },
+            call=_status_reads_off,
+        )
+    },
+    taken_back_during_a_status={"ends": _taken_back_during_a_status},
 )
 async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, ends):
     await r.input_on()

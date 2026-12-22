@@ -776,7 +776,7 @@ You approve a mode, a setting, the shutoff settings and a timer. The power limit
 
 **In `cv` and `cr` the setting doesn't limit the current.** For `cv` the preview always proposes the highest allowed `max_amps`, so give a lower one yourself.
 
-For example, `load_configure(setpoint=0.05)` halves the target above. About a second later, call `load_status` to check that the input is still on and what it draws. The result of `load_configure` can't show that. A change doesn't extend the timer. To change the mode or a shutoff setting, turn the input off and approve a new turn-on.
+For example, `load_configure(setpoint=0.05)` halves the target above. The result says whether the input read on just after the change. If the change made the load shut itself off, the approval ends. The load can take about half a second to do that, so call `load_status` about a second later to check that the input is still on and what it draws. A change doesn't extend the timer. To change the mode or a shutoff setting, turn the input off and approve a new turn-on.
 
 `load_status` shows the approval as `cover`. It ends when:
 - the input reads off or unknown, or a read of it fails;

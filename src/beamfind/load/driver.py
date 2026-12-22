@@ -1299,6 +1299,14 @@ class LoadDriver(LoadHooks, Driver):
                 "watts": sample.watts,
             }
             result.trip_flags = sample.trip_flags
+        if result.input == "on" and _latched(result.trip_flags)[0]:
+            # It can have shut off since its first reading.
+            result.input, local = self._ask(ctx)
+            if local:
+                self._report_local(ctx)
+                result.input_reason = PANEL_HAS_CONTROL
+            elif result.input == "unknown":
+                result.input_reason = "The input didn't read on or off."
 
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> LoadStatus:
@@ -1516,6 +1524,8 @@ class LoadDriver(LoadHooks, Driver):
         if problem := self._panel_problem(ctx):
             return problem
         levels = self.read_levels(ctx)
+        for quantity, level in levels.items():
+            self._record_level(ctx, quantity, level)
         if wrong := self._level_problem(levels, approved.levels):
             return f"{wrong}."
         # The bench limits can have been lowered since the approval.
@@ -1532,7 +1542,7 @@ class LoadDriver(LoadHooks, Driver):
 
         A request that the cover doesn't allow is refused, and the cover stands.
         Anything the load holds that wasn't approved ends it. The input is read last,
-        so that nothing else read here can be newer."""
+        so that nothing else read here can be newer, and again after the change."""
         unit = self.unit.name
         approved = self._require_cover(ctx, arming)
         if args.mode not in (None, approved.mode):
@@ -1579,11 +1589,49 @@ class LoadDriver(LoadHooks, Driver):
         ctx.check_cancelled()
         try:
             readback = self._write_setpoint(ctx, approved.mode, value, step)
+            live = self._confirm_change(ctx)
         except BaseException as error:
             self._end_cover()
             error.add_note(f"The approval has ended: {self._way_back_on()}.")
             raise
-        return ConfigureResult(mode=approved.mode, setpoint=readback, input="on")
+        return ConfigureResult(mode=approved.mode, setpoint=readback, input=live)
+
+    def _confirm_change(self, ctx: SequenceContext) -> OutputState:
+        """Read what a live change did. The cover stands only if the input reads on and
+        no shutoff warning is set. A waiting turn-off comes before these reads."""
+        live: OutputState = "unknown"
+        local, waiting, tripped = False, False, []
+        try:
+            with ctx.optional_io([]):
+                if sample := self.read_measurements(ctx):
+                    self._record_trips(ctx, sample.trip_flags)
+                    tripped, _ = _latched(sample.trip_flags)
+                live, local = self._ask(ctx)
+        except TurnOffFirst:
+            waiting = True
+            self._record(ctx, live)
+        if local:
+            self._report_local(ctx)
+        if self._heard_reply(ctx):
+            live = "unknown"
+            self._record(ctx, live)
+        if live == "on" and not tripped:
+            return live
+        self._end_cover()
+        if tripped:
+            ctx.note(f"The load reported {high(tripped)}.")
+        if waiting:
+            ctx.note(
+                "A turn-off is waiting, so the input wasn't read after the change."
+            )
+        else:
+            self._note_unless_on(ctx, live, "change", tripped=bool(tripped))
+        way = {
+            "on": f": {self._way_back_on()}",
+            "off": f". To turn it on again, start with {self.unit.name}_preview_input_on",
+        }
+        ctx.note(f"The approval has ended{way.get(live, '')}.")
+        return live
 
     def _configure(
         self, ctx: SequenceContext, args: ConfigureArgs, arming: object | None
@@ -1640,8 +1688,10 @@ class LoadDriver(LoadHooks, Driver):
         With the input off, give mode, setpoint or both, and the mode changes first.
         With it on, the mode can't change, and the setting can change only inside what
         the user approved for this session. Use a plain decimal in amps (cc), volts
-        (cv), ohms (cr) or watts (cp). Each change is read back. Taking remote control
-        can interrupt someone at the panel."""
+        (cv), ohms (cr) or watts (cp). Each change is read back, and input is as read
+        after a live change. The load can still take about half a second to shut off,
+        so check its status a second later. Taking remote control can interrupt someone
+        at the panel."""
         if args.mode is None and args.setpoint is None:
             raise ToolError("Give mode, setpoint or both.")
         unit = self.unit.name
@@ -1873,7 +1923,6 @@ class LoadDriver(LoadHooks, Driver):
         epoch: int,
     ) -> InputOnResult:
         """Read what the turn-on did. Only a reading of on leaves a cover."""
-        unit = self.unit.name
         ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
         self._on_for = ctx.authority.session
         try:
@@ -1915,19 +1964,26 @@ class LoadDriver(LoadHooks, Driver):
                 envelope=Approved(on.mode, levels),
                 grant_id=grant,
             )
-        elif live == "off" and not tripped:
+        self._note_unless_on(ctx, live, "turn-on", tripped=bool(tripped))
+        return result
+
+    def _note_unless_on(
+        self, ctx: SequenceContext, live: OutputState, after: str, *, tripped: bool
+    ) -> None:
+        """Say that the input doesn't read on after a turn-on or a change."""
+        unit = self.unit.name
+        if live == "off" and not tripped:
             ctx.note(
-                f"{INPUT} reads off after the turn-on. The load may have shut itself off"
+                f"{INPUT} reads off after the {after}. The load may have shut itself off"
                 f" at once: check {unit}_status."
             )
         elif live == "off":
-            ctx.note(f"{INPUT} reads off after the turn-on.")
-        else:
+            ctx.note(f"{INPUT} reads off after the {after}.")
+        elif live == "unknown":
             ctx.note(
-                f"{INPUT} is unknown after the turn-on and may be on. Turn it off with"
+                f"{INPUT} is unknown after the {after} and may be on. Turn it off with"
                 f" {unit}_input_off, or bench_safe if that is refused."
             )
-        return result
 
     def _input_on(
         self, ctx: SequenceContext, args: InputOnArgs
