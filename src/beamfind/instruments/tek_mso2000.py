@@ -74,7 +74,7 @@ from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
 
-from beamfind.catalog.model import WIRE_INFIX
+from beamfind.catalog.model import WIRE_INFIX, Form
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
@@ -120,7 +120,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import Health, SequenceContext
+from beamfind.workers import Health, SequenceContext, UnitState
 
 MAKER = "TEKTRONIX"
 BENCH_FIRMWARE = frozenset({"v1.56"})
@@ -626,6 +626,7 @@ def read_block(block: bytes) -> bytes:
 class TekMSO2000Family(ScopeDriver):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
+    _state: UnitState | None = None
     model = "tek_mso2000"
     models = TEK_ROWS
     # Latin-1 bytes such as 0x85 beside a model or serial are not Tek padding.
@@ -737,6 +738,9 @@ class TekMSO2000Family(ScopeDriver):
         set-up replaces it. If the lock still doesn't read as unlocked, set-up
         isn't complete: it raises, so the worker runs it again at the next call
         (once a call) and refuses calls that write until it completes."""
+        # check_wire has no context. Keep the worker's live state, never a
+        # cached identity that could survive a change of scope.
+        self._state = ctx.unit
         ctx.edit_notices(
             lambda notices: (
                 notices
@@ -1942,6 +1946,26 @@ class TekMSO2000Family(ScopeDriver):
 
     # Direct commands
 
+    def check_wire(self, form: Form, args: Mapping[str, object]) -> None:
+        """Guard digital traffic at the send point, including direct commands.
+
+        Even a logic query naming an available analog channel can hang a DPO.
+        """
+        super().check_wire(form, args)
+        if (
+            ":LOGIc:" in form.wire
+            or "D{x}" in form.wire
+            or ":DIGital:" in form.wire
+            or str(args.get("type")).upper() in ("LOG", "LOGIC")
+            or re.fullmatch(r"D[0-9]+|DIG(?:ITAL)?", str(args.get("source")).upper())
+        ):
+            identity = self._state.identity if self._state is not None else None
+            if identity is None or not identity.row.digital_channels:
+                model = identity.row.idn_model if identity else "unidentified scope"
+                raise ToolError(
+                    f"{model} has no verified digital inputs", unit=self.unit.name
+                )
+
     def check_parsed(self, parsed: ParsedCommand) -> None:
         """Reject impossible direct settings before a reconnect or a snapshot."""
         if parsed.kind != "set":
@@ -1991,11 +2015,8 @@ class TekMSO2000Family(ScopeDriver):
                 self._channel(ctx, value)
             elif re.fullmatch(r"D\d+", value):
                 self._direct_line(ctx, value)
-        # Logic headers without a D infix can also hang a DPO.
         if (
-            parsed.entry.id.startswith("logic.")
-            or parsed.entry.id
-            in {"horizontal.digital_record", "horizontal.digital_rate"}
+            parsed.entry.id in {"horizontal.digital_record", "horizontal.digital_rate"}
             or parsed.args.get("type") == "LOGIC"
             or parsed.args.get("source") == "DIGITAL"
         ):
@@ -2025,6 +2046,10 @@ class TekMSO2000Family(ScopeDriver):
             "horizontal.record",
         ):
             self._check_timebase(parsed, self._row(ctx))
+        # A DPO has no readable logic settings, even on a valid CH input.
+        # Leave the snapshot empty. check_wire refuses the command itself.
+        if parsed.entry.id.startswith("logic.") and not self._row(ctx).digital_channels:
+            return {}
         query = parsed.entry.query
         if (
             query is None

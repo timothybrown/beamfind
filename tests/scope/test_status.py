@@ -660,3 +660,24 @@ async def test_logic_status_does_not_invent_a_pattern(bench):
                 "holdoff_s": 20e-9,
             }
             setattr(sim, attr, old)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "TRIG:A:LOGI:CLA?",
+        "TRIG:A:LOGI:INP:CH1 X",
+        "TRIG:A:LOGI:INP:CH2?",
+        "TRIG:A:TYP LOG",
+        "TRIG:A:LOGI:INP:CLOC:SOU NON",
+    ],
+)
+async def test_dpo_refuses_direct_logic_before_any_logic_io(bench, command):
+    async with bench(model="DPO2002B", channels=2) as (client, _, tap, *_):
+        tap.received.clear()
+        tool = "command_query" if command.endswith("?") else "command_set"
+        result = await client.call_tool(
+            tool, {"instrument": "scope", "command": command}
+        )
+        assert result.is_error and "DPO2002B" in srv.text(result)
+        assert all("LOGI" not in w and w != "SET?" for w in tap.received)
