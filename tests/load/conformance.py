@@ -1414,6 +1414,15 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
             assert "load_input_off" in text(result)
             assert r.sent[0:2] == [a.remote, a.input] and r.sent[-1] == a.local
             assert set(r.sent[2:-1]) == set(a.levels.values()) and r.sim.input_on
+    # A family returning a non-finite reading hasn't established protection.
+    levels = {"volts": 1, "amps": 1, "watts": float("nan")}
+    with patch.object(r.driver, "read_levels", return_value=levels):
+        unknown = await r.tool("load_limits_lower", limits=limits)
+    assert (
+        unknown.is_error
+        and "unknown" in text(unknown)
+        and "load_input_off" in text(unknown)
+    )
     # The level fits the old limit. A fraction below it is already too low.
     r.tap.answers = safe
     below = await r.tool("load_limits_lower", limits={"INPUT": {"amps": 0.9999999}})

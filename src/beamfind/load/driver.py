@@ -5,6 +5,7 @@ import inspect
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
+from math import isfinite
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.arming import LevelRange
@@ -1056,6 +1057,8 @@ class LoadDriver(LoadHooks, Driver):
             return
         for field in QUANTITIES:
             level = levels[field]
+            if level is not None and not isfinite(level):
+                level = None
             self._record_level(ctx, field, level)
             if level is None:
                 reason = "is unknown"
