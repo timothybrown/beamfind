@@ -88,11 +88,10 @@ import dataclasses
 import itertools
 import logging
 import math
-import re
 import threading
 import time
 from abc import ABCMeta, abstractmethod
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from types import MappingProxyType
@@ -141,7 +140,6 @@ from beamfind.scope.configure import (
     ConfigureIn,
     ConfigureOut,
     Setting,
-    _per_record,
     apply_changes,
     check_request,
 )
@@ -177,15 +175,12 @@ from beamfind.scope.types import (
 from beamfind.scope.watch import ArmView, PendingArm, start_watch
 from beamfind.scope.waveform import Waveform
 from beamfind.stores import StoreRefused
-from beamfind.transports.base import AmbiguousIO, ContractViolation
+from beamfind.transports.base import ContractViolation
 from beamfind.transports.usbtmc import StbMode
 from beamfind.workers import (
-    IDN_ENTRY,
-    PROBE,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Health,
-    Refused,
     SequenceContext,
 )
 
@@ -454,142 +449,43 @@ def unchanged(ctx: SequenceContext) -> str:
     return "no setting was changed"
 
 
-# The stop record's evidence: what each event the driver can observe establishes
-# about "an acquisition has completed since". ScopeDriver keeps two watches, each
-# a _Since: the stop record's (since Beamfind stopped an unfinished Single; while
-# it stands, an on-screen fetch carries the stopped warning) and the restore's
-# (since a restore that may have left channels out of the record; while it
-# stands, those channels are refused). A watch holds the counts NUMACq can read
-# if nothing has completed since its event. A settled count outside them ends it.
+# What the record on screen may be. Two of Beamfind's own events can leave data there
+# that isn't one new, whole record, and each leaves its sentence: stopping an
+# unfinished Single, a warning (``stopped_single_wall``), and a restore, a refusal of
+# each input it may have touched (``_restored_channels``). One count is kept beside
+# them (``_kept_count``): what NUMACq reads while nothing has completed since the last
+# of these events, or None if that isn't known, and then the next on-screen read
+# keeps its own.
 #
-# Bench facts (SIM_ASSUMPTIONS, settled): stopped, a change of mode, V/div,
-# time/div, channel-on or trigger mode zeroes NUMACq a moment after the write; a
-# restore keeps the count; a stop in READY gives 0, with data that isn't the
-# previous record; the count settles after a short lag (COUNT_SETTLE_S).
+# An on-screen read judges its count, read settled (``COUNT_SETTLE_S``). A whole
+# record's count that isn't the kept one shows a later record, and ends the warning
+# and the refusals. So does a verified new capture or fetch. Nothing else does: not a
+# 0, which any stopped change leaves, nor the kept count once more, a status or a
+# reconnection. So a sentence can outlast its cause, such as when a new Single brings
+# the count back to the kept one, but never goes before that cause does.
 #
-# - Beamfind's stop of a running Single (run state read running and sequence
-#   just before the STOP, stopped after it). Establishes: a stop record on this
-#   connection, the Single's counts left (Sample: 0; Average of n: 0 to n-1)
-#   from each source: the SET? save just before the STOP (fields by name), the
-#   targets configure reads before its acquisition writes and after STOP,
-#   the capture's armed target, a Sample reset seen; their union
-#   if several. Doesn't: any count with no source (the first settled read is
-#   then the reference); any read before COUNT_SETTLE_S after the STOP, nor the
-#   reply that crosses it. A stop not confirmed (unread or still running)
-#   records nothing. The bench hasn't settled whether changing mode or NUMAVG
-#   restarts a running Single. The old count can survive the writes, so
-#   neither target alone proves completion. A stale source in the union can
-#   only keep the watch longer.
-# - The lease-end clean-up's STOP of an arm's Single the watch didn't see done
-#   (or saw start again), nothing read (Design 5.4). Establishes: a stop record
-#   on this connection from the STOP's send, based on the Sample reset
-#   scope_arm verified. Let STOP settle before putting back the trigger mode. The
-#   panel can have changed to Average. Only a count reaching the target read
-#   with it (1 in Sample, NUMAVG in Average) proves completion until a zero
-#   read after both the STOP and put-back settle establishes a baseline. Then
-#   any later positive count proves completion. The transfer still requires
-#   every count to agree.
-#   Safe unread: a scope that ignored STOP still reads running, so an on-screen fetch
-#   refuses. Doesn't: a clean-up with no STOP, nor an arm from an earlier
-#   connection (no source here, so a record could never end: nothing).
-# - Beamfind's put-back of the arm's trigger mode, confirmed by its read-back,
-#   from the Normal it set, to another mode, after a confirmed stop. Establishes:
-#   a stopped trigger-mode change, so both watches hold only 0 once the settle
-#   interval has passed (applied at the first reply across it, which is dropped,
-#   or before a count query known to start after it). Doesn't: an unconfirmed
-#   put-back, a put-back to Normal (no change) or one without a confirmed stop:
-#   nothing (S2).
-# - A confirmed continuous RUN while the stop record stands. The count drops
-#   to zero after RUN (SIM_ASSUMPTIONS, Counting). Apply the same delayed zero
-#   as for the trigger put-back. An unconfirmed RUN establishes nothing.
-# - The automatic SET? save: only as a source above, when it is the STOP's own.
-#   An earlier save, or a later NUMAVG read, establishes nothing.
-# - A settled count read. Establishes: a completion, if outside a watch (the
-#   watch ends); otherwise the watch holds only 0 or that count from then on.
-#   Doesn't: an unread, garbled or sentinel reply (S2), nor a read within a
-#   settle interval.
-# - A restore. Establishes: the count kept (no change to either watch); a
-#   zero still to come may be cancelled, so a pending zero is dropped
-#   (the stricter guess). An offset sent again after it may zero the count, so
-#   the count is read again once settled. The restore watch, from the count read
-#   after the last write if that read began a settle interval after it, else
-#   from the first settled read: channels it turned on (or may have) and, if it
-#   found the scope running or couldn't read its run state, every channel and
-#   digital line. A Single it stopped is a stop record as above.
-# - A digital line turned on, by a restore or anything else. Establishes nothing:
-#   every acquisition records all sixteen, on or off (bench, 2026-12-22).
-# - A reconnect. The same maker, model and serial can still have the stopped
-#   record. A different scope, a recovery probe or a power-on report ends it.
-#   Exception: recovery from an unread watch count keeps the record on the
-#   same scope. The failed read establishes nothing about completion.
-#   The first error read can report a power-on from before a new stop on this
-#   connection. It only retires a stop carried over from before the reconnect.
-#   The restore watch stands.
-# - A verified fresh capture or fetch (completed_acquisition): ends both.
-# Where the evidence can't tell, a watch stands: the stopped warning stays, and
-# a partial Average the stop doesn't cover is refused.
-
-
-class _Since:
-    """The counts NUMACq can read if no acquisition has completed since an event
-    (``consistent``; None while any can). The table above has the sources."""
-
-    def __init__(self, *sources: Iterable[int]) -> None:
-        # Several sources describe the same Single: one wrong or stale source
-        # can only keep the watch longer.
-        self.consistent = frozenset().union(*sources) if sources else None
-
-    def completed(self, count: int) -> bool:
-        """Whether a settled count shows a completion since the event. If it
-        doesn't, only 0 (a stopped change) or the same count can follow."""
-        if self.consistent is not None and count not in self.consistent:
-            return True
-        self.consistent = frozenset((0, count))
-        return False
-
-    def zeroed(self) -> None:
-        """A stopped change zeroed the count: any positive count is now one."""
-        self.consistent = frozenset((0,))
-
-
-def _setup_target(reply: str, counts: Iterable[int]) -> int | None:
-    """A running Single's acquisitions per record from a SET? reply's :ACQ
-    group, read by field name (the bench puts NUME between MOD and NUMAV): 1
-    for Sample, NUMAVG for Average; None unless it shows a Single running
-    (STOPA SEQ, STATE 1) in a mode and count it can name."""
-    units = reply.strip().split(";")
-    if len(units) < 2 or units[0] != "*RST" or not units[1].startswith(":ACQ:"):
-        return None
-    fields: dict[str, str] = {}
-    for unit in [units[1].removeprefix(":ACQ:"), *units[2:]]:
-        if unit.startswith(":"):
-            break
-        name, _, value = unit.partition(" ")
-        if not value or name in fields:
-            return None
-        fields[name] = value
-    if fields.get("STOPA") != "SEQ" or fields.get("STATE") != "1":
-        return None
-    if fields.get("MOD") == "SAM":
-        return 1
-    numav = fields.get("NUMAV", "")
-    if fields.get("MOD") == "AVE" and re.fullmatch("[0-9]{1,3}", numav):
-        return int(numav) if int(numav) in counts else None
-    return None
+# The count kept (bench facts from SIM_ASSUMPTIONS, settled):
+# - a running Single stopped: 0 if Beamfind armed it in Sample and saw its reset, since
+#   only a whole record would count. If the panel has made it an Average since, what
+#   it counted is below its target. Otherwise unknown: an Average's last count can
+#   still be on its way, and a Single from the panel can be an Average.
+# - the trigger mode put back from Normal on a stopped scope, or a RUN, each
+#   confirmed: 0. Either zeroes the count within the settle time.
+# - a restore: the count read after it, once settled, else unknown. The restore keeps
+#   the count, and can cancel a zero still to come.
+# - a settled 0 on screen: 0.
 
 
 @dataclass
 class _StopObservation:
     """Live state immediately before a STOP or a restore that includes one, and
-    whether it has been read (``read``); ``target``, the STOP's own SET?
-    save's (``_setup_target``)."""
+    whether it has been read (``read``)."""
 
     running: bool | None = None
     stop_after: StopAfter | None = None
     read: bool = False
     wall: float | None = None
     at: float | None = None
-    target: int | None = None
 
 
 @dataclass(frozen=True)
@@ -617,29 +513,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._services: DriverServices | None = None
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
-        # The stop record and the restore's channels, with their watches (the
-        # evidence table above _Since).
-        self.stopped_single_generation: int | None = None
-        self.stopped_single_wall: float | None = None
-        self._stop_identity: Identity | None = None
-        self._stop_reconnected = False
-        self._unread_watch_count = False
-        self._errors_generation: int | None = None
-        self._lease_mode_until: float | None = None
-        self._stop_since: _Since | None = None
-        # Counts read before this clock time may not have settled; the reply
-        # that crosses it is dropped too, then a pending zero applies.
-        self._settle_until: float | None = None
-        self._zero_pending = False
-        # At most one extra count query in a write sequence, even if the
-        # reply is unusable. A settled count already requested suffices.
-        self._count_checked = False
-        self.readback_reserve_s = 0.0
         self._stopping: _StopObservation | None = None
-        # Each refused channel's refusal. A restore keeps the record and even
-        # a positive count.
+        # What the record on screen may be (the comment above _StopObservation):
+        # when Beamfind stopped a Single, each restored channel's refusal, and
+        # the count kept beside them.
+        self.stopped_single_wall: float | None = None
         self._restored_channels: dict[str, str] = {}
-        self._restore_since: _Since | None = None
+        self._kept_count: int | None = None
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
@@ -886,8 +766,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             arm = None
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
-        self._count_checked = False
-        self.readback_reserve_s = 0.0
         return []
 
     def _armed(self, ctx: SequenceContext, arm: PendingArm) -> ToolError:
@@ -969,21 +847,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 "couldn't confirm the original trigger mode was restored",
                 unit=self.unit.name,
             )
-        self.trigger_put_back(ctx, mode)
-
-    def trigger_put_back(self, ctx: SequenceContext, mode: str) -> None:
-        """An arm's trigger mode put back from Normal and confirmed, with the
-        scope confirmed stopped: a stopped trigger-mode change, unless the mode
-        was Normal (the evidence table above _Since)."""
-        if mode == "normal":
-            return
-        self.count_reset_pending(ctx)
-
-    def count_reset_pending(self, ctx: SequenceContext) -> None:
-        """A confirmed change zeroes the count after a lag (see _Since)."""
-        settled = ctx.clock() + COUNT_SETTLE_S
-        self._settle_until = max(self._settle_until or settled, settled)
-        self._zero_pending = True
+        if mode != "normal":
+            self.count_restarted()
 
     def _cancel(
         self, ctx: SequenceContext, args: ConfigureIn, arm: PendingArm
@@ -1111,31 +976,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # long silence. Only a confirmed stop keeps this observation.
             self._stopping.wall = self.services.wall()
             self._stopping.at = ctx.clock()
-        elif (
-            not ctx.cleaning
-            and not self._count_checked
-            and self.stopped_single(ctx.unit.generation)
-            and (form.internal is None or form.wire == "ACQuire:STOPAfter")
-        ):
-            # The first setting (direct or typed), or the mode write before
-            # RUN, can be our last chance to see a completion. A restore
-            # already reads the count in its status before the write.
-            self._settle_counts(ctx)
-            if (
-                self._settle_until is None
-                and ctx.remaining_s() - self.readback_reserve_s
-                >= ctx._form("acquire.numacq", "query").deadline_s
-            ):
-                self._count_checked = True
-                try:
-                    # observe_reply applies the usual evidence rules. Never
-                    # poll, wait for settling or require a usable answer.
-                    self.acquisition_counter(ctx)
-                except ContractViolation, Refused:
-                    # A fully consumed bad reply or an unsent query is safe
-                    # to continue past. Ambiguous I/O still needs recovery.
-                    pass
-                self._check_held(ctx)
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -1518,7 +1358,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         timebase = self.timebase_get(ctx)
         trigger = self.trigger_get(ctx)
         acquisition = self.acquisition_get(ctx)
-        self.observe_lease_acquisition(ctx, acquisition)
         state = self.trigger_state(ctx)
         # A Single can finish between queries. Both views use the same readings.
         snap = self._compact(channels, acquisition.running, state)
@@ -1713,154 +1552,33 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return result
 
-    def stopped_single(self, generation: int) -> bool:
-        """Whether we cut short a Single on this scope and have seen
-        no complete acquisition since."""
-        return self.stopped_single_generation == generation
-
     def completed_acquisition(self) -> None:
-        """A new capture or fetch verified the Single it armed."""
-        self._restored_channels.clear()
-        self._restore_since = None
-        self._forget_stop()
-
-    def _forget_stop(self) -> None:
-        self.stopped_single_generation = None
+        """A later record: a new capture or fetch verified the Single it armed, or
+        an on-screen read's count showed one."""
         self.stopped_single_wall = None
-        self._stop_identity = None
-        self._stop_reconnected = False
-        self._unread_watch_count = False
-        self._lease_mode_until = None
-        self._stop_since = None
+        self._restored_channels.clear()
 
-    def check_watch_count(self, ctx: SequenceContext) -> None:
-        """Only the settled reply can retire the earlier stop, via observe_reply."""
-        try:
-            self.poll_acquisition_counter(ctx)
-        except AmbiguousIO:
-            self._unread_watch_count = True
-            raise
+    def judge_count(self, count: int, target: int) -> bool:
+        """Judge an on-screen read's settled count (the comment above
+        _StopObservation), with ``target`` acquisitions to a whole record. Whether
+        the record can still be the one the warning and refusals are about."""
+        if self._kept_count is None or count == 0:
+            self._kept_count = count
+        if count == self._kept_count:
+            return True
+        if count >= target:
+            self.completed_acquisition()
+        return False
 
-    def check_stop_reset(self, ctx: SequenceContext) -> None:
-        """On the first fetch after reconnecting, collect the usual final
-        errors after the last transfer but before saving the warning."""
-        if self._stop_reconnected:
-            try:
-                with ctx.cleanup():
-                    for note in self.collect_errors(ctx):
-                        ctx.note(note)
-            finally:
-                ctx.skip_error_collection()
-
-    def _settle_counts(self, ctx: SequenceContext) -> None:
-        """Apply a pending reset once we know the next query starts settled."""
-        if self._settle_until is not None and ctx.clock() >= self._settle_until:
-            self._settle_until = None
-            if self._zero_pending:
-                self._zero_pending = False
-                for since in (self._stop_since, self._restore_since):
-                    if since is not None:
-                        since.zeroed()
+    def count_restarted(self) -> None:
+        """A confirmed change that zeroes the count within the settle time."""
+        self._kept_count = 0
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
-        """Use existing setup and count reads, including configure read-back,
-        both sides of a restore and counts during a refused transfer."""
+        """Show each reply to the pending arm's watch."""
         arm = self._pending_arm
         if arm is not None and arm.generation == ctx.unit.generation:
             arm.watch.observe_reply(entry_id, reply)
-        if entry_id == IDN_ENTRY and self._stop_identity is not None:
-            # The worker has already validated this identity against the bench.
-            old, new = self._stop_identity, ctx.unit.identity
-            unread = self._unread_watch_count
-            self._unread_watch_count = False
-            if (
-                (ctx.authority is PROBE and not unread)
-                or new is None
-                or (old.row, old.serial) != (new.row, new.serial)
-            ):
-                self._forget_stop()
-            elif not self.stopped_single(ctx.unit.generation):
-                self.stopped_single_generation = ctx.unit.generation
-                self._stop_reconnected = True
-        if entry_id in {"common.esr", "events.all"}:
-            # The register's power-on bit and event 401 describe the same
-            # reset, which may predate a stop made on the new connection.
-            if self._stop_reconnected or self._errors_generation == ctx.unit.generation:
-                # Use the same whole-reply parsers as the family's read_errors.
-                from beamfind.instruments.tek_mso2000 import _count, parse_events
-
-                if entry_id == "common.esr":
-                    register = _count(reply)
-                    if register is not None and 128 <= register <= 255:
-                        self._forget_stop()
-                elif any(code == 401 for code, _ in parse_events(reply) or ()):
-                    self._forget_stop()
-            if entry_id == "events.all":
-                self._errors_generation = ctx.unit.generation
-                self._stop_reconnected = False
-        if entry_id == "setup.read" and self._stopping is not None:
-            # The automatic save immediately before this STOP names the
-            # running Single's target. Never a previous save or a later NUMAVG.
-            self._stopping.target = _setup_target(
-                reply, self.capabilities.average_counts
-            )
-        if self._settle_until is not None:
-            # A late reply can carry a count sampled just after STOP, before
-            # the reset or the last Average constituent landed, or before a
-            # put-back's zero. Once a reply has crossed the settle interval,
-            # the *next* query is safe.
-            self._settle_counts(ctx)
-            return
-        if entry_id != "acquire.numacq":
-            return
-        self._count_checked = True
-        if not self._restored_channels and not self.stopped_single(ctx.unit.generation):
-            return
-        # As in the family's count hook (Prog 2-60).
-        word = reply.strip(" \t\r\n")
-        if (
-            not re.fullmatch(r"\+?[0-9]+", word)
-            or float(word) in self.capabilities.sentinels
-        ):
-            return
-        try:
-            count = int(word)
-        except ValueError:
-            return
-        self.observe_count(ctx, count)
-
-    def observe_lease_acquisition(
-        self, ctx: SequenceContext, read: AcquisitionSettings
-    ) -> None:
-        """Pair a lease stop's count with the mode from this read-back."""
-        if self._lease_mode_until is not None and read.numacq is not None:
-            self.observe_count(ctx, read.numacq, target=_per_record(self, read))
-
-    def observe_count(
-        self, ctx: SequenceContext, count: int, *, target: int | None = None
-    ) -> None:
-        """A settled count read, offered to both watches (the evidence table
-        above _Since). None is taken within a settle interval."""
-        if self._settle_until is not None:
-            return
-        if self._restored_channels:
-            if self._restore_since is None:
-                self._restore_since = _Since()
-            if self._restore_since.completed(count):
-                self._restored_channels.clear()
-                self._restore_since = None
-        if not self.stopped_single(ctx.unit.generation):
-            return
-        if self._lease_mode_until is not None:
-            if count == 0 and ctx.clock() >= self._lease_mode_until:
-                # No constituent from before the lease STOP can still land.
-                self._lease_mode_until = None
-            elif target is None or count < target:
-                return
-        if self._stop_since is None:
-            self._stop_since = _Since()
-        if self._stop_since.completed(count):
-            self._forget_stop()
 
     def _send_stop(
         self,
@@ -1887,103 +1605,30 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         return observation
 
     def _record_stop(
-        self,
-        ctx: SequenceContext,
-        before: _StopObservation,
-        running: bool | None,
-        *,
-        count: int | None = None,
-        target: int | None = None,
+        self, before: _StopObservation, running: bool | None, *, count: int | None
     ) -> None:
-        """A stop record for a confirmed stop of a running Single, its counts
-        left from each source (the evidence table above _Since): the STOP's
-        own SET? save's target, ``target`` (a capture's armed one, or the
-        larger of configure's targets) and ``count`` (a Sample reset seen, or
-        the count a restore kept, settled)."""
+        """Warn from now on if this STOP, confirmed, cut a running Single short.
+        ``count`` is what it leaves the count at, if known."""
         if (
             before.running is True
             and before.stop_after == "sequence"
             and running is False
         ):
-            assert before.at is not None
-            sources: list[Iterable[int]] = [
-                range(t) for t in (before.target, target) if t is not None
-            ]
-            if count is not None:
-                sources.append((0, count))
-            self.stopped_single_generation = ctx.unit.generation
             self.stopped_single_wall = before.wall
-            self._stop_identity = ctx.unit.identity
-            self._stop_reconnected = False
-            self._lease_mode_until = None
-            self._stop_since = _Since(*sources)
-            settled = before.at + COUNT_SETTLE_S
-            self._settle_until = max(self._settle_until or settled, settled)
-            # A zero still to come may land before or after this STOP.
-            self._zero_pending = False
+            self._kept_count = count
 
-    def record_lease_stop(
-        self, ctx: SequenceContext, arm: PendingArm, at: float, wall: float
-    ) -> None:
-        """A stop record for the lease-end clean-up's STOP of ``arm``'s Single,
-        sent at clock ``at`` and wall ``wall``, nothing read (the evidence table
-        above _Since). An arm from an earlier connection records nothing."""
-        if not arm.ready.reset_seen or arm.generation != ctx.unit.generation:
-            return
-        self.stopped_single_generation = ctx.unit.generation
+    def record_lease_stop(self, wall: float) -> None:
+        """The lease-end clean-up's STOP of an arm's Single, sent at ``wall`` with
+        nothing read back. A scope that ignored it still reads running, so its screen
+        can't be read."""
         self.stopped_single_wall = wall
-        self._stop_identity = ctx.unit.identity
-        self._stop_reconnected = False
-        self._stop_since = _Since((0,))
-        settled = at + COUNT_SETTLE_S
-        self._settle_until = max(self._settle_until or settled, settled)
-        self._zero_pending = False
-        # The watch cannot query the scope at lease end. Separate the STOP's
-        # settle from the trigger-mode write that can zero the count.
-        self.sleep(max(0.0, self._settle_until - ctx.clock()))
-        self._lease_mode_until = ctx.clock() + COUNT_SETTLE_S
-
-    def lease_stop_settled(self, ctx: SequenceContext) -> bool:
-        """The STOP has settled but its trigger-mode put-back may still zero
-        the count. The first state reply has crossed the STOP's interval."""
-        return (
-            self.stopped_single(ctx.unit.generation)
-            and self._settle_until is None
-            and self._lease_mode_until is not None
-            and ctx.clock() < self._lease_mode_until
-        )
-
-    def set_acquisition_and_stop(
-        self, ctx: SequenceContext, change: AcquisitionChange
-    ) -> tuple[AcquisitionSettings, bool | None]:
-        """Read the running target before changing it. Stop immediately after
-        the writes, then verify the settings left on the stopped scope."""
-        old = _per_record(self, self.acquisition_get(ctx))
-        self.acquisition_write(ctx, change)
-        before = self._send_stop(ctx)
-        running = self.running(ctx)
-        target = old
-        try:
-            read = self.acquisition_get(ctx)
-            new = _per_record(self, read)
-            # Both ranges start at zero, so the larger includes the other.
-            if new is not None and (old is None or new > old):
-                target = new
-        finally:
-            # Even a lost read-back must leave the confirmed stop on record.
-            self._record_stop(ctx, before, running, target=target)
-        return read, running
+        self._kept_count = 0
 
     def stop_and_check(
-        self,
-        ctx: SequenceContext,
-        *,
-        count: int | None = None,
-        target: int | None = None,
+        self, ctx: SequenceContext, *, count: int | None = None
     ) -> tuple[bool | None, bool | None]:
         """Return whether the scope was running immediately before and after
-        STOP. ``count`` and ``target``: the caller's evidence of the Single's
-        counts left (``_record_stop``)."""
+        STOP. ``count``: see ``_record_stop``."""
         before = self._send_stop(ctx)
         running = self.running(ctx)
         arm = self._pending_arm
@@ -1991,12 +1636,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._arm_permit == "cancel"
             and arm is not None
             and arm.generation == ctx.unit.generation
-            and arm.ready.reset_seen
         ):
-            # scope_arm verifies a Sample reset. Like a capture timeout, a
-            # confirmed interruption cannot have added a constituent.
-            count = 0
-        self._record_stop(ctx, before, running, count=count, target=target)
+            count = 0  # scope_arm saw its Sample Single's reset
+        self._record_stop(before, running, count=count)
         return before.running, running
 
     @tool(
@@ -2529,8 +2171,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             " it puts the earlier settings back as far as the scope allows."
         )
         at_stop = _StopObservation()
-        # A restore can cancel a zero still to come (the evidence table).
-        self._zero_pending = False
         try:
             self._send_stop(ctx, setup=body, observation=at_stop)
             assert at_stop.at is not None
@@ -2544,8 +2184,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             if after.running is False and left >= COUNT_SETTLE_S + STATUS_SEQUENCE_S:
                 resent = self._resend_offsets(ctx, check, after)
             if resent:
-                # The write may zero the count or leave it. Read it settled, so
-                # the watches below start from whichever it did.
+                # The write may zero the count or leave it. Read it settled, to
+                # keep whichever it did.
                 self.sleep(COUNT_SETTLE_S)
                 settled = True
                 after = self._status(ctx, restoring=True)
@@ -2558,7 +2198,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     " stays, but the acquisition count may read 0 after it.",
                 )
             count = after.acquisition.numacq if settled else None
-            self._record_stop(ctx, at_stop, after.running, count=count)
+            self._record_stop(at_stop, after.running, count=count)
         except BaseException as e:
             if ctx.wrote:
                 self._remember_restored_channels(before, None, at_stop, None)
@@ -2588,9 +2228,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         selected digital line can't: the record holds every line, on or off
         (bench, 2026-12-22). A restore that stops a running acquisition can
         leave any input's data from an earlier one, so it refuses every channel
-        and line; so does one whose run state before the write is unread. The
-        restore watch starts from ``count``, the count it kept read settled, if
-        any."""
+        and line; so does one whose run state before the write is unread.
+        ``count`` is the count it kept, if read settled."""
         unseen = " and no later acquisition has been observed"
         current = after.inputs() if after is not None else {}
         for ch, channel in before.inputs().items():
@@ -2612,7 +2251,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"a setup restore {stopped} a running acquisition, so {ch} may"
                     f" hold an earlier record's data,{unseen}"
                 )
-        self._restore_since = _Since() if count is None else _Since((0, count))
+        self._kept_count = count
 
     def check_restored_channel(self, ch: str) -> None:
         if ch in self._restored_channels:

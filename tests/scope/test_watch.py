@@ -836,23 +836,6 @@ async def test_partial_single_after_lease(bench):
         assert stop_warning(r) in (await screen(r))["warnings"]
 
 
-@pytest.mark.parametrize("target", [1, 4])
-async def test_status_sees_a_whole_single_after_lease(bench, target):
-    async with bench() as r:
-        await armed(r)
-        if target == 4:
-            r.sim.turn("ACQuire:MODe", "AVErage")
-            r.sim.turn("ACQuire:NUMAVg", "4")
-            r.sim.press_single()
-        r.sim.signals["CH4"] = LINE
-        await poll(r, step=181, kind="lease_end", restore_trigger_mode="auto")
-        assert not r.sim.running and r.sim.record.complete
-        status = await tool(r, "scope_status")
-        assert status["acquisition"]["numacq"] == target
-        r.clock.sleep(5)
-        assert ZERO in (await screen(r))["warnings"]
-
-
 @pytest.mark.parametrize(
     "case", ["completed", "panel", "panel_after_stop", "running", "restarted"]
 )

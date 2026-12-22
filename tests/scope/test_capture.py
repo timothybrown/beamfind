@@ -395,26 +395,24 @@ async def test_refusal_and_cancel_restore_trigger_mode_and_stop(bench, action):
             await srv.settle(r.app)
             r.observer.check(args, None)
             assert r.sent.count(TRIGGER) == 1
-            assert r.driver.stopped_single(r.worker.state.generation)
+            assert r.driver.stopped_single_wall is not None
         assert r.store.list() == [] and not list(r.store.root.glob(".staging/*"))
         r.stopped()
 
 
 async def test_stopped_single_lifetime(bench):
     async with bench() as r:
-        generation = r.worker.state.generation
         r.quiet()
         await r.call(timeout_s=0, refusal="no trigger")
-        assert r.driver.stopped_single(generation)
-        assert not r.driver.stopped_single(generation + 1)
+        assert r.driver.stopped_single_wall is not None
         r.sim.acq_mode = "PEAK"
         await r.call(refusal="PEAK")
-        assert r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is not None
         r.sim.acq_mode = "SAM"
         r.sim.trigger_source = "LINE"
         r.after(WAVE, r.sim.press_run)
         await r.call(refusal=PANEL)
-        assert not r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is None
 
 
 async def test_capture_turns_on_requested_channel_and_says_so(bench):
@@ -895,7 +893,7 @@ async def test_panel_single_seen_by_cleanup_refuses(bench):
             ),
         )
         await r.call(refusal=PANEL)
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
         assert r.store.list() == []
         r.stopped()
 
@@ -949,7 +947,7 @@ async def test_preexisting_panel_single_interrupted_by_capture(bench):
         r.sim.press_single()
         r.tap.drop = lambda cmd: cmd == RUN
         await r.call(refusal=NOT_NEW)
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
         assert not r.sim.running and r.sim.trigger_mode == "NORM"
 
 
@@ -970,7 +968,7 @@ async def test_ignored_single_setting_never_claims_a_record(bench):
         r.after(TRIGGER, r.sim.press_stop, when=lambda: r.sim.numacq == 1)
         await r.call(refusal=NOT_NEW)
         assert WAVE not in r.sent and not r.sim.running
-        assert not r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is None
 
 
 @pytest.mark.parametrize("which", ["mode", "select"])
@@ -1024,9 +1022,9 @@ async def test_single_warning_cleared_by_a_success(bench):
         r.quiet()
         await r.call(timeout_s=0, refusal="no trigger")
         generation = r.worker.state.generation
-        assert r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is not None
         await r.call(**FORCING)
-        assert not r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is None
         assert r.worker.state.generation == generation
 
 

@@ -281,7 +281,7 @@ async def test_run_false_cancels_the_arm(bench, args):
         assert any("arm" in note for note in data["notes"]), data["notes"]
         assert r.driver.pending_arm is None
         assert not r.sim.running and r.sim.trigger_mode == "AUTO"
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
         await tool(r, "scope_fetch", refusal=NO_ARM)
         await tool(r, "scope_configure", trigger={"mode": "auto"})
 
@@ -357,7 +357,7 @@ async def test_fetch_timeout_returns_nothing(bench):
         assert not r.sim.record.complete
         assert r.events("stop")[-1].t - start == pytest.approx(2, abs=0.21)
         disarmed(r)
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
 
 
 @pytest.mark.parametrize("natural", [False, True])
@@ -381,13 +381,12 @@ async def test_a_fetched_record_clears_the_interrupted_single(bench):
         r.sim.trigger_mode = "NORM"
         r.sim.press_single()
         await tool(r, "scope_configure", run=False)
-        generation = r.worker.state.generation
-        assert r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is not None
         r.sim.trigger_mode = "AUTO"
         await arm(r)
-        assert r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is not None
         await tool(r, "scope_fetch", timeout_s=0, if_no_trigger="force")
-        assert not r.driver.stopped_single(generation)
+        assert r.driver.stopped_single_wall is None
 
 
 async def test_status_shows_the_pending_arm(bench):
@@ -499,7 +498,7 @@ async def test_arm_neither_ready_nor_triggered_refuses(bench):
         )
         disarmed(r)
         r.stopped()
-        assert r.driver.stopped_single(r.worker.state.generation)
+        assert r.driver.stopped_single_wall is not None
 
 
 async def test_panel_single_after_done_before_fetch_refused(bench):

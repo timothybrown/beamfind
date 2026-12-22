@@ -20,7 +20,6 @@ from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionMode,
-    AcquisitionSettings,
     Channel,
     ChannelChange,
     ChannelSettings,
@@ -476,43 +475,16 @@ def _check_live(
     driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
 ) -> str | None:
     """Check every dependency before writing even the first channel."""
-    channel_s = 0.0
     for ch, change in args.channels.items():
         ratio, scale = change.probe_ratio, change.volts_per_div
         if ratio is not None:
             driver.require_probe_ratio(ctx, ch)
         if change.offset_v is not None and (ratio is None or scale is None):
-            start = ctx.clock()
             check_offset(driver, ch, change, driver.channel_get(ctx, ch))
-            channel_s = max(channel_s, ctx.clock() - start)
     source = args.trigger.source
     if args.trigger.level_v is not None and source is None:
         source = driver.level_channel(ctx)
-    if channel_s:
-        # Budget at the slowest channel just read. Allow a full read-back
-        # for each set, rounding the live offset and run checks up to one
-        # channel apiece. Only the optional count uses this estimate.
-        reads = int(args.run is not None)
-        for change in args.channels.values():
-            reads += 1
-            if change.offset_v is not None:
-                reads += 1
-                if change.volts_per_div is not None or change.probe_ratio is not None:
-                    reads += 1
-        driver.readback_reserve_s = reads * channel_s
     return source
-
-
-def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | None:
-    """Acquisitions per record from an acquisition read-back: 1 in Sample, the
-    average count in Average; None for another mode or a value not read."""
-    if read is None:
-        return None
-    if read.mode == "sample":
-        return 1
-    if read.mode == "average" and read.averages in driver.capabilities.average_counts:
-        return read.averages
-    return None
 
 
 def apply_changes(
@@ -605,11 +577,13 @@ def apply_changes(
     if acquisition := args.acquisition.model_dump(exclude_none=True):
         change = AcquisitionChange(**acquisition)
         if args.run is False:
-            read_back, running = driver.set_acquisition_and_stop(ctx, change)
+            # STOP straight after the writes, then read what the scope kept.
+            driver.acquisition_write(ctx, change)
+            _, running = driver.stop_and_check(ctx)
+            read_back = driver.acquisition_get(ctx)
             result.run = _setting(False, running)
         else:
             read_back = driver.acquisition_set(ctx, change)
-        driver.observe_lease_acquisition(ctx, read_back)
         result.acquisition = _settings(acquisition, read_back)
     elif args.run is False:
         _, running = driver.stop_and_check(ctx)
@@ -623,10 +597,6 @@ def apply_changes(
             result.notes.append("The scope didn't confirm continuous mode.")
         running = driver.running(ctx)
         result.run = _setting(True, running)
-        if (
-            after == "runstop"
-            and running
-            and driver.stopped_single(ctx.unit.generation)
-        ):
-            driver.count_reset_pending(ctx)
+        if after == "runstop" and running and driver.stopped_single_wall is not None:
+            driver.count_restarted()
     return result

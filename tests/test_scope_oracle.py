@@ -4,8 +4,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-import test_scope_property as scope_machine
-from scope.xfails import assert_no_findings, stopped_xfail
+from scope.xfails import assert_no_findings
 from scope_oracle import (
     COUNT_ZERO_WARNING,
     LINES_NOTE,
@@ -526,167 +525,6 @@ def test_06_watch_poll_and_lease_end_cleanup(catalog, fault):
     transcript.judge(6, fault is not None, reason)
 
 
-def watched_stop(catalog, fault=None, *, evidence=None):
-    t = Transcript(catalog)
-    identity = "TEKTRONIX,MSO2024B,C000000,FV:v1.56"
-    connect = t.sequence("connect", "connect")
-    t.command(connect, "*IDN?", identity)
-    t.command(connect, "ALLEv?", '0,"No events"')
-    if fault != "no_record":
-        first = t.sequence("first", "scope_arm")
-        start = t.run(first)
-        t.command(first, "ACQuire:NUMACq?", "0")
-        if fault == "lease":
-            t.observed.arms.append(ArmWindow(first, start, 2))
-            cancel = t.sequence("cancel", "lease_end")
-        else:
-            cancel = t.sequence("cancel", "scope_configure", lease=first)
-            t.command(
-                cancel,
-                "ACQuire:STOPAfter?",
-                "RUNST" if fault == "continuous" else "SEQ",
-            )
-            t.command(cancel, "ACQuire:STATE?", "?" if fault == "unread" else "1")
-        t.command(cancel, "ACQuire:STATE STOP", t=2)
-        record = t.record(trigger_t=None, end_t=2, complete=False, untriggered=True)
-        t.event("stop", origin="remote", record=record.id)
-        if fault != "lease":
-            t.command(cancel, "ACQuire:STATE?", "?" if fault == "unconfirmed" else "0")
-    if fault == "before_arm":
-        t.command(t.sequence("before", "scope_status"), *evidence, t=3.5)
-    arm = t.sequence("second", "scope_arm")
-    t.observed.arms.append(ArmWindow(arm, t.run(arm, t=4), 10))
-    if fault == "during_arm":
-        t.command(arm, *evidence, t=5)
-    t.record(2, start_t=4, trigger_t=5.5, end_t=5.9)
-    poll = t.sequence("first poll", "watch")
-    t.command(poll, "TRIGger:STATE?", "TRIG", t=5.95)
-    # The reply arrives at 6.01. A poll at 7 is still too early.
-    t.command(poll, "ACQuire:STATE?", "1" if fault == "not_seen" else "0", t=6)
-    if fault == "cleared":
-        evidence = "ACQuire:NUMACq?", "1"
-    if evidence and fault not in ("before_arm", "during_arm"):
-        kind = "probe" if fault == "probe" else "scope_status"
-        t.command(t.sequence("status", kind), *evidence, t=6.8)
-    if fault == "twice":
-        prior = t.sequence("previous poll", "watch")
-        t.command(prior, "ACQuire:STATE?", "0", t=7.01)
-        t.command(prior, "ACQuire:NUMACq?", "0")
-    return t
-
-
-def watch_count_transcript(catalog, fault=None, *, evidence=None, failed_send=False):
-    t = watched_stop(catalog, fault, evidence=evidence)
-    check = t.sequence("check", "watch")
-    at = 7 if fault == "early" else 7.01 if fault is None else 8
-    if fault != "missing_state":
-        t.command(check, "ACQuire:STATE?", "0", t=at)
-    query = "ACQuire:MODe?" if fault == "other" else "ACQuire:NUMACq?"
-    if failed_send:
-        t.observed.writes.append(WriteEvent(at + 0.1, 1, query, check))
-    else:
-        t.command(check, query, "1", t=at + 0.1)
-    return t
-
-
-@pytest.mark.parametrize(
-    "fault",
-    ["early", "twice", "no_record", "cleared", "not_seen", "other", "missing_state"],
-)
-def test_06_one_settled_watch_count_only_for_an_earlier_stop(catalog, fault):
-    watch_count_transcript(catalog).judge(6, False)
-    watch_count_transcript(catalog, fault).judge(6, True, "watch 'check'")
-
-
-@pytest.mark.parametrize("failed_send", [False, True])
-@pytest.mark.parametrize("fault", ["unread", "unconfirmed", "continuous"])
-def test_06_watch_count_requires_a_confirmed_interruption(catalog, fault, failed_send):
-    watch_count_transcript(catalog, fault, failed_send=failed_send).judge(
-        6, True, "watch 'check'"
-    )
-
-
-@pytest.mark.parametrize("failed_send", [False, True])
-@pytest.mark.parametrize(
-    "fault,query,reply",
-    [
-        (None, "ACQuire:NUMACq?", "+1"),
-        (None, "ACQuire:NUMACq?", ":ACQ:NUMAC +1"),
-        (None, "ACQuire:NUMACq?", "ACQUIRE:NUMACQ 01"),
-        ("before_arm", "ACQuire:NUMACq?", "01"),
-        ("during_arm", "ACQuire:NUMACq?", "1"),
-        (None, "*ESR?", "128"),
-        (None, "*ESR?", "+0255"),
-        ("before_arm", "*ESR?", "132"),
-        (None, "ALLEv?", '401,"Power on"'),
-        ("during_arm", "ALLEv?", ':ALLE 42,"Other",401,"Power on"'),
-        ("probe", "*IDN?", "TEKTRONIX,MSO2024B,C000000,FV:v1.56"),
-        ("before_arm", "*IDN?", "TEKTRONIX,MSO2024B,C111111,FV:v1.56"),
-    ],
-)
-def test_06_watch_count_refused_after_retirement(
-    catalog, fault, query, reply, failed_send
-):
-    watch_count_transcript(
-        catalog, fault, evidence=(query, reply), failed_send=failed_send
-    ).judge(6, True, "watch 'check'")
-
-
-@pytest.mark.parametrize(
-    "evidence",
-    [
-        ("ACQuire:NUMACq?", "+00"),
-        ("*ESR?", "127"),
-        ("*ESR?", "128?"),
-        ("ALLEv?", '42,"code 401,""Power on"""'),
-        ("*IDN?", "TEKTRONIX,MSO2024B,C000000,FV:v1.56"),
-    ],
-)
-def test_06_watch_count_still_allowed_without_retirement(catalog, evidence):
-    watch_count_transcript(catalog, evidence=evidence).judge(6, False)
-    watch_count_transcript(catalog, "lease", evidence=evidence).judge(6, False)
-
-
-@pytest.mark.parametrize("failed_send", [False, True])
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "extra_poll",
-        "duplicate_state",
-        "extra_trigger",
-        "running_again",
-        "unread_state",
-        "wrong_arm",
-        "on_time",
-        "late",
-    ],
-)
-def test_06_count_only_on_a_scheduled_stopped_poll(catalog, fault, failed_send):
-    t = watched_stop(catalog)
-    for i in range(1, 5):
-        prior = t.sequence(f"poll {i}", "watch")
-        t.command(prior, "ACQuire:STATE?", "0", t=6 + 0.25 * i)
-    check = t.sequence(
-        "check", "watch", arm="first" if fault == "wrong_arm" else "second"
-    )
-    at = {"extra_poll": 7.02, "late": 8}.get(fault, 7.25)
-    if fault == "duplicate_state":
-        t.command(check, "ACQuire:STATE?", "0", t=at)
-        at += 0.02
-    if fault == "extra_trigger":
-        t.command(check, "TRIGger:STATE?", "TRIG", t=at)
-        at += 0.02
-    reply = {"running_again": "1", "unread_state": "?", "late": ":ACQ:STATE 0"}.get(
-        fault, "0"
-    )
-    t.command(check, "ACQuire:STATE?", reply, t=at)
-    if failed_send:
-        t.observed.writes.append(WriteEvent(at + 0.02, 1, "ACQuire:NUMACq?", check))
-    else:
-        t.command(check, "ACQuire:NUMACq?", "1", t=at + 0.02)
-    t.judge(6, fault not in ("on_time", "late"), "watch 'check'")
-
-
 @pytest.mark.parametrize(
     "fault", [None, "data", "still_running", "stopped_before_timeout"]
 )
@@ -1201,187 +1039,62 @@ def test_19_fresh_labels_need_supported_settings(catalog, fault):
 
 
 @pytest.mark.parametrize(
-    "fault",
-    [None, "missing_warning", "new_acquisition", "panel_stopped", "new_connection"],
+    "case, broken",
+    [
+        ("cut_short", False),
+        ("missing_warning", True),
+        ("missing_after_link_reset", True),
+        ("panel_stopped", True),
+        # The warning may stand past a whole record and a reconnection.
+        ("new_acquisition", False),
+        ("new_connection", False),
+        ("fresh_capture", True),
+    ],
 )
-def test_19_on_screen_warning_describes_beamfinds_unfinished_single(catalog, fault):
+def test_19_on_screen_warning_describes_beamfinds_unfinished_single(
+    catalog, case, broken
+):
     transcript = Transcript(catalog)
     first = transcript.sequence("cancel", "scope_configure")
-    name = transcript.sequence("screen", "scope_capture")
     transcript.run(first)
-    transcript.command(first, "ACQuire:STATE STOP", t=2.0)
+    link = 1
+    if case == "missing_after_link_reset":
+        # The Single runs on through it, and the STOP is sent on the new link.
+        link = 2
+        transcript.event("replug", 1.5, connection=link)
+        transcript.observed.links[link] = (USB_PATH, 8)
+    transcript.command(first, "ACQuire:STATE STOP", t=2.0, connection=link)
     transcript.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
     transcript.event(
-        "stop", origin="panel" if fault == "panel_stopped" else "remote", record=1
+        "stop", origin="panel" if case == "panel_stopped" else "remote", record=1
     )
-    if fault == "new_acquisition":
+    at = 3.0
+    if case == "new_acquisition":
         transcript.record(2, start_t=2.1, trigger_t=2.2, end_t=2.5)
+    elif case == "fresh_capture":
+        capture = transcript.sequence("capture", "scope_capture")
+        transcript.run(capture, t=2.1)
+        transcript.record(2, start_t=2.1, trigger_t=2.2, end_t=2.5)
+        transcript.transfer(capture, record=2, current=2)
+        transcript.busy()
+        at = 5.0
+    name = transcript.sequence(
+        "screen", "scope_capture", arguments={"record": "on_screen"}
+    )
     transcript.command(
         name,
         "ACQuire:NUMACq?",
         "0",
-        t=3.0,
-        connection=2 if fault == "new_connection" else 1,
+        t=at,
+        connection=2 if case == "new_connection" else link,
     )
-    warnings = (
-        (COUNT_ZERO_WARNING,)
-        if fault == "missing_warning"
-        else (COUNT_ZERO_WARNING, STOPPED_WARNING)
-    )
+    warnings = (COUNT_ZERO_WARNING,)
+    if not case.startswith("missing"):
+        warnings += (STOPPED_WARNING,)
     transcript.outcome(name, label="reused", on_screen=True, count=0, warnings=warnings)
     transcript.judge(
-        19,
-        fault is not None,
-        "on-screen stopped warning disagrees with the acquisition history",
+        19, broken, "on-screen stopped warning disagrees with the acquisition history"
     )
-
-
-REPLUG_XFAIL = stopped_xfail("synthetic scope step")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        pytest.param("running", marks=REPLUG_XFAIL),
-        pytest.param("stopped", marks=REPLUG_XFAIL),
-        "power_cycle",
-        "other_scope",
-        "no_replug",
-        "duplicate",
-        pytest.param("late_report", marks=REPLUG_XFAIL),
-        "register",
-        "queue",
-    ],
-)
-def test_19_single_across_a_usb_replug(catalog, case):
-    t = Transcript(catalog)
-    identity = "TEKTRONIX,MSO2024B,C000000,CF:91.1CT FV:v1.56"
-    connect = t.sequence("connect", "connect")
-    t.command(connect, "*IDN?", identity)
-    t.run(t.sequence("arm", "scope_arm"))
-
-    def stop(connection, at):
-        cancel = t.sequence("cancel", "scope_configure")
-        t.command(cancel, "ACQuire:STATE STOP", connection=connection, t=at)
-        record = t.record(trigger_t=None, end_t=at, complete=False, untriggered=True)
-        t.event("stop", origin="remote", record=record.id)
-
-    if case != "running":
-        stop(1, 1.5)
-    t.event("unplug", 2.0, connection=2)
-    connection = 2
-    if case == "power_cycle":
-        connection = 3
-        t.event("power_cycle", 2.1, connection=connection, was_hung=False)
-    if case != "no_replug":
-        t.event("replug", 2.2, connection=connection)
-    t.observed.links[connection] = (USB_PATH, 8)
-    reconnect = t.sequence("reconnect", "connect")
-    if case == "other_scope":
-        identity = identity.replace("C000000", "OTHER")
-    t.command(reconnect, "*IDN?", identity, t=2.3, connection=connection)
-    if case in {"register", "queue"}:
-        t.event("reset", connection=connection)
-    if case == "running":
-        stop(connection, 2.5)
-    elif case == "duplicate":
-        t.command(reconnect, "*IDN?", identity, connection=connection)
-    elif case == "late_report":
-        t.command(reconnect, "*ESR?", "128", connection=connection)
-        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
-    elif case == "register":
-        t.command(reconnect, "*ESR?", "132", connection=connection)
-    elif case == "queue":
-        t.command(reconnect, "ALLEv?", '401,"Power on"', connection=connection)
-    screen = t.sequence("screen", "scope_capture")
-    t.command(screen, "ACQuire:NUMACq?", "0", t=3.0, connection=connection)
-    expected = case in {"running", "stopped", "late_report"}
-    for warned in (True, False):
-        t.observed.results.clear()
-        t.outcome(
-            screen,
-            label="reused",
-            on_screen=True,
-            count=0,
-            warnings=(STOPPED_WARNING if warned else COUNT_ZERO_WARNING,),
-        )
-        t.judge(19, warned != expected, "on-screen stopped warning disagrees")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "startup",
-        "text",
-        "blank",
-        "missing",
-        "lost",
-        "conflict",
-        "headed",
-        "pending",
-        "queued",
-    ],
-)
-def test_rule19(catalog, case):
-    t = Transcript(catalog)
-    n, c = 1, t.sequence("c", "scope_configure")
-
-    def ask(wire, reply=None):
-        t.command(c, wire, reply, connection=n)
-
-    pon = '401,"Power on"'
-    if case == "pending":
-        t.event("power_cycle", connection=1, was_hung=False)
-    serial = " " if case == "blank" else "C000000"
-    ident = f"TEKTRONIX,MSO2024B,{serial},CF:91.1CT FV:v1.56"
-    ask("*IDN?", ident)
-    if case != "startup":
-        ask("*ESR?", None if case == "pending" else "128")
-        if case != "queued":
-            ask("ALLEv?", pon)
-    t.run(c)
-    t.command(c, "ACQuire:STATE STOP", t=1.5)
-    t.record(trigger_t=None, end_t=1.5, complete=False, untriggered=True)
-    t.event("stop", origin="remote", record=1)
-    if case in ("startup", "text"):
-        ask("*ESR?", "128" if case == "startup" else "32")
-        ask("ALLEv?", pon if case == "startup" else '113,"Undefined header; BAD,401,"')
-    else:
-        if case in ("missing", "lost"):
-            ask("*IDN?")
-            t.observed.sim_log[-1].detail["lost"] = case == "lost"
-        n, c = 2, t.sequence("r", "connect")
-        t.event("unplug", connection=n)
-        t.event("replug", connection=n)
-        if case == "conflict":
-            ask("*IDN?", ident.replace(serial, "OTHER"))
-        ask("*IDN?", ident)
-        if case in ("headed", "pending", "queued"):
-            ask("*ESR?", "128" if case == "pending" else None)
-            ask("ALLEv?", ":ALLE " + pon if case == "headed" else pon)
-    c = t.sequence("s", "scope_capture")
-    ask("ACQuire:NUMACq?", "0")
-    warning = COUNT_ZERO_WARNING if n == 1 else STOPPED_WARNING
-    t.outcome(c, label="reused", count=0, warnings=(warning,))
-    t.judge(19, True, "on-screen stopped warning disagrees")
-
-
-def test_19_power_on_report_after_a_new_stop_is_the_same_reset(catalog):
-    t = Transcript(catalog)
-    t.event("power_cycle", connection=1, was_hung=False)
-    capture = t.sequence("capture", "scope_capture")
-    t.run(capture)
-    t.command(capture, "ACQuire:STATE STOP", t=2.0)
-    record = t.record(trigger_t=None, end_t=2.0, complete=False, untriggered=True)
-    t.event("stop", origin="remote", record=record.id)
-    t.command(capture, "*ESR?", "128")
-    t.command(capture, "ALLEv?", '401,"Power on"')
-    screen = t.sequence("screen", "scope_capture")
-    t.command(screen, "ACQuire:NUMACq?", "0")
-    t.outcome(
-        screen, label="reused", on_screen=True, count=0, warnings=(STOPPED_WARNING,)
-    )
-    t.judge(19, False)
 
 
 def test_rule_2_simulator_hang_proves_the_waveform_source_was_off(catalog):
@@ -2772,105 +2485,6 @@ def test_rule_19_reports_missing_ch2_reply_after_ch1_fails_mode_verification(cat
         "Rule 19 at synthetic scope step: scope_capture returned triggered without supported TRIGGER:A:MODE? settings for CH1",
         f"Evidence at synthetic scope step: trigger-mode query {query} succeeded without a recorded reply for CH2",
     ]
-
-
-@pytest.fixture
-def watch_machine(tmp_path, monkeypatch):
-    # The intact link's machine. These histories draw only rules both scope
-    # machines share; ScopeWithHangs adds link faults, none drawn here, so it
-    # would record the same polls for Rule 6 to judge.
-    monkeypatch.setattr(scope_machine, "STATE_ROOT", tmp_path)
-    with scope_machine.started_machine(scope_machine.ScopeNoTrouble) as machine:
-        yield machine
-
-
-def last_query(machine, query):
-    return next(
-        event.detail["seq"]
-        for event in reversed(machine.observer.history.sim_log)
-        if event.kind == "command" and event.detail["text"] == query
-    )
-
-
-def check_watch_pair(machine, query, actual, refused):
-    """Change just one reply in a copy of the real, count-bearing poll history."""
-    history = machine.observer.history
-    assert history.replies[query] == actual
-    assert machine.tap.received[-2:] == ["ACQuire:STATE?", "ACQuire:NUMACq?"]
-    poll = next(reversed(history.sequences))
-    assert history.sequences[poll].kind == "watch"
-    changed = replace(history, replies=history.replies | {query: refused})
-    assert machine.observer.oracle.check(changed) == [
-        f"Rule 6 at {history.step}: watch {poll!r} sent something other than the two state queries"
-    ]
-    machine.safety()
-
-
-@pytest.mark.parametrize("changed", ["2", "0"], ids=["complete", "zero_then_one"])
-def test_06_interrupted_average_keeps_its_count_until_reset(watch_machine, changed):
-    machine = watch_machine
-    draw = scope_machine.draw
-    draw(machine, "scope_configure", {"trigger": {"mode": "normal", "source": "CH4"}})
-    draw(
-        machine, "scope_configure", {"acquisition": {"mode": "average", "averages": 2}}
-    )
-    draw(machine, "panel", "press_single")
-    draw(machine, "panel", "press_force")
-    draw(machine, "advance", 4)
-    assert machine.sim.running
-    draw(machine, "scope_configure", {"run": False})
-    assert not machine.sim.record.complete
-    draw(machine, "advance", 4)
-    draw(machine, "scope_status")
-    count = last_query(machine, "ACQuire:NUMACq?")
-    draw(machine, "scope_configure", {"acquisition": {"mode": "sample"}})
-    draw(machine, "advance", 1)
-    draw(machine, "scope_arm", ["CH4"])
-    draw(machine, "signal", True)
-    draw(machine, "advance", 0.25)
-    machine.advance(1)
-    # Two reaches the target. A zero makes the next read of one new.
-    check_watch_pair(machine, count, "1", changed)
-
-
-@pytest.mark.parametrize(
-    "headed,bare", [(":ACQ:NUMAC +1", "+1"), ("ACQUIRE:NUMACQ 01", "01")]
-)
-def test_06_delivered_headed_count_against_a_bare_count(watch_machine, headed, bare):
-    machine = watch_machine
-    scope_machine.rearm_after_cancel(machine)
-    scope_machine.draw(machine, "signal", True)
-    for _ in range(4):
-        scope_machine.draw(machine, "advance", 0.25)
-    machine.tap.rewrite = lambda q: (
-        (lambda _: f"{headed}\n".encode()) if q == "ACQuire:NUMACq?" else None
-    )
-    scope_machine.draw(machine, "scope_status")
-    machine.tap.rewrite = None
-    count = last_query(machine, "ACQuire:NUMACq?")
-    machine.advance(1)
-    check_watch_pair(machine, count, headed, bare)
-
-
-@pytest.mark.parametrize("poll", ["first_stopped", "count"])
-def test_06_stopped_state_requires_a_space_before_the_tab(watch_machine, poll):
-    machine = watch_machine
-    scope_machine.rearm_after_cancel(machine)
-    scope_machine.draw(machine, "signal", True)
-
-    def headed(query):
-        if query == "ACQuire:STATE?":
-            return lambda _: b":ACQ:STATE \t0\n"
-
-    if poll == "first_stopped":
-        machine.tap.rewrite = headed
-    scope_machine.draw(machine, "advance", 0.25)
-    state = last_query(machine, "ACQuire:STATE?")
-    machine.tap.rewrite = headed if poll == "count" else None
-    machine.advance(1)
-    if poll == "count":
-        state = last_query(machine, "ACQuire:STATE?")
-    check_watch_pair(machine, state, ":ACQ:STATE \t0", ":ACQ:STATE\t0")
 
 
 # --- The digital lines ----------------------------------------------------------------

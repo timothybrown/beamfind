@@ -104,8 +104,9 @@ COUNT_ZERO = (
     "gives no sign of it."
 )
 STOPPED_SINGLE = (
-    "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
-    "since, so the data on screen may be partial or not a record at all."
+    "Beamfind stopped an unfinished Single at {time} and can't tell that a record has "
+    "completed since, so the data on screen may be partial, come from different "
+    "records or not be a record at all. Take a new capture to be sure."
 )
 # Bench, 2026-12-22.
 ENDED_NOTE = "The trigger is where the pattern ended."
@@ -258,7 +259,6 @@ class CaptureSequence:
     # Normal trigger mode was confirmed before the RUN, so every running poll
     # reads the setting. Otherwise only once a trigger may have been seen.
     normal_set: bool = False
-    settle_on_stop: bool = False
     timeline: Timeline = field(default_factory=list)
     reset_seen: bool = False
     fresh: bool = False
@@ -367,13 +367,6 @@ class CaptureSequence:
         if self.running and self._ready_unconfirmed is not None:
             self.ready_request_wall = self._ready_unconfirmed
         self._ready_unconfirmed = None
-        # A stopped arm refuses before the usual count settle. Give its
-        # existing count read time to show a completion before the trigger
-        # mode put-back can zero it. Only the driver's count evidence can
-        # retire a previous stop, since the panel can stop a Single too.
-        if not self.running and self.settle_on_stop:
-            self.driver.sleep(COUNT_SETTLE_S)
-            self.ctx.check_cancelled()
         # Time each observation at the request. A slow reply later in the
         # poll cannot turn a provisional count or state into new evidence.
         count_at = self.ctx.clock()
@@ -708,7 +701,6 @@ class _Transfer:
     # Only for an on-screen transfer. Its count and current NUMAVG need
     # not coincide, and points is an upper bound, not a length we armed.
     screen_target: int | None = field(default=None, kw_only=True)
-    after_lease_stop: bool = field(default=False, kw_only=True)
     asked: _Asked = field(default=_Asked(), kw_only=True)
 
     @property
@@ -1138,24 +1130,11 @@ def _wait(
     return waited
 
 
-def _check_record(
-    driver: ScopeDriver,
-    ctx: SequenceContext,
-    expected: int,
-    *,
-    after_lease_stop: bool = False,
-) -> None:
+def _check_record(driver: ScopeDriver, ctx: SequenceContext, expected: int) -> None:
     ctx.check_cancelled()
     running = driver.poll_running(ctx)
     count = driver.poll_acquisition_counter(ctx)
     if running or count != expected:
-        if after_lease_stop and not running and count == 0:
-            raise ToolError(
-                "the acquisition count changed after Beamfind sent the trigger"
-                " mode setting at lease end",
-                unit=ctx.unit.name,
-                next_step="read the record on screen again",
-            )
         raise ToolError(PANEL, unit=ctx.unit.name)
 
 
@@ -1169,7 +1148,6 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
     if trigger.mode != "normal":
         raise ToolError(MODE_CHANGED, unit=ctx.unit.name)
     acq = driver.acquisition_get(ctx)
-    driver.observe_lease_acquisition(ctx, acq)
     base = driver.timebase_get(ctx)
     if (
         acq.running is not False
@@ -1315,9 +1293,7 @@ def _fetch(
     transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
 
     def check(what: str, seconds: float) -> None:
-        _check_record(
-            driver, ctx, plan.expected, after_lease_stop=plan.after_lease_stop
-        )
+        _check_record(driver, ctx, plan.expected)
         if ctx.remaining_s() < seconds + 2:
             raise ToolError(
                 f"not enough time left to fetch {what} safely", unit=ctx.unit.name
@@ -1388,29 +1364,13 @@ def _run_state(driver: ScopeDriver, ctx: SequenceContext) -> str | None:
 
 
 def _stop(
-    driver: ScopeDriver,
-    ctx: SequenceContext,
-    seq: CaptureSequence | None = None,
-    *,
-    planned: int | None = None,
+    driver: ScopeDriver, ctx: SequenceContext, seq: CaptureSequence | None = None
 ) -> bool | None:
     """Confirm STOP and return the run state observed at the write."""
-    # An unfinished Sample can't have contributed anything after its reset.
-    # An Average's last count can still be on its way at STOP. Retain
-    # the target we armed if the wait still describes this Single.
-    count = target = None
-    if seq is not None and seq.reset_seen:
-        if not seq.average and seq.count == 0:
-            count = seq.count
-        elif (
-            seq.average
-            and seq.running
-            and not seq.restarted
-            and planned is not None
-            and seq.count < planned
-        ):
-            target = planned
-    was_running, running = driver.stop_and_check(ctx, count=count, target=target)
+    # An unfinished Sample can't have added to the count after its reset. An
+    # Average's last one can still be on its way at STOP.
+    zero = seq is not None and seq.reset_seen and not seq.average and seq.count == 0
+    was_running, running = driver.stop_and_check(ctx, count=0 if zero else None)
     if running is not False:
         raise ToolError("couldn't confirm that the scope stopped", unit=ctx.unit.name)
     return was_running
@@ -1421,13 +1381,11 @@ def _cleanup(
     ctx: SequenceContext,
     restore: str | None,
     seq: CaptureSequence | None,
-    *,
-    planned: int | None = None,
 ) -> bool | None:
     stopped = False
     with ctx.cleanup():
         try:
-            before = _stop(driver, ctx, seq, planned=planned)
+            before = _stop(driver, ctx, seq)
             stopped = True
             return before
         finally:
@@ -1441,8 +1399,8 @@ def _cleanup(
                         unit=ctx.unit.name,
                     )
                 # A sequence exists only once Normal was confirmed and armed.
-                if stopped and seq is not None:
-                    driver.trigger_put_back(ctx, restore)
+                if stopped and seq is not None and restore != "normal":
+                    driver.count_restarted()
 
 
 def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> None:
@@ -1510,7 +1468,7 @@ def capture_new(
             waves = _fetch(driver, ctx, plan, stage, settings, lines)
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
-                before_stop = _cleanup(driver, ctx, restore, seq, planned=plan.expected)
+                before_stop = _cleanup(driver, ctx, restore, seq)
 
         return _publish(
             ctx,
@@ -1546,14 +1504,9 @@ def capture_on_screen(
             next_step="press Single or Stop, or take a new capture",
         )
     asked = _asked(driver, ctx, args.channels)
-    # NUMACq can lag both a completion and a stopped change (up to 1 s on
-    # the bench, 2026-12-13), including our own trigger-mode put-back. Let
-    # it settle before the first count, except immediately after a lease
-    # STOP that already settled. Then take the first count before the mode
-    # change can erase evidence and wait before checking it again.
-    after_lease_stop = driver.lease_stop_settled(ctx)
-    if not after_lease_stop:
-        driver.sleep(COUNT_SETTLE_S)
+    # NUMACq can lag both a completion and a stopped change (up to 1 s on the
+    # bench, 2026-12-13), including our own trigger-mode put-back. Let it settle.
+    driver.sleep(COUNT_SETTLE_S)
     ctx.check_cancelled()
     target = _acquisitions_per_record(driver, ctx)
     average = target != 1
@@ -1567,35 +1520,28 @@ def capture_on_screen(
         numacq=count,
         running=running,
     )
-    driver.observe_count(ctx, count, target=target)
-    if after_lease_stop:
-        driver.sleep(COUNT_SETTLE_S)
-        ctx.check_cancelled()
-
-    def screen_warning() -> str | None:
-        warning = None
-        if driver.stopped_single(ctx.unit.generation):
-            wall = driver.stopped_single_wall
-            assert wall is not None
-            warning = STOPPED_SINGLE.format(
-                time=datetime.fromtimestamp(wall, UTC).strftime("%H:%M:%S")
+    same = driver.judge_count(count, target)
+    warning = None
+    if same and driver.stopped_single_wall is not None:
+        warning = STOPPED_SINGLE.format(
+            time=datetime.fromtimestamp(driver.stopped_single_wall, UTC).strftime(
+                "%H:%M:%S"
             )
-        elif count == 0:
-            warning = COUNT_ZERO
-        elif count < target:
-            # NUMAVG can change without clearing a completed record's count.
-            readings = f"the acquisition count is {count}, NUMAVG is {target}"
-            if count < min(driver.capabilities.average_counts):
-                reason = f"partial Average: {readings}"
-            else:
-                reason = (
-                    "can't establish Average completion from the current settings "
-                    f"({readings}). The record may be partial"
-                )
-            raise ToolError(reason, unit=unit, next_step="re-run the capture")
-        return warning
+        )
+    elif count == 0:
+        warning = COUNT_ZERO
+    elif count < target:
+        # NUMAVG can change without clearing a completed record's count.
+        readings = f"the acquisition count is {count}, NUMAVG is {target}"
+        if count < min(driver.capabilities.average_counts):
+            reason = f"partial Average: {readings}"
+        else:
+            reason = (
+                "can't establish Average completion from the current settings "
+                f"({readings}). The record may be partial"
+            )
+        raise ToolError(reason, unit=unit, next_step="re-run the capture")
 
-    warning = screen_warning()
     channels = {}
     for ch in asked.channels:
         channel = driver.channel_get(ctx, ch)
@@ -1621,7 +1567,6 @@ def capture_on_screen(
         2 if average else 1,
         count,
         screen_target=target,
-        after_lease_stop=after_lease_stop,
         asked=asked,
     )
     plan.check_space(store, len(channels), digital_points=plan.line_points)
@@ -1629,9 +1574,6 @@ def capture_on_screen(
     taken = driver.services.wall()
     with store.stage() as stage:
         waves = _fetch(driver, ctx, plan, stage, settings, lines)
-        if driver.stopped_single(ctx.unit.generation):
-            driver.check_stop_reset(ctx)
-            warning = screen_warning()
         return _publish(
             ctx,
             store,
@@ -1901,7 +1843,6 @@ def arm_new(
             shortest_record_s=plan.spans.shortest,
             average=False,
             normal_set=True,
-            settle_on_stop=driver.stopped_single(ctx.unit.generation),
         )
         if driver.stop_after(ctx) != "sequence":
             raise ToolError(
