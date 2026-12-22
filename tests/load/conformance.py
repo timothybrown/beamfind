@@ -75,6 +75,9 @@ class Tap:
     def line_settings_match(self, settings):
         return self.sim.line_settings_match(settings)
 
+    def port_opened(self, now):
+        self.sim.port_opened(now)
+
     def receive_bytes(self, data, now):
         command = data.decode("ascii").strip()
         self.received.append(command)
