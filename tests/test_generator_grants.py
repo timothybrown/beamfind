@@ -436,9 +436,7 @@ async def test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on(bench
 
 
 @pytest.mark.parametrize("unit", ["afg", "supply"])
-async def test_every_grant_ends_on_a_clock_that_counts_sleep(
-    bench, clock, monkeypatch, unit
-):
+async def test_every_grant_ends_on_a_clock_that_counts_sleep(bench, clock, unit):
     """One with a generator's range, and one on a supply alone."""
     app, session = bench
     arming = app.arming
@@ -470,7 +468,17 @@ async def test_every_grant_ends_on_a_clock_that_counts_sleep(
         )
         == EXPIRED
     )
-    # A sleep while the intent is written: the commit's second check refuses it.
+
+
+@pytest.mark.parametrize("unit", ["afg", "supply"])
+async def test_a_sleep_while_the_intent_is_written_ends_the_grant(
+    bench, clock, monkeypatch, unit
+):
+    """The commit's second check refuses the call."""
+    app, session = bench
+    supply = arm_args({"supply": SUPPLY})
+    both = arm_args({"supply": SUPPLY, "afg": {"CH1": RANGE}}, NOTES)
+    ask = both if unit == "afg" else supply
     granted = await call(app, session, "bench_arm", ask)
     assert not granted.is_error, text(granted)
     writing, release = threading.Event(), threading.Event()
