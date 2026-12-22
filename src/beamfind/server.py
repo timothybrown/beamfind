@@ -8,8 +8,8 @@ serving every connection in both protocol eras.
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
   3. is refused while the service drains, except for bench_safe, a turn-off
-     naming a combined output and a load's own turn-off, and a unit's own tool
-     is refused if its driver
+     naming a combined output and a load's own turn-off, and an instrument's own
+     tool is refused if its driver
      couldn't attach its services, or if, a scope, its opener gave a transport
      the guard refused (``App.unattached``). Each admitted call counts in
      ``app.calls`` from that same step on the event loop until it is answered, so
