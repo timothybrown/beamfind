@@ -856,6 +856,12 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert r.sent[:2] == [a.remote, a.input] and r.sent[-1] == a.local
     assert sorted(r.sent[2:-1]) == sorted(queries)
     assert not a.is_remote(r.sim)
+    # A queued stop needn't wait for the rest of the readings.
+    r.mark()
+    with patch.object(r.worker, "_turn_off_waiting", lambda: a.input in r.sent):
+        interrupted = await r.tool("load_status")
+    assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert r.sent == [a.remote, a.input, a.local] and not a.is_remote(r.sim)
     # Under a hold the takeover check itself reads the input.
     await r.hold()
     r.mark()
@@ -990,6 +996,13 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     refused = await r.tool("load_configure", setpoint=0.05)
     assert refused.is_error and "7500" in text(refused) and "0.05" in text(refused)
     r.tap.answers.clear()
+
+    # If a stop arrives after the mode write, finish just its read-back.
+    r.mark()
+    with patch.object(r.worker, "_turn_off_waiting", lambda: a.select["cv"] in r.sent):
+        interrupted = await r.tool("load_configure", mode="cv", setpoint=30)
+    assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert r.sent == [a.input, a.select["cv"], a.mode]
 
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
     a.switch_short(r.sim)

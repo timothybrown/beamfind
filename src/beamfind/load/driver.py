@@ -50,6 +50,7 @@ from beamfind.workers import (
     TREATED_AS_TAKEN_BACK,
     Priority,
     SequenceContext,
+    TurnOffFirst,
     UnitState,
 )
 
@@ -767,7 +768,14 @@ class LoadDriver(LoadHooks, Driver):
                 if ctx.remote_hold() == "taken_back":
                     result.input_reason = panel
                 else:
-                    self._read_details(ctx, result)
+                    try:
+                        with ctx.optional_io([]):
+                            self._read_details(ctx, result)
+                    except TurnOffFirst:
+                        self._record(ctx, "unknown")
+                        raise ToolError(
+                            "A turn-off is waiting. Status was interrupted."
+                        ) from None
             if self._heard_reply(ctx):
                 # A second reply could have displaced a reading anywhere in the sequence.
                 self._record(ctx, "unknown")
@@ -813,6 +821,8 @@ class LoadDriver(LoadHooks, Driver):
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
         check = f"check what the load holds with {self.unit.name}_status"
         with self._sequence(ctx, "write"):
+            if ctx.turn_off_waiting:
+                raise ToolError("A turn-off is waiting. No settings were sent.")
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(
@@ -833,11 +843,20 @@ class LoadDriver(LoadHooks, Driver):
                 self.check_set(ctx)
                 if actual != mode:
                     why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
-                    if self.read_short(ctx) == "on":
+                    if (
+                        actual is not None
+                        and not ctx.turn_off_waiting
+                        and self.read_short(ctx) == "on"
+                    ):
                         why += " Mode change not applied: SHORT is on; turn it off at the panel first."
                     raise ToolError(why, next_step=check)
             readback = None
             if setting is not None:
+                if ctx.turn_off_waiting:
+                    raise ToolError(
+                        f"A turn-off is waiting. The mode reads {mode}. No setpoint was sent.",
+                        next_step=check,
+                    )
                 value, step = setting
                 self.set_setpoint(ctx, mode, value)
                 readback = self.read_setpoint(ctx, mode)
