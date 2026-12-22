@@ -725,7 +725,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " 4 s. Apply the panel rule (user manual p. 68) to remote writes too."
         " Writing the clock input even as X clears the clock. Treat changes as"
         " level writes for restarts and counting. Keep the existing edge timings"
-        " for fills and counts. A pending script lasts until it fires or is replaced. "
+        " for fills and counts. A pending script lasts until it fires or is replaced."
+        " The steps of the time limit and of the holdoff aren't known, so apply none"
+        " and keep a time as sent. Check by setting each to 25 ns and reading it back. "
         "Not yet settled on the bench."
     ),
     (
