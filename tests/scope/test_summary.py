@@ -91,13 +91,13 @@ def test_code_above_the_tek_rail_is_clipped():
     assert (stats.clipped, stats.sentinels) == (1, 0)
 
 
-def summarize(words, asked, rows):
+def summarize(words, asked, rows, *, dt=0.1):
     digital = DigitalRecord(
         lines=DigitalLines(tuple(asked), tuple(f"D{i}" for i in range(16))),
         labels={"D0": "data", "D15": "clock"},
         thresholds_v={},
         t0_s=-0.3,
-        dt_s=0.1,
+        dt_s=dt,
         points=len(words),
         record_length=len(words),
         trigger={},
@@ -106,6 +106,20 @@ def summarize(words, asked, rows):
         changes=DigitalChanges("written", rows),
     )
     return digital_summary(np.asarray(words, dtype="<u2"), digital)
+
+
+@pytest.mark.parametrize(
+    ("dt", "rate", "span"),
+    [
+        (1e-9, 1_000_000_000, 3e-9),
+        (7.12345678912345e-9, 140381282.515, 2.13703703674e-8),
+    ],
+)
+def test_digital_rate_and_span_use_twelve_significant_digits(dt, rate, span):
+    stats = summarize([0, 0, 0, 0], ["D0"], rows=1, dt=dt)
+    assert stats.dt_s == dt
+    assert stats.rate_hz == rate
+    assert stats.span_s == span
 
 
 def test_digital_levels_and_first_edges():

@@ -71,9 +71,9 @@ def digital_summary(words: np.ndarray, digital: DigitalRecord) -> DigitalSummary
         )
     changes = digital_changes(words, digital.lines.mask)
     return DigitalSummary(
-        span_s=(len(words) - 1) * digital.dt_s,
+        span_s=digital_time(0.0, digital.dt_s)(len(words) - 1),
         dt_s=digital.dt_s,
-        rate_hz=1 / digital.dt_s,
+        rate_hz=float(f"{1 / digital.dt_s:.12g}"),
         points=len(words),
         lines=lines,
         first_changes=[
