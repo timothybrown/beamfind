@@ -3021,7 +3021,7 @@ MUTANTS = (
             ),
         ),
         _load_check("a_readback_that_differs_stops_before_inp_1", "setpoint"),
-        'assert refused.is_error and f"Sent before that: {sent}." in text(refused)',
+        "assert refused.is_error and said in text(refused), text(refused)",
     ),
     Mutant(
         "LOAD_ON_AFTER_SAFE",
