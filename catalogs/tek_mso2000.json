@@ -158,7 +158,7 @@
       "header": "ACQuire:MODe",
       "page": "2-59",
       "group": "Acquisition",
-      "description": "Sets or reads the acquisition mode: SAMple, or AVErage over ACQuire:NUMAVg acquisitions (SAM on the bench).",
+      "description": "Sets or reads the acquisition mode: SAMple, or AVErage over ACQuire:NUMAVg acquisitions (SAM on the bench). A change zeroes the count within about 1 s.",
       "pattern": "ACQuire:MODe",
       "set": {
         "wire": "ACQuire:MODe",
@@ -244,7 +244,7 @@
       "header": "TRIGger:A:TYPe",
       "page": "2-341",
       "group": "Trigger",
-      "description": "Selects EDGe or LOGic for trigger A, or reads any type, also one set at the panel. On the bench no LOGic trigger has fired yet (2026-12-21).",
+      "description": "Selects EDGe or LOGic for trigger A, or reads any type, also one set at the panel. Both LOGic kinds, pattern and state, fired on the bench.",
       "pattern": "TRIGger:A:TYPe",
       "set": {
         "wire": "TRIGger:A:TYPe",
@@ -458,7 +458,7 @@
       "header": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "page": "2-321",
       "group": "Trigger",
-      "description": "Sets or reads the clock: NONe for a pattern trigger, D<x> for a state trigger. A command that sets that line's input later doesn't clear the clock. Only the panel does (user manual p. 68).",
+      "description": "The clock: NONe for a pattern, D<x> for a state trigger. Setting that line's input later clears it only at the panel (user manual p. 68).",
       "pattern": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "set": {
         "wire": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
@@ -508,7 +508,7 @@
       "header": "TRIGger:A:LOGIc:PATtern:WHEn",
       "page": "2-323",
       "group": "Trigger",
-      "description": "Sets or reads when to trigger. TRUe detects a match. MOREThan and LESSThan compare its duration with DELTatime.",
+      "description": "When to trigger: TRUe as a match starts, MOREThan as one longer than DELTatime ends. LESSThan is for a shorter one, and hasn't yet been seen to fire.",
       "pattern": "TRIGger:A:LOGIc:PATtern:WHEn",
       "set": {
         "wire": "TRIGger:A:LOGIc:PATtern:WHEn",
@@ -548,7 +548,7 @@
       "header": "TRIGger:A:HOLDoff:TIMe",
       "page": "2-315",
       "group": "Trigger",
-      "description": "Sets or reads the A trigger holdoff in seconds: 20 ns to 8 s.",
+      "description": "Sets or reads the A trigger holdoff in seconds: 20 ns to 8 s. On the bench it had 4 ns steps (2026-12-22).",
       "pattern": "TRIGger:A:HOLDoff:TIMe",
       "set": {
         "wire": "TRIGger:A:HOLDoff:TIMe",

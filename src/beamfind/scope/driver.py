@@ -1893,6 +1893,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         For pattern or state, give type and a pattern of high or low D lines.
         Lines left out are ignored. Pattern takes when: "true" (the default),
         {"longer_than_s": 1e-6} or {"shorter_than_s": 1e-6}, from 2 ns to 4 s.
+        "true" triggers as the pattern starts. longer_than_s triggers when the
+        pattern ends, if it lasted longer, not when the time runs out.
+        shorter_than_s hasn't yet been seen to trigger.
         State takes a clock with a separate line and rising or falling edge.
         Use digital.lines to turn lines on or off and label them, and
         digital.thresholds for each group (±20 V, ttl = 1.4 V or ecl = -1.3 V).
