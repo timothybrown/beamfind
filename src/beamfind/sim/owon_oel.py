@@ -8,6 +8,7 @@ from a source. Give the port and the load the same monotonic clock.
 import math
 import re
 import struct
+import threading
 import time
 from collections import deque
 from collections.abc import Callable
@@ -365,6 +366,7 @@ class SimOwonOEL:
         firmware: str = "V1.5.0",
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
+        self._lock = threading.RLock()
         self.clock = clock
         self.model = model
         self.serial = serial
@@ -416,97 +418,108 @@ class SimOwonOEL:
         self, settings: LineSettings, *, sleep: Callable[[float], None] = time.sleep
     ) -> SimSerialPort:
         """Discard output through the open time, including time spent closed."""
-        self._advance(self.clock())
-        self._sent.clear()
-        return SimSerialPort(self, settings, clock=self.clock, sleep=sleep)
+        with self._lock:
+            self._advance(self.clock())
+            self._sent.clear()
+            return SimSerialPort(self, settings, clock=self.clock, sleep=sleep)
 
     @property
     def gone(self) -> bool:
-        return self._gone
+        with self._lock:
+            return self._gone
 
     @gone.setter
     def gone(self, value: bool) -> None:
-        now = self.clock()
-        self._advance(now)
-        self._gone = value
-        if value:
-            self._sent.clear()
-            self._tail = None
-            # During startup the queue holds future bursts from the load.
-            if now >= self._ready_at:
-                self._pending.clear()
+        with self._lock:
+            now = self.clock()
+            self._advance(now)
+            self._gone = value
+            if value:
+                self._sent.clear()
+                self._tail = None
+                # During startup the queue holds future bursts from the load.
+                if now >= self._ready_at:
+                    self._pending.clear()
 
     @property
     def log(self) -> list[SimEvent]:
         """Include events due even if nobody has read from the port."""
-        self._advance(self.clock())
-        return self._log
+        with self._lock:
+            self._advance(self.clock())
+            return self._log
 
     @property
     def input_on(self) -> bool:
-        self._advance(self.clock())
-        return self._input_on
+        with self._lock:
+            self._advance(self.clock())
+            return self._input_on
 
     @property
     def trip(self) -> str | None:
-        self._advance(self.clock())
-        return self._trip
+        with self._lock:
+            self._advance(self.clock())
+            return self._trip
 
     def line_settings_match(self, settings: LineSettings) -> bool:
-        return (
-            settings.baud == 115200
-            and settings.data_bits == 8
-            and settings.parity == settings.flow_control == "none"
-            and settings.stop_bits == 1
-        )
+        with self._lock:
+            return (
+                settings.baud == 115200
+                and settings.data_bits == 8
+                and settings.parity == settings.flow_control == "none"
+                and settings.stop_bits == 1
+            )
 
     def lose_next_reply(self) -> None:
         """Lose one reply on the way back, leaving the command in effect."""
-        self._lose_reply = True
+        with self._lock:
+            self._lose_reply = True
 
     def switch_off(self) -> None:
         """Cut mains power. The USB serial chip stays powered."""
-        if not self.powered:
-            return
-        now = self.clock()
-        self._advance(now)
-        self._log.append(SimEvent(now, "power", "off", ""))
-        if self._input_on:
-            self._log.append(SimEvent(now, "power", "input", "OFF"))
-        self.powered = self._input_on = self.remote = self.menu_open = False
-        self.editing = self._trip = self._over = None
-        self._restore = None
-        self._flags.clear()
-        self._ready_at = self._sample_at = math.inf
-        self._last_write = -math.inf
-        self._fast_pair = False
-        self._reply_at = -math.inf
-        self._tail = None
-        self._faults.clear()
-        self._pending.clear()
-        if self._partial:
-            self._drop_partial(now)
-        self._discard = False
+        with self._lock:
+            if not self.powered:
+                return
+            now = self.clock()
+            self._advance(now)
+            self._log.append(SimEvent(now, "power", "off", ""))
+            if self._input_on:
+                self._log.append(SimEvent(now, "power", "input", "OFF"))
+            self.powered = self._input_on = self.remote = self.menu_open = False
+            self.editing = self._trip = self._over = None
+            self._restore = None
+            self._flags.clear()
+            self._ready_at = self._sample_at = math.inf
+            self._last_write = -math.inf
+            self._fast_pair = False
+            self._reply_at = -math.inf
+            self._tail = None
+            self._faults.clear()
+            self._pending.clear()
+            if self._partial:
+                self._drop_partial(now)
+            self._discard = False
 
     def switch_on(self) -> None:
-        if self.powered:
-            return
-        now = self.clock()
-        self._log.append(SimEvent(now, "power", "on", ""))
-        self.powered = True
-        self._ready_at = now + _STARTUP[-1][0] + 0.250
-        self._reading = self._target = self.source.volts, 0.0
-        self._epoch = now
-        self._initial = self._reading
-        self._changed_at = now
-        self._change = "source"
-        if self.model in _RATINGS:
-            self._pending.extend((now + delay, data) for delay, data in _STARTUP)
-            self._advance(now)
+        with self._lock:
+            if self.powered:
+                return
+            now = self.clock()
+            self._log.append(SimEvent(now, "power", "on", ""))
+            self.powered = True
+            self._ready_at = now + _STARTUP[-1][0] + 0.250
+            self._reading = self._target = self.source.volts, 0.0
+            self._epoch = now
+            self._initial = self._reading
+            self._changed_at = now
+            self._change = "source"
+            if self.model in _RATINGS:
+                self._pending.extend((now + delay, data) for delay, data in _STARTUP)
+                self._advance(now)
 
     def power_cycle(self) -> None:
-        self.switch_off()
-        self.switch_on()
+        with self._lock:
+            self.switch_off()
+            self.switch_on()
 
     def _take_remote(self) -> None:
         self.remote = True
@@ -527,56 +540,63 @@ class SimOwonOEL:
         return now
 
     def panel_on_off(self) -> None:
-        if (now := self._key("on_off")) is not None:
-            self._input(not self._input_on, now, "panel")
+        with self._lock:
+            if (now := self._key("on_off")) is not None:
+                self._input(not self._input_on, now, "panel")
 
     def panel_shift_on_off(self) -> None:
-        if self._key("shift_on_off") is not None:
-            self.remote = not self.remote
+        with self._lock:
+            if self._key("shift_on_off") is not None:
+                self.remote = not self.remote
 
     def panel_short(self) -> None:
-        if (now := self._key("short")) is not None:
-            self.short = not self.short
-            if self._input_on:
-                self._settle(now)
+        with self._lock:
+            if (now := self._key("short")) is not None:
+                self.short = not self.short
+                if self._input_on:
+                    self._settle(now)
 
     def panel_open_menu(self) -> None:
-        if self._key("menu") is not None:
-            self.menu_open = True
-            self.editing = None
+        with self._lock:
+            if self._key("menu") is not None:
+                self.menu_open = True
+                self.editing = None
 
     def panel_edit_setpoint(self, value: float) -> None:
         """Leave an uncommitted edit on the home screen."""
-        if self._key("edit", str(value)) is not None:
-            self.menu_open = False
-            self.editing = value
+        with self._lock:
+            if self._key("edit", str(value)) is not None:
+                self.menu_open = False
+                self.editing = value
 
     def panel_set_level(self, quantity: str, value: float) -> None:
         """Change a VOLT, CURR or POW protection level at the panel."""
-        if self.model not in _RATINGS:
-            return
-        header = quantity + ":PROT"
-        if quantity not in _CODES or not 0 <= value <= self._maximum[header]:
-            raise ValueError("invalid protection level")
-        if (now := self._key("level", f"{header} {value}")) is not None:
-            self._set_number(header, value, now)
+        with self._lock:
+            if self.model not in _RATINGS:
+                return
+            header = quantity + ":PROT"
+            if quantity not in _CODES or not 0 <= value <= self._maximum[header]:
+                raise ValueError("invalid protection level")
+            if (now := self._key("level", f"{header} {value}")) is not None:
+                self._set_number(header, value, now)
 
     def set_source(
         self, volts: float, current_limit: float, lead_ohms: float = 0.06
     ) -> None:
         """Change the source at the far end of the leads. Zero volts removes it."""
-        if self.model not in _RATINGS:
-            return
-        if not all(
-            math.isfinite(x) and x >= 0 for x in (volts, current_limit, lead_ohms)
-        ):
-            raise ValueError("source settings must be finite and nonnegative")
-        now = self.clock()
-        self._advance(now)
-        self.source = _Source(volts, current_limit, lead_ohms)
-        self._log.append(SimEvent(now, "source", "change", str(self.source)))
-        if self.powered:
-            self._settle(now, "source")
+        with self._lock:
+            if self.model not in _RATINGS:
+                return
+            if not all(
+                math.isfinite(x) and x >= 0 for x in (volts, current_limit, lead_ohms)
+            ):
+                raise ValueError("source settings must be finite and nonnegative")
+            now = self.clock()
+            self._advance(now)
+            self.source = _Source(volts, current_limit, lead_ohms)
+            self._log.append(SimEvent(now, "source", "change", str(self.source)))
+            if self.powered:
+                self._settle(now, "source")
 
     def _input(self, on: bool, now: float, origin: str) -> None:
         if on:
@@ -727,41 +747,43 @@ class SimOwonOEL:
         self._discard = True
 
     def output(self, now: float, settings: LineSettings) -> bytes:
-        self._advance(now)
-        data = bytearray()
-        while self._sent and self._sent[0][0] <= now:
-            data.extend(self._sent.popleft()[1])
-        return bytes(data) if self.line_settings_match(settings) else b""
+        with self._lock:
+            self._advance(now)
+            data = bytearray()
+            while self._sent and self._sent[0][0] <= now:
+                data.extend(self._sent.popleft()[1])
+            return bytes(data) if self.line_settings_match(settings) else b""
 
     def receive_bytes(self, data: bytes, now: float) -> None:
-        self._advance(now)
-        if now < self._ready_at:
-            for line in data.splitlines(keepends=True):
-                kind = "dropped" if line.endswith((b"\n", b"\r")) else "partial"
-                self._log.append(
-                    SimEvent(
-                        now,
-                        "server",
-                        kind,
-                        line.rstrip(b"\r\n").decode("ascii", "replace"),
+        with self._lock:
+            self._advance(now)
+            if now < self._ready_at:
+                for line in data.splitlines(keepends=True):
+                    kind = "dropped" if line.endswith((b"\n", b"\r")) else "partial"
+                    self._log.append(
+                        SimEvent(
+                            now,
+                            "server",
+                            kind,
+                            line.rstrip(b"\r\n").decode("ascii", "replace"),
+                        )
                     )
-                )
-            return
-        for byte in data:
-            if byte in (10, 13):
-                self._expires = math.inf
-                text = self._partial.decode("ascii", "replace")
-                self._partial.clear()
-                if self._discard:
-                    if text and not text.endswith("?"):
-                        self._start_write(now)
-                    self._log.append(SimEvent(now, "server", "dropped", text))
-                    self._discard = False
-                elif text:
-                    self._line(text, now)
-            else:
-                self._partial.append(byte)
-                self._expires = now + 0.100
+                return
+            for byte in data:
+                if byte in (10, 13):
+                    self._expires = math.inf
+                    text = self._partial.decode("ascii", "replace")
+                    self._partial.clear()
+                    if self._discard:
+                        if text and not text.endswith("?"):
+                            self._start_write(now)
+                        self._log.append(SimEvent(now, "server", "dropped", text))
+                        self._discard = False
+                    elif text:
+                        self._line(text, now)
+                else:
+                    self._partial.append(byte)
+                    self._expires = now + 0.100
 
     def _line(self, text: str, now: float) -> None:
         command = text.upper()

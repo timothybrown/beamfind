@@ -1,5 +1,8 @@
 """OEL1520 over front USB, as the bench showed on 2026-12-21 at V1.5.0."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
@@ -368,6 +371,33 @@ def test_only_inp_0_or_a_trip_turns_the_input_off():
     assert 0 < float(load.exchange("MEAS:VOLT?")) < 5
     load.clock.sleep(0.050)
     assert load.exchange("MEAS:VOLT?") == b"5.000\n"
+
+
+def test_a_reader_sees_the_whole_input_change_during_an_exchange(monkeypatch):
+    load = Load()
+    load.send("SYST:REM")
+    sim = load.sim
+    writing, read = Event(), Event()
+    change_input = sim._input
+
+    def pause_before_switching(*args):
+        # The write is logged, but its effect is still to come.
+        writing.set()
+        read.wait(0.050)
+        change_input(*args)
+
+    def observe():
+        assert writing.wait(0.250)
+        state = sim.input_on, sim.trip, sim.log[-1].kind
+        read.set()
+        return state
+
+    monkeypatch.setattr(sim, "_input", pause_before_switching)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        state = reader.submit(observe)
+        load.send("INP 1")
+        assert state.result() == (True, None, "input")
+    assert load.exchange("INP?") == b"ON\n"
 
 
 def test_output_is_lost_with_the_cable_out_or_the_port_closed():
