@@ -119,6 +119,15 @@ SIM_ASSUMPTIONS: list[str] = [
         " adds its flag without erasing the first." + _OPEN
     ),
     (
+        "Panel mode changes and committed setpoints affect the draw just like"
+        " serial writes. Short blocks both at the panel." + _OPEN
+    ),
+    (
+        "The panel can clear a protection trip without switching the input back"
+        " on (compact user manual V1.0.5, p. 21). Assume this clears all latched"
+        " flags." + _OPEN
+    ),
+    (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
         " available current with the input on. No protection acts during short." + _OPEN
     ),
@@ -535,7 +544,11 @@ class SimOwonOEL:
             return None
         now = self.clock()
         self._advance(now)
-        if now < self._ready_at or (self.remote and key != "shift_on_off"):
+        if (
+            now < self._ready_at
+            or (self.remote and key != "shift_on_off")
+            or (self.short and key in ("mode", "setpoint"))
+        ):
             self._log.append(SimEvent(now, "panel", "ignored", key))
             return None
         # An intervening panel action can make the second write live.
@@ -566,12 +579,42 @@ class SimOwonOEL:
                 self.menu_open = True
                 self.editing = None
 
+    def panel_set_mode(self, mode: str) -> None:
+        """Select CURR, VOLT, RES or POW at the panel."""
+        with self._lock:
+            if self.model not in _RATINGS:
+                return
+            if mode not in _MODES:
+                raise ValueError("invalid load mode")
+            if (now := self._key("mode", mode)) is not None:
+                self._set_mode(mode, now)
+
     def panel_edit_setpoint(self, value: float) -> None:
         """Leave an uncommitted edit on the home screen."""
         with self._lock:
             if self._key("edit", str(value)) is not None:
                 self.menu_open = False
                 self.editing = value
+
+    def panel_commit_setpoint(self, value: float) -> None:
+        """Commit a setpoint for the active mode at the panel."""
+        with self._lock:
+            if self.model not in _RATINGS:
+                return
+            if not self._in_range(self.mode, value):
+                raise ValueError("invalid setpoint")
+            if (now := self._key("setpoint", f"{self.mode} {value}")) is not None:
+                self.menu_open = False
+                self.editing = None
+                self._set_number(self.mode, value, now)
+
+    def panel_clear_trip(self) -> None:
+        """Clear the latched protection flags without changing the input."""
+        with self._lock:
+            if self._key("clear_trip") is not None:
+                self._restore = None
+                self._trip = None
+                self._flags.clear()
 
     def panel_set_level(self, quantity: str, value: float) -> None:
         """Change a VOLT, CURR or POW protection level at the panel."""
@@ -874,17 +917,14 @@ class SimOwonOEL:
         elif header == "FUNC" and value in _MODES:
             if self.short:
                 return "dropped"
-            self.mode = value
-            if self._input_on:
-                self._settle(now)
+            self._set_mode(value, now)
         elif header in ("CURR:RANG", "VOLT:RANG") and value:
             return "dropped"
         elif header in self.settings and value:
             if header in _MODES and (self.short or header != self.mode):
                 return "dropped"
             number = _number(value)
-            low = 0.05 if header == "RES" else 0
-            if not low <= number <= self._maximum[header]:
+            if not self._in_range(header, number):
                 return "refused"
             old = self.settings[header]
             restore = self._restore
@@ -909,6 +949,15 @@ class SimOwonOEL:
         else:
             return "refused"
         return "write"
+
+    def _set_mode(self, mode: str, now: float) -> None:
+        self.mode = mode
+        if self._input_on:
+            self._settle(now)
+
+    def _in_range(self, header: str, number: float) -> bool:
+        low = 0.05 if header == "RES" else 0
+        return low <= number <= self._maximum[header]
 
     def _set_number(self, header: str, number: float, now: float) -> None:
         self.settings[header] = _rounded(header, number)

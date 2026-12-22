@@ -629,6 +629,55 @@ def test_panel_actions_are_logged_apart_from_server_writes():
     ]
 
 
+def test_panel_mode_and_setpoint_change_the_draw_and_trip_clear_leaves_it_off():
+    load = Load()
+    sim = load.sim
+    sim.set_source(5, 0.2, lead_ohms=0)
+    sim.panel_short()
+    sim.panel_set_mode("RES")
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "mode")
+    assert sim.mode == "CURR" and sim.short
+    sim.panel_commit_setpoint(0.2)
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "setpoint")
+    sim.panel_short()
+    load.send("SYST:REM", "FUNC RES", "RES 100", "FUNC CURR", "CURR 0.1", "INP 1")
+    sim.panel_set_mode("RES")
+    sim.panel_commit_setpoint(0.2)
+    assert load.exchange("FUNC?") == b"current\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.send("SYST:LOC")
+
+    sim.panel_set_mode("RES")
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "mode", "RES")
+    load.clock.sleep(0.5)
+    sim.panel_shift_on_off()
+    assert load.exchange("MEAS:CURR?") == b"0.050\n"
+    sim.panel_shift_on_off()
+    sim.panel_edit_setpoint(50.004)
+    sim.panel_commit_setpoint(50.004)
+    assert sim.editing is None
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "setpoint", "RES 50.004")
+    load.clock.sleep(0.5)
+    sim.panel_shift_on_off()
+    assert load.exchange("RES?") == b"50.00\n"
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+
+    load.send("VOLT:PROT 4")
+    assert sim.trip == "VOLT" and not sim.input_on
+    sim.panel_clear_trip()
+    assert sim.trip == "VOLT"
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "clear_trip")
+    sim.panel_shift_on_off()
+    sim.panel_clear_trip()
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "clear_trip", "")
+    assert sim.trip is None and not sim.input_on
+    sim.panel_shift_on_off()
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.exchange("INP?") == b"OFF\n"
+
+
 def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_off():
     load = Load()
     load.send("SYST:REM", "CURR 0.05", "CURR:LIM 10", "CURR:PROT 0.5")
