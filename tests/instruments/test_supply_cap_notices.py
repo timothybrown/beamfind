@@ -350,6 +350,27 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
         assert not sim.channels["CH1"].vlimit_on, change
 
 
+async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monkeypatch):
+    """CH1 reads off, then is turned on at the panel just before the raise would
+    write its cap: the cap keeps its value, and is said to be missing."""
+    async with bench(audit=True, volts=3) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 6, True)
+        query = SequenceContext.query
+
+        def on_after_its_reading(ctx, entry, *args):
+            reply = query(ctx, entry, *args)
+            if entry == "measure.voltage" and app.limits_revision["supply"]:
+                sim.panel_enable("CH1", True)
+                sim.panel_on("CH1")
+            return reply
+
+        monkeypatch.setattr(SequenceContext, "query", on_after_its_reading)
+        result = await raise_to(app, client, {"CH1": {"volts": 4}})
+        assert sim.channels["CH1"].vlimit == 6
+        assert not result.is_error and sim.live() == {"CH1"}, text(result)
+        assert targets(await supply_notices(client)) == ["4 V"]
+
+
 async def test_a_cap_is_not_written_once_the_output_is_unknown(bench, monkeypatch):
     """A connect reads CH1 off, then can't read it again just before it would write
     the cap: the cap keeps its value, and is said to be missing."""

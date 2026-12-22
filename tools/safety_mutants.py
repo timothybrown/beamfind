@@ -1688,6 +1688,70 @@ MUTANTS = (
         ),
         'assert not sim.channels["CH1"].vlimit_on, change',
     ),
+    Mutant(
+        "SUPPLY_CAP_WRITTEN_WHEN_UNKNOWN",
+        "a connect writes a cap although the last check can't read whether the"
+        " channel is off",
+        None,
+        (
+            (
+                _KEITHLEY,
+                '        if live != "off":\n            seen.skip = _CapSkip(live, at_connect)\n',
+                '        if live == "on":\n            seen.skip = _CapSkip(live, at_connect)\n',
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_supply_cap_notices.py"
+                "::test_a_cap_is_not_written_once_the_output_is_unknown[2230]"
+            ),
+        ),
+        'assert not result.is_error and sim.channels["CH1"].vlimit == 6',
+    ),
+    Mutant(
+        "SUPPLY_RAISE_LAST_CHECK",
+        "raise: a cap is moved although its channel went live after the follow read it"
+        " off",
+        None,
+        (
+            (
+                _KEITHLEY,
+                '            if (live := self._channel_live(ctx, master)) != "off":\n',
+                '            if (live := reading["verdict"]) != "off":\n',
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_supply_cap_notices.py"
+                "::test_a_raise_does_not_move_a_cap_once_its_channel_is_live[2230]"
+            ),
+        ),
+        'assert sim.channels["CH1"].vlimit == 6',
+    ),
+    Mutant(
+        "SUPPLY_CONFIGURE_LIVE",
+        "supply_configure takes a live channel as off, and changes its setpoint"
+        " without approval",
+        None,
+        (
+            (
+                _KEITHLEY,
+                '            live = channel["live"]\n            setting = setpoints.volts',
+                (
+                    '            live = channel["live"]\n'
+                    '            live = "off" if live == "on" else live\n'
+                    "            setting = setpoints.volts"
+                ),
+            ),
+        ),
+        (
+            (
+                "tests/instruments/test_supply_panel_evidence.py"
+                "::test_configure_refuses_even_to_lower_a_live_setpoint[2230]"
+            ),
+        ),
+        'assert (await client.call_tool("supply_configure", args)).is_error',
+    ),
     # supply_limits_raise's own guards (Design 7.2), through the tool.
     Mutant(
         "SETUP_RAISE_LIVE_PASSES",
