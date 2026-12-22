@@ -103,7 +103,8 @@ For a live probe, read its docstring, [turn the outputs off](guide/safety.md#ben
 Each mutant in `tools/safety_mutants.py` breaks one safety guard. Make sure the test reaches that guard on both supply layouts. M1 removes the check against enabling a channel with the master on. M8 lets a direct command change a live setpoint. In either case an earlier refusal, such as a voltage above a cap, can hide the bug.
 
 - In a rule aimed at a refusal, arrange inputs that pass the earlier checks. Assert both that the call failed and that the message contains the reason specific to the guard under test. An error flag alone can't tell you which guard fired.
-- If a catch depends on which examples Hypothesis draws, write a deterministic test that reaches the guard every time. Set `machine=None`, put its pytest node IDs in `tests=` and set `expect=` to the text of the plain `assert` that catches the mutant. Use `_on_each_layout(...)` for tests parametrized by layout.
+- Judge a mutant by a test that reaches the guard every time. A property machine finds a fault only if Hypothesis draws the right examples, and one full run can miss it. Set `machine=None`, put its pytest node IDs in `tests=` and set `expect=` to the text of the plain `assert` that catches the mutant. Use `_on_each_layout(...)` for tests parametrized by layout.
+- A few mutants, listed in `BY_MACHINE`, repeat a guard's fault for a property machine to find. They show that every machine still reaches a fault and that its safety checks still notice it. Keep them judged by the machine. To replace one, measure the new one first: 12 finds of 12, the slowest within about a tenth of the machine's full run.
 - Before adding a refusal ahead of existing checks, find every existing aimed rule it could intercept. Run each one, verify which refusal it reaches and name the rules you rechecked in the change description.
 
 ## Trying a change on the bench

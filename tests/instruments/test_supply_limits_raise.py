@@ -488,7 +488,10 @@ async def test_raise_wiring_names_only_the_units_channels(bench, layout):
         no_change(app, path, original)
 
 
-async def test_raise_order(bench, capped):
+@pytest.mark.parametrize(
+    "change", [{"volts": 5.0}, {"supply_volts_cap": False}], ids=["move", "drop"]
+)
+async def test_raise_order(bench, capped, change):
     seq = count()
     async with bench(seq=seq) as (app, sim, _path, client):
         events = []
@@ -506,11 +509,13 @@ async def test_raise_order(bench, capped):
         app.journal.intent = journaled
         app.bench_file._on_rename = renamed
         mark = len(sim.sent)
-        result = await raise_to(app, client, {capped: {"volts": 5.0}})
+        result = await raise_to(app, client, {capped: change})
+        assert events, text(result)
+        writes, journal_at = cap_writes(sim, mark), events[0][1]
+        assert [s.text for s in writes if s.seq < journal_at] == []
         assert not result.is_error, text(result)
         assert [kind for kind, _ in events] == ["intent", "rename"]
-        [(_, journal_at), (_, rename_at)] = events
-        writes = cap_writes(sim, mark)
+        rename_at = events[1][1]
         assert writes and all(s.channel == capped for s in writes)
         assert journal_at < rename_at < min(s.seq for s in writes)
 

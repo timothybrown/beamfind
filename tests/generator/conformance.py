@@ -27,7 +27,8 @@ from beamfind.config import ChannelLimit, load_bench
 from beamfind.daemon import build_app
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
-from beamfind.generator.levels import format_range, resolve_limits
+from beamfind.generator.levels import Levels, format_range, resolve_limits
+from beamfind.generator.live import approval_notes
 from beamfind.generator.timer import TIMER_LABEL, TimerBook
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
@@ -1600,15 +1601,20 @@ async def turn_on_refuses_peaks_outside_the_envelope_or_an_envelope_outside_the_
         ({"high": 1.05, "low": -0.5}, "isn't within the limits"),
         ({"high": 0.55, "low": -0.75}, "isn't within the limits"),
     ):
+        # With the notes that belong to this envelope, only its bounds are wrong.
+        levels = {ch: Levels(envelope["low"], envelope["high"])}
+        notes = approval_notes(
+            r.row, levels, {ch: "high_z"}, on["timer_s"], r.driver.always_live()
+        )
+        asked = on | {"envelope": {ch: envelope}, "notes": notes}
+        mark = len(r.tap.received)
+        result = await _call(r, "wave_output_on", asked)
+        assert r.adapter.on not in r.tap.received[mark:]
+        _refused(result, why)
         preview = _ok(
             await _call(r, "wave_preview_output_on", {"envelope": {ch: envelope}})
         )
         assert preview["arguments"] is None and why in preview["blocked"][0]
-        mark = len(r.tap.received)
-        _refused(
-            await _call(r, "wave_output_on", on | {"envelope": {ch: envelope}}), why
-        )
-        assert r.adapter.on not in r.tap.received[mark:]
     # Peaks outside the limits: set while off, they are proposed nothing.
     await _ready(r, amplitude=1.2)
     preview = _ok(await _call(r, "wave_preview_output_on"))
@@ -1636,10 +1642,11 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     send_on = r.driver.send_on
 
     def observed(ctx, channel):
-        [op] = [o for o in _ops(r) if o["op_id"] == ctx.op_id]
+        # Before the commit there is no operation to find.
+        op = next((o for o in _ops(r) if o["op_id"] == ctx.op_id), None)
         seen.append(
             (
-                op["status"],
+                op and op["status"],
                 worker.state.snapshot["channels"][channel]["live"],
                 [o.op_id for o in r.driver.timer.obligations(channel)],
                 ctx.op_id,

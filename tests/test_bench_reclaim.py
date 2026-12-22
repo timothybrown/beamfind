@@ -248,13 +248,18 @@ async def test_reclaim_lasts_across_a_restart(bench, session):
         assert sim.remote
 
 
-async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(bench, session):
+@pytest.mark.parametrize(
+    "layout", [remote.LAYOUT_2230, remote.LAYOUT_2220], ids=["2230", "2220"]
+)
+async def test_reclaim_reinstalls_caps_turned_off_at_the_panel(
+    example_config, session, layout
+):
     """Revision 3.6 (bench, 2026-12-11): a panel Combine and back leaves CH1's and
     CH2's caps at 10.5 V, off, and the user may do just that during a takeover. So
     the first write after bench_reclaim re-checks the caps as on_connect does, before
     its own steps. The reclaim itself sends nothing, and neither a read nor
     bench_safe installs anything."""
-    build, _, sim = bench
+    build, _, sim = remote.bench_on(example_config, layout)
     async with (
         srv.running(build(), session) as app,
         srv.connected(app, "legacy", session) as a,
