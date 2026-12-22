@@ -1,6 +1,6 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, especially the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, then `guide/safety.md`: the safety model and the bench safety rules.
 
 ## Layout
 
@@ -13,6 +13,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), and finding devices and cables in sysfs.
 - `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021 and Fluke 45 family meter over a simulated serial port), each instrument with its `SIM_ASSUMPTIONS`.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
+- `guide/`: the pages behind the README: safety, install, the bench file, the simulator, and one for each kind of instrument.
 - `catalogs/`: each family's hand-written catalog and its generated or hand-built index.
 - `deploy/`: `install.sh`, `lib.sh`, the git hook, systemd units, the udev rule, the Claude Code entries, the example bench file and `unmarked-tools.txt`.
 - `tests/`: the suite. The safety oracle is `tests/safety_oracle.py`; the property test is `tests/test_safety_property.py`; `tests/e2e/` runs real processes.
@@ -66,7 +67,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 ## Hardware and content
 
 - **No test or tool touches real hardware** unless it is an explicit bench tool, such as `tools/probe_2230.py`, run by a person at the bench. Tests use the simulator.
-- **The instruments are the user's.** Don't run bench tools, ssh to a lab machine or call Beamfind's tools that write unless the user asks, and follow the README's bench safety rules when they do.
+- **The instruments are the user's.** Don't run bench tools, ssh to a lab machine or call Beamfind's tools that write unless the user asks, and follow the bench safety rules in `guide/safety.md` when they do.
 - **Paraphrase manuals accurately; never copy their text.** Anything taken from an instrument manual goes in our own words, wherever it lands: code, comments, docstrings, tests and fixtures, the catalog and the docs. Keep the meaning exact (values, units, ranges, conditions) and cite the page. Command syntax, command headers and an instrument's own error-message strings may appear as they are, since the code has to match them, and so may a manual's title in a citation. Where the manual and the bench disagree, say what the bench showed.
 - **No personal details or real serial numbers.** Use `1234567` for a 2230's serial in examples and tests.
 
