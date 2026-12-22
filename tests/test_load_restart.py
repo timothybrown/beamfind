@@ -73,6 +73,16 @@ async def a_stop_waits(r, patcher):
     patcher.setattr(r.worker, "_turn_off_waiting", lambda: True)
 
 
+async def set_aside(r, patcher):
+    await r.quarantine()
+
+
+async def not_supported(r, patcher):
+    await r.unplug()
+    ADAPTER.other_model(r.sim)
+    assert not (await r.tool("load_status")).is_error
+
+
 async def switched_off(r, patcher):
     ADAPTER.switch_off(r.sim)
 
@@ -86,6 +96,8 @@ async def unplugged(r, patcher):
     [
         (user_has_the_panel, [], "after bench_reclaim"),
         (a_stop_waits, [], "load_status"),
+        (set_aside, [], "so only bench_safe turns it off"),
+        (not_supported, [], "at the panel, the user can run beamfind restart --force"),
         (
             switched_off,
             [ADAPTER.remote, ADAPTER.input, ADAPTER.identify],

@@ -477,7 +477,17 @@ class LoadDriver(LoadHooks, Driver):
             found = (
                 "unknown, since its panel could have turned it on after the last read"
             )
-        if found is not None:
+        if found is not None and (problem := self.read_problem()):
+            reasons.append(
+                f"{unit} {INPUT} {found}. {problem} Once the input is off at the panel,"
+                " the user can run beamfind restart --force on the lab machine"
+            )
+        elif found is not None and state.health in (Health.QUARANTINED, Health.WEDGED):
+            reasons.append(
+                f"{unit} {INPUT} {found}: the load is set aside after a fault, so only"
+                " bench_safe turns it off and reads it again"
+            )
+        elif found is not None:
             when = ""
             if state.health is Health.ABSENT:
                 when = " once it is plugged in and switched on"
