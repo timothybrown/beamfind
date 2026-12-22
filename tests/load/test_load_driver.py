@@ -311,3 +311,26 @@ def test_a_readback_within_half_a_step_matches():
         assert limits.matches(1, actual, 0.001)
     for actual in (None, 1.000501, 0.999499):
         assert not limits.matches(1, actual, 0.001)
+
+
+def test_the_change_line_shows_all_three_limits(load_unit):
+    before = {"volts": 30, "amps": 1e-7, "watts": 30}
+    driver = ExampleFamily(load_unit(name="sink", limits={"INPUT": before}))
+    driver.row = ROW
+    after = before | {"amps": 2.0000000000000004, "watts": "none"}
+    assert driver._proposed_change({"INPUT": after}) == (
+        "sink INPUT up to 30 V, 0.0000001 A and 30 W"
+        " → up to 30 V, 2.0000000000000004 A and 300 W (the L1's rating)"
+    )
+    for proposal, reason in (
+        ({"INPUT": before}, "raise"),
+        ({"INPUT": before | {"volts": 10}}, "raise"),
+        ({"INPUT": after | {"volts": 10}}, "split"),
+        ({"INPUT": {"amps": 1}}, "required"),
+        ({"CH1": after}, "INPUT"),
+        ({"INPUT": after | {"watts": 0}}, "above 0"),
+        ({"INPUT": after | {"amps": 20.000001}}, "rating"),
+    ):
+        with pytest.raises(ToolError, match=reason):
+            driver._proposed_change(proposal)
+    assert driver.policy("INPUT") == before

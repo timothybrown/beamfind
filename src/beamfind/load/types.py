@@ -12,10 +12,15 @@ type Mode = Literal["cc", "cv", "cr", "cp"]
 MODES: tuple[Mode, ...] = ("cc", "cv", "cr", "cp")
 QUANTITIES = ("volts", "amps", "watts")
 TRIPS = ("ovp", "ocp", "opp")
+LimitTables = dict[str, dict[str, StrictInt | StrictFloat | Literal["none"]]]
 
 
 class StatusArgs(ToolInput):
     """Read the whole load."""
+
+    after: LimitTables | None = Field(
+        None, description="Proposed volts, amps and watts for INPUT"
+    )
 
 
 class LoadStatus(ToolResult):
@@ -26,6 +31,7 @@ class LoadStatus(ToolResult):
     serial: str
     row: LoadModelRow
     limits: str
+    change: str | None = None
     notices: list[str] = Field(default_factory=list)
     input: OutputState = "unknown"
     input_reason: str | None = None

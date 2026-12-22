@@ -23,16 +23,19 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
-from beamfind.limits import ChannelPolicy, LimitsError
+from beamfind.limit_changes import complete_policies
+from beamfind.limits import ChannelPolicy, LimitsError, classify
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
     INPUT,
+    LIMITS_WORDS,
     LOAD_LIMITS,
     LoadModelRow,
     bound,
     checked_setpoint,
     limit_line,
     matches,
+    rating_problems,
 )
 from beamfind.load.types import (
     MODES,
@@ -40,6 +43,7 @@ from beamfind.load.types import (
     ConfigureArgs,
     ConfigureResult,
     InputOffArgs,
+    LimitTables,
     LoadStatus,
     NoArgs,
     StatusArgs,
@@ -177,6 +181,8 @@ class LoadDriver(LoadHooks, Driver):
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         if channel != INPUT:
             return f"{self.unit.name} has no input {channel}, only {INPUT}"
+        if self.row is not None and (problems := rating_problems(policy, self.row)):
+            return " ".join(problems)
         return None
 
     def _rated(self) -> LoadModelRow:
@@ -213,6 +219,26 @@ class LoadDriver(LoadHooks, Driver):
         if policies is None:
             policies = {INPUT: self.policy(INPUT)}
         return [limit_line(policy, self.row) for policy in policies.values()]
+
+    def _change_line(
+        self, before: Mapping[str, ChannelPolicy], after: Mapping[str, ChannelPolicy]
+    ) -> str:
+        row = self._rated()
+        old = limit_line(before[INPUT], row)
+        new = limit_line(after[INPUT], row).removeprefix(f"{INPUT} ")
+        return f"{self.unit.name} {old} → {new}"
+
+    def _proposed_change(self, after: LimitTables) -> str:
+        before = {INPUT: self.policy(INPUT)}
+        proposed = complete_policies(self, after, LIMITS_WORDS)
+        try:
+            if classify(self.limits_model, before, proposed) != "raise":
+                raise ToolError("The proposed limits leave nothing to raise.")
+        except LimitsError as e:
+            raise ToolError(str(e)) from e
+        if problem := self.check_policy(INPUT, proposed[INPUT]):
+            raise ToolError(problem)
+        return self._change_line(before, proposed)
 
     # What is known of the input
 
@@ -808,7 +834,9 @@ class LoadDriver(LoadHooks, Driver):
             next_step=f"{unit}_input_off and bench_safe work",
         )
 
-    def _status(self, ctx: SequenceContext) -> LoadStatus:
+    def _status(
+        self, ctx: SequenceContext, after: LimitTables | None = None
+    ) -> LoadStatus:
         identity = ctx.unit.identity
         assert identity is not None
         empty = LoadStatus(
@@ -817,6 +845,7 @@ class LoadDriver(LoadHooks, Driver):
             firmware=identity.firmware,
             row=identity.row,
             limits=self.limit_lines()[0],
+            change=self._proposed_change(after) if after is not None else None,
         )
         result = empty.model_copy()
         self._record(ctx, "unknown")
@@ -876,10 +905,12 @@ class LoadDriver(LoadHooks, Driver):
         """Read the load's input, mode, setpoint, readings, protection levels and timer.
         Reading takes remote control, which can interrupt someone at the panel.
         Null readings are unknown. Setpoints are in amps (cc), volts (cv),
-        ohms (cr) and watts (cp). Timer information isn't available yet."""
+        ohms (cr) and watts (cp). Timer information isn't available yet.
+        To preview a limits raise, give after with volts, amps and watts for
+        INPUT. Copy the returned change line exactly into the raise."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
-            self._status,
+            lambda ctx: self._status(ctx, args.after),
             label=f"{unit}_status",
             authority=call.authority,
             writes=False,

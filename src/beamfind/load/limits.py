@@ -6,6 +6,7 @@ from decimal import Decimal
 from typing import Final
 
 from beamfind.instruments.base import ModelRow, ToolError
+from beamfind.limit_changes import LimitsWords
 from beamfind.limits import (
     NONE,
     ChannelPolicy,
@@ -109,6 +110,15 @@ LOAD_LIMITS: Final = LimitsModel(
     cross_check=_above_zero,
 )
 
+LIMITS_WORDS = LimitsWords(
+    unknown_channels="{name} has only INPUT. Unknown inputs: {channels}",
+    unreadable="{error}. Use {name}_limits_raise for a raise.",
+    loosens="To loosen a limit, use {name}_limits_raise.",
+    unchanged="Lower volts, amps or watts. Leave unchanged values out.",
+    channel_unchanged="For {channel}, leave unchanged values out.",
+    incomplete="Give volts, amps and watts for {channels} alone.",
+)
+
 
 def bound(policy: ChannelPolicy, name: str, row: LoadModelRow) -> float:
     """The number ``policy`` sets for volts, amps or watts, a "none" being the
@@ -140,19 +150,28 @@ def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
     return f"{INPUT} up to {volts}, {amps} and {watts}"
 
 
+def rating_problems(policy: ChannelPolicy, row: LoadModelRow) -> list[str]:
+    """Excessive limits may already be in the file, but a change must fit."""
+    problems = []
+    for field, symbol in _FIELDS:
+        allowed = getattr(row, field)
+        value = bound(policy, field, row)
+        if value > allowed:
+            problems.append(
+                f"The bench limit of {_exact(value)} {symbol} exceeds the"
+                f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
+            )
+    return problems
+
+
 def limit_warnings(
     policy: ChannelPolicy, row: LoadModelRow | None, name: str
 ) -> list[str]:
     """A missing ceiling resolves on identification. An excessive one needs a lower."""
     warnings = [limit_line(policy, row)] if NONE in policy.values() else []
     if row is not None:
-        for field, symbol in _FIELDS:
-            allowed = getattr(row, field)
-            value = bound(policy, field, row)
-            if value > allowed:
-                warnings.append(
-                    f"The bench limit of {_exact(value)} {symbol} exceeds the"
-                    f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
-                    f" Use {name}_limits_lower before turning the input on."
-                )
+        for problem in rating_problems(policy, row):
+            warnings.append(
+                f"{problem} Use {name}_limits_lower before turning the input on."
+            )
     return warnings
