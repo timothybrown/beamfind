@@ -2994,7 +2994,6 @@ def first_published(wanted):
 
     look = settings(
         SETTINGS,
-        max_examples=60,
         derandomize=True,
         database=None,
         phases=[Phase.generate],
