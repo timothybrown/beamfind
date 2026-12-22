@@ -215,7 +215,12 @@ class LoadDriver(LoadHooks, Driver):
         if self.row is None:
             return None
         before = self.policy(INPUT)
-        problems = rating_problems(policy, self.row, before=before)
+        problems = rating_problems(
+            policy,
+            self.row,
+            before=before,
+            lower_tool=f"{self.unit.name}_limits_lower",
+        )
         problems.extend(step_problems(policy, self.row, before=before))
         if problems:
             return "limits are out of range. " + " ".join(problems)
@@ -1258,7 +1263,8 @@ class LoadDriver(LoadHooks, Driver):
                     levels = self.read_levels(ctx)
         except TurnOffFirst:
             raise ToolError(
-                "A turn-off is waiting. The limits are unchanged."
+                "A turn-off is waiting. The limits are unchanged.",
+                next_step=AFTER_STOP,
             ) from None
         except TransportError as e:
             e.add_note(
