@@ -741,13 +741,14 @@ def test_symlink_is_written_through(tmp_path):
     assert bench_file.unchanged()
 
 
-def test_mode_is_kept(tmp_path):
+@pytest.mark.parametrize("mode", [0o640, 0o660], ids=oct)
+def test_mode_is_kept(tmp_path, mode):
     """The new file keeps the old one's mode, whatever the umask."""
     path = write_bench(tmp_path)
-    path.chmod(0o660)
+    path.chmod(mode)
     bench_file = make_bench_file(path, tmp_path)
     bench_file.commit(prepare(bench_file), OP_ID, publish=ignore)
-    assert stat.S_IMODE(path.stat().st_mode) == 0o660
+    assert stat.S_IMODE(path.stat().st_mode) == mode
 
 
 def test_history_is_a_copy(tmp_path, monkeypatch):
