@@ -1145,12 +1145,26 @@ class TekMSO2000Family(ScopeDriver):
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
         """Read the active settings. Keep the general type "logic" when the
         panel uses conditions Beamfind cannot describe (Prog 2-314, 2-318–325)."""
-        return self._read_trigger(ctx, verifying=False)
+        return self._read_trigger(ctx)
+
+    def _verify_logic(
+        self, name: str, actual, expected, *, reply: str | None = None
+    ) -> None:
+        if actual != expected:
+            shown = reply if reply is not None else actual
+            raise ToolError(
+                f"logic trigger {name} read-back was {shown or 'not read'}"
+                f" instead of {expected}",
+                unit=self.unit.name,
+            )
 
     def _read_trigger(
-        self, ctx: SequenceContext, *, verifying: bool
+        self, ctx: SequenceContext, *, verify: LogicChange | None = None
     ) -> TriggerSettings:
-        kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
+        type_reply = _upper(ctx.query("trigger.type"))
+        kind = _TRIGGER_TYPES.get(type_reply)
+        if verify is not None:
+            self._verify_logic("type", kind, "logic", reply=type_reply)
         source = slope = level = bounds = None
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
@@ -1171,12 +1185,21 @@ class TekMSO2000Family(ScopeDriver):
             else None,
         )
 
+        if verify is not None:
+            if verify.mode is not None:
+                self._verify_logic("mode", trigger.mode, verify.mode)
+            if verify.holdoff_s is not None:
+                self._verify_logic("holdoff_s", trigger.holdoff_s, verify.holdoff_s)
         if kind == "logic" and self._row(ctx).digital_channels:
-            return self._logic_get(ctx, trigger, verifying=verifying)
+            return self._logic_get(ctx, trigger, verify=verify)
         return trigger
 
     def _logic_get(
-        self, ctx: SequenceContext, trigger: TriggerSettings, *, verifying: bool
+        self,
+        ctx: SequenceContext,
+        trigger: TriggerSettings,
+        *,
+        verify: LogicChange | None,
     ) -> TriggerSettings:
         row = self._row(ctx)
         kind = _upper(ctx.query("logic.class"))
@@ -1185,17 +1208,37 @@ class TekMSO2000Family(ScopeDriver):
             f"D{n}": _upper(self._q(ctx, "logic.digital", n))
             for n in range(row.digital_channels)
         }
-        analog = [
-            _upper(self._q(ctx, "logic.channel", n))
+        analog = {
+            f"CH{n}": _upper(self._q(ctx, "logic.channel", n))
             for n in range(1, row.analog_channels + 1)
-        ]
-        condition = _word(ctx.query("logic.when"), _CONDITIONS)
+        }
+        when = _upper(ctx.query("logic.when"))
+        condition = _CONDITIONS.get(when)
         source = _upper(ctx.query("logic.clock_source"))
-        edge = _word(ctx.query("logic.clock_edge"), _CLOCK_EDGES)
+        edge_reply = _upper(ctx.query("logic.clock_edge"))
+        edge = _CLOCK_EDGES.get(edge_reply)
+        if verify is not None:
+            self._verify_logic("class", kind, "LOGIC")
+            self._verify_logic("function", function, "AND")
+            for ch, value in analog.items():
+                self._verify_logic(ch, value, "X")
+            for line, value in inputs.items():
+                self._verify_logic(line, value, verify.pattern.get(line, "X").upper())
+            self._verify_logic("condition", condition, verify.condition, reply=when)
+            self._verify_logic(
+                "clock source",
+                _clock_source(source),
+                verify.clock[0] if verify.clock else "NONE",
+                reply=source,
+            )
+            if verify.clock:
+                self._verify_logic(
+                    "clock edge", edge, verify.clock[1], reply=edge_reply
+                )
         if (
             kind != "LOGIC"
             or function != "AND"
-            or any(value != "X" for value in analog)
+            or any(value != "X" for value in analog.values())
             or not set(inputs.values()) <= {"HIGH", "LOW", "X"}
             or condition is None
         ):
@@ -1205,14 +1248,14 @@ class TekMSO2000Family(ScopeDriver):
         if source in ("NON", "NONE"):
             if condition != "true":
                 seconds = _setting_number(ctx.query("logic.deltatime"))
+                if verify is not None:
+                    self._verify_logic("time limit", seconds, verify.seconds)
                 if seconds is None or not 2e-9 <= seconds <= 4:
                     return trigger
         elif source in inputs and edge is not None:
             # A stored input on the clock line and the old pattern qualifier
             # aren't active. A write must still have cleared both (User p. 68).
-            old = inputs.pop(source)
-            if verifying and (old != "X" or condition != "true"):
-                return trigger
+            inputs.pop(source)
             clock = (source, edge)
         else:
             return trigger
@@ -1228,7 +1271,6 @@ class TekMSO2000Family(ScopeDriver):
     def _logic_set(self, ctx: SequenceContext, change: LogicChange) -> TriggerSettings:
         row = self._row(ctx)
         unit = self.unit.name
-        expected = change.settings()
         lines = set(change.pattern)
         if change.clock:
             lines.add(change.clock[0])
@@ -1262,15 +1304,8 @@ class TekMSO2000Family(ScopeDriver):
                 ctx.send("logic.deltatime", {"seconds": change.seconds})
         # Changing the clock input after this can disable clocking (User p. 68).
         ctx.send("logic.clock_source", {"source": source})
-        read = self._read_trigger(ctx, verifying=True)
-        for name, value in dataclasses.asdict(expected).items():
-            actual = getattr(read, name, None)
-            if value is not None and actual != value:
-                raise ToolError(
-                    f"logic trigger {name} read-back was {actual if actual is not None else 'not read'}"
-                    f" instead of {value}",
-                    unit=unit,
-                )
+        read = self._read_trigger(ctx, verify=change)
+        self._verify_logic("type", read.type, "state" if change.clock else "pattern")
         return read
 
     def trigger_set(

@@ -1721,21 +1721,21 @@ async def test_logic_limits_and_invalid_combinations(bench):
 
 
 @pytest.mark.parametrize(
-    "field,value",
+    "field,value,setting",
     [
-        ("logic_class", "SETH"),
-        ("logic_function", "OR"),
-        ("CH2", "HIGH"),
-        ("logic_when", "LESST"),
-        ("D8", "HIGH"),
-        ("D15", "LOW"),
-        ("D11", "HIGH"),
-        ("logic_clock", "NON"),
-        ("logic_edge", "RIS"),
-        ("trigger_type", "EDG"),
+        ("logic_class", "SETH", "class"),
+        ("logic_function", "OR", "function"),
+        ("CH2", "HIGH", "CH2"),
+        ("logic_when", "LESST", "condition"),
+        ("D8", "HIGH", "D8"),
+        ("D15", "LOW", "D15"),
+        ("D11", "HIGH", "D11"),
+        ("logic_clock", "NON", "clock source"),
+        ("logic_edge", "RIS", "clock edge"),
+        ("trigger_type", "EDG", "type"),
     ],
 )
-async def test_logic_panel_change_refused_before_run(bench, field, value):
+async def test_logic_panel_change_refused_before_run(bench, field, value, setting):
     async with bench() as (client, sim, tap, *_):
 
         def panel(wire):
@@ -1748,7 +1748,9 @@ async def test_logic_panel_change_refused_before_run(bench, field, value):
                     setattr(sim, field, value)
 
         tap.after = panel
-        assert "read-back" in await refused(client, trigger=STATE, run=True)
+        text = await refused(client, trigger=STATE, run=True)
+        assert "read-back" in text
+        assert f"{setting} read-back was {value}" in text
         assert not sim.running and "ACQuire:STATE RUN" not in tap.received
 
 
