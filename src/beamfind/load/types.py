@@ -1,6 +1,6 @@
 """A load's tool arguments, and its readings."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Literal
 
 from pydantic import Field, StrictFloat, StrictInt
@@ -67,12 +67,15 @@ class InputOffArgs(ToolInput):
 
 @dataclass(frozen=True)
 class Measurements:
-    readings: dict[str, float | None]
-    trip_flags: dict[str, bool | None]
+    volts: float | None
+    amps: float | None
+    watts: float | None
+    trip_flags: dict[str, bool | None] = field(
+        default_factory=lambda: dict.fromkeys(TRIPS)
+    )
 
     def __str__(self) -> str:
-        def show(name: str, symbol: str) -> str:
-            value = self.readings[name]
-            return f"{value:g} {symbol}" if value is not None else f"unknown {name}"
+        def show(value: float | None, symbol: str) -> str:
+            return f"{value:g} {symbol}" if value is not None else f"unknown {symbol}"
 
-        return f"{show('volts', 'V')}, {show('amps', 'A')} and {show('watts', 'W')}"
+        return f"{show(self.volts, 'V')}, {show(self.amps, 'A')} and {show(self.watts, 'W')}"

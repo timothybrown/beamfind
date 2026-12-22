@@ -817,7 +817,11 @@ class LoadDriver(LoadHooks, Driver):
         result.short = self.read_short(ctx)
         result.test_program = self.read_test_program(ctx)
         if sample := self.read_measurements(ctx):
-            result.readings = sample.readings
+            result.readings = {
+                "volts": sample.volts,
+                "amps": sample.amps,
+                "watts": sample.watts,
+            }
             result.trip_flags = sample.trip_flags
 
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)

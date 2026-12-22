@@ -20,7 +20,7 @@ from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
-from beamfind.load.types import QUANTITIES, TRIPS, Measurements, Mode
+from beamfind.load.types import TRIPS, Measurements, Mode
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.transports import discovery
 from beamfind.transports.base import (
@@ -100,11 +100,8 @@ def _measurements(reply: str | None) -> Measurements | None:
     if len(fields) != 6:
         return None
     return Measurements(
-        {
-            q: _number(v, signed=True)
-            for q, v in zip(QUANTITIES, fields[:3], strict=True)
-        },
-        {
+        *(_number(v, signed=True) for v in fields[:3]),
+        trip_flags={
             k: {"ON": True, "OFF": False}.get(v)
             for k, v in zip(TRIPS, fields[3:], strict=True)
         },

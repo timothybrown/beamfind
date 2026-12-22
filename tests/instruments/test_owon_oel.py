@@ -190,6 +190,19 @@ async def test_fault_codes_become_notes(tmp_path):
         assert r.sent.count("MEAS:ALL:INFO?") == 2
         assert not any("code 8" in n for n in status["notes"])
         assert status["readings"]["volts"] == 0
+        # The sampled flags come from the same reply as the three readings.
+        await r.hold()
+        r.tap.answers["MEAS:ALL:INFO?"] = [b"5.000,0.100,0.500,ON,OFF,?\n"]
+        r.mark()
+
+        def sample_now(ctx):
+            with r.driver._sequence(ctx, "read"):
+                return r.driver.read_measurements(ctx)
+
+        sample = await r.submit(sample_now, writes=False)
+        assert (sample.volts, sample.amps, sample.watts) == (5, 0.1, 0.5)
+        assert sample.trip_flags == {"ovp": True, "ocp": False, "opp": None}
+        assert r.sent == ["INP?", "MEAS:ALL:INFO?"]
 
 
 @pytest.mark.anyio
