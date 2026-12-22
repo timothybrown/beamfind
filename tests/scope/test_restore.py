@@ -1207,14 +1207,23 @@ async def test_digital_restore_changes_in_both_directions(bench):
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])
 async def test_logic_restore_warns_about_a_lost_clock(bench, active):
-    async with bench() as (client, sim, *_):
+    async with bench() as (client, sim, tap, *_):
         sim.trigger_type = "LOG" if active else "EDG"
         sim.logic_clock = "D8"
         if active:
             sim.logic_inputs["D11"] = "HIGH"
-        out = await restored(client, await snapshot(client))
+        saved = await snapshot(client)
+        out = await restored(client, saved)
+        assert sim.logic_clock == "D8"
+        assert not [n for n in out["notes"] if "clock source" in n]
+
+        def lose_clock(wire):
+            if wire.startswith("*RST"):
+                sim.logic_clock = "NON"
+
+        tap.after = lose_clock
+        out = await restored(client, saved)
         assert sim.trigger_type == ("LOG" if active else "EDG")
-        assert sim.logic_clock == "NON"
         [warning] = [n for n in out["notes"] if "clock source" in n]
         assert "D8" in warning and "NONE" in warning
         if active:
