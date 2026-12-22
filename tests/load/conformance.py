@@ -948,7 +948,9 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert data["short"] == data["remote_sense"] == "off"
     assert data["levels"] == {"volts": 155, "amps": 22, "watts": 320}
     assert data["limits"] == r.driver.limit_lines()[0]
-    assert any("next" in n and "load_input_on" in n for n in data["notices"])
+    assert any(
+        "above the 2 A bench limit. If INPUT is on" in n for n in data["notices"]
+    )
     queries = [
         a.mode,
         *a.setpoints.values(),
@@ -1072,14 +1074,17 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert status["readings"] == {"volts": 5, "amps": 0.1, "watts": 0.5}
     assert not any("Beamfind has no record" in n for n in status["notices"])
     for notices in (status["notices"], r.state.notices):
-        assert any("OCP" in n and "trip" in n for n in notices)
-        assert any("read 0. Zero may mean no protection." in n for n in notices)
+        assert any("last reported high current (OCP)" in n for n in notices)
+        assert any(
+            "load's current shutoff last read 0 A. Protection may be disabled." in n
+            for n in notices
+        )
     r.tap.answers[a.measure] = [a.clear_reply]
     r.tap.answers[a.levels["amps"]] = [a.low_level]
     assert not (await r.tool("load_input_off")).is_error
     assert not any("OCP" in n for n in r.state.notices)
     status = (await r.tool("load_status")).structured_content
-    assert not any("no protection" in n for n in status["notices"])
+    assert not any("may be disabled" in n for n in status["notices"])
 
 
 async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(r):
@@ -1188,7 +1193,7 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
     # Even an unchanged setting that already reads as requested is a refusal.
     for command, readback, setting in (
         (a.select["cc"], a.mode, "mode"),
-        (a.set_value["cc"], a.setpoints["cc"], "setpoint"),
+        (a.set_value["cc"], a.setpoints["cc"], "setting"),
     ):
         assert not (await r.tool("load_configure", mode="cc", setpoint=2)).is_error
         r.tap.answers[command] = [a.refused]
@@ -1533,7 +1538,7 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
         for answer, why in (
             (None, "above"),  # the load's factory setting
             (a.refused, "unknown"),
-            (a.zero_level, "no protection"),
+            (a.zero_level, "may be disabled"),
         ):
             r.tap.answers = safe | {query: [answer]}
             r.mark()
@@ -1589,10 +1594,10 @@ async def protection_notices_follow_the_limits_in_force(r):
     refused = await r.tool("load_limits_lower", limits=limits)
     assert refused.is_error and "load_input_off" in text(refused)
     notices = (await r.status())["notices"]
-    assert any("amps" in n and "no protection" in n for n in notices)
-    assert any("watts" in n and "320" in n for n in notices)
-    assert not any("protection in volts" in n for n in notices)
-    for part in ("1 V", "0.5 V", "0 A", "no protection", "320 W", "300 W"):
+    assert any("current shutoff" in n and "may be disabled" in n for n in notices)
+    assert any("power shutoff" in n and "320" in n for n in notices)
+    assert not any("voltage shutoff" in n for n in notices)
+    for part in ("1 V", "0.5 V", "0 A", "may be disabled", "320 W", "300 W"):
         assert part in text(refused), text(refused)
 
     # Once off, the same lower changes what the last 1 V reading means.
@@ -1602,7 +1607,7 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert not lowered.is_error, text(lowered)
     notices = (await r.status())["notices"]
     assert r.sent == [a.remote, a.input, a.local]
-    assert any("1 V" in n and "above the bench limit of 0.5 V" in n for n in notices)
+    assert any("1 V" in n and "above the 0.5 V bench limit" in n for n in notices)
 
     args = await _raise_args(r, volts=1)
     r.mark()
@@ -1610,14 +1615,14 @@ async def protection_notices_follow_the_limits_in_force(r):
     assert not raised.is_error, text(raised)
     notices = (await r.status())["notices"]
     assert r.sent == [a.identify]
-    assert not any("protection in volts" in n for n in notices)
-    assert any("no protection" in n for n in notices)
+    assert not any("voltage shutoff" in n for n in notices)
+    assert any("may be disabled" in n for n in notices)
     assert any("320 W" in n and "300 W" in n for n in notices)
 
     # A new connection to the same model has no readings of its own yet.
     await r.unplug()
     assert await r.read() == []
-    assert not any("protection in " in n for n in (await r.status())["notices"])
+    assert not any("shutoff" in n for n in (await r.status())["notices"])
 
 
 async def _waiting_turn_off(r, name, **arguments):

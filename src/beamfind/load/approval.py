@@ -24,6 +24,7 @@ from beamfind.instruments.base import ToolError
 from beamfind.limits import NONE, ChannelPolicy
 from beamfind.load.limits import (
     _FIELDS,
+    _KINDS,
     INPUT,
     LoadModelRow,
     _exact,
@@ -31,7 +32,7 @@ from beamfind.load.limits import (
     rating_problems,
     with_symbol,
 )
-from beamfind.load.types import QUANTITIES, Mode
+from beamfind.load.types import Mode
 
 # The timer a preview proposes when none is asked for.
 DEFAULT_TIMER_S: Final = 600
@@ -55,12 +56,8 @@ COVER_REASONS: Final = CoverReasons(
     grant_ended="the grant behind the turn-on has ended",
 )
 
-_TRIPPED: Final = {
-    "ovp": "over-voltage",
-    "ocp": "over-current",
-    "opp": "over-power",
-}
-_LIMITED: Final = {"volts": "voltage", "amps": "current", "watts": "power"}
+# What each of the load's warnings is about, in the words that people read.
+_HIGH: Final = {"ovp": "voltage", "ocp": "current", "opp": "power"}
 
 
 def _decimal(value: float) -> Decimal:
@@ -102,9 +99,9 @@ def _held(row: LoadModelRow, quantity: str, value: float | Decimal) -> float:
     if level <= 0:
         symbol = dict(_FIELDS)[quantity]
         raise ToolError(
-            f"A {_LIMITED[quantity]} level of {_exact(float(value))} {symbol} is 0 at"
+            f"A {_KINDS[quantity]} shutoff setting of {_exact(float(value))} {symbol} is 0 at"
             f" the {row.idn_model}'s step of {_exact(step_of(row, quantity))} {symbol}."
-            " A protection level of 0 may mean no protection, so give at least one step."
+            " A shutoff setting of 0 may mean no protection, so give at least one step."
         )
     return level
 
@@ -203,16 +200,21 @@ def _listed(words: Collection[str], join: str = "and") -> str:
     return f"{', '.join(first)} {join} {last}" if first else last
 
 
-def _once_it_sees(levels: Levels, at_level: Collection[str]) -> str:
-    """What makes the load trip: reaching a level, or only passing it."""
+def high(flags: Collection[str]) -> str:
+    """What these warnings report: "high current and high voltage"."""
+    return _listed([f"high {_HIGH[flag]}" for flag in flags])
+
+
+def _shuts_off(levels: Levels, at_level: Collection[str]) -> str:
+    """What makes the load shut off: reaching a setting, or only passing it."""
     reached, passed = [], []
-    for quantity in QUANTITIES:
+    for quantity in ("amps", "volts", "watts"):
         shown = with_symbol(quantity, getattr(levels, quantity))
         (reached if quantity in at_level else passed).append(shown)
-    parts = [_listed(reached, "or")] if reached else []
+    parts = [f"at {_listed(reached, 'or')}"] if reached else []
     if passed:
-        parts.append(f"more than {_listed(passed, 'or')}")
-    return ", or ".join(parts)
+        parts.append(f"above {_listed(passed, 'or')}")
+    return f"The load itself should shut off {', or '.join(parts)}."
 
 
 def _ratings_that_apply(
@@ -220,8 +222,8 @@ def _ratings_that_apply(
 ) -> list[str]:
     """The model's ratings that set these levels, with no bench limit to do it."""
     return [
-        f"No {_LIMITED[quantity]} limit is set, so the {row.idn_model}'s"
-        f" {_exact(getattr(row, quantity))} {symbol} rating applies."
+        f"The bench uses the {row.idn_model}'s {_exact(getattr(row, quantity))}"
+        f" {symbol} rating."
         for quantity, symbol in _FIELDS
         if policy[quantity] == NONE
         and getattr(levels, quantity)
@@ -229,26 +231,71 @@ def _ratings_that_apply(
     ]
 
 
-# What a session may change while the input is on, by mode, and whether the approved
-# levels bound the setpoint itself. Where they don't, only the trips limit the current.
-_FREELY: Final = {
-    "cc": ("current", True),
-    "cv": ("voltage", False),
-    "cr": ("resistance", False),
-    "cp": ("power", True),
-}
+def _turns_on(mode: Mode, setpoint: float) -> str:
+    """The first note. It says that this turns the load on, and what it aims for."""
+    shown = with_symbol(mode, setpoint)
+    if mode == "cp":
+        above = "Falling" if setpoint else "Above 0 W, falling"
+        return (
+            f"Turn on the load with a {shown} power target. {above} voltage can"
+            " increase the current."
+        )
+    return {
+        "cc": f"Turn on the load with a {shown} target.",
+        "cv": (
+            f"Turn on the load to pull the source voltage down toward {shown} if it is"
+            " higher."
+        ),
+        "cr": f"Turn on the load as a {shown} resistor.",
+    }[mode]
 
 
-def _may_change(mode: Mode, allowed: tuple[float, float]) -> str:
-    what, bounded = _FREELY[mode]
-    low, high = allowed
-    start = f"While the input is on, this session may change the {what} without asking"
-    if bounded:
-        return f"{start}, up to {with_symbol(mode, high)}."
-    return (
-        f"{start}, to anything from {_exact(low)} to {with_symbol(mode, high)}. In this"
-        " mode only the trips above limit the current."
-    )
+def _warnings(tripped: Collection[str], unread: Collection[str]) -> list[str]:
+    """What turning on would clear: only the user's own approval does that."""
+    notes = []
+    if tripped:
+        those = "that warning" if len(tripped) == 1 else "those warnings"
+        notes += [
+            f"The load previously shut off for {high(tripped)}.",
+            f"Turning it on clears {those}.",
+        ]
+    if unread:
+        names = _listed([f"high-{_HIGH[flag]}" for flag in unread])
+        one = len(unread) == 1
+        those = "that warning if" if one else "any of those warnings that are"
+        notes += [
+            f"Beamfind couldn't read the {names} warning{'' if one else 's'}.",
+            f"Turning the input on clears {those} present.",
+        ]
+    return notes
+
+
+def _may_set(mode: Mode, allowed: tuple[float, float]) -> list[str]:
+    """What the session may change while the input is on. In cv and cr the setting
+    doesn't bound the current, so a second note says what can."""
+    low, most = _exact(allowed[0]), with_symbol(mode, allowed[1])
+    span = f"{low} to {most}" if mode in ("cv", "cr") else f"up to {most}"
+    notes = [f"With the input on, this session may set {span} without asking."]
+    if mode == "cv":
+        notes.append("The load can draw high current trying to lower the voltage.")
+    if mode == "cr":
+        notes.append("Lower resistance can draw more current.")
+    return notes
+
+
+def _timer_notes(timer_s: float | str) -> list[str]:
+    if timer_s == "none":
+        return ["No timer. The input can stay on indefinitely."]
+    return [
+        (
+            f"Beamfind tries to turn the input off after {_exact(timer_s)} s, including"
+            " setup."
+        ),
+        (
+            "The input can stay on if Beamfind fails, the computer sleeps or USB"
+            " disconnects."
+        ),
+    ]
 
 
 def input_on_notes(
@@ -265,51 +312,18 @@ def input_on_notes(
     trip_time: str,
     at_level: Collection[str],
 ) -> list[str]:
-    """The lines a turn-on is approved with, in the prompt's order. ``allowed`` is
-    what a live change is checked against."""
-    shown = with_symbol(mode, setpoint)
-    does = {
-        "cc": f"The load draws {shown}.",
-        "cv": (
-            f"The load pulls the source down toward {shown} and draws whatever"
-            " current that takes."
-        ),
-        "cr": f"The load acts as a {shown} resistor.",
-        "cp": f"The load draws {shown}, so its current rises as the voltage falls.",
-    }
-    notes = [
-        does[mode],
-        (
-            f"The load turns its own input off within {trip_time} once it sees"
-            f" {_once_it_sees(levels, at_level)}. More can flow until then, so limit"
-            " the source too."
-        ),
-        _may_change(mode, allowed),
-        "Beamfind won't turn the input off by itself."
-        if timer_s == "none"
-        else (
-            f"Beamfind turns the input off after {_exact(timer_s)} s. It can do that"
-            " only while Beamfind is running, the computer is awake and the USB link"
-            " is up."
-        ),
+    """The lines a turn-on is approved with, in the prompt's order: the most important
+    first. ``allowed`` is what a live change is checked against."""
+    return [
+        _turns_on(mode, setpoint),
+        *_warnings(tripped, unread),
+        *_may_set(mode, allowed),
+        _shuts_off(levels, at_level),
+        f"Shutoff can take {trip_time}.",
+        "Current can go higher before then, so limit it at the source.",
+        *_timer_notes(timer_s),
+        *_ratings_that_apply(row, policy, levels),
     ]
-    if tripped:
-        those = "that trip" if len(tripped) == 1 else "those trips"
-        notes.append(
-            f"The load tripped on {tripped_on(tripped)} earlier. Turning the input on"
-            f" clears {those}."
-        )
-    if unread:
-        flags = "flag" if len(unread) == 1 else "flags"
-        notes.append(
-            f"The load's {tripped_on(unread)} trip {flags} couldn't be read. If it has"
-            " tripped, turning the input on clears that."
-        )
-    return [*notes, *_ratings_that_apply(row, policy, levels)]
-
-
-def tripped_on(flags: Collection[str]) -> str:
-    return _listed([_TRIPPED[flag] for flag in flags])
 
 
 def grant_notes(
@@ -319,33 +333,42 @@ def grant_notes(
     name: str,
     trip_time: str,
 ) -> list[str]:
-    """What a grant on this load must show, since its armed calls aren't prompted. The
-    watts are the volts times the amps, which a later raise of the limits can't move."""
+    """What a grant on this load must show, since its armed calls aren't prompted. A
+    grant can cover other instruments too, so each line names the load. The watts are
+    the volts times the amps, which a later raise of the limits can't move."""
     volts, amps = _held(row, "volts", grant.volts), _held(row, "amps", grant.amps)
     most = _decimal(volts) * _decimal(amps)
     ceiling = _decimal(bound(policy, "watts", row))
     levels = Levels(volts, amps, _held(row, "watts", min(most, ceiling)))
-    first = [
+    lower = policy["watts"] != NONE and ceiling < most
+    limits = [
         (
-            f"{name} {INPUT} up to {_exact(volts)} V and {_exact(amps)} A, so at most"
-            f" {_exact(float(most))} W."
+            f"{name}: approved shutoff settings go up to {_exact(amps)} A,"
+            f" {_exact(volts)} V and {_exact(float(most))} W."
         ),
-        (
-            "It covers every mode. In constant voltage (cv) and constant resistance"
-            " (cr) any setpoint is allowed, and only the load's own trips limit the"
-            " current."
+        *(
+            [f"The current bench limit is {_exact(policy['watts'])} W."]
+            if lower
+            else []
         ),
+        *_ratings_that_apply(row, policy, levels),
     ]
-    if policy["watts"] != NONE and ceiling < most:
-        limit = _exact(policy["watts"])
-        first.append(f"The bench limit of {limit} W is lower and applies.")
     return [
-        " ".join([*first, *_ratings_that_apply(row, policy, levels)]),
-        f"{name}: each armed input-on's timer is due by the grant's end.",
         (
-            f"{name}: its input can keep drawing if Beamfind stops or the USB link"
-            f" drops. Its own trips act within {trip_time}, and more can flow until"
-            " then, so limit the source too."
+            f"This session may turn on {name} {INPUT} in any mode and change its setting"
+            " without asking again."
+        ),
+        " ".join(limits),
+        (
+            f"{name}: voltage mode (cv) allows up to {_exact(volts)} V and resistance"
+            " mode (cr) allows the full resistance range. Neither mode sets the current."
+        ),
+        f"{name}: its own shutoff can take {trip_time}.",
+        f"{name}: current can go higher before then, so limit it at the source.",
+        f"{name}: under this grant, every {INPUT} timer must fit the time left on it.",
+        (
+            f"{name}: {INPUT} can stay on past expiry if Beamfind fails, the computer"
+            " sleeps or USB disconnects."
         ),
     ]
 

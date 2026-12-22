@@ -97,8 +97,8 @@ async def test_an_armed_input_on_beyond_its_grant_is_refused(load, asked, before
 @pytest.mark.parametrize(
     "reply, says",
     [
-        (ADAPTER.trip_reply, "A grant doesn't cover it"),
-        (ADAPTER.unread_flag, "A grant doesn't cover it"),
+        (ADAPTER.trip_reply, "No turn-on was sent. A shutoff warning is present"),
+        (ADAPTER.unread_flag, "needs the user's approval"),
     ],
     ids=["set", "unreadable"],
 )
@@ -115,7 +115,7 @@ async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply,
     "limit, watts",
     [
         (None, ""),
-        (1, " The bench limit of 1 W is lower and applies."),
+        (1, " The current bench limit is 1 W."),
     ],
 )
 async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_the_watts(
@@ -124,12 +124,10 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
     if limit is not None:
         await load.tool("load_limits_lower", limits={"INPUT": {"watts": limit}})
     notes = (await load.preview(grant=GRANT))["grant_notes"]
-    assert notes[0] == (
-        "load INPUT up to 6 V and 0.2 A, so at most 1.2 W. It covers every mode. In"
-        " constant voltage (cv) and constant resistance (cr) any setpoint is allowed,"
-        f" and only the load's own trips limit the current.{watts}"
+    assert notes[1] == (
+        f"load: approved shutoff settings go up to 0.2 A, 6 V and 1.2 W.{watts}"
     )
     refused = await arm(load, notes[1:])
-    assert refused.is_error and notes[0] in text(refused)
+    assert refused.is_error and all(note in text(refused) for note in notes)
     granted = await arm(load, notes)
     assert not granted.is_error, text(granted)
