@@ -36,7 +36,7 @@ def clock() -> FakeClock:
 
 @pytest.fixture
 def arming(clock) -> Arming:
-    return Arming(clock.monotonic)
+    return Arming(clock.monotonic, clock.monotonic)
 
 
 def arm(arming: Arming, session: str = A, minutes: float = 30, **kwargs) -> Grant:

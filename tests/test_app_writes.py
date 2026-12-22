@@ -6,8 +6,8 @@ call's last counted write, for every call (ruled at the task's review: the
 energizing write is always a counted write, so the stamp is never earlier than the
 real stimulus, and a later one only adds refusals). The worker dates it on
 ``App.wall`` and hands it to ``App.finished`` with the item's own label;
-``App.last_write_elsewhere`` looks it up. Until the call ends its stamp isn't
-there, so ``App.running_elsewhere`` names the session's calls still running.
+``App.stimulus_snapshot`` looks it up. Until the call ends its stamp isn't there,
+so it also names the session's calls still running.
 
 Each test runs a started App (the example bench, simulated, on one fake clock whose
 wall time is the App's ``wall``) and, beside its supply, a worker for a unit
@@ -148,10 +148,10 @@ class Rig:
         )
 
     def elsewhere(self, unit: str = "scope", since_wall: float = SINCE_EVER):
-        return self.app.last_write_elsewhere(self.session.token, unit, since_wall)
+        return self.app.stimulus_snapshot(self.session.token, unit, since_wall)[1]
 
     def running(self, unit: str = "scope") -> list[tuple[str, str]]:
-        return self.app.running_elsewhere(self.session.token, unit)
+        return self.app.stimulus_snapshot(self.session.token, unit, SINCE_EVER)[0]
 
     async def close(self) -> None:
         for worker in self.workers:
@@ -357,7 +357,7 @@ async def test_stimulus_of_a_write_whose_send_failed(rig):
     assert rig.elsewhere() == ("psu", last, "psu_configure")
 
 
-async def test_last_write_elsewhere_skips_the_named_unit_and_older_items(rig):
+async def test_the_newest_stamp_skips_the_named_unit_and_older_items(rig):
     """The newest stamp of the session's items on any unit but the one named, at or
     after ``since_wall``; another session's items never count."""
     app, token = rig.app, rig.session.token
@@ -376,14 +376,14 @@ async def test_last_write_elsewhere_skips_the_named_unit_and_older_items(rig):
         "meter_configure",
     )
     assert rig.elsewhere("scope", since_wall=200.5) is None
-    assert app.last_write_elsewhere(other, "scope", SINCE_EVER) == (
+    assert app.stimulus_snapshot(other, "scope", SINCE_EVER)[1] == (
         "supply",
         400.0,
         "supply_output_on",
     )
-    assert app.last_write_elsewhere(other, "supply", SINCE_EVER) is None
+    assert app.stimulus_snapshot(other, "supply", SINCE_EVER)[1] is None
     never = srv.new_session("session C").token
-    assert app.last_write_elsewhere(never, "scope", SINCE_EVER) is None
+    assert app.stimulus_snapshot(never, "scope", SINCE_EVER)[1] is None
 
 
 async def test_newest_is_by_stimulus_not_by_when_the_item_ended(rig):
@@ -565,7 +565,7 @@ async def test_a_call_still_running_is_named_until_its_stamp_is_there(rig):
         assert await asyncio.to_thread(committed.wait, WAIT_S)
         assert rig.running() == [("psu", "psu_output_on")]
         assert rig.running("psu") == []  # the unit asking is left out
-        assert rig.app.running_elsewhere(other, "scope") == []
+        assert rig.app.stimulus_snapshot(other, "scope", SINCE_EVER) == ([], None)
         assert rig.elsewhere() is None
     finally:
         release.set()

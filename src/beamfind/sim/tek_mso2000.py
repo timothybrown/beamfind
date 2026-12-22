@@ -303,9 +303,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
         " enabled also worked. Edge Singles completed on D0 and D8. Every"
         " acquisition records all sixteen lines, on or off. With D0 turned on"
-        " only after the record, with time/div unchanged since, the transfer gave"
-        " that record's D0 and interval, and the signals of D7, D8 and D15, which"
-        " were still off. 1250000 samples took 7.5 s. An averaged channel read"
+        " only after the record, the transfer gave that record's D0, and the signals"
+        " of D7, D8 and D15, which were still off. Its interval is the record's, even"
+        " after a change of time/div (80 ns from 1 ms/div, with 0.2 ms/div since)."
+        " 1250000 samples took 7.5 s. An averaged channel read"
         " first, then D0, went well. "
         "Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
@@ -343,11 +344,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " zeros if absent or interrupted, and the usual slicing and byte pacing."
         " An Average cut partway has real data in its lines (2026-12-22, cut at 4"
         " of 16 and read after a change to Sample). Assume it is the last whole"
-        " acquisition's. Assume that a line turned on after the record answers"
-        " with the record's own interval and start even if time/div was changed"
-        " since, by hand or by a restore. An analog channel answers with its"
-        " settings now (2026-12-13). To check, take a Single with every line off,"
-        " change time/div, turn D0 on and compare XINCR with the record's. "
+        " acquisition's. "
         "Not yet settled on the bench."
     ),
     (
@@ -726,10 +723,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON"
         " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
         " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
-        " 20 s become 4 s, both silently, and 11, 25, 70 and 125 ns hold, unlike"
-        " the 39.6 ns to 10 s range in Prog p. 2-322. The holdoff has 4 ns steps:"
-        " 25 ns read 24, and 125 read 124. D8 still read HIGH once made the clock,"
-        " and X written to it then, with the trigger on edge, took. LOW written to"
+        " 20 s become 4 s, both silently, unlike the 39.6 ns to 10 s range in Prog"
+        " p. 2-322. The limit rounds to the nearest whole ns: 2.5 read 3, 11.5 read"
+        " 12 and 123.4 read 123. The holdoff has 4 ns steps: 25 ns read 24, and 125"
+        " read 124. D8 still read HIGH once made the clock, and X"
+        " written to it then, with the trigger on edge, took. LOW written to"
         " D8 as the clock brought no event. The bench read D8 only after clearing"
         " the clock, and it read X, so two rules fit: the write is ignored while D8"
         " is the clock, or D8 becomes X as the clock clears. A saved state trigger,"
@@ -742,15 +740,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " the pattern line low. MOREThan fires when the pattern ends, if it lasted"
         " longer than the limit, not when the limit passes: with 200 us, D8 rose 2 ns"
         " before the trigger. With a limit longer than the pattern ever lasted, it"
-        " never fired."
+        " never fired. LESSThan fires there too, if it was shorter: a pattern of"
+        " 0.51 ms fired 16 ns after its end with 0.7 ms, and not with 0.3 ms. A"
+        " limit left behind doesn't stop a state trigger."
         " Settled on the bench (2026-12-22)."
     ),
     (
         "Logic triggering: never infer a match. Suppress roll and Auto."
         " Only script_logic_trigger supplies a logic event, once, as a match that"
-        " starts at the named sample from READY. With MOREThan the lines' own"
-        " signals say when it ends. LESSThan was accepted but hasn't been seen to"
-        " fire. Assume it fires at the named sample."
+        " starts at the named sample from READY. With MOREThan and LESSThan the"
+        " lines' own signals say when it ends. Assume a pattern exactly as long as the"
+        " limit doesn't fire."
         " Prog p. 2-294 describes force in READY for any"
         " trigger type and says it is ignored otherwise. The bench saw an edge"
         " force latch in ARMED on 2026-12-13. Assume remote and panel forces"
@@ -765,8 +765,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " writes, as level writes"
         " for restarts and counting. Keep the existing edge timings"
         " for fills and counts. A pending script lasts until it fires or is replaced."
-        " Assume that the holdoff rounds down, at any length, and that the time limit"
-        " has no step. Check with a holdoff of 27 ns and with limits of several us. "
+        " Assume that the holdoff rounds down, at any length. Check with 27 ns. "
         "Not yet settled on the bench."
     ),
     (
@@ -809,8 +808,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
         " On 2026-12-22 the scope offered only COMPOSITE_YT for a channel of an"
-        " Average cut at 4 of 16. The sim doesn't do that in Average: it still offers"
-        " SINGULAR_YT there."
+        " Average cut at 4 of 16, and only SINGULAR_YT for one cut at 3 once the mode"
+        " was changed to Sample. The sim offers SINGULAR_YT in Average too."
         " Not yet settled on the bench."
     ),
     (
@@ -1666,8 +1665,8 @@ class SimMSO2000(SimDevice):
 
     def script_logic_trigger(self, sample: int) -> None:
         """Fire once for a match that starts at this digital sample after READY, even
-        if the lines don't match there. With "longer than" the scope triggers where
-        the lines then leave the pattern, if it lasted longer than the limit."""
+        if the lines don't match there. With "longer than" or "shorter than" it
+        triggers where the lines then leave the pattern, if the limit allows."""
         if not isinstance(sample, int) or sample < 0:
             raise ValueError("expected a nonnegative digital sample index")
         with self._mutex:
@@ -1847,7 +1846,7 @@ class SimMSO2000(SimDevice):
                 return None
             assert run.ready_t is not None
             sample = self._logic_sample
-            if self.logic_when == "MORET" and self.logic_clock == "NON":
+            if self.logic_when != "TRU" and self.logic_clock == "NON":
                 sample = self._pattern_end(sample)
             if sample is None:
                 return None
@@ -1886,7 +1885,7 @@ class SimMSO2000(SimDevice):
 
     def _pattern_end(self, start: int) -> int | None:
         """The sample where the lines leave the pattern that starts at ``start``, or
-        None if they never do or it lasted no longer than the limit."""
+        None if they never do or the limit rules it out."""
         ends = [
             self.digital_signals[name].edge(
                 start + 1, self.lines[name].threshold, rising=value == "LOW"
@@ -1895,9 +1894,10 @@ class SimMSO2000(SimDevice):
             if value != "X"
         ]
         end = min((e for e in ends if e is not None), default=None)
-        if end is None or (end - start) * self._digital_grid()[1] <= self.logic_time:
+        if end is None:
             return None
-        return end
+        over = (end - start) * self._digital_grid()[1] - self.logic_time
+        return end if (over > 0 if self.logic_when == "MORET" else over < 0) else None
 
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)
@@ -2334,11 +2334,12 @@ class SimMSO2000(SimDevice):
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
+        cut = self._record is not None and not self._record.complete
         if self.data_source == "DIG" or self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
-        if self._stopped_ready or (
-            self._record is not None and not self._record.complete
-        ):
+        if cut and self._record.mode != "SAM":
+            return ("SINGULAR_YT",)  # a cut Average (bench 2026-12-22)
+        if self._stopped_ready or cut:
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
@@ -2879,7 +2880,8 @@ class SimMSO2000(SimDevice):
         return self.logic_when
 
     def _set_logic_time(self, call: Call) -> None:
-        self.logic_time = min(4.0, max(2e-9, call.number()))
+        ns = (Fraction(str(call.number())) * 10**9 + Fraction(1, 2)) // 1
+        self.logic_time = min(max(ns, 2), 4 * 10**9) / 1e9
         self._setting_changed()
 
     def _logic_time(self, call: Call) -> str:

@@ -42,17 +42,13 @@ including panel mode and any errors. Record line endings separately where they m
 replies drop a trailing LF (`src/beamfind/transports/usbtmc.py`). Check how control returns to the panel. Stop on
 a mismatch or uncertain output state. Never assume a clear is safe after a missing reply.
 
-Read the probe docstrings. Both tools support `--dry-run` without opening a device. Use their
-checks as examples when writing a probe for another family.
+Read the docstring of `tools/probe_2230.py`, and use its checks as examples when writing a probe for
+another family. `--dry-run` prints its plan without opening a device. It checks the master and
+measured channel voltages. It tries catalog queries in their exact wire forms. It also selects
+channels, enters and leaves remote and can write back selected settings it just read. It never
+enables a channel.
 
-- `tools/probe_2230.py` checks the master and measured channel voltages. It tries catalog queries
-  in their exact wire forms. It also selects channels, enters and leaves remote and can write back
-  selected settings it just read. It never enables a channel.
-- `tools/probe_mso2000.py` checks only `DATa:ENCdg?` and each analog channel's `CH<n>:POSition?`
-  after identity (Tek programmer manual 077-0738-00, pp. 2-127 and 2-102). It leaves settings
-  alone and stops on a bad reply without retrying or clearing the scope.
-
-Both mask serials by default. Inspect the report and any logs before sharing. Blank every serial,
+It masks serials by default. Inspect the report and any logs before sharing. Blank every serial,
 including the one inside the identity reply. Keep reports made with `--keep-serials` private.
 
 ## 3. Split the code by equipment class, family and model
@@ -90,7 +86,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
-  serial protocol and picks the command profile from the identified `MeterModelRow`.
+  serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
+  family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
+  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
 
 ### Generator families
 
@@ -354,6 +352,19 @@ snapshot, or `None` if it didn't read, for instance because a turn-off is waitin
 `idle_read` must also take `trust_off` in `busy_reasons(state, *, trust_off=True)`. When it's
 false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
 as off as unknown.
+
+The snapshot goes when the instrument can't be reached. Without more, a driver with outputs then
+keeps the bench busy. To let a restart go ahead, do both of these:
+
+- Give `ctx.unit.read_outputs({name: "on" | "off" | "unknown"})` each fresh reading of an output as
+  you store it. A reading of on counts at once. A reading of off counts when the call ends, unless
+  you have reported that output unknown by then, so report one whose reply is in doubt as unknown.
+  Report a reading of on that you don't store too. A commit that can energize counts as on by itself.
+- While `state.unreachable`, leave the outputs and the health out of `busy_reasons`. Keep the timer's
+  reasons.
+
+The idle check then refuses for each output in `state.maybe_on`, and otherwise says that the
+instrument's outputs are unknown.
 
 ### Decide what turn-off must do
 

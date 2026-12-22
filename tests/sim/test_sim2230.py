@@ -2760,8 +2760,8 @@ def test_a_power_cycle_never_restores_a_setpoint_above_an_active_cap(tmp_path):
     "saved",
     [
         {"version": 1},  # an old file, from before the queued replies were saved
-        {"version": 2},  # keys missing
-        {"version": 3},  # keys missing
+        {"version": 2},  # another old one
+        {"version": 3},  # 0.1.0's
         {"version": 4},  # keys missing
         {"version": 5},  # a newer file than this sim knows
         ["not", "a", "state"],
@@ -2776,86 +2776,6 @@ def test_a_wrong_state_file_is_refused(tmp_path, saved):
     with pytest.raises(ValueError, match="sim.json") as caught:
         Sim2230(state_file=state)
     assert "remove it" in str(caught.value) and "fresh" in str(caught.value)
-
-
-V2_STATE = Path(__file__).with_name("sim-state-v2.json")
-
-
-def test_a_version_2_state_file_still_loads(tmp_path):
-    """Fix round 1 (Sol 3): `--simulate --sim-state` reopens the state an earlier
-    sim wrote (version 2; sim-state-v2.json is one, written by 6659dfc's sim: CH1
-    live since 1000 with its 60 s timer, read at 1010). It goes through both
-    migrations, to version 3 and on to version 4, and loads as a 2230-30-1 on
-    1.15-1.03, the only model that sim played. Its live channel's count starts at
-    its recorded live edge, so its deadline stands, and a delay written now moves
-    it as the bench's model says; the channels that weren't live have no count."""
-    v2 = json.loads(V2_STATE.read_text())
-    assert keithley2230._from_version_2(v2)["version"] == 3  # the chain's first step
-    state = tmp_path / "sim.json"
-    state.write_text(V2_STATE.read_text())
-    clock = FakeClock(1010.0)
-    sim = Sim2230(clock=clock.monotonic, state_file=state)
-    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
-    assert tuple(sim.channels) == CHANNELS
-    counts = {
-        ch: (s.live_since, s.timer_start, s.timer_deadline)
-        for ch, s in sim.channels.items()
-    }
-    assert counts == {
-        "CH1": (1000.0, 1000.0, 1060.0),
-        "CH2": (None, None, None),
-        "CH3": (None, None, None),
-    }
-    assert sim.live() == {"CH1"}
-    sim.handle(b"OUTPUT:TIMER:DELAY 30\n")  # CH1 is selected, in remote
-    assert sim.channels["CH1"].timer_deadline == 1030.0
-    clock.now = 1030.0
-    assert sim.live() == set()
-    saved = json.loads(state.read_text())  # saved as the new version
-    assert (saved["version"], saved["model"], saved["firmware"]) == (
-        4,
-        "2230-30-1",
-        "1.15-1.03",
-    )
-
-
-V3_STATE = Path(__file__).with_name("sim-state-v3.json")
-
-
-def test_a_version_3_state_file_loads_as_the_2230(tmp_path):
-    """0.1.0's sim wrote version 3 (sim-state-v3.json is one, written by 0.1.0's
-    sim: CH1 live since 2000 with its 60 s timer, and CH3 live at 5 V with its
-    timer off, read at 2010). It loads as a 2230-30-1 on 1.15-1.03, the only model
-    0.1.0 played, with its three channels as they were, and is saved again as
-    version 4. A sim built as a 2220 refuses it, and leaves it as it was."""
-    state = tmp_path / "sim.json"
-    state.write_text(V3_STATE.read_text())
-    clock = FakeClock(2010.0)
-    with pytest.raises(ValueError, match="2230-30-1") as caught:
-        Sim2230(clock=clock.monotonic, state_file=state, model="2220-30-1")
-    assert "2220-30-1" in str(caught.value)
-    assert state.read_text() == V3_STATE.read_text()
-
-    sim = Sim2230(clock=clock.monotonic, state_file=state)
-    assert (sim.model, sim.firmware) == ("2230-30-1", "1.15-1.03")
-    assert tuple(sim.channels) == CHANNELS
-    assert sim.live() == {"CH1", "CH3"}
-    ch1, ch3 = sim.channels["CH1"], sim.channels["CH3"]
-    assert (ch1.live_since, ch1.timer_start, ch1.timer_deadline) == (
-        2000.0,
-        2000.0,
-        2060.0,
-    )
-    assert (ch3.volts, ch3.live_since, ch3.timer_deadline) == (5.0, 2000.0, None)
-    sim.handle(b"FETCH:VOLTAGE? ALL\n")
-    assert sim.next_transfer(1024) == (b"1, 0, 5\n", True)
-    saved = json.loads(state.read_text())
-    assert (saved["version"], saved["model"], saved["firmware"]) == (
-        4,
-        "2230-30-1",
-        "1.15-1.03",
-    )
-    assert Sim2230(clock=clock.monotonic, state_file=state).live() == {"CH1", "CH3"}
 
 
 @pytest.mark.parametrize(

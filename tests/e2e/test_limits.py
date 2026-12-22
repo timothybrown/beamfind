@@ -884,7 +884,6 @@ def status_reply(live: dict | None, structured: dict, shown: dict) -> str:
         "incomplete": [],
         "recent_operations": [],
         "last_approvals": {},
-        "jobs": [],
         "journal_diagnostics": [],
         "notices": [],
     }
