@@ -19,6 +19,7 @@ from beamfind.scope.captures import (
     CaptureRecord,
     CaptureRefused,
     CaptureStore,
+    DigitalPaths,
     DigitalRecord,
     digital_changes,
     digital_time,
@@ -90,12 +91,6 @@ class CaptureListResult(ToolResult):
 class CaptureChannelInfo(CaptureChannel):
     summary: ChannelSummary
     preview: Preview
-
-
-@dataclass(frozen=True)
-class DigitalPaths:
-    samples: str
-    changes: str | None
 
 
 @dataclass(frozen=True)
@@ -223,18 +218,6 @@ def _entry(record: CaptureRecord) -> CaptureEntry:
     )
 
 
-def _digital_paths(
-    store: CaptureStore, capture_id: str, digital: DigitalRecord
-) -> DigitalPaths:
-    folder = store.root.absolute() / capture_id
-    changes = None
-    if digital.files.changes:
-        path = folder / digital.files.changes
-        if path.is_file(follow_symlinks=False):
-            changes = str(path)
-    return DigitalPaths(str(folder / digital.files.samples), changes)
-
-
 def _info(store: CaptureStore, capture_id: str) -> CaptureInfoResult:
     with store.reader(capture_id) as record:
         channels = {}
@@ -246,7 +229,7 @@ def _info(store: CaptureStore, capture_id: str) -> CaptureInfoResult:
                 digital = DigitalInfo(
                     record.digital,
                     digital_summary(words, record.digital),
-                    _digital_paths(store, capture_id, record.digital),
+                    store.digital_paths(capture_id, record.digital),
                 )
                 continue
             wf = _load_waveform(store, record, name)
@@ -335,7 +318,7 @@ def _digital_window(
             window.change_count += int(np.count_nonzero((tail[1:] ^ tail[:-1]) & mask))
             break
     if window.change_count > args.max_points:
-        paths = _digital_paths(store, args.capture_id, digital)
+        paths = store.digital_paths(args.capture_id, digital)
         window.path_on_beamfind = paths.changes or paths.samples
         result.notes.append(
             f"Changes after the first {args.max_points} are not shown."

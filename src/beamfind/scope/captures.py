@@ -86,6 +86,14 @@ class DigitalRecord:
 
 
 @dataclass(frozen=True)
+class DigitalPaths:
+    """Where a digital record's files are, on the machine Beamfind runs on."""
+
+    samples: str
+    changes: str | None
+
+
+@dataclass(frozen=True)
 class CaptureChannel:
     name: str
     preamble: dict[str, str]
@@ -468,6 +476,17 @@ class CaptureStore:
     def get(self, capture_id) -> CaptureRecord:
         with self._lock:
             return self._get(capture_id)
+
+    def digital_paths(self, capture_id: str, digital: DigitalRecord) -> DigitalPaths:
+        """The paths of a capture's digital files. A change list that was never
+        written, or has gone since, has none."""
+        folder = self.root.absolute() / capture_id
+        changes = None
+        if digital.files.changes:
+            path = folder / digital.files.changes
+            if path.is_file(follow_symlinks=False):
+                changes = str(path)
+        return DigitalPaths(str(folder / digital.files.samples), changes)
 
     def list(self, limit: int = 50, *, unit: str | None = None) -> list[CaptureRecord]:
         """Newest first, applying the limit within the requested unit."""
