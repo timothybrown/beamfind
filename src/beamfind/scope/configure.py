@@ -81,7 +81,6 @@ class TimebaseIn(ToolInput):
 # The scope silently clamped to these endpoints on 2026-12-21.
 # Prog 2-322 instead gives 39.6 ns through 10 s.
 LogicTime = Annotated[Number, Field(ge=2e-9, le=4)]
-SHORTER_NOTE = 'a "shorter_than" trigger hasn\'t yet been seen to fire on this scope'
 
 
 class LongerThan(ToolInput):
@@ -579,8 +578,6 @@ def apply_changes(
             if v is not None
         }
         result.trigger = _settings(asked, driver.trigger_set(ctx, logic))
-        if logic.condition == "shorter_than":
-            result.notes.append(SHORTER_NOTE)
         for key, label in (("when", "pattern condition"), ("holdoff_s", "holdoff")):
             setting = result.trigger.get(key)
             if setting and setting.requested != setting.accepted:

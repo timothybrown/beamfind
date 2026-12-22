@@ -16,7 +16,7 @@ from beamfind.scope.captures import (
     DigitalChanges,
     DigitalPaths,
 )
-from beamfind.scope.configure import PODS, SHORTER_NOTE, Number
+from beamfind.scope.configure import PODS, Number
 from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
@@ -108,11 +108,7 @@ STOPPED_SINGLE = (
     "since, so the data on screen may be partial or not a record at all."
 )
 # Bench, 2026-12-22.
-LONGER_NOTE = 'With "longer_than", the trigger is where the pattern ended.'
-SHORTER_FIRED = (
-    'This would be the first "shorter_than" trigger seen on this scope: check that the'
-    " record shows it."
-)
+ENDED_NOTE = "The trigger is where the pattern ended."
 TRIGGERING = (
     "the trigger source is already triggering, so a transient can't be caught this way"
 )
@@ -1747,10 +1743,8 @@ def _publish(
     if note is not None:
         notes.append(note)
     when = settings["trigger"].get("when") or ""
-    if when.startswith("shorter_than"):
-        notes.append(SHORTER_FIRED if label == "triggered" else SHORTER_NOTE)
-    elif when.startswith("longer_than") and label == "triggered":
-        notes.append(LONGER_NOTE)
+    if label == "triggered" and when.startswith(("longer_than", "shorter_than")):
+        notes.append(ENDED_NOTE)
     notes += _line_notes(plan, waves, reused=label == "reused")
     warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
