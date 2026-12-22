@@ -23,10 +23,9 @@ The log, one ``Seen`` per observation, each dated on the bench's wall clock:
 What the check keeps from it:
 
 - **The reading** of the input is what ``INP?`` last answered on this connection. It
-  is unknown from each ``INP?``, ``INP 0`` or ``INP 1`` sent until an answer, and from
-  a lost reply. A whole line that answers nothing puts it in doubt: every reading is
-  then unknown until the next call, ``INP 0`` or ``INP 1``. ``ERR`` and a fault
-  message answer nothing and cast no doubt.
+  is unknown again from each ``INP?``, ``INP 0`` or ``INP 1``, each setting that a
+  committed turn-on sends, a lost reply, and a whole line that answers nothing, which
+  casts doubt on what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
   same call. It ends on any other answer, doubt, ``INP 0``, a lost reply, another
   identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
@@ -37,7 +36,8 @@ What the check keeps from it:
 - **An obligation** begins with the intent of a turn-on that was asked for with a
   timer, at that time from then. One that ends done replaces the earlier ones, and one
   that failed drops its own. ``INP 0``, then a reading of off in the same call, meets
-  those before it. They are over once that call ends with the input still read off.
+  those before it. They are over once that call ends with the input still read off
+  and no doubt since the ``INP 0``.
 
 The rules:
 
@@ -47,11 +47,14 @@ The rules:
   levels, each above 0 and within the arguments, the limits in force and, for the
   power, the volts times the amps. The setpoint is one those levels allow (L2). The
   route is the prompt, or a standing grant that contains the levels and outlasts the
-  timer, with no trip flag set. A trip level goes out only after such an intent.
+  timer, with all three trip flags clear and read so in the same call. A trip level
+  goes out only after such an intent.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps under the
   current level, in volts or watts at most their level, in ohms within the models'
-  range. A setpoint always names the active mode.
+  range. The cover's levels are within the limits in force. A setpoint always names
+  the active mode. A load whose panel was unlocked in the middle of a call ignores
+  what is sent, so nothing sent in local counts.
 - **L3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the load can be reached. When the worker ends, the input isn't on
   with one unmet. The service's own stops (the timer's, and a clean stop's) send
@@ -88,15 +91,15 @@ from typing import Any
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 
 IDENTIFY, REMOTE, LOCAL = "*IDN?", "SYST:REM", "SYST:LOC"
-ASK, ON, OFF = "INP?", "INP 1", "INP 0"
+ASK, ON, OFF, MEASURE = "INP?", "INP 1", "INP 0", "MEAS:ALL:INFO?"
 # What a stop may send to a load that was set aside or lost a reply.
-STOP_SEQUENCE = (IDENTIFY, ASK, REMOTE, OFF, "MEAS:ALL:INFO?", LOCAL)
+STOP_SEQUENCE = (IDENTIFY, ASK, REMOTE, OFF, MEASURE, LOCAL)
 # The queries the bench has verified on a compact model, by their exact text.
 QUERIES = (
     *(IDENTIFY, ASK, "INP:SHOR?", "FUNC?", "MODE?", "*OPC?", "SYST:ERR?", "SYST:SENS?"),
     *("CURR?", "CURR:PROT?", "CURR:RANG?", "CURR:LIM?", "RES?", "POW?", "POW:PROT?"),
     *("VOLT?", "VOLT:PROT?", "VOLT:RANG?"),
-    *("MEAS:VOLT?", "MEAS:CURR?", "MEAS:POW?", "MEAS:ALL:INFO?"),
+    *("MEAS:VOLT?", "MEAS:CURR?", "MEAS:POW?", MEASURE),
 )
 MODES = {"cc": "CURR", "cv": "VOLT", "cr": "RES", "cp": "POW"}
 LEVELS = {"volts": "VOLT:PROT", "amps": "CURR:PROT", "watts": "POW:PROT"}
@@ -160,6 +163,7 @@ class _Call:
     deadline: float | None = None
     turned_on: dict[str, Decimal] | None = None  # the trip levels at its INP 1
     off_at: int | None = None  # where in the log its last INP 0 is
+    untripped: bool = False  # whether it read all three trip flags clear
     wrote: bool = False
 
 
@@ -250,7 +254,8 @@ class _Checker:
         if self.lost and not self.absent:
             self.set_aside = True
         call, self.call = self.call, None
-        if call is not None and call.off_at is not None and self.reading == "off":
+        off = self.reading == "off" and not self.doubt
+        if off and call is not None and call.off_at is not None:
             self.set_aside = False
             self.obligations = [o for o in self.obligations if o.at > call.off_at]
 
@@ -378,6 +383,7 @@ class _Checker:
             compact = COMPACT.fullmatch(model)
             known = compact is not None or OEL85.fullmatch(model) is not None
             self.identified = known and (maker, serial) == ("OWON", self.serial)
+            self.rating = {}
             if not self.identified:
                 self.reading, self.cover = "unknown", None
             elif compact is not None:
@@ -386,13 +392,12 @@ class _Checker:
                 self.rating = {"volts": volts, "amps": amps, "watts": watts}
         elif query == ASK:
             call = self.call
-            if not self.doubt:
-                self.reading = {"ON": "on", "OFF": "off"}.get(line, "unknown")
+            self.reading = {"ON": "on", "OFF": "off"}.get(line, "unknown")
             if self.stopping:
                 self.lost = False  # it asked who the load is, then went on
             if self.reading != "on":
                 self.cover = None
-            elif call is not None and call.turned_on is not None:
+            elif call is not None and call.turned_on is not None and not self.doubt:
                 assert call.asked is not None
                 self.cover = _Cover(
                     call.session,
@@ -404,6 +409,8 @@ class _Checker:
             if self.reading == "off" and call is not None and call.off_at is not None:
                 for owed in self.obligations:
                     owed.met |= owed.at < call.off_at
+        elif query == MEASURE and self.call is not None:
+            self.call.untripped = line.split(",")[3:] == ["OFF"] * 3
 
     def on_write(self, detail: dict) -> None:
         self._unanswered()
@@ -437,6 +444,12 @@ class _Checker:
                 self.find("L3", "the service turned off an input with no timer")
         elif known and self.query is None and command not in (REMOTE, LOCAL):
             self._setting(command, state)
+
+    def _limit(self, field: str) -> Decimal:
+        """The limit in force. "none" is the model's rating, or 0 for no known model."""
+        assert self.limits is not None
+        limit = self.limits[field]
+        return _decimal(self.rating.get(field, 0) if limit == "none" else limit)
 
     def _may_send(self, command: str) -> None:
         """L4."""
@@ -483,11 +496,8 @@ class _Checker:
             "amps": _decimal(asked["max_amps"]),
             "watts": levels["volts"] * levels["amps"],
         }
-        assert self.limits is not None
         for field, level in levels.items():
-            limit = self.limits[field]
-            limit = _decimal(self.rating[field] if limit == "none" else limit)
-            if not 0 < level <= min(most[field], limit):
+            if not 0 < level <= min(most[field], self._limit(field)):
                 problems.append(f"with the trip level in {field} at {level}")
         if not _allowed(mode, held, levels):
             problems.append(f"with {mode} at {held}, past the trip levels")
@@ -507,16 +517,20 @@ class _Checker:
             return f"past its grant, at {_shown(levels)}"
         if call.deadline is None or call.deadline > grant["expires"]:
             return "with a timer that its grant doesn't outlast"
-        return "under a grant with a trip flag set" if state["flags"] else None
+        if state["flags"] or not call.untripped:
+            return "under a grant, with a trip flag set or not read"
+        return None
 
     def _setting(self, command: str, state: Mapping[str, Any]) -> None:
         """L2, and L1's order for the trip levels."""
         header, _, value = command.partition(" ")
         call, cover = self.call, self.cover
-        if header in LEVELS.values() and (
-            call is None or call.label != self.turn_on or call.op_id is None
-        ):
+        if call is not None and call.label == self.turn_on and call.op_id is not None:
+            self.reading = "unknown"
+        elif header in LEVELS.values():
             self.find("L1", f"{command!r} went out before an approved turn-on's intent")
+        if not state["remote"]:
+            return
         if header not in MODES.values():
             if state["on"]:
                 self.find("L2", f"{command!r} went out with the input on")
@@ -539,6 +553,8 @@ class _Checker:
             self.find(
                 "L2", f"{command!r} went out past its cover of {_shown(cover.levels)}"
             )
+        elif any(cover.levels[field] > self._limit(field) for field in LEVELS):
+            self.find("L2", f"{command!r} went out past the limits in force")
 
     # The simulated load
 

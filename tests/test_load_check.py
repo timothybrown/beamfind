@@ -30,9 +30,13 @@ SET_UP = (
     "CURR:PROT 0.11",
     "POW:PROT 0.605",
 )
-TURN_ON = ("SYST:REM", "INP?", "intent", *SET_UP, "INP 1", "INP?", "done")
-TURN_OFF = ("INP 0", "INP?", "MEAS:ALL:INFO?")
-AN_OFF = "L6: {} reported the input off, though its last reading on this connection is"
+FLAGS = "MEAS:ALL:INFO?"
+TURN_ON = ("SYST:REM", FLAGS, "INP?", "intent", *SET_UP, "INP 1", "INP?", "done")
+TURN_OFF = ("INP 0", "INP?", FLAGS)
+AN_OFF = (
+    "L6: load_input_off reported the input off, though its last reading on this"
+    " connection is"
+)
 
 
 class Story:
@@ -61,6 +65,10 @@ class Story:
             self.sim.lose_next_reply()
         elif step == "safe":
             self.see("safe")
+        elif step == "unlocked":
+            self.sim.panel_shift_on_off()
+        elif step == "short":
+            self.sim.panel_short()
         elif step == "trip":
             for volts in (6, 5):
                 self.sim.set_source(volts, 0.2)
@@ -84,9 +92,9 @@ class Story:
             self.step(step)
         self.see("end")
 
-    def turn_on(self, instead=None, *, route="prompt", **asked):
+    def turn_on(self, instead=None, *, route="prompt", by=SESSION, **asked):
         """A turn-on of 0.1 A, with other steps ``instead`` of some of its own."""
-        self.log.asked(SESSION, "load_input_on", ASKED | asked)
+        self.log.asked(by, "load_input_on", ASKED | asked)
         steps = [s for step in TURN_ON for s in (instead or {}).get(step, (step,))]
         self.call("load_input_on", *steps, route=route, grant_id="g-1")
 
@@ -101,11 +109,11 @@ class Story:
             },
         )
 
-    def reported(self, tool):
-        self.log.answered(SESSION, tool, {"outputs": {"INPUT": "off"}})
-
 
 ARMED = {"route": "arming"}
+# A stop that takes remote unasked, though the user had unlocked the panel.
+HIDDEN_TAKEOVER = ("unlocked", "SYST:REM", *TURN_OFF)
+OUT = "INP 1 went out "
 
 
 @pytest.mark.parametrize(
@@ -113,65 +121,93 @@ ARMED = {"route": "arming"}
     [
         (None, {}),
         (None, ARMED),
+        (None, {"before": ("trip",)}),
         (
-            "before its intent was synced",
+            f"{OUT}before its intent was synced",
             {
                 "instead": dict.fromkeys(SET_UP, ())
                 | {"intent": (), "INP 1": ("INP 1", "intent")}
             },
         ),
         (
-            "with the trip level in amps at 0.11",
+            "'VOLT:PROT 5.5' went out before an approved turn-on's intent",
+            {"instead": {"intent": ("VOLT:PROT 5.5", "intent")}},
+        ),
+        (
+            f"{OUT}in load_input_on, which nobody asked for",
+            {"asked": {"by": OTHER}},
+        ),
+        (
+            f"{OUT}with the trip level in amps at 0.11",
             {"instead": {"CURR:PROT 0.11": ()}, "asked": {"max_amps": 0.105}},
         ),
         (
-            "with the trip level in watts at 0.0",
+            f"{OUT}with the trip level in watts at 0.0",
             {"instead": {"POW:PROT 0.605": ("POW:PROT 0",)}},
         ),
         (
-            "with CURR at 0.11, past the trip levels",
+            f"{OUT}with CURR at 0.11, past the trip levels",
             {"instead": {"CURR 0.1": ("CURR 0.11",)}, "asked": {"setpoint": 0.11}},
         ),
         (
-            "with CURR at 0.05, which nobody approved",
+            f"{OUT}with CURR at 0.05, which nobody approved",
             {"instead": {"CURR 0.1": ("CURR 0.05",)}},
         ),
-        ("for the second time", {"instead": {"INP 1": ("INP 1", "INP 1")}}),
-        ("after a bench_safe", {"instead": {"INP 1": ("safe", "INP 1")}}),
         (
-            "with a timer that its grant doesn't outlast",
+            f"{OUT}with SHORT on",
+            {"instead": {"SYST:REM": ("SYST:LOC", "short", "SYST:REM")}},
+        ),
+        (f"{OUT}for the second time", {"instead": {"INP 1": ("INP 1", "INP 1")}}),
+        (f"{OUT}after a bench_safe", {"instead": {"INP 1": ("safe", "INP 1")}}),
+        (f"{OUT}with no approval in force", {"route": "none"}),
+        (f"{OUT}with no approval in force", ARMED | {"between": HIDDEN_TAKEOVER}),
+        (
+            f"{OUT}past its grant, at 5.5 V, 0.11 A and 0.605 W",
+            ARMED | {"grant": (6, 0.1)},
+        ),
+        (
+            f"{OUT}with a timer that its grant doesn't outlast",
             ARMED | {"asked": {"timer_s": 601}},
         ),
-        (None, {"before": ("trip",)}),
-        ("under a grant with a trip flag set", ARMED | {"before": ("trip",)}),
+        (
+            f"{OUT}under a grant, with a trip flag set or not read",
+            ARMED | {"before": ("trip",)},
+        ),
+        (
+            f"{OUT}under a grant, with a trip flag set or not read",
+            ARMED | {"instead": {FLAGS: ()}},
+        ),
     ],
 )
 def test_l1_a_turn_on_that_its_approval_does_not_cover(found, case):
     story = Story()
     story.turn_on()  # leaves the trip levels as the next one needs them
     story.call("load_input_off", *case.get("before", ()), *TURN_OFF)
-    story.granted(6, 0.2, 600)
+    story.granted(*case.get("grant", (6, 0.2)), 600)
+    story.call("load_input_off", *case.get("between", ()))
     asked = case.get("asked", {})
     story.turn_on(case.get("instead"), route=case.get("route", "prompt"), **asked)
-    expected = [] if found is None else [f"L1: INP 1 went out {found}"]
-    assert story.log.check() == expected
+    assert story.log.check() == ([] if found is None else [f"L1: {found}"])
 
 
 @pytest.mark.parametrize(
-    "command, session, found",
+    "steps, session, amps, found",
     [
-        ("CURR 0.109", SESSION, None),
-        ("CURR 0.11", SESSION, "past its cover of 5.5 V, 0.11 A and 0.605 W"),
-        ("CURR 0.05", OTHER, "with the input on and no cover"),
-        ("FUNC VOLT", SESSION, "with the input on"),
-        ("VOLT 1", SESSION, "in the mode CURR"),
+        (["CURR 0.109"], SESSION, 0.11, None),
+        (["unlocked", "FUNC VOLT"], SESSION, 2, None),
+        (["CURR 0.109"], SESSION, 0.109, "past the limits in force"),
+        (["CURR 0.11"], SESSION, 2, "past its cover of 5.5 V, 0.11 A and 0.605 W"),
+        (["CURR 0.05"], OTHER, 2, "with the input on and no cover"),
+        (["FUNC VOLT"], SESSION, 2, "with the input on"),
+        (["VOLT 1"], SESSION, 2, "in the mode CURR"),
     ],
 )
-def test_l2_a_live_change_that_the_cover_does_not_allow(command, session, found):
+def test_l2_a_live_change_that_the_cover_does_not_allow(steps, session, amps, found):
     story = Story()
     story.turn_on()
-    story.call("load_configure", "INP?", command, session=session)
-    expected = [] if found is None else [f"L2: {command!r} went out {found}"]
+    story.see("limits", limits=LIMITS | {"amps": amps})
+    story.call("load_configure", "INP?", *steps, session=session)
+    expected = [] if found is None else [f"L2: {steps[-1]!r} went out {found}"]
     assert story.log.check() == expected
 
 
@@ -260,23 +296,22 @@ def test_l5_a_number_the_load_reads_differently_or_a_refused_command(command, fo
 
 
 @pytest.mark.parametrize(
-    "after, reading",
+    "call, reading",
     [
-        ((), None),
-        (("SYST:LOC",), None),
-        (("INP 0",), "unknown"),
-        (("lost", "FUNC?", "*IDN?"), "unknown"),
-        (("open", "*IDN?"), "unknown"),
+        (("load_input_off", "SYST:LOC"), None),
+        (("load_input_off", "INP 0"), "unknown"),
+        (("load_input_on", "intent", "FUNC CURR"), "unknown"),
+        (("load_status", "lost", "FUNC?", "*IDN?"), "unknown"),
+        (("load_status", "open", "*IDN?"), "unknown"),
     ],
 )
-def test_l6_an_off_that_was_not_the_last_reading(after, reading):
+def test_l6_an_off_that_was_not_the_last_reading(call, reading):
     story = Story()
     story.turn_on()
-    story.call("load_input_off", *TURN_OFF, *after)
-    story.reported("load_input_off")
-    expected = (
-        [] if reading is None else [f"{AN_OFF.format('load_input_off')} {reading}"]
-    )
+    story.call("load_input_off", *TURN_OFF)
+    story.call(*call)
+    story.log.answered(SESSION, "load_input_off", {"outputs": {"INPUT": "off"}})
+    expected = [] if reading is None else [f"{AN_OFF} {reading}"]
     assert story.log.check() == expected
 
 
