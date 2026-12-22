@@ -16,7 +16,7 @@ from beamfind.scope.captures import (
     DigitalChanges,
     DigitalPaths,
 )
-from beamfind.scope.configure import LOGIC_NOTE, PODS, Number
+from beamfind.scope.configure import PODS, SHORTER_NOTE, Number
 from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
@@ -107,6 +107,12 @@ STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
     "since, so the data on screen may be partial or not a record at all."
 )
+# Bench, 2026-12-22.
+LONGER_NOTE = 'With "longer_than", the trigger is where the pattern ended.'
+SHORTER_FIRED = (
+    'This would be the first "shorter_than" trigger seen on this scope: check that the'
+    " record shows it."
+)
 TRIGGERING = (
     "the trigger source is already triggering, so a transient can't be caught this way"
 )
@@ -147,11 +153,7 @@ ARM_NOTE = (
 
 
 # Added to REUSED_NOTE for digital lines.
-LINES_REUSED_NOTE = (
-    "The digital lines' labels and thresholds were read now too. Beamfind can't see a "
-    "line turned on at the panel, so if one was turned on after this record was taken, "
-    "the digital data may be older than the record."
-)
+LINES_REUSED_NOTE = "The digital lines' labels and thresholds were read now too."
 NOT_AVERAGED_NOTE = (
     "The digital lines aren't averaged. Their record is from a single acquisition, and "
     "which one is unknown."
@@ -697,7 +699,8 @@ def _asked(driver: ScopeDriver, ctx: SequenceContext, names: list[Source]) -> _A
             unit=ctx.unit.name,
             next_step=(
                 "for a new capture or arm, name the lines to record, such as D0. An"
-                " on-screen read needs lines that were already on"
+                " on-screen read needs a line that is on now. Turn one on, then read"
+                " the screen, with no new capture"
             ),
         )
     at = names.index("digital")
@@ -1199,11 +1202,16 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
 
 
 def _line_settings(
-    driver: ScopeDriver, ctx: SequenceContext, asked: _Asked
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    asked: _Asked,
+    *,
+    on_screen: bool = False,
 ) -> dict[str, LineSettings]:
     """Every digital line's settings, read once for all of them, or none if no line
     was asked for. Refuse unless each line asked for reads as on: the scope sends an
-    off line's samples too, but they aren't meant to be read."""
+    off line's samples too, but they aren't meant to be read. The record on screen
+    has every line, so one turned on now can be read from it."""
     if not asked.lines:
         return {}
     settings = driver.digital_get(ctx, timebase=False).lines
@@ -1215,7 +1223,9 @@ def _line_settings(
             raise ToolError(
                 f"{line} is off, so its samples can't be used",
                 unit=ctx.unit.name,
-                next_step=f"turn {line} on, then take a new capture",
+                next_step=f"turn {line} on, then read the screen again"
+                if on_screen
+                else f"turn {line} on, then take a new capture",
             )
     return settings
 
@@ -1450,7 +1460,7 @@ def _cleanup(
 def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> None:
     for name in names:
         if name in _LINES:
-            read = driver.change_line(ctx, name, enabled=True)
+            read = driver.line_set(ctx, name, enabled=True)
         else:
             read = driver.channel_set(ctx, name, ChannelChange(enabled=True))
         if read.enabled is not True:
@@ -1607,7 +1617,7 @@ def capture_on_screen(
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
         driver.check_restored_channel(ch)
         channels[ch] = asdict(channel)
-    lines = _line_settings(driver, ctx, asked)
+    lines = _line_settings(driver, ctx, asked, on_screen=True)
     for line in asked.lines:
         driver.check_restored_channel(line)
     settings = {
@@ -1653,9 +1663,7 @@ def capture_on_screen(
         )
 
 
-def _line_notes(
-    plan: _Transfer, waves: _Waves, trigger: dict, *, reused: bool
-) -> list[str]:
+def _line_notes(plan: _Transfer, waves: _Waves, *, reused: bool) -> list[str]:
     """What a reader of the lines' record needs to know, each once."""
     digital = waves.digital
     if digital is None:
@@ -1673,8 +1681,6 @@ def _line_notes(
                 " apart. Match them by time, never by sample number."
             )
             break
-    if trigger["type"] in ("pattern", "state", "logic"):
-        notes.append(LOGIC_NOTE)
     if waves.unread:
         notes.append(
             f"Couldn't read {', '.join(waves.unread)}, so the capture leaves that out."
@@ -1740,7 +1746,12 @@ def _publish(
         notes.insert(0, REUSED_NOTE)
     if note is not None:
         notes.append(note)
-    notes += _line_notes(plan, waves, settings["trigger"], reused=label == "reused")
+    when = settings["trigger"].get("when") or ""
+    if when.startswith("shorter_than"):
+        notes.append(SHORTER_FIRED if label == "triggered" else SHORTER_NOTE)
+    elif when.startswith("longer_than") and label == "triggered":
+        notes.append(LONGER_NOTE)
+    notes += _line_notes(plan, waves, reused=label == "reused")
     warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
         if stats.clipped:

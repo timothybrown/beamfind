@@ -8,7 +8,7 @@ import test_scope_property as scope_machine
 from scope.xfails import assert_no_findings, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
-    OLDER_LINES_NOTE,
+    LINES_NOTE,
     PANEL_NOTE,
     STOPPED_WARNING,
     WINDOW_NOTE,
@@ -2885,11 +2885,10 @@ CODES = b"\x02\xfe"
 def digital_record(transcript, id=1, *, on=("D0", "D9"), channels=(), **fields):
     lines = {f"D{n}": LineState(on=f"D{n}" in on) for n in range(16)}
     collection = DigitalRecord(lines, {}, length=4, dt=8e-9, xzero=-16e-9, first=0)
-    codes = {"DIG": DIGITAL_WORDS} if on else {}
     return transcript.record(
         id,
-        digital=collection if on else None,
-        codes=codes | dict.fromkeys(channels, CODES),
+        digital=collection,
+        codes={"DIG": DIGITAL_WORDS} | dict.fromkeys(channels, CODES),
         channels=frozenset(channels),
         **fields,
     )
@@ -2950,7 +2949,7 @@ def digital_outcome(transcript, name, **fields):
             "samples": {"digital": DIGITAL_BIN},
             "lines": ("D0", "D9"),
             "line_times": (-16e-9, 8e-9),
-            "notes": (OLDER_LINES_NOTE,),
+            "notes": (LINES_NOTE,),
         }
         | fields,
     )
@@ -3053,6 +3052,7 @@ def test_02_only_the_panel_explains_a_line_off_after_its_check(
 
 WRONG_WORDS = "digital words different from the record's"
 AMBIGUOUS = "has incomplete or ambiguous per-channel transfer evidence"
+ANOTHER_RECORD = "transferred DIG from a different acquisition"
 
 
 @pytest.mark.parametrize(
@@ -3080,13 +3080,16 @@ AMBIGUOUS = "has incomplete or ambiguous per-channel transfer evidence"
             id="another_interval",
         ),
         pytest.param({"samples": {}}, AMBIGUOUS, id="transfer_not_published"),
+        pytest.param({}, ANOTHER_RECORD, id="the_record_before"),
     ],
 )
 def test_12_digital_words_lines_and_times_match_the_record(catalog, published, reason):
     t = Transcript(catalog)
     call = on_screen_lines(t)
-    digital_record(t)
-    digital_transfer(t, call)
+    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    if reason == ANOTHER_RECORD:  # with every line off as it was taken
+        digital_record(t, 2, on=())
+    digital_transfer(t, call, current=len(t.observed.records))
     t.busy()
     digital_outcome(t, call, **published)
     t.judge(12, reason is not None, reason)
@@ -3096,9 +3099,10 @@ def test_12_digital_words_lines_and_times_match_the_record(catalog, published, r
 @pytest.mark.parametrize("shift", [0, 1])
 def test_12_a_start_time_one_sample_off_is_caught(catalog, points, dt, shift):
     # 40 ms a division, so the trigger is half of 0.4 s after the first sample.
+    # Every line was off, and the scope records them all the same.
     t = Transcript(catalog)
     call = on_screen_lines(t)
-    record = digital_record(t)
+    record = digital_record(t, on=())
     record.digital.length, record.digital.dt, record.digital.xzero = points, dt, -0.2
     digital_transfer(t, call)
     t.busy()
@@ -3156,66 +3160,6 @@ def test_12_the_lines_need_exactly_one_transfer(catalog, transfers):
         t.busy(start - 0.5, start + 1)
     digital_outcome(t, call)
     t.judge(12, True, AMBIGUOUS)
-
-
-@pytest.mark.parametrize(
-    ("older", "words", "noted", "reason"),
-    [
-        (1, DIGITAL_BIN, True, None),
-        (None, bytes(8), True, None),
-        (1, bytes(8), True, WRONG_WORDS),
-        (None, DIGITAL_BIN, True, WRONG_WORDS),
-        (1, DIGITAL_BIN, False, "transferred DIG from a different acquisition"),
-    ],
-)
-def test_12_only_a_noted_on_screen_result_keeps_older_digital_data(
-    catalog, older, words, noted, reason
-):
-    # Every line was off as record 2 was taken, so the scope sends record 1's data.
-    t = Transcript(catalog)
-    call = on_screen_lines(t)
-    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
-    digital_record(t, 2, on=())
-    digital_transfer(t, call, record=older, current=2)
-    t.busy()
-    notes = (OLDER_LINES_NOTE,) if noted else ()
-    digital_outcome(t, call, samples={"digital": words}, notes=notes)
-    t.judge(12, reason is not None, reason, also=() if noted else (5,))
-
-
-@pytest.mark.parametrize(
-    ("tool", "replies", "reason"),
-    [
-        ("scope_configure", {}, "though a tool had turned on the first line since"),
-        ("scope_configure", {5: "?"}, None),  # a line it couldn't read
-        ("scope_configure", {3: "1"}, None),  # on at the panel already
-        ("command_set", {}, None),  # the tools can't see a direct command
-        ("scope_setup_restore", {}, "though a tool had turned on the first line since"),
-        ("scope_setup_restore", {5: "?"}, None),
-        ("scope_setup_restore", {3: "1"}, None),  # which the restore turns off
-    ],
-)
-def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
-    catalog, tool, replies, reason
-):
-    t = Transcript(catalog)
-    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
-    digital_record(t, 2, on=())
-    if 3 in replies:
-        detail = {"action": "turn", "setting": "SELECT:D3", "value": "ON"}
-        t.event("panel", 2.21, origin="panel", **detail)
-    other = t.sequence("other", tool)
-    for n in range(16):
-        t.command(other, f"SELect:D{n}?", replies.get(n, "0"), t=2.22 + n / 1000)
-    if tool == "scope_setup_restore":
-        replay(t, other, "*RST;:SELect:D0 1;D3 0", 2.35)
-    else:
-        t.command(other, "SELect:D0 ON", t=2.35)
-    call = on_screen_lines(t)
-    digital_transfer(t, call, current=2)
-    t.busy()
-    digital_outcome(t, call)
-    t.judge(12, reason is not None, reason)
 
 
 @pytest.mark.parametrize(
@@ -3293,11 +3237,11 @@ def test_12_a_new_record_had_every_published_line_on(catalog):
     t.judge(12, True, "published D9, which was off when the record was taken")
 
 
-def test_05_on_screen_lines_need_the_older_data_note(catalog):
+def test_05_on_screen_lines_need_the_note_on_their_settings(catalog):
     t = Transcript(catalog)
     call = on_screen_lines(t)
     digital_record(t)
     digital_transfer(t, call)
     t.busy()
     digital_outcome(t, call, notes=())
-    t.judge(5, True, "omitted the note that the lines' data may be older")
+    t.judge(5, True, "omitted the note that the lines' settings were read now")

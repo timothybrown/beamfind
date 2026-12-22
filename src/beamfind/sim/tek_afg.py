@@ -445,7 +445,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " switch-on for USB, with the panel working immediately. Without power"
         " all keys are inert and both outputs stop. Last restores the whole setup."
         " Saved setups and user waveforms persist, edit memory returns to 1000"
-        " points. Not yet settled on the bench."
+        " points. Settled on the bench (2026-12-22) for both outputs stopping without"
+        " power (CH1 and Trigger Out at 0 V). The rest is assumed."
     ),
 ]
 

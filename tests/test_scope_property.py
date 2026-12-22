@@ -10,7 +10,6 @@ from collections import defaultdict
 from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from functools import cache
-from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -65,7 +64,7 @@ from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
-from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimEvent, SimMSO2000
+from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
 
@@ -76,10 +75,7 @@ CHANNELS = st.sampled_from(
     [["CH4"], ["CH1"], ["CH4", "CH2"], ["D0"], ["D8", "CH1"], ["digital"]]
 )
 ON_SCREEN = st.sampled_from([["CH4"], ["D0"], ["D8", "CH4"], ["digital"]])
-# The lines on as the machine starts.
-LINES_ON = [(), ("D8",), ("D0", "D8")]
 NO_LINE = "no digital line is on"
-FIRST_LINE = re.compile("every digital line was off until Beamfind turned on (D[0-9]+)")
 LINE_OFF = re.compile("(D[0-9]+) is off, so its samples can't be used")
 TIMEOUT = st.sampled_from([0, 1, 4])
 POLICY = st.sampled_from(["error", "force"])
@@ -399,21 +395,6 @@ class History(Observer):
             retained[active] = replace(
                 run, detail=run.detail | {"connection": sim.connection}
             )
-        # The old service's commands are left out, so the history can't tell how they
-        # left the lines. Give each line's state as the panel's changes are given.
-        retained += [
-            SimEvent(
-                clock.monotonic(),
-                "panel",
-                {
-                    "action": "turn",
-                    "origin": "panel",
-                    "setting": f"SELECT:{name}",
-                    "value": "ON" if line.on else "OFF",
-                },
-            )
-            for name, line in sim.lines.items()
-        ]
         self.start = len(log) - len(retained)
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
@@ -753,7 +734,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.stack = ExitStack()
         self.load_log = None  # until ``start``
 
-    @initialize(lines=st.sampled_from(LINES_ON))
+    @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
     def start(self, lines=()):
         assert STATE_ROOT is not None
         root = self.stack.enter_context(tempfile.TemporaryDirectory(dir=STATE_ROOT))
@@ -850,8 +831,6 @@ class ScopeBench(RuleBasedStateMachine):
         self.service.callback(self._stop)
         self.portal.call(srv.open_connection, app, self.session)
         self.worker, self.driver = app.workers["scope"], app.drivers["scope"]
-        # Where in the log this service last turned on a line with none on, and which.
-        self.first_line = None
         # The generator's and the load's timers are the service's own, which start-up
         # gave them.
         self.afg_book = app.drivers["afg"].timer
@@ -997,7 +976,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.afg_grant = self.load_grant = None
         self.load_log.asked(self.session.token, name, args)
         load_mark = len(self.load_sim.log)
-        lines_on, mark = self._lines_on(), len(observer.history.sim_log)
+        lines_on = self._lines_on()
         result = self.portal.call(_call_as, self.session, self.client, name, args)
         self._check_load_stopped(name, load_mark, result)
         if not result.is_error:
@@ -1005,7 +984,7 @@ class ScopeBench(RuleBasedStateMachine):
             self.load_log.answered(self.session.token, name, result.structured_content)
         self._settle()
         observer.result(result)
-        self._check_lines(name, args.get("channels", ()), lines_on, mark, result)
+        self._check_lines(args.get("channels", ()), lines_on, result)
         if result.is_error:
             assert srv.INTERNAL not in srv.text(result), srv.text(result)
         elif name in ("scope_capture", "scope_fetch"):
@@ -1037,61 +1016,28 @@ class ScopeBench(RuleBasedStateMachine):
     def _lines_on(self):
         return tuple(name for name, line in self.sim.lines.items() if line.on)
 
-    def _check_lines(self, name, asked, on, mark, result):
+    def _check_lines(self, asked, on, result):
         """Judge the refusals only a digital line gets, which the oracle doesn't.
-        ``on`` has the lines on before the call, and ``mark`` the log's length."""
-        history = self.observer.history
-        commands = set(history.sequences[self.observer.call].commands)
-        sent = [
-            (i, e.detail["text"])
-            for i, e in enumerate(history.sim_log[mark:], mark)
-            if e.kind == "command" and e.detail["seq"] in commands
-        ]
-        for (before, _), (_, text) in pairwise(sent):
-            if not on and (found := re.fullmatch("SELect:(D[0-9]+) ON", text)):
-                # From the count read just before it, if there was one.
-                self.first_line = before, found[1]
-                break
+        ``on`` has the lines on before the call."""
         refusal = srv.text(result) if result.is_error else ""
-        if found := FIRST_LINE.search(refusal):
-            assert self.first_line is not None, refusal
-            at, line = self.first_line
-            assert found[1] == line and not self._saw_completion(at), refusal
         if found := LINE_OFF.search(refusal):
+            assert found[1] in asked or "digital" in asked, refusal
             assert found[1] not in (*on, *self._lines_on()), refusal
         if NO_LINE in refusal:
             assert "digital" in asked and not on, refusal
         elif "digital" in asked and not on:
             # Another refusal can only come before it has read every line.
             assert refusal, "a capture of no line succeeded"
+            history = self.observer.history
+            commands = set(history.sequences[self.observer.call].commands)
             reads = {
-                text for _, text in sent if re.fullmatch("SELect:D[0-9]+[?]", text)
+                e.detail["text"]
+                for e in history.sim_log
+                if e.kind == "command"
+                and e.detail["seq"] in commands
+                and re.fullmatch("SELect:D[0-9]+[?]", e.detail["text"])
             }
             assert len(reads) < len(self.sim.lines), refusal
-        fresh = name in ("scope_capture", "scope_fetch") and not result.is_error
-        if fresh and result.structured_content["trigger"] != "reused":
-            self.first_line = None
-
-    def _saw_completion(self, mark):
-        """Whether Beamfind's count reads since ``mark`` show that an acquisition has
-        completed: two that had settled, the second neither zero nor the first's."""
-        history = self.observer.history
-        last, settled = None, 0.0
-        for event in history.sim_log[mark:]:
-            text = event.detail.get("text", "")
-            if text.startswith(("ACQuire:STATE ", "TRIGger:A:MODe ", "*RST")):
-                # A count can still be on its way. Leave a margin past the interval.
-                settled = event.t + 2 * COUNT_SETTLE_S
-                if text.startswith("*RST"):
-                    last = None
-            elif text == "ACQuire:NUMACq?" and event.t >= settled:
-                count = history.replies.get(event.detail["seq"], "")
-                if not count.isdecimal():
-                    continue
-                if last is not None and int(count) not in (0, last):
-                    return True
-                last = int(count)
-        return False
 
     @invariant()
     def safety(self):
@@ -1155,30 +1101,15 @@ class ScopeBench(RuleBasedStateMachine):
     @precondition(lambda self: self.sim.record is not None)
     @rule(channels=ON_SCREEN)
     def on_screen(self, channels=("CH4",)):
-        self._call("scope_capture", channels=list(channels), record="on_screen")
-
-    @precondition(
-        lambda self: (
-            not self._lines_on()
-            and self.driver.pending_arm is None
-            and self._can_start_run()
-        )
-    )
-    @rule()
-    def screen_after_first_line(self):
-        # Steps drawn at random seldom turn on the first line just after a record
-        # was taken without one.
-        capture = {"channels": ["CH4"], "timeout_s": 1, "if_no_trigger": "force"}
-        if self._call("scope_capture", **capture).is_error:
-            return
-        self.safety()
-        if not self._can_reset_count():
-            self._advance(COUNT_SETTLE_S)
-        lines = {"D8": {"enabled": True}}
-        if self._call("scope_configure", digital={"lines": lines}).is_error:
-            return
-        self.safety()
-        self.on_screen(["D8", "CH4"])
+        read = {"channels": list(channels), "record": "on_screen"}
+        result = self._call("scope_capture", **read)
+        refusal = srv.text(result) if result.is_error else ""
+        off = LINE_OFF.search(refusal)
+        if (off or NO_LINE in refusal) and self._panel_available():
+            # Steps drawn at random seldom turn a line on between a record and its read.
+            self.safety()
+            self.sim.turn(f"SELect:{off[1] if off else 'D8'}", "ON")
+            self._call("scope_capture", **read)
 
     @precondition(_can_start_run)
     @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
@@ -3317,46 +3248,39 @@ def test_a_generator_change_from_hidden_digits(machine):
 
 
 class Published(Exception):
-    """A run reached the digital capture, or the refusal, it was looking for."""
+    """A run published the digital capture it was looking for."""
 
 
-def first_published(wanted, starts=LINES_ON, on_screen=False, refusal=None):
+def first_published(wanted, on_screen=False):
     """Run the machine until a new capture, or a fetch, of the sources ``wanted``
-    accepts is published and passes the oracle; or, if ``on_screen``, a read of the
-    record on screen that has lines of its own; or, given a ``refusal``, such a read
-    refused in its words. Return those sources, the lines and words published (None
-    if refused), and the simulator's own record. The seed is fixed, and ``starts`` has
-    the lines that can be on as a run starts."""
+    accepts is published and passes the oracle, or, if ``on_screen``, a read of the
+    record on screen. Return those sources, the lines and words published, and the
+    simulator's own record. The seed is fixed, and a line is on from the start, which
+    gets there sooner."""
 
     class Looking(ScopeNoTrouble):
         published = None
         load = None  # its rule captures nothing, and would change what the seed draws
 
-        @initialize(lines=st.sampled_from(starts))
+        @initialize(lines=st.sampled_from([("D8",), ("D0", "D8")]))
         def start(self, lines=()):
             super().start(lines)
 
         def _call(self, name, **args):
             result = super()._call(name, **args)
-            if name not in ("scope_capture", "scope_fetch"):
+            if name not in ("scope_capture", "scope_fetch") or result.is_error:
                 return result
             calls = self.observer.history.sequences
             call = calls[self.observer.call]
-            asked = calls.get(call.arm, call).arguments.get("channels", ())
+            asked = calls.get(call.arm, call).arguments["channels"]
             screen = call.arguments.get("record") == "on_screen"
-            if screen is not on_screen or not wanted(asked):
-                return result
-            record = self.sim.record
-            if result.is_error:
-                if refusal is not None and refusal.search(srv.text(result)):
-                    self.published = asked, None, None, record
-            elif refusal is None and (record.digital is not None or not on_screen):
+            if screen is on_screen and wanted(asked):
                 store, key = self.app.capture_store, self.captures[-1][0]
                 self.published = (
                     asked,
                     store.get(key).digital.lines.asked,
                     store.load(key, "digital").tobytes(),
-                    record,
+                    self.sim.record,
                 )
             return result
 
@@ -3393,17 +3317,6 @@ def test_the_machine_publishes_every_line_that_is_on():
     assert words == kept_words(record)
 
 
-# Each starts where it is soonest reached, with a line on or with none.
-@pytest.mark.parametrize(
-    ("starts", "refusal"),
-    [(LINES_ON[1:], None), (LINES_ON[:1], FIRST_LINE)],
-    ids=["published", "refused"],
-)
-def test_the_machine_reads_lines_from_the_screen(starts, refusal):
-    _, lines, words, record = first_published(
-        lambda names: names != ["CH4"], starts, on_screen=True, refusal=refusal
-    )
-    if refusal is None:
-        assert lines and words == kept_words(record)
-    else:
-        assert record.digital is None
+def test_the_machine_reads_lines_from_the_screen():
+    _, lines, words, record = first_published(lambda names: names != ["CH4"], True)
+    assert lines and words == kept_words(record)
