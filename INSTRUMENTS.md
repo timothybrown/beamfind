@@ -2,7 +2,7 @@
 
 Beamfind drives instruments by class, then by model family. Each family below has one driver, named by the `driver` key in the bench file.
 
-- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind, or with test scripts where the table says so. Neither gets the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
+- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. It doesn't get the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
 - **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
 - **To add a family,** see [DRIVERS.md](DRIVERS.md).
@@ -308,7 +308,7 @@ The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 mode
 | Model | Volts | Amps | Watts | Driven | Catalog profile | Bench-checked firmware |
 |---|---:|---:|---:|---|---|---|
 | `OEL1515` | 150 | 15 | 150 | Yes | `compact` | — |
-| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0`, tested with scripts |
+| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0` |
 | `OEL1530` | 150 | 30 | 300 | Yes | `compact` | — |
 | `OEL3015` | 300 | 15 | 150 | Yes | `compact` | — |
 | `OEL3020` | 300 | 20 | 300 | Yes | `compact` | — |
@@ -323,14 +323,14 @@ The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 mode
 
 The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) and *OEL85 Series User Manual* (V1.1.0, pp. 3 and 47 to 54). Each has one input, named `INPUT`.
 
-**What the OEL1520's bench check covers.** A person ran test scripts on it, not Beamfind. They checked its commands, replies, automatic shutoff and panel lock, on a 5 V supply limited to 0.2 A. Beamfind itself hasn't run a real load yet. On an OEL1520 with V1.5.0 it shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
+**What the OEL1520's bench check covers.** Test scripts checked its commands, replies, automatic shutoff and panel lock. Then Beamfind drove it in all four modes. [Tested setup](README.md#tested-setup-and-roadmap) lists what was tried and what wasn't. Its source was a 5 V supply limited to 0.2 A, so nothing higher has been tried. On an OEL1520 with V1.5.0 Beamfind shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
 
 **An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](README.md#updating). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 **What to know about the supported models**
 
 - **The panel.** Remote control locks the keys. Every time Beamfind takes control, the panel goes to its home screen and an edit is lost. The panel's own lock (SHIFT, then On/Off) is the same state as remote, and handing the panel back clears it. See [the load's panel](README.md#the-loads-panel).
-- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
+- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. Afterwards you have to switch the load off and on before Beamfind turns its input on again. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
 - **SHORT** has its own key on the OEL1520 we tested. While it's on, that load ignores a mode change, and Beamfind won't turn the input on.
 - **USB port.** The load's port reports no USB serial number, so [`usb_port`](README.md#load-limits-and-usb-port) says where it's plugged in. Beamfind accepts only the USB IDs `1a86:7523` at 115200 baud, 8 data bits, no parity, 1 stop bit and no flow control. The rear port isn't supported.
 - **If the load doesn't answer,** check at the panel that its protocol is SCPI and its baud rate is 115200 (the first manual above, p. 19).

@@ -180,9 +180,11 @@ Follow `OwonOELFamily` in `src/beamfind/instruments/owon_oel.py`. Give each mode
 with its ratings, setting steps, resistance range and catalog profile. Leave a step or range `None`
 if you don't know it. The class then refuses the settings that need it. Without the volts, amps and
 watts steps, no turn-on works. In people's words, a load's trip level is its **shutoff setting**.
-Set three facts from the bench:
+Set four facts from the bench:
 
 - `trip_time`: how long the load can take to shut itself off, in words. People see it in the prompt.
+- `off_lag_s`: how many seconds the input can go on reading on after a shutoff has stopped the
+  current. When a turn-on or a live change sets a trip flag, the class waits up to that long for off.
 - `trips_at_level`: a `frozenset` of the quantities (`volts`, `amps`, `watts`) that shut the load
   off at the setting itself. The notes say the others do so only above it.
 - `cc_margin_steps`: how many steps a constant current setpoint stays under the current shutoff
@@ -200,7 +202,7 @@ Implement the synchronous hooks in `src/beamfind/load/hooks.py`. Four are option
 | Remote and panel | `enter_remote` and `leave_remote` each send one command. `found_local` recognizes the reply that a load gives while its panel has control. `panel_stop` gives the physical stop, even before the model is known. |
 | Settings | `read_mode` and `set_mode`, `read_setpoint` and `set_setpoint`, `read_levels` and `set_level`. `check_set` runs after a mode or setpoint is read back, and once after all three shutoff settings are. It raises if the load refused a setting. |
 | What blocks a turn-on | `read_short`, `read_remote_sense` and `read_test_program`. |
-| Measurements and shutoffs | `read_measurements` returns volts, amps, watts and the three trip flags together. `observe_protection` records flags and levels seen in other replies. |
+| Measurements and shutoffs | `read_measurements` returns volts, amps, watts and the three trip flags together. The class refuses a turn-on unless all three read clear, and tells people to switch the load off and on. `observe_protection` records flags and levels seen in other replies. |
 | Unasked messages | `read_messages` puts them in words and says whether any of them could be a reply. `restarted` says whether a restart was seen since the last call. Report each one once: a stale one would hide a later takeover. |
 | Direct commands | `check_parsed` and `check_wire` refuse unsupported values. `check_wire` runs on every send. Allow the shutoff settings only while `energizing` is `"levels"` and the turn-on only while it's `"input"`. Always allow the turn-off. `check_query_reply` refuses a reply that only means the panel has control. |
 
