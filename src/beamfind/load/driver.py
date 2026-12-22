@@ -347,6 +347,9 @@ class LoadDriver(LoadHooks, Driver):
             self._refuse_taken_back(ctx)
         if not held and purpose != "query":
             self._enter(ctx)
+            if purpose == "write" and ctx.remote_hold() == "held":
+                # bench_status shows a reading only if the hold was on record before it.
+                ctx.record_remote("held")
         if purpose == "write":
             self._require_off(self._ask(ctx)[0] if not held else self._checked)
         return []

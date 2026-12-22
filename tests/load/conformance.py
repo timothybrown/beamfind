@@ -156,6 +156,12 @@ class Rig:
             finally:
                 await settle(self.app)  # a hand-back can follow a call
 
+    async def status(self):
+        """What bench_status says about the load."""
+        report = (await self.tool("bench_status")).structured_content
+        [load] = report["units"]
+        return load
+
     async def reserve(self, info=None):
         held = await self.tool(
             "bench_reserve",
@@ -316,6 +322,9 @@ async def an_ordinary_call_checks_for_a_takeover_before_taking_remote(r):
     await r.write()
     assert r.sent == [a.remote, a.input, a.setting_wire]
     assert r.state.remote == "held"
+    # The reading that this write depended on still stands after it.
+    status = await r.status()
+    assert status["remote"] == "held" and status["outputs"] == {"INPUT": "off"}
 
     # Held: only the read of the input, and remote isn't taken again.
     r.mark()
