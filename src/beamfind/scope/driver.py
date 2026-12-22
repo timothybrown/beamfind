@@ -2554,8 +2554,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         " The arm is still pending and the scope wasn't stopped: it"
                         " still waits for its trigger, or holds the record",
                         unit=unit,
-                        next_step=f"free some space there and call {unit}_fetch again, or"
-                        f' end the arm with {unit}_configure and {{"run": false}} alone',
+                        next_step=f"call bench_reserve for {unit} now, since the arm ends"
+                        f" with your lease. Free some space there and call {unit}_fetch"
+                        f" again, or end the arm with {unit}_configure and"
+                        ' {"run": false} alone',
                     ) from error
             try:
                 return fetch_new(
@@ -2574,6 +2576,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"capture store failure ({error}); the scope was stopped and the"
                     " arm ended",
                     unit=unit,
+                    next_step="the record may still be on the scope: free some space on"
+                    f" the lab machine, then use {unit}_capture with"
+                    ' record="on_screen"',
                 ) from error
             finally:
                 self.end_arm(lost or "fetched")
@@ -2932,7 +2937,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     0,
                     f"The saved offset of {', '.join(resent)} was sent again after the"
                     " setup, with the gain and scale in place. Beamfind assumes this"
-                    " doesn't change the record on screen.",
+                    " doesn't change the record on screen. The acquisition count may"
+                    " read 0 after it.",
                 )
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)

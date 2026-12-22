@@ -608,11 +608,18 @@ async def test_a_full_disk_costs_the_arm_only_once_the_scope_was_stopped(
         if not kept:
             assert "the scope was stopped and the arm ended" in text
             assert r.driver.pending_arm is None and not r.sim.running
+            assert 'record="on_screen"' in text
+            again = {"channels": ["CH4"], "record": "on_screen"}
+            saved = await r.client.call_tool("scope_capture", again)
+            assert not saved.is_error, srv.text(saved)
             return
         assert "The arm is still pending" in text and '{"run": false}' in text
+        assert "call bench_reserve for scope now" in text
         assert [c for c in r.sent if "?" not in c] == ["HEADer OFF"]
         assert r.driver.pending_arm is not None
         assert r.sim.running and r.sim.trigger_mode == "NORM"
+        reserved = {"instruments": ["scope"], "minutes": 5}
+        await tool(r, "bench_reserve", **reserved, purpose="disk", label="disk")
         r.sim.signals["CH4"] = LINE
         assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
 
