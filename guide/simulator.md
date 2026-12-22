@@ -74,7 +74,7 @@ rm -r /tmp/beamfind-sim
 
 These steps use the same folder and the same name in Claude Code as the supply above, so do its step 7 first.
 
-`beamfindd --simulate` runs every instrument on its simulator. The example bench file selects a three-channel 2230, an MSO2024B on firmware v1.56, an AFG2021 and a DMM4020. Remove CH3 from the limits and wiring to use the two-channel 2220. Both simulated supplies have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
+`beamfindd --simulate` runs every instrument on its simulator. The example bench file selects a three-channel 2230, an MSO2024B on firmware v1.56, an AFG2021, a DMM4020 and an OEL1520 load. Here nothing connects one instrument to another, unlike in the demo. Remove CH3 from the limits and wiring to use the two-channel 2220. Both simulated supplies have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
 
 ```sh
 uv sync
@@ -89,13 +89,13 @@ In another terminal:
 uv run beamfind --socket /tmp/beamfind-sim/run/mcp.sock status
 ```
 
-The `state_dir` line keeps the simulator's journal and leases away from a real deployment's. Add `--sim-state DIR` to keep the simulated supply's state between runs; without it, each run starts afresh. The scope, generator and meter start afresh. See [the generator simulator](../DEVELOPMENT.md#checking-a-generator-change) for what it models. The simulated meter starts in DC volts with zero inputs and no current lead. The example's wiring text and declared jack do not connect it to the simulated supply. Ctrl-C stops the service. To try it from Claude Code, register the bridge with the same socket under another name, for example:
+The `state_dir` line keeps the simulator's journal and leases away from a real deployment's. Add `--sim-state DIR` to keep the simulated supply's state between runs; without it, each run starts afresh. The scope, generator and meter start afresh. See [the generator simulator](../DEVELOPMENT.md#checking-a-generator-change) for what it models. The simulated meter starts in DC volts with zero inputs and no current lead. The example's wiring text and declared jack do not connect it to the simulated supply. Ctrl-C stops the service. To try it from Claude Code, register the bridge with the same socket. This uses the name `beamfind-sim` again, so remove the first registration if you made one. Put your clone's absolute path in place of `/path/to/beamfind`.
 
 ```sh
 claude mcp add-json beamfind-sim '{"type": "stdio", "command": "uv", "args": ["run", "--project", "/path/to/beamfind", "beamfind-bridge", "--socket", "/tmp/beamfind-sim/run/mcp.sock"]}'
 ```
 
-The example bench also has a simulated OEL1520 load on firmware V1.5.0. It starts afresh on each run, with its input off and nothing connected, so it reads 0 V. See [the load simulator](../DEVELOPMENT.md#checking-a-load-change).
+The simulated OEL1520 load has firmware V1.5.0. It starts afresh on each run, with its input off and nothing connected, so it reads 0 V. See [the load simulator](../DEVELOPMENT.md#checking-a-load-change).
 
 **What the simulator is, and isn't.** The supply simulator follows what the real 2230 showed on the bench wherever the bench has spoken, and the programmer manual elsewhere. Where it has to guess, it guesses the stricter way: it never accepts what the supply might refuse. Each behavior it models is listed in `SIM_ASSUMPTIONS` (`src/beamfind/sim/keithley2230.py`), with what it assumes and whether the bench has settled it. Its front panel also works in remote mode, unlike the real one, so tests cover the worst case. Its readings are exact, with no noise or settling.
 
