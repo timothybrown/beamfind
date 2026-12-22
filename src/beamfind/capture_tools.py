@@ -494,9 +494,13 @@ def capture_tool_specs() -> list[ToolSpec]:
                     " Longer windows return min/max pairs and their times, with one"
                     " bucket per two points (at least one bucket)."
                     " Invalid readings are null."
-                    ' Use channel="digital" for the starting word and up to max_points changes'
-                    " on the requested lines. A change at the start counts toward the limit."
-                    " Bit n is Dn. An unlisted line always reads 0."
+                    ' Use channel="digital" for the state of the digital lines at start_s, then up to'
+                    " max_points changes. If start_s falls between samples, the first row is the"
+                    " sample before it. The first row counts as a change toward the limit only"
+                    " if its changed mask is not 0x0000. Bit n is Dn. An unlisted line"
+                    " always reads 0, whatever its level. If changes are left out, the result"
+                    " gives a file path. digital.bin is not masked, so use only the bits of the"
+                    " lines listed."
                 ),
                 WindowArgs,
                 CaptureWindowResult,
