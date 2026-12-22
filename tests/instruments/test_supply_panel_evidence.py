@@ -282,6 +282,16 @@ async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
             assert (await client.call_tool(e.OFF, {})).is_error
         assert excess(await supply_notices(client)) == [e.NEUTRAL]
         assert sim.live() == {CH}
+
+
+async def test_a_setpoint_warning_follows_the_output_until_the_limit(bench):
+    """CH1, set to 1.2 A, is read off, turned on at the panel, then turned off."""
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        assert excess(await e.status(client)) == [e.OFF_ADVICE]
+        sim.panel_select(CH)
+        sim.panel_on(CH)
         assert await e.query(client, "CHANNEL:OUTPUT?") == 1
         assert excess(await supply_notices(client)) == [LIVE_ADVICE]
         await client.call_tool(e.OFF, {"channels": ["CH2"]})
