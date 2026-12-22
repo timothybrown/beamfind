@@ -12,7 +12,6 @@ Each test cites where its behaviour comes from: the brief, the bench
 """
 
 import dataclasses
-from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -44,7 +43,7 @@ from beamfind.scope.types import (
 )
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 from beamfind.transports.base import AmbiguousIO
-from beamfind.workers import Health
+from beamfind.workers import Health, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -1649,59 +1648,40 @@ async def test_digital_read_checks_every_line_last_before_each_record_query(tmp_
 
 
 @pytest.mark.parametrize(
-    ("off_after", "asked"),
+    ("check", "reply", "problem"),
     [
-        (None, 0),  # off from the start
-        ("DATa:SOUrce?", 0),
-        ("DATa:STARt 1", 1),
-        ("DATa:STOP 125000", 2),  # inside the busy marker, just before WAVFrm?
+        pytest.param(1, b"0", "D8 read as off", id="off-from-the-start"),
+        pytest.param(2, b"0", "D8 read as off", id="off-before-composition"),
+        pytest.param(3, b"0", "D8 read as off", id="off-before-length"),
+        pytest.param(4, b"0", "D8 read as off", id="off-before-transfer"),
+        # Unknown is neither on nor off.
+        pytest.param(1, b"?GARBLED?", "couldn't read", id="garbled-from-the-start"),
+        pytest.param(2, b"", "couldn't read", id="empty-before-composition"),
+        pytest.param(3, b"1\x85", "couldn't read", id="stray-byte-before-length"),
+        pytest.param(4, b"2", "couldn't read", id="not-0-or-1-before-transfer"),
     ],
 )
-async def test_a_line_that_goes_off_stops_the_digital_read(tmp_path, off_after, asked):
-    # D0 stays on, so the scope would still answer: D8 alone decides.
-    async with rig(tmp_path) as r:
-        await acquire_lines(r, "D0", "D8")
-        if off_after is None:
-            r.sim.turn("SELect:D8", "OFF")
-
-        def after(text: str) -> None:
-            if text == off_after:
-                r.sim.turn("SELect:D8", "OFF")
-
-        r.tap.after = after
-        with pytest.raises(ToolError, match="D8 read as off before"):
-            await r.call("digital_read", ["D0", "D8"])
-        only_the_hook(r)
-        assert r.sent[-1] == "SELect:D8?"
-        assert record_queries(r.sent) == RECORD_QUERIES[:asked]
-        assert r.health is Health.OK
-
-
-@pytest.mark.parametrize(
-    ("check", "reply", "asked"),
-    [(1, b"?GARBLED?", 0), (2, b"", 0), (3, b"1\x85", 1), (4, b"2", 2)],
-)
-async def test_a_line_that_cant_be_read_stops_the_digital_read(
-    tmp_path, check, reply, asked
+async def test_a_line_not_read_as_on_stops_the_digital_read(
+    tmp_path, check, reply, problem
 ):
-    # Unknown is neither on nor off.
     async with rig(tmp_path) as r:
         await acquire_lines(r, "D0", "D8")
         checks = 0
 
-        def garble(text: str):
+        def at_check(text: str):
             nonlocal checks
             checks += text == "SELect:D8?"
             if text == "SELect:D8?" and checks == check:
                 return lambda _: reply + b"\n"
             return None
 
-        r.tap.rewrite = garble
-        with pytest.raises(ToolError, match="couldn't read whether D8 is on"):
+        r.tap.rewrite = at_check
+        with pytest.raises(ToolError, match=problem):
             await r.call("digital_read", ["D0", "D8"])
         only_the_hook(r)
         assert r.sent[-1] == "SELect:D8?"
-        assert record_queries(r.sent) == RECORD_QUERIES[:asked]
+        # Every check but the first comes just before one of these.
+        assert record_queries(r.sent) == RECORD_QUERIES[: max(check - 2, 0)]
         assert r.health is Health.OK
 
 
@@ -1768,39 +1748,25 @@ async def test_a_halved_digital_record_is_read_whole(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("length", "problem", "last"),
+    "length",
     [
-        # NR_PT follows DATa:STOP, so only RECORDLENGTH shows a short reading.
-        (b"100000", "RECORDLENGTH '125000'", "WAVFrm?"),
-        (b"1250000", "125000 of the record's 1250000 points", "WAVFrm?"),
-        (b"1250001", "length read '1250001'", "WFMOutpre:RECOrdlength?"),
-        (b"0", "length read '0'", "WFMOutpre:RECOrdlength?"),
-        (b"125.0E+3", "length read '125.0E", "WFMOutpre:RECOrdlength?"),
-        (b"", "length read ''", "WFMOutpre:RECOrdlength?"),
+        pytest.param(b"1250001", id="over-the-largest"),
+        pytest.param(b"0", id="zero"),
+        pytest.param(b"125.0E+3", id="not-a-count"),
+        pytest.param(b"", id="empty"),
     ],
 )
-async def test_a_digital_length_the_transfer_doesnt_confirm_is_refused(
-    tmp_path, length, problem, last
+async def test_a_digital_length_it_cant_use_is_refused_before_the_transfer(
+    tmp_path, length
 ):
     async with rig(tmp_path) as r:
         await acquire_lines(r, "D0")
         r.tap.rewrite = replace_reply("WFMOutpre:RECOrdlength?", length)
-        with pytest.raises(ToolError, match=problem):
+        with pytest.raises(ToolError, match="the digital record's length read"):
             await r.call("digital_read", ["D0"])
         only_the_hook(r)
-        assert r.sent[-1] == last
+        assert r.sent[-1] == "WFMOutpre:RECOrdlength?"
         assert r.health is Health.OK
-
-
-async def test_a_digital_block_that_disagrees_with_its_preamble_is_ambiguous(tmp_path):
-    async with rig(tmp_path) as r:
-        record = await acquire_lines(r, "D0")
-        record.codes["DIG"] = bytes(4 * 124_999)
-        with pytest.raises(AmbiguousIO, match="125000 points of 4 bytes"):
-            await r.call("digital_read", ["D0"])
-        # Nothing more is sent, the error read included.
-        assert r.received[-1] == "WAVFrm?"
-        assert r.health is Health.QUARANTINED
 
 
 def digital_preamble(**changes: str) -> dict[str, str]:
@@ -1822,127 +1788,159 @@ def digital_preamble(**changes: str) -> dict[str, str]:
     )
 
 
-class DigitalCtx(FakeCtx):
-    """Every setting holds, in the scope's long spellings, and ``WAVFrm?``
-    answers ``reply``. ``marked`` and ``deadlines`` are the times given."""
-
-    def __init__(self, reply: bytes, points: int = 4) -> None:
-        super().__init__(
-            {
-                "digital.select": "1",
-                "data.source": "DIGITAL",
-                "data.available": "SINGULAR_YT",
-                "data.composition": "SINGULAR_YT",
-                "data.resolution": "FULL",
-                "data.encoding": "RPBINARY",
-                "data.width": "4",
-                "wfm.record": str(points),
-            }
-        )
-        self.reply = reply
-        self.marked: list[float] = []
-        self.deadlines: list[float | None] = []
-
-    def busy(self, seconds, reason):
-        self.marked.append(seconds)
-        return nullcontext()
-
-    def query_bytes(self, entry_id, args=None, *, deadline_s=None):
-        self.sent.append(("query", entry_id, args))
-        self.deadlines.append(deadline_s)
-        return self.reply
-
-
 def digital_reply(block: bytes, **changes: str) -> bytes:
     fields = digital_preamble(**changes)
     return ";".join(fields[name] for name in FIELDS).encode("latin-1") + b";" + block
 
 
 FOUR_WORDS = b"\x00\x00\x01\x01\x00\x00;\x22\x00\x00\x00\x80\x00\x00\x80\x00"
+BLOCK = b"#216" + FOUR_WORDS
 
 
-# As for a channel: a reply in the wrong form, or one that disagrees with its own
-# block, is ambiguous. A well-formed one that isn't what was asked for is refused.
+def transfer(r, reply: bytes) -> None:
+    """The next digital record has four points, and ``WAVFrm?`` answers ``reply``."""
+    replies = {"WFMOutpre:RECOrdlength?": b"4", "WAVFrm?": reply}
+    r.tap.rewrite = lambda text: (
+        (lambda _: replies[text] + b"\n") if text in replies else None
+    )
+
+
+async def test_digital_read_takes_the_scopes_long_spellings(tmp_path):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        replies = {"DATa:SOUrce?": b"DIGITAL\n", "DATa:ENCdg?": b"RPBINARY\n"}
+        r.tap.rewrite = lambda text: (
+            (lambda _: replies[text]) if text in replies else None
+        )
+        raw = await r.call("digital_read", ["D0"])
+        assert raw.record_length == 125_000
+
+
+# As for a channel: a well-formed reply that isn't what was asked for is refused, and
+# one in the wrong form, or that disagrees with its own block, is ambiguous.
 @pytest.mark.parametrize(
-    ("reply", "error", "problem"),
+    ("reply", "problem"),
     [
-        pytest.param(digital_reply(b"#216" + FOUR_WORDS), None, None, id="whole"),
-        (
-            digital_reply(b"#216" + FOUR_WORDS, BYT_NR="2", NR_PT="8"),
-            ToolError,
-            "2 bytes a point",
-        ),
-        (
+        pytest.param(
             digital_reply(b"#212" + FOUR_WORDS[:12], NR_PT="3"),
-            ToolError,
             "3 of the record's 4 points",
+            id="fewer-points-than-the-length",
         ),
-        (
-            digital_reply(b"#216" + FOUR_WORDS, WFID='"D8, unknown coupling"'),
-            ToolError,
+        # NR_PT follows DATa:STOP, so only RECORDLENGTH shows a length read short.
+        pytest.param(
+            digital_reply(BLOCK, RECORDLENGTH="8"),
+            "RECORDLENGTH '8'",
+            id="length-read-short",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, BYT_NR="2", NR_PT="8"),
+            "2 bytes a point",
+            id="two-bytes-a-point",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, WFID='"D8, unknown coupling"'),
             "Can't confirm the source",
+            id="from-a-single-line",
         ),
-        (
-            digital_reply(b"#216" + FOUR_WORDS, WFID='"Ch1, DC coupling"'),
-            ToolError,
+        pytest.param(
+            digital_reply(BLOCK, WFID='"Ch1, DC coupling"'),
             "Can't confirm the source",
+            id="from-a-channel",
         ),
-        (
-            digital_reply(b"#216" + FOUR_WORDS, COMPOSITION="COMPOSITE_YT"),
-            ToolError,
+        pytest.param(
+            digital_reply(BLOCK, COMPOSITION="COMPOSITE_YT"),
             "COMPOSITION 'COMPOSITE_YT'",
+            id="another-composition",
         ),
-        (digital_reply(b"1,2,3,4", ENCDG="ASC"), ToolError, "RPBinary"),
-        (
-            digital_reply(b"#216" + FOUR_WORDS[:-1]),
-            AmbiguousIO,
-            "declares 16 bytes but carries 15",
-        ),
-        (digital_reply(FOUR_WORDS), AmbiguousIO, "no definite-length block"),
-        (
-            digital_reply(b"#216" + FOUR_WORDS, XINCR="fast"),
-            AmbiguousIO,
-            "XINCR 'fast'",
-        ),
-        (b"4;32;BIN", AmbiguousIO, "ends inside its preamble"),
-        (b"", AmbiguousIO, "ends inside its preamble"),
+        pytest.param(digital_reply(b"1,2,3,4", ENCDG="ASC"), "RPBinary", id="in-ascii"),
     ],
 )
-def test_the_digital_transfer_is_split_and_checked(unit_config, reply, error, problem):
-    ctx = DigitalCtx(reply)
-    d = driver(unit_config)
-    if error is None:
-        raw = d.digital_read(ctx, ["D0"])
-        assert raw == RawDigital(("D0",), digital_preamble(), FOUR_WORDS, 4)
-        return
-    with pytest.raises(error, match=problem):
-        d.digital_read(ctx, ["D0"])
-    assert (ctx.sent[-1][0] == "poison") == (error is AmbiguousIO)
+async def test_a_digital_transfer_that_isnt_what_was_asked_for_is_refused(
+    tmp_path, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        transfer(r, reply)
+        with pytest.raises(ToolError, match=problem):
+            await r.call("digital_read", ["D0"])
+        only_the_hook(r)
+        assert r.health is Health.OK
 
 
-@pytest.mark.parametrize(("points", "seconds"), [(125_000, 6.75), (1_250_000, 40.5)])
-def test_the_digital_deadline_is_its_busy_marker(unit_config, points, seconds):
-    count = str(points)
-    block = f"#{len(str(4 * points))}{4 * points}".encode() + bytes(4 * points)
-    reply = digital_reply(block, NR_PT=count, RECORDLENGTH=count)
-    ctx = DigitalCtx(reply, points)
-    driver(unit_config).digital_read(ctx, ["D0"])
-    assert ctx.marked == ctx.deadlines == [pytest.approx(seconds)]
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [
+        pytest.param(
+            digital_reply(BLOCK, NR_PT="5"),
+            "5 points of 4 bytes but carries 16",
+            id="preamble-disagrees-with-block",
+        ),
+        pytest.param(
+            digital_reply(BLOCK[:-1]),
+            "declares 16 bytes but carries 15",
+            id="block-cut-short",
+        ),
+        pytest.param(
+            digital_reply(FOUR_WORDS), "no definite-length block", id="no-block"
+        ),
+        pytest.param(
+            digital_reply(BLOCK, XINCR="fast"),
+            "XINCR 'fast'",
+            id="field-not-in-its-form",
+        ),
+        pytest.param(b"4;32;BIN", "ends inside its preamble", id="preamble-cut-short"),
+        pytest.param(b"", "ends inside its preamble", id="empty"),
+    ],
+)
+async def test_a_digital_transfer_in_the_wrong_form_is_ambiguous(
+    tmp_path, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        transfer(r, reply)
+        with pytest.raises(AmbiguousIO, match=problem):
+            await r.call("digital_read", ["D0"])
+        # Nothing more is sent, the error read included.
+        assert r.received[-1] == "WAVFrm?"
+        assert r.health is Health.QUARANTINED
 
 
-async def test_a_slow_full_digital_record_outlasts_the_catalogs_deadline(tmp_path):
-    # At 150 kB/s, 5 MB takes over 30 s, the catalog's deadline for WAVFrm?.
-    async with rig(tmp_path, transfer_bps=150e3) as r:
+@pytest.mark.parametrize(
+    ("nominal", "seconds"),
+    [
+        pytest.param(100_000, 6.75, id="125k-points"),
+        # Over the catalog's 30 s for WAVFrm?, which is too short for this one.
+        pytest.param(1_000_000, 40.5, id="1.25M-points"),
+    ],
+)
+async def test_the_digital_deadline_and_busy_marker_follow_the_length(
+    tmp_path, monkeypatch, nominal, seconds
+):
+    deadlines: list[float | None] = []
+    held: list[float] = []
+    query_bytes = SequenceContext.query_bytes
+
+    def timed(ctx, entry_id, args=None, *, deadline_s=None):
+        deadlines.append(deadline_s)
+        return query_bytes(ctx, entry_id, args, deadline_s=deadline_s)
+
+    monkeypatch.setattr(SequenceContext, "query_bytes", timed)
+    async with rig(tmp_path) as r:
         await r.call(
             "timebase_set",
-            TimebaseChange(seconds_per_div=1e-3, record_length_nominal=1_000_000),
+            TimebaseChange(seconds_per_div=1e-3, record_length_nominal=nominal),
         )
         await acquire_lines(r, "D0")
-        start = r.clock.monotonic()
-        raw = await r.call("digital_read", ["D0"])
-        assert r.clock.monotonic() - start > 30
-        assert raw.record_length == 1_250_000
-        assert r.health is Health.OK
+        busy = r.journal.busy
+
+        def marked(unit, until_wall, reason):
+            held.append(until_wall - r.clock.wall())
+            busy(unit, until_wall, reason)
+
+        r.journal.busy = marked
+        await r.call("digital_read", ["D0"])
+    assert deadlines == [pytest.approx(seconds)]
+    assert held == [pytest.approx(seconds)]
 
 
 def test_to_digital_keeps_all_sixteen_bits(unit_config):
@@ -1965,34 +1963,34 @@ def test_to_digital_keeps_all_sixteen_bits(unit_config):
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    ("changes", "data", "problem"),
     [
-        ("BYT_NR", "2"),
-        ("BIT_NR", "16"),
-        ("ENCDG", "ASC"),
-        ("BN_FMT", "RI"),
-        ("BYT_OR", "LSB"),
-        ("PT_FMT", "ENV"),
-        ("XUNIT", '"Hz"'),
-        ("PT_OFF", "2"),
-        ("NR_PT", "3"),
-        ("RECORDLENGTH", "8"),
-        ("XINCR", "0.0E+0"),
-        ("XINCR", "-16.0000E-9"),
-        ("XINCR", "9.9E37"),
-        ("XZERO", "9.91E37"),
-        ("XZERO", "1E999"),
+        pytest.param({}, FOUR_WORDS[:-4], "12 bytes", id="fewer-bytes-than-points"),
+        *(
+            pytest.param({field: value}, FOUR_WORDS, field, id=f"{field}={value}")
+            for field, value in [
+                ("BYT_NR", "2"),
+                ("BIT_NR", "16"),
+                ("ENCDG", "ASC"),
+                ("BN_FMT", "RI"),
+                ("BYT_OR", "LSB"),
+                ("PT_FMT", "ENV"),
+                ("XUNIT", '"Hz"'),
+                ("PT_OFF", "2"),
+                ("NR_PT", "3"),
+                ("RECORDLENGTH", "8"),
+                ("XINCR", "0.0E+0"),
+                ("XINCR", "-16.0000E-9"),
+                ("XINCR", "9.9E37"),
+                ("XZERO", "9.91E37"),
+                ("XZERO", "1E999"),
+            ]
+        ),
     ],
 )
-def test_to_digital_refuses_a_preamble_it_cant_read(unit_config, field, value):
-    raw = RawDigital(("D0",), digital_preamble(**{field: value}), FOUR_WORDS, 4)
-    with pytest.raises(ToolError, match=field):
-        driver(unit_config).to_digital(raw)
-
-
-def test_to_digital_refuses_bytes_that_arent_the_whole_record(unit_config):
-    raw = RawDigital(("D0",), digital_preamble(), FOUR_WORDS[:-4], 4)
-    with pytest.raises(ToolError, match="12 bytes"):
+def test_to_digital_refuses_what_it_cant_convert(unit_config, changes, data, problem):
+    raw = RawDigital(("D0",), digital_preamble(**changes), data, 4)
+    with pytest.raises(ToolError, match=problem):
         driver(unit_config).to_digital(raw)
 
 
