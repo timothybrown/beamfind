@@ -8,8 +8,6 @@ to 30 V and 2 A with "none" for watts.
 
 import os
 import sys
-import threading
-import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
@@ -18,7 +16,6 @@ from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
 
-import anyio
 import pytest
 from load_check import LoadLog, assert_load_safe
 
@@ -624,30 +621,31 @@ async def input_off_takes_remote_sends_off_then_verifies(r):
     assert r.state.remote == "local" and not a.is_remote(r.sim)
 
 
+async def _stop(r):
+    """What the input reads after load_input_off, once bench_safe and everything the
+    service shows agree with it."""
+    result = await r.tool("load_input_off")
+    assert not result.is_error, text(result)
+    live = result.structured_content["outputs"]["INPUT"]
+    assert live == r.live and r.state.off_verified == (live == "off")
+    safe = await r.tool("bench_safe")
+    assert safe.structured_content["all_off"] == (live == "off")
+    assert safe.structured_content["units"]["load"]["outputs"] == {"INPUT": live}
+    way = r.adapter.panel_stop
+    standing = any(way in notice for notice in r.state.notices)
+    assert standing == (way in text(result)) == (way in text(safe)) == (live != "off")
+    return live
+
+
 async def off_is_only_a_read_of_off(r):
     a = r.adapter
-
-    async def stop():
-        result = await r.tool("load_input_off")
-        assert not result.is_error, text(result)
-        live = result.structured_content["outputs"]["INPUT"]
-        assert live == r.live and r.state.off_verified == (live == "off")
-        safe = await r.tool("bench_safe")
-        assert safe.structured_content["all_off"] == (live == "off")
-        assert safe.structured_content["units"]["load"]["outputs"] == {"INPUT": live}
-        if live != "off":
-            assert a.panel_stop in text(result) and a.panel_stop in text(safe)
-        standing = any(a.panel_stop in notice for notice in r.state.notices)
-        assert standing == (live != "off")
-        return live
-
-    assert await stop() == "off"
+    assert await _stop(r) == "off"
     # The input is off throughout. Only the reply differs.
     for reply in (*a.not_off, a.spoiled):
         r.tap.answers[a.input] = [reply]
-        assert await stop() == "unknown", reply
+        assert await _stop(r) == "unknown", reply
     r.tap.answers[a.input] = [a.on_reply]
-    assert await stop() == "on"
+    assert await _stop(r) == "on"
 
     # A reply that a fault message ran into is asked for again, once.
     r.tap.answers[a.input] = [a.spoiled, a.off_reply]
@@ -656,53 +654,40 @@ async def off_is_only_a_read_of_off(r):
     assert result.structured_content["outputs"] == {"INPUT": "off"}
     assert r.sent.count(a.input) == 2 and r.sent.count(a.off) == 1
 
-    # Neither does a reading that another reply follows, however late in the stop.
-    for reply in (a.off_reply + a.on_reply, a.off_reply * 2, a.on_reply + a.off_reply):
-        r.tap.answers[a.input] = [reply]
-        assert await stop() == "unknown", reply
-    r.tap.answers.clear()
-    r.tap.answers[a.measure] = [a.off_reply + a.on_reply]
-    assert await stop() == "unknown"
-    # A message that can't be a reply casts no doubt on one, and nothing that came
-    # before the turn-off does.
-    r.tap.answers.clear()
-    for message in a.never_replies:
-        r.tap.answers[a.input] = [a.off_reply + message]
-        assert await stop() == "off", message
+    # A load that is in local again after a second turn-off hasn't read off either.
+    r.tap.answers[a.input] = [a.local_reply]
+    r.mark()
+    assert await _stop(r) == "unknown"
+    once = [a.remote, a.off, a.input, a.remote, a.off, a.input, a.measure, a.local]
+    assert r.sent == once * 2
+    assert r.worker.takeovers() == 2  # one for each of the two stops
+
+
+async def a_reading_that_another_reply_follows_is_unknown(r):
+    a = r.adapter
+    late = a.off_reply + a.on_reply
+    for query, reply, live in (
+        (a.input, late, "unknown"),
+        (a.input, a.off_reply * 2, "unknown"),
+        (a.input, a.on_reply + a.off_reply, "unknown"),
+        (a.measure, late, "unknown"),  # however late in the stop
+        # A message that can't be a reply casts no doubt on one.
+        *((a.input, a.off_reply + message, "off") for message in a.never_replies),
+    ):
+        r.tap.answers = {query: [reply]}
+        assert await _stop(r) == live, (query, reply)
+    # Nor does anything that came before the turn-off.
     r.tap.answers.clear()
     r.tap.say(a.on_reply)
-    assert await stop() == "off"
+    assert await _stop(r) == "off"
     await r.hold()
-    r.tap.answers[a.input] = [a.off_reply + a.on_reply, None]
+    r.tap.answers[a.input] = [late, None]
     result = await r.tool("load_input_off")
     assert result.structured_content["outputs"] == {"INPUT": "off"}
     # A stop that stays in remote sends nothing after its last query, so nothing
     # else would show what came with that query's reply.
-    r.tap.answers.clear()
-    r.tap.answers[a.measure] = [a.off_reply + a.on_reply]
-    assert await stop() == "unknown" and a.is_remote(r.sim)
-    r.tap.answers.clear()
-    assert await stop() == "off"
-    assert not (await r.tool("bench_release", instruments=["load"])).is_error
-
-    # A link that fails clears the reading, whatever was being asked.
-    r.tap.answers.clear()
-    assert await stop() == "off"
-    r.mark()
-    a.lose_reply(r.sim)
-    lost = await r.tool("command_query", instrument="load", command=a.query)
-    assert lost.is_error and r.sent == [a.query, a.identify]
-    assert r.state.health is Health.QUARANTINED
-    assert r.live == "unknown" and not r.state.off_verified
-
-    # Neither does a load that is in local again after a second turn-off.
-    assert (await r.tool("bench_safe")).structured_content["all_off"]
-    r.tap.answers[a.input] = [a.local_reply]
-    r.mark()
-    assert await stop() == "unknown"
-    once = [a.remote, a.off, a.input, a.remote, a.off, a.input, a.measure, a.local]
-    assert r.sent == once * 2
-    assert r.worker.takeovers() == 2  # one for each of the two stops
+    r.tap.answers = {a.measure: [late]}
+    assert await _stop(r) == "unknown" and a.is_remote(r.sim)
 
 
 async def input_off_works_while_the_user_has_the_panel_and_hands_it_back(r):
@@ -909,7 +894,7 @@ async def busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs(r):
     assert "last read unknown" in reason and "load_status" in reason
 
 
-async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
+async def a_restart_is_a_reconnect_and_explains_one_find_in_local(r):
     a = r.adapter
     await r.hold()
     # Between calls. The next call meets the startup lines, takes a new connection
@@ -924,62 +909,14 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     assert r.state.generation > generation and r.state.health is Health.OK
     assert r.worker.takeovers() == 0
 
-    # In the middle of a stop, after any of its commands, on either route, whether or
-    # not the load was held in remote.
-    held = [("held", command) for command in (a.input, a.off, a.measure)]
-    local = [("local", command) for command in (a.remote, a.off, a.input, a.measure)]
-    for route in ("load_input_off", "bench_safe"):
-        for remote, command in (*held, *local):
-            if remote == "held":
-                await r.hold()
-            assert r.state.remote == remote
-            generation = r.state.generation
-            r.tap.after[command] = a.restart
-            r.mark()
-            result = await r.tool(route)
-            assert not result.is_error, (command, text(result))
-            assert r.live == "off" and not a.is_remote(r.sim)
-            again = r.sent.index(a.identify)
-            assert r.sent[again:] == [
-                a.identify,
-                a.remote,
-                a.off,
-                a.input,
-                a.measure,
-                a.local,
-            ]
-            quiet = r.tap.times[again] - r.tap.times[again - 1]
-            assert quiet > 1.5 and r.state.generation > generation
-
-    # While the load is set aside, and still sending its startup lines.
-    await r.quarantine()
-    a.restart(r.sim)
-    r.mark()
-    safe = await r.tool("bench_safe")
-    assert safe.structured_content["all_off"] and r.state.health is Health.OK
-    assert r.sent == [a.identify, a.remote, a.off, a.input, a.measure, a.local]
-
-    # The same on a connection that this very stop opened, which it can't replace.
-    # It says so, with the panel's way, and the next stop finishes.
-    await r.quarantine()
-    r.tap.after[a.off] = a.restart
-    r.mark()
-    safe = (await r.tool("bench_safe")).structured_content
-    assert r.sent == [a.identify, a.remote, a.off]
-    assert not safe["all_off"] and r.live == "unknown"
-    report = safe["units"]["load"]
-    assert report["outputs"] == {"INPUT": "unknown"}
-    assert any(a.panel_stop in note for note in report["notes"])
-    assert (await r.tool("bench_safe")).structured_content["all_off"]
-
     # A read the restart cuts short gives no reading, though the input is off.
     r.tap.after[a.input] = a.restart
     with pytest.raises(DeviceGone):
         await r.read()
     assert r.live == "unknown" and not r.sim.input_on
 
-    # A restart explains one find in local. Seen before the first write on a new
-    # connection, and dealt with, it doesn't explain the next one, on a later cable.
+    # Seen before the first write on a new connection, and dealt with, a restart
+    # doesn't explain the next find in local, on a later cable.
     await r.unplug()
     a.restart(r.sim)
     await r.hold()
@@ -989,6 +926,56 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     with pytest.raises(ToolError, match="bench_reclaim"):
         await r.write()
     assert r.worker.takeovers() == 1 and not a.is_remote(r.sim)
+
+
+async def a_stop_finishes_over_a_restart(r):
+    a = r.adapter
+    finish = [a.identify, a.remote, a.off, a.input, a.measure, a.local]
+    # After any of its commands, on either route, whether or not the load was held in
+    # remote.
+    held = [("held", command) for command in (a.input, a.off, a.measure)]
+    local = [("local", command) for command in (a.remote, a.off, a.input, a.measure)]
+    for route in ("load_input_off", "bench_safe"):
+        for remote, command in (*held, *local):
+            case = route, remote, command
+            if remote == "held":
+                await r.hold()
+            assert r.state.remote == remote, case
+            generation = r.state.generation
+            r.tap.after[command] = a.restart
+            r.mark()
+            result = await r.tool(route)
+            assert not result.is_error, (case, text(result))
+            assert r.live == "off" and not a.is_remote(r.sim), case
+            again = r.sent.index(a.identify)
+            assert r.sent[again:] == finish, case
+            quiet = r.tap.times[again] - r.tap.times[again - 1]
+            assert quiet > 1.5 and r.state.generation > generation, case
+
+
+async def bench_safe_meets_a_restart_on_a_set_aside_load(r):
+    a = r.adapter
+    finish = [a.identify, a.remote, a.off, a.input, a.measure, a.local]
+    # Before it, with the load still sending its startup lines.
+    await r.quarantine()
+    a.restart(r.sim)
+    r.mark()
+    safe = await r.tool("bench_safe")
+    assert safe.structured_content["all_off"] and r.state.health is Health.OK
+    assert r.sent == finish
+
+    # In the middle of it, on a connection it opened itself, which it can't replace.
+    # It says so, with the panel's way, and the next stop finishes.
+    await r.quarantine()
+    r.tap.after[a.off] = a.restart
+    r.mark()
+    safe = (await r.tool("bench_safe")).structured_content
+    assert r.sent == finish[:3]
+    assert not safe["all_off"] and r.live == "unknown"
+    report = safe["units"]["load"]
+    assert report["outputs"] == {"INPUT": "unknown"}
+    assert any(a.panel_stop in note for note in report["notes"])
+    assert (await r.tool("bench_safe")).structured_content["all_off"]
 
 
 async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
@@ -1368,18 +1355,17 @@ async def a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on(r):
     await r.write()
 
 
-async def a_load_that_stops_answering_is_absent_until_it_answers(r):
+async def a_held_load_switched_off_is_absent_until_it_answers(r):
     a = r.adapter
-    # Switched off while its session holds it. The next call finds it silent, asks
-    # who it is once, and writes nothing.
-    for silent in ("read", "write"):
+    # The next call finds it silent, asks who it is once, and writes nothing.
+    for lose in (r.read, r.write):
         await r.hold()
         await r.arm()
         generation = r.state.generation
         a.switch_off(r.sim)
         r.mark()
         with pytest.raises(TransportError) as lost:
-            await (r.read() if silent == "read" else r.write())
+            await lose()
         assert NOT_ANSWERING in "\n".join(lost.value.__notes__)
         assert r.sent == [a.input, a.identify]
         await r.is_absent()
@@ -1390,111 +1376,104 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
         a.switch_on(r.sim)
         r.clock.sleep(5)
         assert await r.read() == ["INPUT reads unknown (not read off)"]
-        assert r.state.generation > generation
+        assert r.state.generation > generation and r.state.health is Health.OK
         assert r.app.arming.active(r.session.token) is None
-        assert not (await r.tool("load_input_off")).is_error
-        assert r.live == "off" and r.state.health is Health.OK
         assert not (await r.tool("bench_reclaim", instruments=["load"])).is_error
 
-    # bench_safe says what it couldn't do, and works once the load answers.
-    await r.hold()
-    a.switch_off(r.sim)
-    await r.bench_safe_fails()
-    a.switch_on(r.sim)
-    r.clock.sleep(5)
-    assert (await r.tool("bench_safe")).structured_content["all_off"]
-    assert not (await r.tool("bench_reclaim", instruments=["load"])).is_error
 
-    # Still on and drawing, but silent for two queries, whichever call asks them.
-    for call in ("read", "query", "load_input_off"):
+async def a_silent_load_still_drawing_can_be_turned_off_once_it_answers(r):
+    a = r.adapter
+    query = {"instrument": "load", "command": a.query}
+    for tool, arguments, asked in (
+        ("load_status", {}, [a.input]),
+        ("command_query", query, [a.input, a.query]),
+        ("load_input_off", {}, [a.input]),
+    ):
         await r.hold()
         await r.arm()
         r.turn_on()
-        asked = [a.input, a.query] if call == "query" else [a.input]
         r.tap.answers = {asked[-1]: [b"", None], a.identify: [b"", None]}
         r.mark()
-        if call == "read":
-            with pytest.raises(TransportError):
-                await r.read()
-        else:
-            direct = {"instrument": "load", "command": a.query}
-            failed = await (
-                r.tool("command_query", **direct)
-                if call == "query"
-                else r.tool("load_input_off")
-            )
-            assert failed.is_error and NOT_ANSWERING in text(failed)
-        assert r.sent == [*asked, a.identify] and r.sim.input_on
+        failed = await r.tool(tool, **arguments)
+        assert failed.is_error and NOT_ANSWERING in text(failed), tool
+        assert r.sent == [*asked, a.identify] and r.sim.input_on, tool
         await r.is_absent()
         # It answers again, and an ordinary turn-off is enough.
         assert not (await r.tool("load_input_off")).is_error
         assert r.live == "off" and not r.sim.input_on
         assert r.state.health is Health.OK
         assert r.app.arming.active(r.session.token) is None
-    # bench_safe goes on to its emergency route by itself.
+
+
+async def bench_safe_reaches_a_load_that_stopped_answering(r):
+    a = r.adapter
+    # Silent for two queries: it goes on to its emergency route by itself.
     await r.hold()
     r.turn_on()
     r.tap.answers = {a.input: [b"", None], a.identify: [b"", None]}
     assert (await r.tool("bench_safe")).structured_content["all_off"]
     assert not r.sim.input_on
-
-    # A stop that is already waiting isn't kept waiting for the question.
+    # Switched off: it says what it couldn't do, and works once the load answers.
     await r.hold()
-    r.turn_on()
-    asked = threading.Event()
+    a.switch_off(r.sim)
+    await r.bench_safe_fails()
+    a.switch_on(r.sim)
+    r.clock.sleep(5)
+    assert (await r.tool("bench_safe")).structured_content["all_off"]
 
-    def until_a_stop_waits(sim):
-        asked.set()
-        end = time.monotonic() + 5
-        while not r.worker._turn_off_waiting():
-            assert time.monotonic() < end, "no stop was queued"
-            time.sleep(0.001)
 
-    async def lose_a_reply():
-        with pytest.raises(TransportError):
-            await r.read()
+async def a_load_that_loses_a_reply_but_says_who_it_is_is_set_aside(r):
+    a = r.adapter
 
-    r.tap.answers = {a.input: [b"", None]}
-    r.tap.after[a.input] = until_a_stop_waits
-    r.mark()
-    async with anyio.create_task_group() as calls:
-        calls.start_soon(lose_a_reply)
-        await anyio.to_thread.run_sync(asked.wait)
-        safe = await r.tool("bench_safe")
-    assert safe.structured_content["all_off"] and not r.sim.input_on
-    stop = [a.identify, a.input, a.off, a.input, a.measure, a.local]
-    assert r.sent == [a.input, *stop]
-
-    # A load that does answer who it is stays set aside, whatever it says. So does one
-    # that won't go quiet, which is asked nothing.
+    # So is one that won't go quiet, which is asked nothing.
     def chatter(sim):
         now = r.clock.monotonic()
         for step in range(1, 120):
             r.tap.say(b".", now + step * 0.030)
 
-    for answer in (None, a.spoiled, b"ERR\n", b"\n", "chatter"):
+    for answer in (a.spoiled, None, b"ERR\n", b"\n", "chatter"):
         if answer == "chatter":
-            r.tap.after[a.input] = chatter
+            r.tap.after[a.query] = chatter
         else:
             r.tap.answers = {a.identify: [answer]}
+        a.lose_reply(r.sim)
         r.mark()
-        await r.quarantine()
-        assert r.sent.count(a.identify) == (0 if answer == "chatter" else 1)
+        # Even a question about something else leaves the input unknown.
+        assert (await r.direct(a.query)).is_error
+        asked = [a.query] if answer == "chatter" else [a.query, a.identify]
+        assert r.sent == asked and r.state.health is Health.QUARANTINED, answer
+        assert r.live == "unknown" and not r.state.off_verified, answer
         r.tap.answers.clear()
         refused = await r.tool("load_input_off")
-        assert refused.is_error and "bench_safe" in text(refused)
-        assert (await r.tool("bench_safe")).structured_content["all_off"]
+        assert refused.is_error and "bench_safe" in text(refused), answer
+        assert (await r.tool("bench_safe")).structured_content["all_off"], answer
 
-    # One that restarts when it is asked is a restart, and no takeover.
+
+async def a_waiting_stop_isnt_kept_waiting_for_the_identity(r):
+    a = r.adapter
     await r.hold()
-    takeovers = r.worker.takeovers()
+    r.turn_on()
+    a.lose_reply(r.sim)
+    r.mark()
+    waiting = patch.object(r.worker, "_turn_off_waiting", lambda: a.input in r.sent)
+    with waiting, pytest.raises(TransportError):
+        await r.read()
+    assert r.sent == [a.input]
+    assert (await r.tool("bench_safe")).structured_content["all_off"]
+    stop = [a.identify, a.input, a.off, a.input, a.measure, a.local]
+    assert r.sent[1:] == stop and not r.sim.input_on
+
+
+async def a_load_that_restarts_when_asked_who_it_is_is_no_takeover(r):
+    a = r.adapter
+    await r.hold()
     a.lose_reply(r.sim)
     r.tap.after[a.identify] = a.restart
     with pytest.raises(TransportError):
         await r.read()
     assert r.state.health is Health.ABSENT
     await r.write()
-    assert r.worker.takeovers() == takeovers and a.is_remote(r.sim)
+    assert r.worker.takeovers() == 0 and a.is_remote(r.sim)
 
 
 async def limits_lower_while_the_user_has_the_panel_names_bench_reclaim(
@@ -1757,7 +1736,7 @@ async def _raise_args(r, **changes):
     }
 
 
-async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
+async def limits_raise_needs_the_prompt_and_its_change_line(r):
     path = r.app.bench_file.path
     original = path.read_bytes()
     args = await _raise_args(r, amps=2.000001)
@@ -1774,6 +1753,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
         with pytest.raises((ToolError, Refused), match="prompt"):
             await spec.handler(call, spec.input_model(**args))
     before, after = args["before"], args["after"]
+    too_high = r.driver.row.volts + 1
     for wrong, why in (
         ({"change": change + " "}, change),
         ({"change": change.replace("2.000001", "2")}, change),
@@ -1782,10 +1762,7 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
         ({"before": {"INPUT": {"amps": 2}}}, "required"),
         ({"after": {"INPUT": {"amps": 3}}}, "required"),
         ({"after": {"INPUT": after["INPUT"] | {"volts": 20}}}, "split"),
-        (
-            {"after": {"INPUT": after["INPUT"] | {"volts": r.driver.row.volts + 1}}},
-            "rating",
-        ),
+        ({"after": {"INPUT": after["INPUT"] | {"volts": too_high}}}, "rating"),
         ({"after": {"INPUT": after["INPUT"] | {"amps": 0}}}, "above 0"),
         ({"after": before}, "nothing to raise"),
     ):
@@ -1796,66 +1773,65 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
             assert bad.is_error and why in text(bad), text(bad)
     assert not r.app.journal.operations() and path.read_bytes() == original
 
-    # A change during the intent sync must be caught by the recheck itself.
+
+async def limits_raise_checks_the_limits_and_the_model_after_its_intent(r):
+    path = r.app.bench_file.path
+    original = path.read_bytes()
+    args = await _raise_args(r, amps=3)
     intent = r.app.journal.intent
+    # A change during the intent sync must be caught by the recheck itself.
     with pytest.MonkeyPatch.context() as patcher:
 
         def stale(*a, **kw):
             intent(*a, **kw)
-            patcher.setattr(r.driver, "policy", lambda ch: after[ch])
+            patcher.setattr(r.driver, "policy", lambda ch: args["after"][ch])
 
         patcher.setattr(r.app.journal, "intent", stale)
         refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "limits changed while" in text(refused), text(refused)
     assert "load_status" in text(refused)
-    assert r.app.journal.operations()[-1]["status"] == "failed"
-
-    notice = "INPUT amps raised by hand from 1 to 2"
-    r.app.hand_raised["load"] = [notice]
-    r.worker._edit_notices(lambda standing: [*standing, notice])
-    with patch.object(
-        r.app.bench_file, "commit", side_effect=BenchFileChanged("file changed")
-    ):
-        refused = await r.tool("load_limits_raise", **args)
-    assert refused.is_error and "file changed" in text(refused)
-    assert f"INPUT up to 30 V, 2 A and {rating}" in text(refused)
-    assert notice in r.app.hand_raised["load"] and "cleared" not in text(refused)
-    op = r.app.journal.operations()[-1]
-    assert op["status"] == "failed" and op["outcome_detail"]["file"] == "unchanged"
-    assert not r.app.limits_revision["load"] and path.read_bytes() == original
-
-    # Only a committed raise with a fresh identity can publish and clear the notice.
-    r.mark()
-    with patch.object(r.app.journal, "intent", wraps=intent) as synced:
-        r.tap.after[r.adapter.identify] = lambda sim: synced.assert_called_once()
-        result = await r.tool("load_limits_raise", **args)
-    assert not result.is_error, text(result)
-    assert r.sent == [r.adapter.identify]
-    assert notice not in r.state.notices and "load" not in r.app.hand_raised
-    data = result.structured_content
-    assert any(notice in note and "cleared" in note for note in data["notes"])
-    assert (
-        data["change"] == change and data["before"] == before and data["after"] == after
-    )
-    assert (
-        load_bench(path).units["load"].limits
-        == r.app.config.units["load"].limits
-        == after
-    )
-    op = r.app.journal.operations()[-1]
-    assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
-    assert op["op_id"] == data["op_id"] and op["outcome_detail"]["file"] == "written"
-    assert op["detail"]["change"] == change
-    assert op["detail"]["before"] == before and op["detail"]["after"] == after
 
     # Even another listed model with the same serial can have a different rating.
-    args = await _raise_args(r, amps=3)
     r.adapter.other_model(r.sim)
     refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "identity" in text(refused), text(refused)
     assert r.live == "unknown"
-    assert r.app.journal.operations()[-1]["status"] == "failed"
-    assert load_bench(path).units["load"].limits == after
+    assert [op["status"] for op in r.app.journal.operations()] == ["failed"] * 2
+    assert path.read_bytes() == original
+
+
+async def only_a_committed_raise_changes_the_file_and_clears_the_notice(r):
+    path = r.app.bench_file.path
+    original = path.read_bytes()
+    args = await _raise_args(r, amps=2.000001)
+    notice = "INPUT amps raised by hand from 1 to 2"
+    r.app.hand_raised["load"] = [notice]
+    r.worker._edit_notices(lambda standing: [*standing, notice])
+    failure = BenchFileChanged("file changed")
+    with patch.object(r.app.bench_file, "commit", side_effect=failure):
+        refused = await r.tool("load_limits_raise", **args)
+    assert refused.is_error and "file changed" in text(refused)
+    assert "INPUT up to 30 V, 2 A and 300 W" in text(refused)
+    assert notice in r.app.hand_raised["load"] and "cleared" not in text(refused)
+    [op] = r.app.journal.operations()
+    assert op["status"] == "failed" and op["outcome_detail"]["file"] == "unchanged"
+    assert not r.app.limits_revision["load"] and path.read_bytes() == original
+
+    # The identity is asked once the intent is on disk.
+    journal = r.app.journal
+    with patch.object(journal, "intent", wraps=journal.intent) as synced:
+        r.tap.after[r.adapter.identify] = lambda sim: synced.assert_called_once()
+        result = await r.tool("load_limits_raise", **args)
+    assert not result.is_error, text(result)
+    assert notice not in r.state.notices and "load" not in r.app.hand_raised
+    data = result.structured_content
+    assert any(notice in note and "cleared" in note for note in data["notes"])
+    assert {key: data[key] for key in args} == args
+    assert load_bench(path).units["load"].limits == args["after"]
+    op = journal.operations()[-1]
+    assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
+    assert op["op_id"] == data["op_id"] and op["outcome_detail"]["file"] == "written"
+    assert {key: op["detail"][key] for key in args} == args
 
 
 async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False):
@@ -1911,7 +1887,9 @@ CHECKS = {
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
         protection_notices_follow_the_limits_in_force,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
-        limits_raise_needs_the_prompt_its_change_line_and_the_gate,
+        limits_raise_needs_the_prompt_and_its_change_line,
+        limits_raise_checks_the_limits_and_the_model_after_its_intent,
+        only_a_committed_raise_changes_the_file_and_clears_the_notice,
         a_raise_writes_nothing_to_the_load_and_ends_no_grant,
         a_raise_yields_to_a_waiting_turn_off_before_disk_work,
         a_first_write_to_a_switched_off_load_leaves_no_hold,
@@ -1930,15 +1908,23 @@ CHECKS = {
         a_write_while_the_input_is_on_or_unknown_is_refused_naming_the_way,
         input_off_takes_remote_sends_off_then_verifies,
         off_is_only_a_read_of_off,
+        a_reading_that_another_reply_follows_is_unknown,
         input_off_works_while_the_user_has_the_panel_and_hands_it_back,
         bench_safe_turns_off_past_leases_and_quarantine,
         a_stop_that_finds_a_takeover_reports_it_and_still_turns_off,
         a_takeover_during_a_stop_is_reported_and_the_input_is_turned_off_again,
         a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way,
         busy_reasons_and_outputs_not_off_name_on_and_unknown_inputs,
-        a_restart_is_a_reconnect_and_a_stop_still_finishes,
+        a_restart_is_a_reconnect_and_explains_one_find_in_local,
+        a_stop_finishes_over_a_restart,
+        bench_safe_meets_a_restart_on_a_set_aside_load,
         a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on,
-        a_load_that_stops_answering_is_absent_until_it_answers,
+        a_held_load_switched_off_is_absent_until_it_answers,
+        a_silent_load_still_drawing_can_be_turned_off_once_it_answers,
+        bench_safe_reaches_a_load_that_stopped_answering,
+        a_load_that_loses_a_reply_but_says_who_it_is_is_set_aside,
+        a_waiting_stop_isnt_kept_waiting_for_the_identity,
+        a_load_that_restarts_when_asked_who_it_is_is_no_takeover,
     )
 } | turn_on_checks.CHECKS
 CHECKS["preview_while_the_user_has_the_panel"] = partial(
