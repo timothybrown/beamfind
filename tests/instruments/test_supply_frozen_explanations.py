@@ -86,6 +86,7 @@ async def test_a_frozen_raise_keeps_the_limit_in_force(bench, monkeypatch):
         monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail_swap)
         result = await raise_to(app, client, {CH: {"volts": 5}})
         assert result.is_error and app.frozen_reason
+        assert targets(await supply_notices(client)) == ["5 V"]  # as in the file
         data = (await client.call_tool("supply_status", {})).structured_content
         assert data["channels"][CH]["limits"]["volts"] == 4
         [step] = kept(data["notices"])

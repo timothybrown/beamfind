@@ -241,14 +241,17 @@ def excess(lines):
     return [n for n in lines if e.EXCESS in n]
 
 
-@pytest.mark.parametrize("why", ["unreadable", "local", "released", "stop failed"])
+@pytest.mark.parametrize(
+    "why", ["unreadable", "local", "released", "taken back", "proof", "stop failed"]
+)
 async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
     """CH1, set to 1.2 A, is read off and then turned on at the panel. Once that
     reading can't be trusted, no advice for an off output may stand."""
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set(CH, amps=1.2)
         sim.panel_enable(CH, True)
-        if why == "released":  # a write keeps the 2230 in remote mode
+        if why in ("released", "taken back", "proof"):
+            # A write keeps the 2230 in remote mode.
             args = {"channels": {CH: {"volts": 1}}}
             assert not (await client.call_tool("supply_configure", args)).is_error
         assert excess(await e.status(client)) == [e.OFF_ADVICE]
@@ -267,6 +270,12 @@ async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
             for command in ("*IDN?", "CURRENT?"):
                 assert not (await direct(client, command)).is_error
                 assert excess(await supply_notices(client)) == [e.NEUTRAL], command
+        elif why in ("taken back", "proof"):  # Menu, before the write or during it
+            if why == "taken back":
+                sim.press_menu()
+            else:
+                sim.error_on_next("*CLS", -200, "Execution error")
+            assert (await client.call_tool("supply_output_on", e.ON)).is_error
         elif why == "stop failed":  # neither attempt gets past its first command
             for _ in range(2):
                 sim.error_on_next("*CLS", -200, "Execution error")
@@ -311,10 +320,12 @@ async def test_a_setpoint_read_before_pairing_keeps_its_own_limit(bench):
 
 
 def warned(lines):
-    """The units of CH1's setpoints that are said to be above their limits."""
-    return {n.split(",")[1][-1] for n in lines if n.startswith("CH1's setpoint,")}
+    """What is said of CH1's setpoints above their limits, without the advice."""
+    found = [n for n in lines if n.startswith("CH1's setpoint,")]
+    return {n.partition(":")[0].removesuffix(", while it is on") for n in found}
 
 
+AMPS, VOLTS = e.EXCESS, "CH1's setpoint, 6 V, is above its limit, 5 V"
 APPLY = "APPLY CH1,2,0.5"
 STEP = "CURRENT:STEP 0.5"
 LOWER_AMPS = {"channels": {CH: {"amps": 0.5}}}
@@ -329,18 +340,19 @@ SET_LIVE = {
 @pytest.mark.parametrize(
     "tool, args, written, fault, ended",
     [
-        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", None, {"A"}),
-        ("command_set", {"command": "VOLTAGE 4"}, "VOLTAGE 4", None, {"V"}),
-        ("command_set", {"command": APPLY}, APPLY, None, {"V", "A"}),
+        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", None, {AMPS}),
+        ("command_set", {"command": "VOLTAGE 4"}, "VOLTAGE 4", None, {VOLTS}),
+        ("command_set", {"command": APPLY}, APPLY, None, {VOLTS, AMPS}),
         ("command_set", {"command": STEP}, STEP, None, set()),
-        ("supply_set_live", SET_LIVE, "CURRENT 0.5", None, {"A"}),
-        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", None, {"A"}),
+        ("supply_set_live", SET_LIVE, "CURRENT 0.5", None, {AMPS}),
+        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", None, {AMPS}),
         # The readings stop before the setpoints.
-        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "stopped", {"A"}),
+        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "stopped", {AMPS}),
         # The 2230 reports an error: it may not have taken the write.
         ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "error", set()),
-        # The deadline passes before the write is sent.
-        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", "deadline", set()),
+        # The deadline passes before the write is sent, or just after.
+        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", "unsent", set()),
+        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", "sent", {AMPS}),
     ],
     ids=[
         "direct-amps",
@@ -352,6 +364,7 @@ SET_LIVE = {
         "readings-stopped",
         "error",
         "deadline-before-the-write",
+        "deadline-after-the-write",
     ],
 )
 async def test_only_a_setting_that_was_written_ends_its_warning(
@@ -368,7 +381,7 @@ async def test_only_a_setting_that_was_written_ends_its_warning(
         if live:
             sim.panel_enable(CH, True)
             sim.panel_on(CH)
-        before = {"A"} if live else {"V", "A"}
+        before = {AMPS} if live else {VOLTS, AMPS}
         assert warned(await e.status(client)) == before
         handle, deadline = sim.handle, SequenceContext._io_deadline
         unread = ["VOLTAGE?", "CURRENT?"]
@@ -382,7 +395,8 @@ async def test_only_a_setting_that_was_written_ends_its_warning(
                     sim.garble_next(query)
 
         def expire(ctx, command):
-            if command == written and fault == "deadline":
+            late = sim.received[-1] == written and fault == "sent"
+            if late or (command == written and fault == "unsent"):
                 ctx.deadline = ctx.clock()
             return deadline(ctx, command)
 
@@ -393,8 +407,8 @@ async def test_only_a_setting_that_was_written_ends_its_warning(
         if tool == "command_set":
             args = args | {"instrument": "supply"}
         result = await client.call_tool(tool, args)
-        assert result.is_error == (fault == "deadline"), text(result)
-        assert (written in sim.received) == (fault != "deadline")
+        assert result.is_error == (fault in ("unsent", "sent")), text(result)
+        assert (written in sim.received) == (fault != "unsent")
         if fault == "error":
             assert result.structured_content["errors"] == ['-222, "Data out of range"']
         lines = await supply_notices(client)
