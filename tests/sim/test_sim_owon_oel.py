@@ -5,7 +5,7 @@ from threading import Event
 
 from conftest import FakeClock
 
-from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
+from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
 
@@ -577,6 +577,12 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
     assert load.exchange("INP?") == b"ON\n"
     assert load.exchange("MEAS:CURR?") == b"0.100\n"
     assert load.exchange("RES?") == b"100.00\n"
+
+
+def test_local_on_off_distinguishes_bench_and_manual():
+    rows = [row for row in SIM_ASSUMPTIONS if "On/Off" in row]
+    assert any("turns the input off" in row and "Settled on" in row for row in rows)
+    assert any("p. 17" in row and "Not yet settled" in row for row in rows)
 
 
 def test_panel_actions_are_logged_apart_from_server_writes():

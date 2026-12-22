@@ -93,9 +93,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " remaining text arriving separately." + _SETTLED
     ),
     (
-        "On/Off toggles in local and is locked in remote. SHIFT then On/Off toggles"
-        " remote without changing the input. SYST:LOC releases either lock. Even a"
-        " brief SYST:REM leaves menus and cancels a setpoint edit." + _SETTLED
+        "In local, On/Off turns the input off. In remote it is locked. SHIFT then"
+        " On/Off toggles remote without changing the input. SYST:LOC releases either"
+        " lock. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
+        + _SETTLED
+    ),
+    (
+        "In local, On/Off can also turn the input on (compact user manual V1.0.5,"
+        " p. 17). Assume it can draw current while leaving a trip latched." + _OPEN
     ),
     (
         "The Short key toggles short without turning the input on. INP:SHOR? reads"
@@ -110,9 +115,8 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
-        " menus and edits. Panel levels work like serial levels and a local"
-        " On/Off turn-on can draw current but leaves the trip latched. A second"
-        " trip adds its flag without erasing the first." + _OPEN
+        " menus and edits. Panel levels work like serial levels. A second trip"
+        " adds its flag without erasing the first." + _OPEN
     ),
     (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
