@@ -9,7 +9,7 @@ import anyio
 import pytest
 
 from beamfind.app import App
-from beamfind.config import BenchConfig
+from beamfind.config import BenchConfig, load_bench
 from beamfind.generator.timer import (
     TIMER_LABEL,
     TimerBook,
@@ -24,6 +24,8 @@ from beamfind.transports.base import DeviceGone
 from beamfind.transports.tek_afg import TekAFGTransport
 from beamfind.workers import Authority, Health, Priority
 from tests.generator.test_timer import journal_op, turn_on
+from tests.instruments.test_owon_oel import ADAPTER as LOAD
+from tests.test_benchfile import write_bench
 from tests.test_generator_grants import SleepingClock
 from tests.test_server import (
     DRAIN_S,
@@ -59,6 +61,8 @@ def bench(tmp_path, unit_config, clock):
             units["scope"] = unit_config(
                 name="scope", driver="tek_mso2000", limits={}, wiring={}
             )
+        if sims and "load" in sims:
+            units["load"] = load_bench(write_bench(tmp_path, LOAD.bench)).units["load"]
         return App(
             BenchConfig(units=units, state_dir=tmp_path),
             simulate=True,
@@ -835,15 +839,17 @@ async def test_shutdown_runs_an_off_queued_just_before_the_drain(
             assert not (await call).is_error
 
 
+@pytest.mark.parametrize("busy", ["scope", "load"])
 async def test_a_timer_due_while_another_instrument_drains_still_turns_off(
-    bench, clock, monkeypatch
+    bench, clock, monkeypatch, busy
 ):
-    app = bench(sims={"scope": SimMSO2000(clock=clock.monotonic, serial="1234567")})
+    make_sim = SimMSO2000 if busy == "scope" else LOAD.make_sim
+    app = bench(sims={busy: make_sim(clock=clock.monotonic, serial="1234567")})
     session = new_session()
     sim = app.sims["afg"]
     async with running(app, session):
         await settle(app)
-        afg, scope = app.workers["afg"], app.workers["scope"]
+        afg, other = app.workers["afg"], app.workers[busy]
         book = app.drivers["afg"].timer
         sim.panel_channel_on_off()
         turn_on(book, "start", 10)
@@ -854,30 +860,31 @@ async def test_a_timer_due_while_another_instrument_drains_still_turns_off(
             assert resume.wait(10)
 
         def poll(seconds):
-            # The scope's drain waits on its held item until the test lets it go.
+            # The other's drain waits on its held item until the test lets it go.
             polling.set()
             assert resume.wait(10)
-            if not scope._exited.wait(seconds):
+            if not other._exited.wait(seconds):
                 clock.sleep(seconds)
 
         reading = asyncio.create_task(
-            scope.submit(
+            other.submit(
                 hold,
-                label="scope reading",
+                label="another reading",
                 authority=Authority(session.token, session.label, "none"),
                 writes=False,
                 deadline_s=30,
             )
         )
         await wait_for(held.is_set)
-        monkeypatch.setattr(scope, "_sleep", poll)
+        monkeypatch.setattr(other, "_sleep", poll)
         allow_drain(afg, clock, monkeypatch)
         stopping = asyncio.create_task(app.stop(60))
         try:
-            await wait_for(polling.is_set)
+            # A load's own turn-off waits behind the reading before it drains.
+            await wait_for(lambda: polling.is_set() or other.state.queued)
             # Time for an idle generator worker to take a stop marker, if it had one.
             await asyncio.sleep(0.2)
-            clock.sleep(10)  # the deadline falls inside the scope's drain
+            clock.sleep(10)  # the deadline falls inside the other's drain
             with anyio.move_on_after(3):
                 await wait_for(lambda: not sim.output_on, timeout=3)
         finally:

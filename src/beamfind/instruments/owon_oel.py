@@ -353,8 +353,15 @@ class OwonOELFamily(LoadDriver):
         ctx.send("input", {"state": 0})
 
     def read_mode(self, ctx: SequenceContext) -> Mode | None:
-        """None for a missing reply or anything but a constant mode (P p. 15)."""
+        """None for a missing reply or anything but a constant mode (P p. 15).
+        FUNC? never answers empty in remote. Only INP? decides a takeover."""
         reply = self._ask_for(ctx, "function")
+        if reply == "":
+            self._record(
+                ctx,
+                "unknown",
+                reason="The mode reply was empty. The panel has control, so the input is unknown.",
+            )
         return next((mode for mode, word in _FUNCTIONS.items() if word == reply), None)
 
     def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:
@@ -401,16 +408,16 @@ class OwonOELFamily(LoadDriver):
             if entry_id == entry:
                 self._record_level(ctx, quantity, _number(reply))
 
-    def check_set(self, ctx: SequenceContext) -> None:
+    def check_set(self, ctx: SequenceContext, setting: str) -> None:
         """A drained ERR refuses the setting even if its old value matched."""
-        messages, extra, refused = self._messages(ctx)
+        messages, extra, refused = self._messages(ctx, checking_set=True)
         for message in messages:
             ctx.note(message)
         if extra:
             self._record(ctx, "unknown")
         if refused or extra:
             raise ToolError(
-                "The load refused a setting (ERR)."
+                f"The load returned ERR after the {setting} change."
                 if refused
                 else "An unexpected reply made the setting uncertain.",
                 next_step=f"check what the load holds with {self.unit.name}_status",
@@ -421,7 +428,9 @@ class OwonOELFamily(LoadDriver):
         messages, extra, _ = self._messages(ctx)
         return messages, extra
 
-    def _messages(self, ctx: SequenceContext) -> tuple[list[str], bool, bool]:
+    def _messages(
+        self, ctx: SequenceContext, *, checking_set: bool = False
+    ) -> tuple[list[str], bool, bool]:
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
         reply's own digits. A whole line could be a reply, unless it is a refusal or
@@ -435,7 +444,8 @@ class OwonOELFamily(LoadDriver):
                 restarted = True
             elif kind == "refusal":
                 refused = True
-                messages.append("The load refused a setting (ERR).")
+                if not checking_set:
+                    messages.append("The load refused a setting (ERR).")
             elif kind == "tail" and fault is not None and fault[1] not in _TRIPS:
                 messages.append(f"The load reported fault code {fault[1]}.")
             elif kind == "tail" and fault is not None:

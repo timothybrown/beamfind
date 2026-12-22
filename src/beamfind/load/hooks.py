@@ -18,7 +18,7 @@ class LoadHooks(ABC):
     ) -> list[str]:
         """Standing limits text. None selects the bench policy in force."""
         policy = self.policy(INPUT) if policies is None else policies[INPUT]
-        return limit_warnings(policy, self.row, self.unit.name)
+        return limit_warnings(policy, self.row, self.unit.name, self._last_levels)
 
     @abstractmethod
     def read_identity(self, ctx: SequenceContext) -> str:
@@ -81,8 +81,8 @@ class LoadHooks(ABC):
         """Send the checked setting for the active mode. The caller reads it back."""
 
     @abstractmethod
-    def check_set(self, ctx: SequenceContext) -> None:
-        """After read-back, report messages and raise if the setting is uncertain."""
+    def check_set(self, ctx: SequenceContext, setting: str) -> None:
+        """After read-back, report messages and name the setting in any refusal."""
 
     @abstractmethod
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:

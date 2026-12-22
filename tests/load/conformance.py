@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -310,18 +311,6 @@ class Rig:
         assert self.state.health is Health.QUARANTINED
 
 
-def drain_in_real_time(worker, clock, first=lambda: None):
-    """Let ``worker`` run between the polls of a stop. They count fake time, which
-    would otherwise run out before the worker had its turn."""
-
-    def poll(seconds):
-        first()
-        if not worker._exited.wait(seconds):
-            clock.sleep(seconds)
-
-    worker._sleep = poll
-
-
 @asynccontextmanager
 async def load_rig(adapter, tmp_path, *, switched_off=False):
     rig = Rig(adapter, tmp_path)
@@ -329,10 +318,7 @@ async def load_rig(adapter, tmp_path, *, switched_off=False):
         adapter.switch_off(rig.sim)
     async with running(rig.app, rig.session, rig.other):
         await settle(rig.app)
-        try:
-            yield rig
-        finally:
-            drain_in_real_time(rig.worker, rig.clock)
+        yield rig
 
 
 async def connect_identifies_before_any_write(r):
@@ -552,6 +538,8 @@ async def off_is_only_a_read_of_off(r):
         assert safe.structured_content["units"]["load"]["outputs"] == {"INPUT": live}
         if live != "off":
             assert a.panel_stop in text(result) and a.panel_stop in text(safe)
+        standing = any(a.panel_stop in notice for notice in r.state.notices)
+        assert standing == (live != "off")
         return live
 
     assert await stop() == "off"
@@ -938,6 +926,7 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     with patch.object(r.worker, "_turn_off_waiting", lambda: a.input in r.sent):
         interrupted = await r.tool("load_status")
     assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert "try again" in text(interrupted)
     assert r.sent == [a.remote, a.input, a.local] and not a.is_remote(r.sim)
     # Under a hold the takeover check itself reads the input.
     await r.hold()
@@ -1001,6 +990,15 @@ async def status_reports_unknown_for_what_it_could_not_read(r):
     assert all(value is None for value in data["readings"].values())
     assert all(value is None for value in data["trip_flags"].values())
     r.tap.answers.clear()
+    # The input read off just before the user unlocked the panel.
+    r.tap.after[a.input] = a.take_panel
+    r.mark()
+    data = (await r.tool("load_status")).structured_content
+    snapshot = (await r.status())["snapshot"]["channels"]["INPUT"]
+    assert data["input"] == snapshot["live"] == "unknown"
+    assert data["input_reason"] == snapshot["input_reason"]
+    assert "panel" in data["input_reason"] and r.worker.takeovers() == 0
+    assert r.sent.count(a.input) == r.sent.count(a.mode) == 1
     r.tap.answers[a.input] = [a.off_reply + a.on_reply]
     assert (
         (await r.tool("load_status")).structured_content["input"] == r.live == "unknown"
@@ -1030,7 +1028,7 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert not any("Beamfind didn't turn" in n for n in status["notices"])
     for notices in (status["notices"], r.state.notices):
         assert any("OCP" in n and "trip" in n for n in notices)
-        assert any("0" in n and "no protection" in n for n in notices)
+        assert any("read 0. Zero may mean no protection." in n for n in notices)
     r.tap.answers[a.measure] = [a.clear_reply]
     r.tap.answers[a.levels["amps"]] = [a.low_level]
     assert not (await r.tool("load_input_off")).is_error
@@ -1047,14 +1045,8 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
         r.mark()
         result = await r.tool("load_configure", mode=mode, setpoint=value)
         assert not result.is_error, text(result)
-        assert r.sent == [
-            *first,
-            a.input,
-            a.select[mode],
-            a.mode,
-            a.set_value[mode],
-            a.setpoints[mode],
-        ]
+        changes = [a.select[mode], a.mode, a.set_value[mode], a.setpoints[mode]]
+        assert r.sent == [*first, a.input, *changes]
         assert result.structured_content["mode"] == mode
         assert result.structured_content["setpoint"] == value
         assert not r.sim.input_on and r.live == "off"
@@ -1068,10 +1060,13 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     assert r.sent == [a.input, a.mode, a.set_value["cr"], a.setpoints["cr"]]
 
     # A different read-back is never success, even if the load stayed silent.
+    advice = "The change was not applied. SHORT is on. Turn it off at the panel first."
     r.tap.answers[a.set_value["cr"]] = [b""]
+    r.tap.answers[a.short] = [a.on_reply]
     assert not (await r.tool("load_configure", setpoint=7500)).is_error
     refused = await r.tool("load_configure", setpoint=0.05)
     assert refused.is_error and "7500" in text(refused) and "0.05" in text(refused)
+    assert advice in text(refused)
     r.tap.answers.clear()
 
     # If a stop arrives after the mode write, finish just its read-back.
@@ -1079,14 +1074,16 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     with patch.object(r.worker, "_turn_off_waiting", lambda: a.select["cv"] in r.sent):
         interrupted = await r.tool("load_configure", mode="cv", setpoint=30)
     assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert "try again" in text(interrupted)
     assert r.sent == [a.input, a.select["cv"], a.mode]
+    assert f"Settings sent before the failure: {a.select['cv']}" in text(interrupted)
 
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
     a.switch_short(r.sim)
     r.mark()
     refused = await r.tool("load_configure", mode="cc", setpoint=2)
     assert refused.is_error
-    assert "not applied: SHORT is on; turn it off at the panel first" in text(refused)
+    assert f"The load's mode now reads cv. {advice}" in text(refused)
     assert r.sent[:5] == [a.remote, a.input, a.select["cc"], a.mode, a.short]
     assert a.set_value["cc"] not in r.sent
 
@@ -1117,12 +1114,21 @@ async def configure_refuses_a_setpoint_past_the_bench_limits(r):
         r.mark()
         assert (await r.tool("load_configure", **args)).is_error
         assert r.sent == []
+    await r.reserve()  # No hand-back read after a refusal.
     r.tap.answers[a.mode] = [a.local_reply]
-    refused = await r.tool("load_configure", setpoint=1)
-    assert (
-        refused.is_error and "mode" in text(refused) and "load_status" in text(refused)
-    )
-    assert set(r.sent) <= {a.remote, a.local, a.input, a.mode}
+    for args, expected in (
+        ({"setpoint": 1}, [a.remote, a.input, a.mode]),
+        ({"mode": "cv", "setpoint": 1}, [a.input, a.select["cv"], a.mode]),
+    ):
+        r.mark()
+        refused = await r.tool("load_configure", **args)
+        assert refused.is_error and r.sent == expected
+        assert "mode" in text(refused) and "load_status" in text(refused)
+        if "mode" not in args:
+            assert "give mode as well" in text(refused)
+        assert r.live == "unknown" and r.worker.takeovers() == 0
+        reason = r.state.snapshot["channels"]["INPUT"]["input_reason"]
+        assert "panel" in reason and reason in text(refused)
     for reply, way in ((a.on_reply, "load_input_off"), (a.not_off[0], "load_status")):
         r.tap.answers[a.input] = [reply]
         r.mark()
@@ -1135,9 +1141,9 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
     a = r.adapter
     await r.reserve()
     # Even an unchanged setting that already reads as requested is a refusal.
-    for command, readback in (
-        (a.select["cc"], a.mode),
-        (a.set_value["cc"], a.setpoints["cc"]),
+    for command, readback, setting in (
+        (a.select["cc"], a.mode, "mode"),
+        (a.set_value["cc"], a.setpoints["cc"], "setpoint"),
     ):
         assert not (await r.tool("load_configure", mode="cc", setpoint=2)).is_error
         r.tap.answers[command] = [a.refused]
@@ -1145,25 +1151,60 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
         refused = await r.tool("load_configure", mode="cc", setpoint=2)
         assert (
             refused.is_error
-            and "ERR" in text(refused)
+            and f"ERR after the {setting}" in text(refused)
             and "load_status" in text(refused)
         )
         assert r.sent[0] == a.input and r.sent[-2:] == [command, readback]
         assert r.sent.count(command) == 1 and not r.sim.input_on
         r.tap.answers.clear()
     # An extra line after the input check could be the real input reply.
-    r.mark()
-    r.tap.answers[a.select["cc"]] = [a.on_reply]
-    uncertain = await r.tool("load_configure", mode="cc", setpoint=2)
-    assert uncertain.is_error and "load_status" in text(uncertain)
-    assert r.sent == [a.input, a.select["cc"], a.mode]
-    assert r.live == "unknown"
-    r.tap.answers.clear()
+    mode_sent = [a.input, a.select["cc"], a.mode]
+    for command, reply, value, sent, reason in (
+        (a.select["cc"], a.on_reply, 2, mode_sent, "load_status"),
+        (a.input, a.off_reply + a.on_reply, 2.001, [a.input], "2 A"),
+        (a.input, a.off_reply + a.on_reply, 2, [a.input], "An unexpected reply"),
+    ):
+        r.mark()
+        r.tap.answers[command] = [reply]
+        uncertain = await r.tool("load_configure", mode="cc", setpoint=value)
+        assert uncertain.is_error and reason in text(uncertain)
+        assert r.sent == sent and r.live == "unknown"
+        r.tap.answers.clear()
     r.mark()
     r.tap.after[a.set_value["cc"]] = a.lose_reply
     failed = await r.tool("load_configure", setpoint=2)
     assert failed.is_error and r.sent.count(a.set_value["cc"]) == 1
     assert r.live == "unknown"
+
+
+async def a_first_write_to_a_switched_off_load_leaves_no_hold(r):
+    a = r.adapter
+    await r.reserve()
+    assert r.state.identity is not None and r.state.remote == "local"
+    a.switch_off(r.sim)
+    failed = await r.tool("load_configure", mode="cv")
+    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert r.state.remote == "unknown"
+    a.switch_on(r.sim)
+    r.clock.sleep(5)
+    retried = await r.tool("load_configure", mode="cv")
+    assert not retried.is_error, text(retried)
+    assert retried.structured_content["mode"] == "cv" and r.worker.takeovers() == 0
+
+
+async def status_of_a_switched_off_load_says_it_isnt_answering(r):
+    a = r.adapter
+    assert r.state.identity is not None and r.live == "off"
+    a.switch_off(r.sim)
+    failed = await r.tool("load_status")
+    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert r.live == "unknown"
+    await r.is_absent()
+    a.switch_on(r.sim)
+    r.clock.sleep(5)
+    retried = await r.tool("load_status")
+    assert not retried.is_error, text(retried)
+    assert retried.structured_content["input"] == r.live == "off"
 
 
 async def a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on(r):
@@ -1341,6 +1382,33 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
     assert r.worker.takeovers() == takeovers and a.is_remote(r.sim)
 
 
+async def limits_lower_while_the_user_has_the_panel_names_bench_reclaim(
+    r, *, recorded=False, raise_limits=False
+):
+    tool = "load_limits_raise" if raise_limits else "load_limits_lower"
+    args = (
+        await _raise_args(r, amps=3)
+        if raise_limits
+        else {"limits": {"INPUT": {"amps": 1}}}
+    )
+    await r.hold()
+    r.adapter.take_panel(r.sim)
+    r.turn_on()
+    if recorded:
+        assert (await r.tool("load_status")).structured_content["input"] == "unknown"
+    r.mark()
+    with patch.object(
+        r.app.bench_file, "prepare", wraps=r.app.bench_file.prepare
+    ) as prepare:
+        result = await r.tool(tool, **args)
+    assert result.is_error and "bench_reclaim" in text(result), text(result)
+    assert "load_input_off" not in text(result)
+    assert r.sent == ([] if recorded else [r.adapter.input])
+    assert r.sim.input_on and not r.adapter.is_remote(r.sim)
+    prepare.assert_not_called()
+    assert not r.app.journal.operations()
+
+
 async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     a = r.adapter
     path = r.app.bench_file.path
@@ -1466,6 +1534,45 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
     off = await r.tool("load_limits_lower", limits={"INPUT": {"volts": 5}})
     assert not off.is_error and not r.sim.input_on, text(off)
     assert r.driver.policy("INPUT")["volts"] == 5
+
+
+async def protection_notices_follow_the_limits_in_force(r):
+    a = r.adapter
+    r.turn_on()
+    r.tap.answers = {a.levels["volts"]: [a.low_level], a.levels["amps"]: [a.zero_level]}
+    limits = {"INPUT": {"volts": 0.5}}
+    refused = await r.tool("load_limits_lower", limits=limits)
+    assert refused.is_error and "load_input_off" in text(refused)
+    notices = (await r.status())["notices"]
+    assert any("amps" in n and "no protection" in n for n in notices)
+    assert any("watts" in n and "320" in n for n in notices)
+    assert not any("protection in volts" in n for n in notices)
+    for part in ("1 V", "0.5 V", "0 A", "no protection", "320 W", "300 W"):
+        assert part in text(refused), text(refused)
+
+    # Once off, the same lower changes what the last 1 V reading means.
+    a.on_off(r.sim)
+    r.mark()
+    lowered = await r.tool("load_limits_lower", limits=limits)
+    assert not lowered.is_error, text(lowered)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.remote, a.input, a.local]
+    assert any("1 V" in n and "above the bench limit of 0.5 V" in n for n in notices)
+
+    args = await _raise_args(r, volts=1)
+    r.mark()
+    raised = await r.tool("load_limits_raise", **args)
+    assert not raised.is_error, text(raised)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.identify]
+    assert not any("protection in volts" in n for n in notices)
+    assert any("no protection" in n for n in notices)
+    assert any("320 W" in n and "300 W" in n for n in notices)
+
+    # A new connection to the same model has no readings of its own yet.
+    await r.unplug()
+    assert await r.read() == []
+    assert not any("protection in " in n for n in (await r.status())["notices"])
 
 
 async def _waiting_turn_off(r, name, **arguments):
@@ -1631,25 +1738,41 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     r.adapter.other_model(r.sim)
     refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "identity" in text(refused), text(refused)
+    assert r.live == "unknown"
     assert r.app.journal.operations()[-1]["status"] == "failed"
     assert load_bench(path).units["load"].limits == after
 
 
-async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r):
+async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False):
     lowered = await r.tool("load_limits_lower", limits={"INPUT": {"watts": 30}})
     assert not lowered.is_error, text(lowered)
     await r.arm()
     grant = r.app.arming.active(r.session.token)
-    r.turn_on()
+    if held:
+        await r.hold()
+    else:
+        r.turn_on()
     args = await _raise_args(r, amps=5, watts="none")
     assert args["change"] == (
         "load INPUT up to 30 V, 2 A and 30 W → up to 30 V, 5 A and"
         f" 300 W (the {r.driver.row.idn_model}'s rating)"
     )
+    observed = r.state.snapshot_at
+    if held:
+        # The takeover check sees the input change since the preview.
+        assert r.live == "off"
+        r.turn_on()
     r.mark()
     result = await r.tool("load_limits_raise", **args)
     assert not result.is_error, text(result)
-    assert r.sent == [r.adapter.identify] and r.sim.input_on
+    expected = [r.adapter.input, r.adapter.identify] if held else [r.adapter.identify]
+    assert r.sent == expected and r.sim.input_on
+    status = await r.status()
+    assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
+    assert any("INPUT was found on" in note for note in status["notices"])
+    assert status["observed_at"] == r.state.snapshot_at
+    if not held:
+        assert status["observed_at"] == observed
     assert r.app.arming.active(r.session.token).id == grant.id
     assert r.driver.policy("INPUT") == args["after"]["INPUT"]
     assert load_bench(r.app.bench_file.path).units["load"].limits == args["after"]
@@ -1662,12 +1785,16 @@ async def a_raise_yields_to_a_waiting_turn_off_before_disk_work(r):
 CHECKS = {
     check.__name__: check
     for check in (
+        limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
+        protection_notices_follow_the_limits_in_force,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
         limits_raise_needs_the_prompt_its_change_line_and_the_gate,
         a_raise_writes_nothing_to_the_load_and_ends_no_grant,
         a_raise_yields_to_a_waiting_turn_off_before_disk_work,
+        a_first_write_to_a_switched_off_load_leaves_no_hold,
+        status_of_a_switched_off_load_says_it_isnt_answering,
         configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back,
         configure_refuses_a_setpoint_past_the_bench_limits,
         an_err_after_a_set_is_reported_and_nothing_is_assumed,
@@ -1693,6 +1820,17 @@ CHECKS = {
         a_load_that_stops_answering_is_absent_until_it_answers,
     )
 }
+CHECKS["limits_lower_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim, recorded=True
+)
+CHECKS["limits_raise_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
+    recorded=True,
+    raise_limits=True,
+)
+CHECKS["a_raise_on_a_held_load"] = partial(
+    a_raise_writes_nothing_to_the_load_and_ends_no_grant, held=True
+)
 SWITCHED_OFF_AT_START = {
     a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on
 }
