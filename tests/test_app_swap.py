@@ -628,10 +628,15 @@ async def test_frozen_status_reads_old_layout_after_rename_failure(
 @pytest.mark.parametrize(
     ("old", "new", "expected"),
     [
-        (policy(5), policy(12), ("volts", "5", "12")),
-        (policy(5, cap=False), policy("none", cap=False), ("volts", "5", "none")),
-        (policy(5), policy(5, cap=False), ("supply_volts_cap", "true", "false")),
-        (policy(15), policy(12), ()),
+        (policy(5), policy(12), [("volts", "5", "12")]),
+        (policy(5, cap=False), policy("none", cap=False), [("volts", "5", "none")]),
+        (policy(5), policy(5, cap=False), [("supply_volts_cap", "true", "false")]),
+        (
+            policy(5),
+            policy(12, cap=False),
+            [("volts", "5", "12"), ("supply_volts_cap", "true", "false")],
+        ),
+        (policy(15), policy(12), []),
     ],
 )
 async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
@@ -655,11 +660,8 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         notices = app.hand_raised.get("supply", [])
-        if expected:
-            [line] = notices
-            assert all(part in line for part in ("CH1", "raised by hand", *expected))
-        else:
-            assert not notices
+        for line, parts in zip(notices, expected, strict=True):
+            assert all(part in line for part in ("CH1", "raised by hand", *parts))
         status = await client.call_tool("supply_status", {})
         bench = await client.call_tool("bench_status", {})
         assert not status.is_error and not bench.is_error
