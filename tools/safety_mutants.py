@@ -1516,12 +1516,17 @@ MUTANTS = (
         "SETUP_LOWER_KEEPS_GRANTS",
         "a lower ends no grant, so one above the new limits still approves an"
         " armed output_on",
-        "WithGrant",
+        # WithGrant finds it by chance, usually in under a minute, and once not at all.
+        None,
         ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
+        _on_each_layout(
+            f"{_PROPERTY}::test_a_lower_ends_a_grant_above_its_limits[{{layout}}]"
+        ),
+        "assert problems == expected",
     ),
     Mutant(
         "SETUP_LOWER_KEEPS_GRANTS_AIMED",
-        "SETUP_LOWER_KEEPS_GRANTS, judged by the regression aimed at it",
+        "SETUP_LOWER_KEEPS_GRANTS, judged by a lower of the current",
         None,
         ((_LIMITS_TOOLS, _REVOKE_EXCEEDING, "            ended = []\n"),),
         _on_each_layout(
