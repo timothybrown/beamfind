@@ -461,7 +461,7 @@ class OwonOELFamily(LoadDriver):
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
         reply's own digits. A whole line could be a reply, unless it is a refusal or
-        only a fault message."""
+        only a fault message, or came before the identity on this connection."""
         take = getattr(ctx.transport, "take_unsolicited", None)
         messages = []
         restarted = could_be_reply = refused = False

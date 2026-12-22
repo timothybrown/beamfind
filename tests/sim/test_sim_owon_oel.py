@@ -451,7 +451,7 @@ def test_output_is_lost_with_the_cable_out_or_the_port_closed():
     sim.power_cycle()
     load.clock.sleep(0.5)
     load.reopen()
-    assert load.read(0) == b""
+    assert load.read(0) == b"z\n"
     assert load.read(1).startswith(b"enter rtos \n")
     assert load.exchange("*IDN?") == IDN
 

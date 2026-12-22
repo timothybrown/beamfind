@@ -19,6 +19,9 @@ from beamfind.transports.serial import LineSettings
 
 _SETTLED = " Settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
 _OPEN = " Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
+# What a second day at the bench showed, and what it left open.
+_SETTLED_LATER = " Settled on the bench (OEL1520, V1.5.0, 2026-12-22)."
+_OPEN_LATER = " Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-22)."
 
 SIM_ASSUMPTIONS: list[str] = [
     (
@@ -117,6 +120,15 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Mains off leaves the USB port up but silent. At power-up nine LF lines"
         " arrive unasked in three bursts about 180 and 850 ms apart." + _SETTLED
+    ),
+    (
+        "A port that was closed over a power cycle and opened again gave a line of"
+        " just z, then startup lines. Later replies were clean. The bench showed this"
+        " once." + _SETTLED_LATER
+    ),
+    (
+        "That z looks like the end of a startup line that the opening cut short."
+        " Assume a port opened while the load starts always gets one." + _OPEN_LATER
     ),
     (
         "After a power cycle the load is local with the input off. It keeps the"
@@ -463,11 +475,14 @@ class SimOwonOEL:
         self._sent: deque[tuple[float, bytes]] = deque()
 
     def port_opened(self, now: float) -> None:
-        """Discard output through the open time, including time spent closed."""
+        """Discard output through the open time, including time spent closed. While
+        the load starts, the end of a line cut short is left."""
         with self._lock:
             self._advance(now)
             while self._sent and self._sent[0][0] <= now:
                 self._sent.popleft()
+            if self.powered and now < self._ready_at and self._pending:
+                self._sent.append((now, b"z\n"))
 
     @property
     def gone(self) -> bool:
