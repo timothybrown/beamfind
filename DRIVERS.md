@@ -76,7 +76,7 @@ run the check before each restart.
 
 ### The checks at the bench
 
-A person does these checks, never the agent.
+A person does these checks at the instrument, asking Claude for each call and answering every prompt.
 
 **If a check fails, or an output's state is unknown, treat the output as on.** Stop it at the panel,
 isolate it from its circuit and see that it's off. Only then look for the cause. Don't go on to the
@@ -85,8 +85,9 @@ next check.
 1. **Learn the panel's stop action** and how to tell that it worked. Many output keys toggle.
 2. **With the outputs off and nothing connected,** compare the model, firmware and every reading with the
    instrument itself.
-3. **Still with nothing connected, ask for a setting or a turn-on preview above a bench limit,** and see it
-   refused. Approve nothing for this check.
+3. **Still with nothing connected, ask for a turn-on preview above a bench limit,** and see it refused. If
+   the driver has no preview, ask for a setting above the limit. (A generator accepts such a setting while
+   it's off, and refuses only the turn-on.) Approve nothing for this check.
 4. **Turn on once,** at low limits and with a short timer, into something that can take the instrument's
    full output. Wire it with the power off and isolated. For a load, limit its source too. Stay within
    reach of the stop action. Compare the readings with the display.

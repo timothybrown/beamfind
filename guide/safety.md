@@ -71,7 +71,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 
 ### Turning off is never blocked
 
-Only a safety problem can get in the way of a turn-off. **One instrument's own turn-off can be refused:** when another session holds the instrument, when its identity check fails or, on some instruments, when Beamfind has set it aside after a fault. The refusal points to `bench_safe`, which goes past another session's hold. It checks identity too before it writes, so read its result, and [stop at the panel](#bench-safety-rules) what it can't confirm off.
+**`bench_safe` goes past every session's hold.** Only an instrument that doesn't answer or fails its identity check can keep it from a turn-off. **One instrument's own turn-off can be refused:** when another session holds the instrument, when its identity check fails or, on some instruments, when Beamfind has set it aside after a fault. The refusal points to `bench_safe`. Read its result, and [stop at the panel](#bench-safety-rules) what it can't confirm off.
 
 **No turn-off needs an approval of Beamfind's.** Claude Code's ordinary permission may still ask, as for any tool. So [allow `bench_safe` and your instruments' off tools](install.md#6-choose-which-unmarked-tools-to-allow) beforehand.
 
