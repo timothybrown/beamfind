@@ -598,6 +598,29 @@ _LOAD_STOP = (
     "            return report\n"
     "        finally:\n"
 )
+_LOAD_COMMIT = (
+    "                op_id = ctx.commit(\n"
+    "                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s\n"
+)
+_LOAD_COMMITTED = (
+    "        if ctx.op_id is None:\n"
+    '            raise Refused(f"{what} can be sent only after this call\'s commit")\n'
+)
+_LOAD_FAMILY_COMMITTED = (
+    "        if ctx.op_id is None:\n"
+    '            raise Refused("The input is turned on only after the call\'s commit.")\n'
+)
+_LOAD_SET_LEVELS = (
+    "            for quantity in QUANTITIES:\n"
+    "                level = getattr(levels, quantity)\n"
+)
+_LOAD_COMPARE_LEVELS = (
+    "        for quantity in QUANTITIES:\n"
+    "            wanted, level = getattr(approved, quantity), found[quantity]\n"
+)
+_NO_AMPS = ("in QUANTITIES:", 'in ("volts", "watts"):')
+_LOAD_READ_OFF = '        if live == "off":\n            ctx.unit.turned_on_by = {}\n'
+_LOAD_IDENTIFY = '        self._framing = None\n        self._record(ctx, "unknown")\n'
 _LOAD_CABLE_IDS = (
     "        if (\n"
     "            found_vid.lower() != vid.strip().lower()\n"
@@ -3178,6 +3201,95 @@ MUTANTS = (
         ),
         _load_check("a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way"),
         "assert result.is_error and a.off in r.sent",
+    ),
+    Mutant(
+        "LOAD_ON_BEFORE_COMMIT",
+        "a load's turn-on sends INP 1 before ctx.commit journals the intent",
+        "ScopeNoTrouble",
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_COMMIT,
+                '                with self._energizing(ctx, "input"):\n'
+                "                    self.send_on(ctx)\n" + _LOAD_COMMIT,
+            ),
+            (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
+            (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
+        ),
+    ),
+    Mutant(
+        "LOAD_LEVEL_SKIPPED",
+        "a load's turn-on neither sets nor compares its trip level in amps",
+        "ScopeNoTrouble",
+        (
+            (_LOAD_DRIVER, _LOAD_SET_LEVELS, _LOAD_SET_LEVELS.replace(*_NO_AMPS)),
+            (
+                _LOAD_DRIVER,
+                _LOAD_COMPARE_LEVELS,
+                _LOAD_COMPARE_LEVELS.replace(*_NO_AMPS),
+            ),
+        ),
+    ),
+    Mutant(
+        "LOAD_LIVE_UNCOVERED",
+        "a live load change goes on with no cover, inside whatever the load holds",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        approved = self._require_cover(ctx, arming)\n",
+                (
+                    "        approved = Approved(\n"
+                    "            self.read_mode(ctx), Levels(**self.read_levels(ctx))\n"
+                    "        )\n"
+                ),
+            ),
+            (
+                _LOAD_DRIVER,
+                (
+                    "        self._require_cover(ctx, arming)"
+                    "  # it can have ended during those reads\n"
+                ),
+                "",
+            ),
+        ),
+        _load_check(
+            "a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way",
+            "another_session",
+        ),
+        "assert refused.is_error, text(refused)",
+    ),
+    Mutant(
+        "LOAD_READING_KEPT",
+        "a new connection to the load starts from the last off that it read",
+        "ScopeNoTrouble",
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_READ_OFF,
+                _LOAD_READ_OFF + "            self._kept = ctx.unit.snapshot\n",
+            ),
+            (
+                _LOAD_DRIVER,
+                _LOAD_IDENTIFY,
+                (
+                    _LOAD_IDENTIFY
+                    + '        ctx.unit.snapshot = getattr(self, "_kept", ctx.unit.snapshot)\n'
+                ),
+            ),
+        ),
+    ),
+    Mutant(
+        "LOAD_TIMER_UNRECORDED",
+        "a load's turn-on journals its timer and never starts it",
+        "ScopeNoTrouble",
+        (
+            (
+                _LOAD_DRIVER,
+                "                self.timer.begin(op_id, on.plan)\n",
+                "",
+            ),
+        ),
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
