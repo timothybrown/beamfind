@@ -555,7 +555,7 @@ def apply_changes(
         for line, settings in digital.lines.items():
             if asked := settings.model_dump(exclude_none=True):
                 result.digital.lines[line] = _settings(
-                    asked, driver.change_line(ctx, line, **asked)
+                    asked, driver.line_set(ctx, line, **asked)
                 )
 
     if timebase := args.timebase.model_dump(exclude_none=True):

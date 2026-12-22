@@ -147,11 +147,7 @@ ARM_NOTE = (
 
 
 # Added to REUSED_NOTE for digital lines.
-LINES_REUSED_NOTE = (
-    "The digital lines' labels and thresholds were read now too. Beamfind can't see a "
-    "line turned on at the panel, so if one was turned on after this record was taken, "
-    "the digital data may be older than the record."
-)
+LINES_REUSED_NOTE = "The digital lines' labels and thresholds were read now too."
 NOT_AVERAGED_NOTE = (
     "The digital lines aren't averaged. Their record is from a single acquisition, and "
     "which one is unknown."
@@ -1450,7 +1446,7 @@ def _cleanup(
 def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> None:
     for name in names:
         if name in _LINES:
-            read = driver.change_line(ctx, name, enabled=True)
+            read = driver.line_set(ctx, name, enabled=True)
         else:
             read = driver.channel_set(ctx, name, ChannelChange(enabled=True))
         if read.enabled is not True:
