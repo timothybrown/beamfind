@@ -13,6 +13,7 @@ Focus item, a ruling, or the design.
 import json
 import re
 import threading
+import time
 
 import anyio
 import pytest
@@ -831,6 +832,7 @@ async def test_arm_identifies_units_before_granting(tmp_path, clock, session):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -1369,6 +1371,7 @@ async def test_armed_call_refuses_command_live_and_destructive_tools(
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     assert built.registry.get("command_live").effect is Effect.ENERGIZE
@@ -1463,7 +1466,7 @@ async def test_armed_call_for_a_unit_not_in_the_grant_refused(tmp_path, clock, s
 def test_authorize_refuses_anything_but_energize_on_the_arming_route(tmp_path):
     """Defence in depth: a grant covers energizing actions only, never a
     destructive one, whatever the tool."""
-    built = App(example(tmp_path))
+    built = App(example(tmp_path), boot=time.monotonic)
     grant = built.arming.grant(
         "t",
         "l",
@@ -2247,6 +2250,7 @@ def recall_bench(example_config, unit_config, clock, layout: str) -> App:
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         hand_back_poll_s=None,
     )
