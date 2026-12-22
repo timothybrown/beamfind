@@ -403,7 +403,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " redundant SETH group to keep :SET out of the text. The bench included"
         " it even then. Expect the clock input write to turn a saved state"
         " trigger back into a pattern (user manual p. 68). Check by restoring a"
-        " setup clocked on D8 and reading its clock back. "
+        " setup clocked on D8 and reading its clock back. The bench never sent SET?"
+        " with the data source on DIGital, nor replayed a setup that holds it."
+        " Assume both go as with a channel. Check by doing both after a digital"
+        " transfer. "
         "Not yet settled on the bench."
     ),
     (
