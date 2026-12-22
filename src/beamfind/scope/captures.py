@@ -14,6 +14,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
+from decimal import ROUND_HALF_EVEN, Context, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Self
 
@@ -179,6 +180,20 @@ def _real_directory(path: Path, what: str) -> bool:
     return True
 
 
+def digital_time(t0_s: float, dt_s: float) -> Callable[[int], float]:
+    """Return a function giving a sample's time in seconds to 12 significant digits."""
+    origin = Decimal(repr(t0_s))
+    step = Decimal(repr(dt_s))
+    context = Context(prec=12, rounding=ROUND_HALF_EVEN)
+
+    def sample_time(index: int) -> float:
+        # Round only after adding the origin so an edge at the trigger stays at zero.
+        when = step.fma(index, origin, context=context)
+        return float(when) if when else 0.0
+
+    return sample_time
+
+
 def digital_changes(words: numpy.ndarray, mask: int) -> Iterator[tuple[int, int, int]]:
     """Yield (index, masked word, changed bits) for the first sample and each
     change. Indices start at zero, also when given a slice of a record."""
@@ -296,10 +311,11 @@ class CaptureStaging:
             filename = "digital-changes.csv"
             files = DigitalFiles("digital.bin", filename)
             changes = DigitalChanges("written", rows)
+            sample_time = digital_time(t0_s, dt_s)
             with (self._staging.path / filename).open("w", encoding="ascii") as file:
                 file.write("index,time_s,word,changed\n")
                 for index, word, changed in digital_changes(words, mask):
-                    when = t0_s + index * dt_s
+                    when = sample_time(index)
                     file.write(f"{index},{when:.12g},0x{word:04x},0x{changed:04x}\n")
         else:
             files = DigitalFiles("digital.bin", None)

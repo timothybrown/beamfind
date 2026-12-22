@@ -9,6 +9,7 @@ import re
 import shutil
 import time
 from contextlib import ExitStack
+from fractions import Fraction
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -604,7 +605,7 @@ def test_digital_changes_match_the_words_across_pieces(tmp_path):
     for i, sample in enumerate(words):
         word = int(sample) & 0x8001
         if i == 0 or word != previous:
-            when = -0.005 + i * 1.23456789012345e-7
+            when = Fraction(i * 123_456_789_012_345, 10**21) - Fraction(1, 200)
             expected.append(f"{i},{when:.12g},0x{word:04x},0x{previous ^ word:04x}")
         previous = word
     path = store.root / record.id / "digital-changes.csv"
@@ -615,6 +616,43 @@ def test_digital_changes_match_the_words_across_pieces(tmp_path):
         (1, 0, 1),
         (2, 0x8000, 0x8000),
         (3, 0x8001, 1),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("t0_s", "trigger", "first_time"),
+    [(-0.0075, 937_500, "-0.0075"), (-0.005, 625_000, "-0.005")],
+)
+def test_digital_change_times_at_the_trigger(tmp_path, t0_s, trigger, first_time):
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
+    data = b"\x00\x00" * (trigger - 1) + b"\x01\x00\x00\x00\x01\x00"
+    with store.stage() as stage:
+        add_digital(stage, data, t0_s=t0_s, dt_s=8e-9)
+        record = publish(stage, clock)
+    path = store.root / record.id / "digital-changes.csv"
+    assert path.read_text().splitlines() == [
+        "index,time_s,word,changed",
+        f"0,{first_time},0x0000,0x0000",
+        f"{trigger - 1},-8e-09,0x0001,0x0001",
+        f"{trigger},0,0x0000,0x0001",
+        f"{trigger + 1},8e-09,0x0001,0x0001",
+    ]
+
+
+def test_digital_change_times_after_a_long_delay(tmp_path):
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
+    with store.stage() as stage:
+        add_digital(stage, b"\0\0\1\0\0\0", t0_s=50.0, dt_s=1.25e-9)
+        record = publish(stage, clock)
+    path = store.root / record.id / "digital-changes.csv"
+    # The second sample is exactly halfway between two 12-digit times.
+    assert path.read_text().splitlines() == [
+        "index,time_s,word,changed",
+        "0,50,0x0000,0x0000",
+        "1,50.0000000012,0x0001,0x0001",
+        "2,50.0000000025,0x0000,0x0001",
     ]
 
 
@@ -690,9 +728,9 @@ def test_digital_full_record_at_the_change_limit(tmp_path):
         assert next(file) == "index,time_s,word,changed\n"
         for row, line in enumerate(file):
             i = row * 5
-            assert line == (
-                f"{i},{-0.005 + i * 8e-9:.12g},0x{row % 2:04x},0x{int(row != 0):04x}\n"
-            )
+            # Rows are 40 ns apart, with row 125,000 at the trigger.
+            when = Fraction(row - 125_000, 25_000_000)
+            assert line == f"{i},{when:.12g},0x{row % 2:04x},0x{int(row != 0):04x}\n"
     assert row == 249_999
 
 
