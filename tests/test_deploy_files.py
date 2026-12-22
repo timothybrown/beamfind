@@ -229,7 +229,7 @@ def bench_config(tmp_path):
 
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
-    assert set(bench.units) == {"supply", "scope", "meter", "afg"}
+    assert set(bench.units) == {"supply", "scope", "meter", "afg", "load"}
     afg = bench.units["afg"]
     assert afg.driver == "tek_afg"
     assert afg.usb_serial == afg.instrument_serial == "1234567"

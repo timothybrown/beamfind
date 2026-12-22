@@ -1,0 +1,21 @@
+{
+  "alphabetical": 70,
+  "group_tables": 70,
+  "corrections": {
+    "[SOURce:]VOLTage[:LEVel]ON": "[SOURce:]VOLTage:[LEVel:]ON",
+    "[SOURce:]DYNamic:HIGH:DEWLl": "[SOURce:]DYNamic:HIGH:DWELl",
+    "[SOURce:]DYNamic:LOW:DEWLl": "[SOURce:]DYNamic:LOW:DWELl"
+  },
+  "only_in_alphabetical": [],
+  "only_in_group_tables": [],
+  "extraction_errors": 0,
+  "error_rate": 0.0,
+  "checked": "2026-12-21",
+  "notes": {
+    "method": "OWON OEL15&30&60 Series Programming Manual V1.0.2. The manual has no alphabetical index or Group fields. Built by hand from the command list under DRIVERS.md section 5. Checked each header, section and printed page against the rendered contents (pp. i–iii) and the PDF headings and footers (pp. 8–57).",
+    "count": "The contents list 18, 26 and 26 commands on pp. i, ii and iii. Each of the 70 headings appears once. Groups use the most specific section title. The chapter lists on pp. 7, 9, 12–14, 53 and 56 give the same 70 after the three spelling corrections.",
+    "joins": "Omit arguments and keep the question mark on query-only headings. A setting and its readback share one heading. Join the split AMPLitude in CURR:LIM on p. 26. The 26 next to its argument on p. ii is the page number. Preserve the leading colons and optional source spellings on pp. 37–52 and 57.",
+    "spellings": "Use the contents and individual headings for VOLT:ON (p. 21) and both DWELl commands (pp. 32–33). The source list drops a colon on p. 12 and transposes letters on p. 13. On p. 10 the local and remote examples add question marks absent from the headings and formats. On p. 15 the FUNC format also lists MODE, which has a separate heading.",
+    "scope": "The manual omits *OPC? and SYST:ERR?, answered by the OEL1520 on V1.5.0 on 2026-12-21. It also omits *TRG, *SAV, *RCL and *CLS. These six catalog entries have no printed page or index row."
+  }
+}

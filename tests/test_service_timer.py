@@ -1,0 +1,209 @@
+"""The shared service timer (``beamfind.service_timer``): the generator's timer
+runs on it in the generator's own words, and the App finds a timed driver by its
+hook, ``Driver.service_timer``, never by its class."""
+
+import inspect
+import json
+
+import pytest
+from conftest import FakeClock
+
+from beamfind import service_timer
+from beamfind.app import App
+from beamfind.config import BenchConfig
+from beamfind.generator.driver import GeneratorDriver
+from beamfind.instruments.base import Driver
+from beamfind.instruments.keithley2230 import Keithley2230
+from beamfind.instruments.loader import load_drivers
+from beamfind.meter.driver import MeterDriver
+from beamfind.scope.driver import ScopeDriver
+from beamfind.service_timer import TimerHooks
+from tests.generator.test_timer import SERIAL, clock_text, make_book, turn_on
+from tests.test_generator_grants import SleepingClock
+from tests.test_server import running, settle, sim_on, wait_for
+
+pytestmark = pytest.mark.anyio
+
+
+class TimedSupply(Keithley2230):
+    """The 2230's driver with a service timer of its own on CH1: not a
+    generator, so only its hook can tell the App it is timed. Its turn-off
+    records the channel and reads it off."""
+
+    instrument_label = "supply"
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.timer: service_timer.TimerBook | None = None
+        self.state = None
+        self.turned_off: list[tuple[str, bool]] = []
+
+    def service_timer(self) -> TimerHooks:
+        return TimerHooks(new_book=self._new_book, turn_off=self._turn_off)
+
+    def _new_book(self, unit, state_dir, *, state, **options):
+        self.state = state
+        self.timer = service_timer.TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            ["CH1"],
+            state_dir,
+            instrument="supply",
+            off_tool=f"{unit}_output_off",
+            **options,
+        )
+        return self.timer
+
+    def _turn_off(self, ctx, channel, *, emergency, sending):
+        with sending():
+            self.turned_off.append((channel, emergency))
+        return "off"
+
+
+def supply_app(tmp_path, unit_config, clock, **clocks) -> App:
+    """A simulated bench with one supply, ``supply``, on ``clock``."""
+    return App(
+        BenchConfig(units={"supply": unit_config()}, state_dir=tmp_path),
+        simulate=True,
+        sims={"supply": sim_on(clock)},
+        monotonic=clock.monotonic,
+        sleep=clock.sleep,
+        wall=clock.wall,
+        hand_back_poll_s=None,
+        **clocks,
+    )
+
+
+def test_a_book_refuses_a_timer_for_another_instrument(tmp_path):
+    clock = FakeClock()
+    book = make_book(tmp_path, clock)
+    stray = service_timer.TimerPlan(
+        "7654321", ("CH1",), 60, clock.monotonic() + 60, clock.wall() + 60
+    )
+    refusal = "names serial 7654321. This generator has serial 1234567."
+    with pytest.raises(ValueError, match=refusal):
+        book.begin("op-1", stray)
+
+
+def test_a_stopped_timer_says_automatic_turn_off_is_unavailable(tmp_path):
+    clock, notices = FakeClock(), []
+
+    def edit(change):
+        notices[:] = change(list(notices))
+
+    book = make_book(tmp_path, clock, edit_notices=edit)
+    turn_on(book, "op-1", 60)
+    due = clock_text(clock.wall() + 60)
+    clock.sleep(60)
+    book.stopped()
+    assert notices == [
+        (
+            "afg's service timer stopped unexpectedly. Automatic turn-off is"
+            " unavailable until the service restarts. Use afg_output_off or"
+            " bench_safe and check the result."
+        ),
+        (  # and nothing about trying again
+            f"Service timer: afg CH1 was due to turn off at {due}."
+            " Beamfind has not confirmed a stop it sent."
+        ),
+    ]
+    with pytest.raises(service_timer.TimerStopped, match="afg's service timer has"):
+        book.plan(["CH1"], 60)
+
+
+def test_an_unsaved_end_record_says_what_a_restart_may_do(tmp_path):
+    def full(path, value):
+        raise OSError("disk full")
+
+    book = make_book(tmp_path, FakeClock(), write=full)
+    turn_on(book, "op-1", 60)
+    assert book.verified_off("CH1", book.before_off("CH1")) is True
+    assert book.write_end_record() == (
+        "Beamfind confirmed the stop on afg but could not save that confirmation"
+        " (disk full). After a restart it may request another stop."
+    )
+
+
+def test_an_unreadable_timer_keeps_the_instrument_busy(tmp_path):
+    book = make_book(tmp_path, FakeClock())
+    book.restore(None, why="can't read it")
+    assert book.busy_reasons() == [
+        (
+            "afg CH1 may have a timer pending (the journal couldn't be read at"
+            " start). Use afg_output_off or bench_safe and check that CH1 reads off."
+        )
+    ]
+
+
+async def test_the_app_finds_a_timed_driver_by_its_hook(
+    tmp_path, monkeypatch, unit_config
+):
+    monkeypatch.setattr(
+        "beamfind.app.load_drivers", lambda drivers_dir: {"keithley2230": TimedSupply}
+    )
+    clock = SleepingClock()
+    # Its timer needs a boot clock beside a custom monotonic one, as a generator's.
+    unbooted = supply_app(tmp_path / "unbooted", unit_config, clock)
+    with pytest.raises(RuntimeError) as refused:
+        await unbooted.start()
+    assert str(refused.value) == (
+        "A supply timer needs an explicit boot clock with a custom monotonic clock."
+    )
+
+    app = supply_app(tmp_path, unit_config, clock, boot=clock.boot)
+    driver = app.drivers["supply"]
+    assert not isinstance(driver, GeneratorDriver)
+    async with running(app):
+        await settle(app)
+        worker = app.workers["supply"]
+        # Start-up asked the driver for its book, with its worker's state, and
+        # runs its timer; the worker keeps turn-offs through a drain.
+        book = driver.timer
+        assert book is not None and book.clock == clock.boot
+        assert driver.state is worker.state
+        assert app._timed_units() == {"supply": book}
+        assert len(app._timer_tasks) == 1
+        assert worker._drain_turn_offs is True
+        # Each new connection reaches its book.
+        assert book.connections == worker.state.generation >= 1
+        # A due timer is turned off through the hook's turn-off, which ends it.
+        turn_on(book, "start", 1)
+        clock.sleep(1)
+        await wait_for(lambda: driver.turned_off)
+        await settle(app)
+        assert driver.turned_off == [("CH1", False)]
+        assert book.pending_op("CH1") is None
+        record = json.loads(book.path.read_text())
+        assert record["ended"] == [
+            {"serial": SERIAL, "channel": "CH1", "op_id": "start"}
+        ]
+
+
+async def test_a_driver_without_the_hook_gets_no_timer(tmp_path, unit_config):
+    # The generators declare the hook; the supply, scope and meter drivers keep
+    # the base's.
+    kinds = (GeneratorDriver, Keithley2230, ScopeDriver, MeterDriver)
+    seen = set()
+    for cls in load_drivers(None).values():
+        declared = inspect.getattr_static(cls, "service_timer")
+        for kind in kinds:
+            if issubclass(cls, kind):
+                seen.add(kind)
+                where = GeneratorDriver if kind is GeneratorDriver else Driver
+                assert declared is vars(where)["service_timer"], cls
+    assert seen == set(kinds)
+    # A bench with no timed driver starts on a custom monotonic clock alone.
+    clock = FakeClock()
+    app = supply_app(tmp_path, unit_config, clock)
+    driver = app.drivers["supply"]
+    assert driver.service_timer() is None
+    async with running(app):
+        await settle(app)
+        worker = app.workers["supply"]
+        # Connected, with no book for the connection to reach, no timer loop
+        # and the drain as before.
+        assert worker.state.generation >= 1
+        assert app._timed_units() == {}
+        assert app._timer_tasks == [] and app._timer_supervisor is None
+        assert worker._drain_turn_offs is False
+    assert not list(tmp_path.glob("timer-ended-*.json"))

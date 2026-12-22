@@ -71,10 +71,10 @@ and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown
 its health when it isn't OK). An intent a previous instance left without an outcome
 doesn't count: no later instance writes it, so it would keep the bench busy for good;
 ``bench_status`` keeps reporting it, and an output it left on is a driver's reason.
-Before the final check, a free supply whose panel was handed back gets a passive
-snapshot through its worker. The final check reads memory only. The lock is tried
-without blocking (a thread may hold it saving the leases), again every ``POLL_S``,
-and after ``LEASES_WAIT_S`` the answer is not idle.
+Before the final check, a free instrument whose driver has an ``idle_read`` and whose
+panel was handed back is read through its worker. The final check reads memory only.
+The lock is tried without blocking (a thread may hold it saving the leases), again
+every ``POLL_S``, and after ``LEASES_WAIT_S`` the answer is not idle.
 
 **Restarting by tool** (``bench_restart``). Only when systemd's socket activation
 passed the socket, so that systemd starts the service again, does ``main`` serve with
@@ -136,7 +136,6 @@ from beamfind.benchfile import (
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
-from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
 from beamfind.workers import OWN_ITEM_S, Authority, Health
@@ -788,15 +787,15 @@ class Control:
 
 
 async def _idle_reads(app: App) -> dict[str, dict]:
-    """Read free panels without waiting behind a running call or taking a
-    panel back from its owner. Only a successful read counts for this check."""
+    """Read free panels, where the driver has an ``idle_read``, without waiting
+    behind a running call or taking a panel back from its owner. Only a successful
+    read counts for this check."""
     fresh = {}
     for name, worker in app.workers.items():
         driver = app.drivers[name]
         state = worker.state
         if (
-            not isinstance(driver, Keithley2230)
-            or state.remote == "held"
+            state.remote == "held"
             or state.health is not Health.OK
             or state.busy is not None
             or state.queued
@@ -804,8 +803,11 @@ async def _idle_reads(app: App) -> dict[str, dict]:
         ):
             continue
         try:
+            read = driver.idle_read()
+            if read is None:
+                continue
             snapshot = await worker.submit(
-                driver.idle_snapshot,
+                read,
                 label="idle",
                 authority=Authority(None, "idle", "none"),
                 writes=False,
@@ -920,7 +922,7 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
         reasons.append(f"health {state.health}")
     try:
         driver = app.drivers[name]
-        if isinstance(driver, Keithley2230):
+        if driver.idle_read() is not None:
             hold = app.try_hold(name)
             trusted = hold not in (None, "taken_back") and (
                 held_since_read(state.remote, state.remote_since, state.snapshot_at)

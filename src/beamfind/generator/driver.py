@@ -7,11 +7,16 @@ import time
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import AbstractContextManager, nullcontext
 from decimal import Decimal
+from functools import partial
+from pathlib import Path
 from typing import ClassVar, NoReturn
+
+import anyio.to_thread
 
 from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
+from beamfind.cover import Cover, CoverBook
 from beamfind.effects import Effect
 from beamfind.generator.hooks import GeneratorHooks, WaveformHooks
 from beamfind.generator.levels import (
@@ -30,15 +35,11 @@ from beamfind.generator.levels import (
     peaks,
     resolve_limits,
 )
-from beamfind.generator.limit_changes import (
-    FailedRaise,
-    prepare_limits,
-    yield_to_turn_off,
-)
+from beamfind.generator.limit_changes import LIMITS_WORDS
 from beamfind.generator.live import (
+    COVER_REASONS,
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
-    Cover,
     approval_notes,
     clock_text,
     describe,
@@ -48,7 +49,7 @@ from beamfind.generator.live import (
     predict,
     proposed_envelope,
 )
-from beamfind.generator.timer import TimerBook, TimerPlan, TimerStopped
+from beamfind.generator.timer import TimerBook
 from beamfind.generator.types import (
     ArbLoadArgs,
     ArbLoadResult,
@@ -77,6 +78,7 @@ from beamfind.generator.types import (
     TriggerArgs,
     TriggerResult,
 )
+from beamfind.generator.waveform_file import read_waveform
 from beamfind.instruments.base import (
     IDN_ENTRY,
     CallContext,
@@ -89,7 +91,15 @@ from beamfind.instruments.base import (
     tool,
     tool_effects,
 )
+from beamfind.limit_changes import (
+    FailedRaise,
+    complete_policies,
+    lower_policies,
+    prepare_limits,
+    yield_to_turn_off,
+)
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.service_timer import TimerHooks, TimerPlan, TimerStopped
 from beamfind.transports.base import AmbiguousIO, DeviceGone
 from beamfind.workers import (
     Cancelled,
@@ -397,17 +407,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         }
 
     def _complete_policies(self, tables: LimitTables) -> LimitTables:
-        if tables.keys() != self.unit.limits.keys():
-            raise ToolError(
-                f"Give high, low and load for exactly {', '.join(self.unit.limits)}."
-            )
-        try:
-            return {
-                ch: dict(self.limits_model.parse_complete(ch, table))
-                for ch, table in tables.items()
-            }
-        except LimitsError as e:
-            raise ToolError(str(e)) from e
+        return complete_policies(self, tables, LIMITS_WORDS)
 
     def _proposed_change(self, after: LimitTables) -> str:
         before = {ch: self.policy(ch) for ch in self.unit.limits}
@@ -1149,6 +1149,39 @@ class GeneratorDriver(GeneratorHooks, Driver):
         )
         return report.outputs.get(channel, "unknown")
 
+    def service_timer(self) -> TimerHooks:
+        """A generator's outputs have a service timer, which every turn-on and
+        live change arms: the App makes its book at start-up (``_new_timer``),
+        and the timer's item turns a channel off with ``turn_off_channel``."""
+        return TimerHooks(new_book=self._new_timer, turn_off=self.turn_off_channel)
+
+    def _new_timer(
+        self,
+        unit: str,
+        state_dir: Path,
+        *,
+        state: UnitState,
+        clock: Callable[[], float],
+        wall: Callable[[], float],
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None],
+        on_change: Callable[[], None],
+    ) -> TimerBook:
+        """The generator's book, kept as ``timer``: for the instrument's serial
+        and every channel, refreshing ``state``'s timer flags whenever the
+        obligations change (``refresh_timers``)."""
+        self.timer = TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            self.unit.limits,
+            state_dir,
+            clock=clock,
+            wall=wall,
+            edit_notices=edit_notices,
+            on_change=on_change,
+            on_update=partial(self.refresh_timers, state),
+        )
+        return self.timer
+
     def make_safe(self, ctx: SequenceContext) -> SafeReport:
         return self._turn_off(ctx, list(self.unit.limits), emergency=False)
 
@@ -1308,12 +1341,28 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.CONFIGURE,
     )
     async def arb_load(self, call: CallContext, args: ArbLoadArgs) -> ArbLoadResult:
-        """Replace the waveform in the generator's editing area with the supplied samples.
-        Give one cycle of sample codes in order.
-        Turn off any channel that may play it first."""
+        """Replace the waveform in the generator's editing area with one cycle of sample codes.
+        Before loading, turn off any channel that may play the waveform in the
+        editing area. Give points inline or use a file on the Beamfind host.
+        Use UTF-8 text or CSV up to 4 MiB with one sample code per line,
+        optionally after an index or time column. A header must contain a word.
+        Numbers alone are data. Since pandas labels an unnamed column 0,
+        name the column or pass header=False."""
         memory = self._waveforms()
-        count = len(args.points)
-        data = memory.encode_waveform(args.points)
+        points = args.points
+        file_note = None
+        if args.file is not None:
+            if "points" in args.model_fields_set:
+                raise ToolError("Give either file or points, not both.")
+            points, file_note = await anyio.to_thread.run_sync(
+                read_waveform,
+                args.file,
+                memory,
+                limiter=call.app.disk_read_limiter,
+                abandon_on_cancel=True,
+            )
+        count = len(points)
+        data = memory.encode_waveform(points)
 
         def load(ctx: SequenceContext) -> ArbLoadResult:
             with ctx.report_writes_on_error(), self.write_sequence(ctx) as found:
@@ -1329,13 +1378,16 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 return ArbLoadResult(points=count, notes=found)
 
         unit = self.unit.name
-        return await call.app.workers[unit].submit(
+        result = await call.app.workers[unit].submit(
             load,
             label=f"{unit}_arb_load",
             authority=call.authority,
             writes=True,
             deadline_s=30,
         )
+        if file_note is not None:
+            result.notes.append(f"{file_note} {count} points loaded.")
+        return result
 
     @tool(
         name="arb_save",
@@ -1343,7 +1395,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         effect=Effect.DESTRUCTIVE,
     )
     async def arb_save(self, call: CallContext, args: ArbSaveArgs) -> ArbSaveResult:
-        """Replace the selected saved waveform with the one in the generator's editing area.
+        """Overwrite a user slot with the waveform in the generator's editing area.
         Choose an unlocked slot that no channel or modulator has selected."""
         memory = self._waveforms()
         if not args.slot:
@@ -1454,50 +1506,36 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise Refused("An output is turned on only after the call's commit.")
         self.send_on(ctx, channel)
 
-    def _covers(self) -> dict[str, Cover]:
-        covers = self.__dict__.get("_cover_map")
-        if covers is None:
-            covers = self.__dict__["_cover_map"] = {}
-        return covers
+    def _cover_book(self) -> CoverBook[Levels]:
+        """The generator's covers, made on first use and kept in memory only.
+        Each envelope is a signed range of levels."""
+        book = self.__dict__.get("_book_of_covers")
+        if book is None:
+            book = self.__dict__["_book_of_covers"] = CoverBook[Levels](COVER_REASONS)
+        return book
+
+    def _covers(self) -> dict[str, Cover[Levels]]:
+        return self._cover_book().covers
 
     def _end_covers(self, channels: Iterable[str] | None = None) -> None:
         """End the covers on ``channels`` (every channel by default): a reading
         that isn't on, a failed read, a lost link or any OFF ends them."""
-        covers = self._covers()
-        for channel in list(covers) if channels is None else list(channels):
-            covers.pop(channel, None)
+        self._cover_book().end(channels)
 
     def _usable_cover(
         self, ctx: SequenceContext, channel: str, arming: object | None
-    ) -> tuple[Cover | None, str]:
+    ) -> tuple[Cover[Levels] | None, str]:
         """This session's cover on ``channel`` if it may still be used, else None
-        and why not. A cover that has ended for every session is dropped."""
-        cover = self._covers().get(channel)
-        if cover is None:
-            return (
-                None,
-                f"this session has no current approval to change {channel} while it is on",
-            )
-        if cover.session != ctx.authority.session:
-            return None, f"the approval for {channel} belongs to another session"
-        why = None
-        if cover.generation != ctx.unit.generation:
-            why = f"{self.unit.name} reconnected since the range for {channel} was approved"
-        elif cover.safe_epoch != ctx.unit.safe_epoch:
-            why = f"bench_safe ran since the range for {channel} was approved"
-        elif cover.deadline is not None and (
-            self.timer is None or self.timer.clock() >= cover.deadline
-        ):
-            why = f"{channel}'s timer deadline has passed"
-        elif cover.grant_id is not None:
-            active = getattr(arming, "active", None)
-            grant = active(ctx.authority.session) if active is not None else None
-            if grant is None or grant.id != cover.grant_id:
-                why = f"the grant that authorized changes to {channel} has ended"
-        if why is not None:
-            self._end_covers([channel])
-            return None, why
-        return cover, ""
+        and why not. A cover that has ended for every session is dropped. With
+        no service timer, a cover's deadline counts as passed."""
+        timer = self.timer
+        return self._cover_book().usable(
+            ctx,
+            channel,
+            arming,
+            name=self.unit.name,
+            clock=None if timer is None else timer.clock,
+        )
 
     def _refuse_live(self, channel: str, output: OutputState, why: str) -> NoReturn:
         """No usable cover, or the output isn't on: only a turn-off and the
@@ -2721,40 +2759,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
             raise self._link_error(error, "the trigger") from error
 
     def _lower_policies(self, limits: LimitTables) -> tuple[LimitTables, LimitTables]:
-        model = self.limits_model
-        if unknown := limits.keys() - self.unit.limits.keys():
-            raise ToolError(f"Unknown generator channels: {', '.join(sorted(unknown))}")
-        before = {ch: dict(self.policy(ch)) for ch in limits}
-        try:
-            partial = {ch: model.parse_partial(ch, t) for ch, t in limits.items()}
-            proposed = {ch: before[ch] | fields for ch, fields in partial.items()}
-            # Classify before checking the merged range. Even a mixed change
-            # must point to the marked tool for the fields that loosen.
-            direction = classify(model, before, proposed)
-        except LimitsError as e:
-            raise ToolError(
-                f"{e}. Use {self.unit.name}_limits_raise for a raise."
-            ) from e
-        if direction == "raise":
-            raise ToolError(
-                f"To loosen a bound or change the load, use {self.unit.name}_limits_raise."
-            )
-        if direction != "lower":
-            raise ToolError("Reduce high or increase low. Leave unchanged values out.")
-        after = {}
-        for ch, fields in partial.items():
-            if not fields or any(before[ch][k] == v for k, v in fields.items()):
-                raise ToolError(
-                    f"For {ch}, reduce high or increase low. Leave unchanged values out."
-                )
-            try:
-                policy = model.merge(ch, before[ch], fields)
-            except LimitsError as e:
-                raise ToolError(str(e)) from e
-            if problem := self.check_policy(ch, policy):
-                raise ToolError(f"{ch} {problem}")
-            after[ch] = dict(policy)
-        return before, after
+        return lower_policies(self, limits, LIMITS_WORDS)
 
     def _lower(
         self, ctx: SequenceContext, call: CallContext, args: LowerArgs
@@ -2793,7 +2798,14 @@ class GeneratorDriver(GeneratorHooks, Driver):
         status = "unknown"
         try:
             ctx.check_cancelled()
-            result = pending.publish(ctx, call, op_id, outcome, revoke="limits lowered")
+            result = pending.publish(
+                ctx,
+                call,
+                op_id,
+                outcome,
+                revoke="limits lowered",
+                result=LimitsResult,
+            )
             status = "done"
             return result
         except (Cancelled, ToolError) as e:
@@ -2886,6 +2898,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
                 op_id,
                 outcome,
                 revoke="load changed" if load_changed else None,
+                result=LimitsResult,
             )
         except ToolError as e:
             outcome["reason"] = str(e)
@@ -2908,7 +2921,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         armable=False,
     )
     async def limits_raise(self, call: CallContext, args: RaiseArgs) -> LimitsResult:
-        """Widen the generator's allowed voltage range or change the load Beamfind assumes.
+        """Loosen the generator's voltage limits in the bench file, or change the load Beamfind assumes.
         Changes apply at once. A load change ends all temporary approvals
         from bench_arm that cover this generator.
         Beamfind saves the changes in the bench file and updates the running

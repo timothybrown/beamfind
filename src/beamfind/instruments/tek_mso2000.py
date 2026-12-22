@@ -36,6 +36,11 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``WAVFrm?``. The panel stays live, so this narrows the race rather than closing
   it; a hang that still happens is recovered by re-authorizing the device (Task
   6).
+- **The digital record.** ``digital_read`` is its one path. ``DATa:SOUrce DIGital``
+  sends every line in one transfer of four bytes a point, whether each is on or not
+  (bench 2026-12-21). It was never tried with every line off, which is taken to hang
+  the scope as an off channel does. So ``SELect:D<x>?`` is read for each line asked
+  for just before every query about the record, as for a channel.
 - **Codes.** On 2026-12-19 a 2.08 Vpp sine at 0.2 V/div clipped at both
   -127 and 127 in Sample (COMPOSITE_YT). Troughs stayed at -127 for about
   21 points between -126 readings. None reached -128. At width 2 the 8-bit
@@ -66,7 +71,7 @@ import functools
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -74,7 +79,7 @@ from typing import ClassVar, Literal, NoReturn
 
 import numpy as np
 
-from beamfind.catalog.model import WIRE_INFIX
+from beamfind.catalog.model import WIRE_INFIX, Form
 from beamfind.catalog.scpi import ParsedCommand, render
 from beamfind.config import ConfigError, UnitConfig
 from beamfind.instruments.base import ToolError
@@ -93,12 +98,20 @@ from beamfind.scope.driver import (
 from beamfind.scope.types import (
     PNG_SIGNATURE,
     AcquisitionChange,
+    AcquisitionMode,
     AcquisitionSettings,
     Bounds,
     ChannelChange,
     ChannelSettings,
+    DigitalSamples,
+    DigitalSettings,
     LearnCheck,
+    Line,
+    LineSettings,
+    LogicChange,
+    LogicSettings,
     OffsetBasis,
+    RawDigital,
     RawWaveform,
     Timebase,
     TimebaseChange,
@@ -115,7 +128,7 @@ from beamfind.transports.base import (
     TransportError,
 )
 from beamfind.transports.usbtmc import StbMode
-from beamfind.workers import Health, SequenceContext
+from beamfind.workers import Health, SequenceContext, UnitState
 
 MAKER = "TEKTRONIX"
 BENCH_FIRMWARE = frozenset({"v1.56"})
@@ -181,7 +194,7 @@ TEK_ROWS: tuple[ScopeModelRow, ...] = tuple(
 SENTINELS: Mapping[float, str] = {9.9e37: "infinite", 9.91e37: "not a number"}
 
 # The scope's words, short and long (headers off), and the class's word for each.
-_ACQ_MODES = {
+_ACQ_MODES: dict[str, AcquisitionMode] = {
     "SAM": "sample",
     "SAMPLE": "sample",
     "AVE": "average",
@@ -207,6 +220,9 @@ _TRIGGER_TYPES = {
 }
 _TRIGGER_MODES = {"AUTO": "auto", "NORM": "normal", "NORMAL": "normal"}
 _SLOPES = {"RIS": "rising", "RISE": "rising", "FALL": "falling"}
+# Prog 2-321. Either edge can be read from the panel.
+_CLOCK_EDGES = {**_SLOPES, "EIT": "either", "EITHER": "either"}
+_LINE_SELECTION = {"0": False, "1": True, "OFF": False, "ON": True}  # Prog 2-287
 _COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd"}
 # TRIGger:STATE? reads ARMED, AUTO, READY, SAVE or TRIGGER (Prog 2-347).
 _TRIGGER_STATES: dict[str, TriggerState] = {
@@ -234,6 +250,19 @@ _LOCK_HEADER = re.compile(r":?LOC(?:K)?[ \t\r\n]+", re.IGNORECASE)
 # The class's words to the catalog's values.
 _SET_COUPLING = {"ac": "AC", "dc": "DC", "gnd": "GND"}
 _SET_BANDWIDTH = {"20mhz": "TWEnty", "full": "FULl"}
+# Prog 2-318–325. The scope abbreviates NONE to NON (bench 2026-12-21).
+_CONDITIONS = {
+    "TRU": "true",
+    "TRUE": "true",
+    "MORET": "longer_than",
+    "MORETHAN": "longer_than",
+    "LESST": "shorter_than",
+    "LESSTHAN": "shorter_than",
+}
+_SET_CONDITION = {"true": "TRUe", "longer_than": "MOREThan", "shorter_than": "LESSThan"}
+# The holdoff's step: 25 ns read back as 24, and 125 as 124 (bench 2026-12-22). A
+# pattern's limit of 11, 25 or 125 ns read back as asked.
+_HOLDOFF_STEP = Fraction(4, 10**9)
 _SET_TRIGGER_TYPE = {"edge": "EDGe"}
 _SET_TRIGGER_MODE = {"auto": "AUTO", "normal": "NORMal"}
 _SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
@@ -289,14 +318,21 @@ PREAMBLE_FIELDS = (
 TRANSFER_START_S = 1.0
 TRANSFER_BPS = 400e3
 BUSY_FACTOR = 3
+# The digital record: four bytes a point (Prog 2-130, B-2), and no more points than
+# the longest analog record. With both pods on it can have half as many: 500,000
+# came beside a channel's 1,000,000 (bench 2026-12-22). So the length isn't checked
+# against the known counts above.
+DIGITAL_BYTES = 4
+DIGITAL_MAX_POINTS = max(_NOMINAL_BY_ACTUAL)
 _NR1 = re.compile(r"\+?[0-9]+")
 
 # What the user can do about a quarantine: the worker's incident has already tried
 # re-authorizing the USB device by then.
 QUARANTINE_NEXT_STEP = (
     "the scope stopped answering, and Beamfind tried re-authorizing its USB device to"
-    " bring it back; power-cycle the scope (switch it off, then on), and the next"
-    " call checks it once and, if it answers, puts it back in service"
+    " bring it back; power-cycle the scope (switch it off, then on), which loses the"
+    " record on screen but keeps the settings, and the next call checks it once and, if"
+    " it answers, puts it back in service"
 )
 # The notices on_connect leaves about the front panel's lock (Prog 2-172, 2-348).
 # {found} is one of PANEL_FOUND's.
@@ -435,14 +471,17 @@ def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | No
     )
 
 
-def _unquoted(reply: str) -> str | None:
-    """A quoted string's text (bench: ``"No Probe Detected"``); None for a reply
-    that isn't one, or is empty."""
+def _unquoted(reply: str, *, label: bool = False) -> str | None:
+    """Labels may be empty and use either delimiter (Prog 2-7–8).
+    Keep the narrower double-quoted form for probe identification."""
     text = reply.strip(_REPLY_SPACE)
-    if not re.fullmatch(r'"(?:[^"]|"")*"', text):
+    if re.fullmatch(r'"(?:[^"]|"")*"', text):
+        text = text[1:-1].replace('""', '"')
+    elif label and re.fullmatch(r"'(?:[^']|'')*'", text):
+        text = text[1:-1].replace("''", "'")
+    else:
         return None
-    text = text[1:-1].replace('""', '"')
-    return text if text.isprintable() and text.strip(_REPLY_SPACE) else None
+    return text if text.isprintable() and (label or text.strip(_REPLY_SPACE)) else None
 
 
 # ALLEv?'s reply: <code>,<quoted string> pairs, with a header first while headers
@@ -607,6 +646,7 @@ def read_block(block: bytes) -> bytes:
 class TekMSO2000Family(ScopeDriver):
     """The Tek MSO/DPO2000 and 2000B scopes. See the module docstring."""
 
+    _state: UnitState | None = None
     model = "tek_mso2000"
     models = TEK_ROWS
     # Latin-1 bytes such as 0x85 beside a model or serial are not Tek padding.
@@ -718,6 +758,9 @@ class TekMSO2000Family(ScopeDriver):
         set-up replaces it. If the lock still doesn't read as unlocked, set-up
         isn't complete: it raises, so the worker runs it again at the next call
         (once a call) and refuses calls that write until it completes."""
+        # check_wire has no context. Keep the worker's live state, never a
+        # cached identity that could survive a change of scope.
+        self._state = ctx.unit
         ctx.edit_notices(
             lambda notices: (
                 notices
@@ -1027,7 +1070,84 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("horizontal.delay", {"seconds": change.delay_s})
         return self.timebase_get(ctx)
 
+    # Digital inputs
+
+    def _line_get(self, ctx: SequenceContext, n: int) -> LineSettings:
+        return LineSettings(
+            enabled=_word(self._q(ctx, "digital.select", n), _LINE_SELECTION),
+            label=_unquoted(self._q(ctx, "digital.label", n), label=True),
+            threshold_v=_setting_number(self._q(ctx, "digital.threshold", n)),
+        )
+
+    def digital_get(
+        self, ctx: SequenceContext, *, timebase: bool = True
+    ) -> DigitalSettings:
+        row = self._row(ctx)
+        if not row.digital_channels:
+            raise ToolError(
+                f"{row.idn_model} has no digital lines", unit=self.unit.name
+            )
+        lines = {f"D{n}": self._line_get(ctx, n) for n in range(row.digital_channels)}
+        if not timebase:
+            # Neither derived value is a setting in a restore's change list.
+            return DigitalSettings(lines, None, None)
+        # Both replies use engineering notation (bench 2026-12-21, Prog 2-168).
+        length = _positive(_number(ctx.query("horizontal.digital_record")))
+        return DigitalSettings(
+            lines=lines,
+            record_length=int(length)
+            if length is not None and length.is_integer()
+            else None,
+            sample_rate_hz=_positive(_number(ctx.query("horizontal.digital_rate"))),
+        )
+
+    def _line(self, ctx: SequenceContext, line: str) -> int:
+        """``line``'s number, if this model has it; ToolError, nothing sent, if not."""
+        row = self._row(ctx)
+        n = row.source_number(line)
+        if n is None or not line.startswith("D"):
+            raise ToolError(
+                f"{row.idn_model} has no digital line {line}", unit=self.unit.name
+            )
+        return n
+
+    def line_on(self, ctx: SequenceContext, line: Line) -> bool | None:
+        """One ``SELect:D<x>?``: on, off, or None for a reply in neither form."""
+        return _word(
+            self._q(ctx, "digital.select", self._line(ctx, line)), _LINE_SELECTION
+        )
+
+    def line_set(
+        self,
+        ctx: SequenceContext,
+        line: Line,
+        *,
+        enabled: bool | None = None,
+        label: str | None = None,
+        threshold_v: float | None = None,
+    ) -> LineSettings:
+        n = self._line(ctx, line)
+        if threshold_v is not None:
+            ctx.send("digital.threshold", {"x": n, "volts": threshold_v})
+        if label is not None:
+            ctx.send("digital.label", {"x": n, "label": label})
+        if enabled is not None:
+            ctx.send("digital.select", {"x": n, "state": "ON" if enabled else "OFF"})
+        return self._line_get(ctx, n)
+
     # Trigger
+
+    def _level(self, ctx: SequenceContext, source: str) -> tuple[str, int]:
+        row = self._row(ctx)
+        n = row.source_number(source)
+        if n is None:
+            raise ToolError(
+                f"{row.idn_model} has no input {source}", unit=self.unit.name
+            )
+        return (
+            "trigger.digital_level" if source.startswith("D") else "trigger.level",
+            n,
+        )
 
     def _source(self, ctx: SequenceContext, reply: str) -> str | None:
         """Only confirm inputs established for this row. EXT and AUX both
@@ -1036,22 +1156,13 @@ class TekMSO2000Family(ScopeDriver):
         text = _upper(reply)
         if text == "LINE":
             return "line"
-        row = self._row(ctx)
-        if (match := re.fullmatch(r"CH([1-9])", text)) and int(
-            match[1]
-        ) <= row.analog_channels:
-            return text
-        if (match := re.fullmatch(r"D([0-9]|1[0-5])", text)) and int(
-            match[1]
-        ) < row.digital_channels:
-            return text
-        return None
+        return text if self._row(ctx).source_number(text) is not None else None
 
     def level_channel(self, ctx: SequenceContext) -> str:
         # Even under a panel trigger such as video, the stored edge source
         # decides which level to set when switching back to edge.
         source = self._source(ctx, ctx.query("trigger.source"))
-        if source is None or not source.startswith("CH"):
+        if source is None or source == "line":
             raise ToolError(
                 f"the trigger level needs a channel source. The source is"
                 f" {source or 'not read'}",
@@ -1060,23 +1171,66 @@ class TekMSO2000Family(ScopeDriver):
         return source
 
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
-        """The trigger as read. The source, slope and level are the edge trigger's
-        (``TRIGger:A:EDGE``, Prog 2-314): the scope keeps them under any other
-        type, where they aren't the active trigger's, so they are read only when
-        the type reads as edge, and are None (not applying) otherwise, or when the
-        type can't be read. Other types' own settings aren't read: the catalog has
-        no verified query for them."""
-        kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
+        """Read the active settings. Keep the general type "logic" when the
+        panel uses conditions Beamfind cannot describe (Prog 2-314, 2-318–325)."""
+        return self._read_trigger(ctx)
+
+    def _verify_logic(
+        self, name: str, actual: str | None, expected: str, *, reply: str | None = None
+    ) -> None:
+        if actual != expected:
+            shown = reply if reply is not None else actual
+            raise ToolError(
+                f"couldn't confirm the logic trigger's {name} setting: the scope"
+                f" reported {shown or 'nothing readable'}, not {expected}",
+                unit=self.unit.name,
+                next_step=f"check the trigger with {self.unit.name}_status before arming",
+            )
+
+    def _verify_logic_time(
+        self,
+        name: str,
+        reply: str,
+        actual: float | None,
+        expected: float,
+        *,
+        step: Fraction = Fraction(0),
+    ) -> None:
+        if actual is not None:
+            # Allow half a last place of the reply plus 0.1% of the request, or any
+            # difference smaller than the scope's own step for this setting.
+            low, high = _reading_bounds(reply)
+            requested = Fraction(str(expected))
+            margin = requested / 1000
+            if (
+                low - margin <= requested <= high + margin
+                or abs(Fraction(str(actual)) - requested) < step
+            ):
+                return
+        shown = actual if actual is not None else reply.strip() or "nothing readable"
+        raise ToolError(
+            f"couldn't confirm the logic trigger's {name} setting: the scope"
+            f" reported {shown}, not {expected} s",
+            unit=self.unit.name,
+            next_step=f"check the trigger with {self.unit.name}_status before arming",
+        )
+
+    def _read_trigger(
+        self, ctx: SequenceContext, *, verify: LogicChange | None = None
+    ) -> TriggerSettings:
+        type_reply = _upper(ctx.query("trigger.type"))
+        kind = _TRIGGER_TYPES.get(type_reply)
+        if verify is not None:
+            self._verify_logic("type", kind, "logic", reply=type_reply)
         source = slope = level = bounds = None
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
-            if source is not None and source.startswith("CH"):
-                level, bounds = _read_setting(
-                    ctx.query("trigger.level", {"x": int(source[2:])})
-                )
-        holdoff = _setting_number(ctx.query("trigger.holdoff"))
-        return TriggerSettings(
+            if source is not None and source != "line":
+                level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
+        holdoff_reply = ctx.query("trigger.holdoff")
+        holdoff = _setting_number(holdoff_reply)
+        trigger = TriggerSettings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
             source=source,
@@ -1089,13 +1243,156 @@ class TekMSO2000Family(ScopeDriver):
             else None,
         )
 
-    def trigger_set(
-        self, ctx: SequenceContext, change: TriggerChange
+        if verify is not None:
+            if verify.mode is not None:
+                self._verify_logic("mode", trigger.mode, verify.mode)
+            if verify.holdoff_s is not None:
+                self._verify_logic_time(
+                    "holdoff_s",
+                    holdoff_reply,
+                    trigger.holdoff_s,
+                    verify.holdoff_s,
+                    step=_HOLDOFF_STEP,
+                )
+        if kind == "logic" and self._row(ctx).digital_channels:
+            return self._logic_get(ctx, trigger, verify=verify)
+        return trigger
+
+    def _logic_get(
+        self,
+        ctx: SequenceContext,
+        trigger: TriggerSettings,
+        *,
+        verify: LogicChange | None,
     ) -> TriggerSettings:
+        row = self._row(ctx)
+        kind = _upper(ctx.query("logic.class"))
+        function = _upper(ctx.query("logic.function"))
+        inputs = {
+            f"D{n}": _upper(self._q(ctx, "logic.digital", n))
+            for n in range(row.digital_channels)
+        }
+        analog = {
+            f"CH{n}": _upper(self._q(ctx, "logic.channel", n))
+            for n in range(1, row.analog_channels + 1)
+        }
+        when = _upper(ctx.query("logic.when"))
+        condition = _CONDITIONS.get(when)
+        source = _upper(ctx.query("logic.clock_source"))
+        edge_reply = _upper(ctx.query("logic.clock_edge"))
+        edge = _CLOCK_EDGES.get(edge_reply)
+        if verify is not None:
+            self._verify_logic("class", kind, "LOGIC")
+            self._verify_logic("function", function, "AND")
+            for ch, value in analog.items():
+                self._verify_logic(ch, value, "X")
+            for line, value in inputs.items():
+                self._verify_logic(line, value, verify.pattern.get(line, "X").upper())
+            self._verify_logic("condition", condition, verify.condition, reply=when)
+            self._verify_logic(
+                "clock source",
+                _clock_source(source),
+                verify.clock[0] if verify.clock else "NONE",
+                reply=source,
+            )
+            if verify.clock:
+                self._verify_logic(
+                    "clock edge", edge, verify.clock[1], reply=edge_reply
+                )
+        if (
+            kind != "LOGIC"
+            or function != "AND"
+            or any(value != "X" for value in analog.values())
+            or not set(inputs.values()) <= {"HIGH", "LOW", "X"}
+            or condition is None
+        ):
+            return trigger
+
+        seconds = clock = None
+        if source in ("NON", "NONE"):
+            if condition != "true":
+                reply = ctx.query("logic.deltatime")
+                seconds = _setting_number(reply)
+                if seconds is not None and not 2e-9 <= seconds <= 4:
+                    seconds = None
+                if verify is not None:
+                    assert verify.seconds is not None
+                    self._verify_logic_time(
+                        "time limit", reply, seconds, verify.seconds
+                    )
+                if seconds is None:
+                    return trigger
+        elif source in inputs and edge is not None:
+            # A stored input on the clock line and the old pattern qualifier
+            # aren't active. A write must still have cleared both (User p. 68).
+            inputs.pop(source)
+            clock = (source, edge)
+        else:
+            return trigger
+        pattern = {
+            line: value.lower() for line, value in inputs.items() if value != "X"
+        }
+        if not pattern:
+            return trigger
+        return LogicSettings.from_inputs(
+            pattern, condition, seconds, clock, trigger.mode, trigger.holdoff_s
+        )
+
+    def _logic_set(self, ctx: SequenceContext, change: LogicChange) -> TriggerSettings:
+        row = self._row(ctx)
+        unit = self.unit.name
+        lines = set(change.pattern)
+        if change.clock:
+            lines.add(change.clock[0])
+        if not row.digital_channels or any(
+            row.source_number(line) is None for line in lines
+        ):
+            raise ToolError(
+                f"{row.idn_model} lacks the requested digital lines", unit=unit
+            )
+        ctx.send("trigger.type", {"type": "LOGic"})
+        if change.mode is not None:
+            ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
+        if change.holdoff_s is not None:
+            ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
+        ctx.send("logic.class", {"class": "LOGIC"})
+        ctx.send("logic.function", {"function": "AND"})
+        # An input written to the clock's own line doesn't last: it read X once the
+        # clock was cleared (bench, 2026-12-22). So clear any clock before the
+        # condition and the inputs.
+        ctx.send("logic.clock_source", {"source": "NONe"})
+        if change.clock:
+            ctx.send("logic.when", {"when": "TRUe"})
+        for n in range(row.digital_channels):
+            value = change.pattern.get(f"D{n}", "X")
+            ctx.send("logic.digital", {"x": n, "state": value.upper()})
+        for n in range(1, row.analog_channels + 1):
+            ctx.send("logic.channel", {"x": n, "state": "X"})
+        if change.clock:
+            source, edge = change.clock
+            ctx.send("logic.clock_edge", {"edge": _SET_SLOPE[edge]})
+        else:
+            source = "NONe"
+            ctx.send("logic.when", {"when": _SET_CONDITION[change.condition]})
+            if change.seconds is not None:
+                ctx.send("logic.deltatime", {"seconds": change.seconds})
+        # The clock goes last, after its own line's input. A restore that writes X
+        # there later keeps the clock (bench, 2026-12-22). At the panel, setting it
+        # clears the clock (User p. 68).
+        ctx.send("logic.clock_source", {"source": source})
+        read = self._read_trigger(ctx, verify=change)
+        self._verify_logic("type", read.type, "state" if change.clock else "pattern")
+        return read
+
+    def trigger_set(
+        self, ctx: SequenceContext, change: TriggerChange | LogicChange
+    ) -> TriggerSettings:
+        if isinstance(change, LogicChange):
+            return self._logic_set(ctx, change)
         unit = self.unit.name
         if change.type is not None and change.type not in _SET_TRIGGER_TYPE:
             raise ToolError(
-                f"the trigger type Beamfind sets is edge, not {change.type!r}",
+                f"expected an edge change, got {change.type!r}",
                 unit=unit,
             )
         if change.mode is not None and change.mode not in _SET_TRIGGER_MODE:
@@ -1109,7 +1406,7 @@ class TekMSO2000Family(ScopeDriver):
             )
         source = change.source
         if source is not None and source != "line":
-            self._channel(ctx, source)
+            self._level(ctx, source)
         edge_fields = [
             name
             for name, value in (
@@ -1137,7 +1434,17 @@ class TekMSO2000Family(ScopeDriver):
                     "a trigger level needs a channel source. The source is line",
                     unit=unit,
                 )
-            level_channel = int((source or self.level_channel(ctx))[2:])
+            level_channel = source or self.level_channel(ctx)
+            if (
+                change.expected_source is not None
+                and level_channel != change.expected_source
+            ):
+                raise ToolError(
+                    "the edge source changed before setting the level", unit=unit
+                )
+            entry, n = self._level(ctx, level_channel)
+            if entry == "trigger.digital_level" and not -20 <= change.level_v <= 20:
+                raise ToolError("the digital threshold must be within ±20 V", unit=unit)
         if change.type is not None:
             ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
         if change.mode is not None:
@@ -1147,11 +1454,11 @@ class TekMSO2000Family(ScopeDriver):
         if change.slope is not None:
             ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
         if level_channel is not None:
-            ctx.send("trigger.level", {"x": level_channel, "volts": change.level_v})
+            ctx.send(entry, {"x": n, "volts": change.level_v})
         if change.holdoff_s is not None:
             ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
         result = self.trigger_get(ctx)
-        if level_channel is not None and result.source != f"CH{level_channel}":
+        if level_channel is not None and result.source != level_channel:
             # The source write may have been ignored, or the panel changed it.
             # The active channel's level says nothing about the one we set.
             return dataclasses.replace(result, level_v=None)
@@ -1339,78 +1646,17 @@ class TekMSO2000Family(ScopeDriver):
         with ctx.busy(BUSY_FACTOR * estimate, f"{ch} waveform transfer"):
             self._still_on(ctx, ch, n, "the transfer")
             reply = ctx.query_bytes("waveform")
-        # 6. Split and check. A reply in the wrong form (no block, a block of
-        # another length than it declares, a preamble that isn't numbers or
-        # disagrees with its own block) is one the driver can't parse: ambiguous
-        # I/O (Global Constraints), so nothing more is sent, the error read
-        # included. A well-formed one that isn't what was asked for is refused.
-        try:
-            preamble, rest = split_preamble(reply)
-        except ValueError as e:
-            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
-        encoding = _upper(preamble["ENCDG"])
-        if encoding in _ASCII:
-            self._refuse_ascii(ctx, ch, preamble, rest)
-        try:
-            codes = read_block(rest)
-        except ValueError as e:
-            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
-        bad = malformed_fields(preamble)
-        if bad:
-            ctx.poison(
-                f"{ch}'s transfer has a preamble field in no form it takes: "
-                + ", ".join(f"{name} {preamble[name]!r}" for name in bad)
-            )
-        byt_nr = _count(preamble["BYT_NR"])
-        nr_pt = _count(preamble["NR_PT"])
-        assert byt_nr is not None and nr_pt is not None  # malformed_fields
-        if nr_pt * byt_nr != len(codes):
-            ctx.poison(
-                f"{ch}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"
-                f" {len(codes)} bytes"
-            )
-        if byt_nr != width:
-            raise ToolError(
-                f"{ch}'s transfer has {byt_nr} bytes a point, not the {width} bytes a"
-                " point asked for",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # DATa:STARt 1 to DATa:STOP <record>: the whole record, or a write that
-        # didn't take left an older range standing.
-        if nr_pt != record:
-            raise ToolError(
-                f"{ch}'s transfer carries {nr_pt} of the record's {record} points,"
-                " not the whole record; nothing was kept",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # NR_PT also follows DATa:STOP. A short record-length reply can
-        # truncate both together. Check the record described by WAVFrm?
-        # itself (Prog 2-352, bench 2026-12-13).
-        if _count(preamble["RECORDLENGTH"]) != record:
-            raise ToolError(
-                f"{ch}'s transfer has RECORDLENGTH {preamble['RECORDLENGTH']!r}"
-                f" after the record length read {record}. Can't confirm a whole record.",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        if _upper(preamble["COMPOSITION"]) != composition:
-            raise ToolError(
-                f"{ch}'s transfer has COMPOSITION {preamble['COMPOSITION']!r}"
-                f" after the scope confirmed {composition}. Nothing was kept.",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # The first field of the description names the source (bench
-        # 2026-12-13). A complete block can still be another channel's.
-        wfid = _unquoted(preamble["WFID"])
-        if not wfid or _upper(wfid.partition(",")[0]) != ch:
-            raise ToolError(
-                f"{ch}'s transfer has WFID {preamble['WFID']!r}. Can't confirm the source.",
-                unit=unit,
-                command="WAVFrm?",
-            )
+        # 6. Split and check.
+        preamble, codes = self._whole_transfer(
+            ctx,
+            ch,
+            reply,
+            source=ch,
+            width=width,
+            record=record,
+            composition=composition,
+            encoding="RIBinary",
+        )
         # A full record spans ten divisions. Check the model's range, since
         # the panel scale may have changed since this record was acquired.
         # A sentinel has no numeric value. As for the other calibration
@@ -1437,26 +1683,120 @@ class TekMSO2000Family(ScopeDriver):
         # Filter frequency is optional metadata, independent of the codes.
         if _setting_number(preamble["FILTERFREQ"]) != filter_hz:
             filter_hz = None
-        return RawWaveform(ch, preamble, codes, width, filter_hz)
+        return RawWaveform(ch, preamble, codes, width, filter_hz, mode=mode)
+
+    def _whole_transfer(
+        self,
+        ctx: SequenceContext,
+        what: str,
+        reply: bytes,
+        *,
+        source: str,
+        width: int,
+        record: int,
+        composition: str,
+        encoding: str,
+    ) -> tuple[dict[str, str], bytes]:
+        """``WAVFrm?``'s reply as its preamble and its block's data, checked to be
+        ``source``'s whole record as asked for. Messages call it ``what``.
+
+        A reply in the wrong form (no block, a block of another length than it
+        declares, a preamble that isn't numbers or disagrees with its own block)
+        is one the driver can't parse: ambiguous I/O (Global Constraints), so
+        nothing more is sent, the error read included. A well-formed one that
+        isn't what was asked for is refused."""
+        unit = self.unit.name
+        try:
+            preamble, rest = split_preamble(reply)
+        except ValueError as e:
+            ctx.poison(f"{what}'s transfer wasn't in WAVFrm?'s form: {e}")
+        if _upper(preamble["ENCDG"]) in _ASCII:
+            self._refuse_ascii(ctx, what, preamble, rest, encoding)
+        try:
+            data = read_block(rest)
+        except ValueError as e:
+            ctx.poison(f"{what}'s transfer wasn't in WAVFrm?'s form: {e}")
+        bad = malformed_fields(preamble)
+        if bad:
+            ctx.poison(
+                f"{what}'s transfer has a preamble field in no form it takes: "
+                + ", ".join(f"{name} {preamble[name]!r}" for name in bad)
+            )
+        byt_nr = _count(preamble["BYT_NR"])
+        nr_pt = _count(preamble["NR_PT"])
+        assert byt_nr is not None and nr_pt is not None  # malformed_fields
+        if nr_pt * byt_nr != len(data):
+            ctx.poison(
+                f"{what}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"
+                f" {len(data)} bytes"
+            )
+        if byt_nr != width:
+            raise ToolError(
+                f"{what}'s transfer has {byt_nr} bytes a point, not the {width} bytes a"
+                " point asked for",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # DATa:STARt 1 to DATa:STOP <record>: the whole record, or a write that
+        # didn't take left an older range standing.
+        if nr_pt != record:
+            raise ToolError(
+                f"{what}'s transfer carries {nr_pt} of the record's {record} points,"
+                " not the whole record; nothing was kept",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # NR_PT also follows DATa:STOP. A short record-length reply can
+        # truncate both together. Check the record described by WAVFrm?
+        # itself (Prog 2-352, bench 2026-12-13).
+        if _count(preamble["RECORDLENGTH"]) != record:
+            raise ToolError(
+                f"{what}'s transfer has RECORDLENGTH {preamble['RECORDLENGTH']!r}"
+                f" after the record length read {record}. Can't confirm a whole record.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        if _upper(preamble["COMPOSITION"]) != composition:
+            raise ToolError(
+                f"{what}'s transfer has COMPOSITION {preamble['COMPOSITION']!r}"
+                f" after the scope confirmed {composition}. Nothing was kept.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # The first field of the description names the source (bench
+        # 2026-12-13). A complete block can still be another channel's.
+        wfid = _unquoted(preamble["WFID"])
+        if not wfid or _upper(wfid.partition(",")[0]) != source:
+            raise ToolError(
+                f"{what}'s transfer has WFID {preamble['WFID']!r}. Can't confirm the source.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        return preamble, data
 
     def _refuse_ascii(
-        self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes
+        self,
+        ctx: SequenceContext,
+        what: str,
+        preamble: Mapping[str, str],
+        rest: bytes,
+        asked: str,
     ) -> NoReturn:
-        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take.
-        Capture checks the transfer itself without querying DATa:ENCdg?. A
+        """A transfer in ASCII: the DATa:ENCdg write of ``asked`` didn't take. A
+        channel's read shows it only here, without querying DATa:ENCdg?. A
         complete one, NR_PT whole numbers, is well formed, so it is refused with
         the scope in service; one that isn't is a reply the driver can't parse."""
         encoding = preamble["ENCDG"].strip(_REPLY_SPACE)
         points = _count(preamble["NR_PT"])
         if points is None or ascii_points(rest) != points:
             ctx.poison(
-                f"{ch}'s transfer says ENCDG {encoding} and NR_PT"
+                f"{what}'s transfer says ENCDG {encoding} and NR_PT"
                 f" {preamble['NR_PT'].strip(_REPLY_SPACE)}, but what follows isn't that many"
                 " ASCII numbers"
             )
         raise ToolError(
-            f"{ch}'s transfer came in ASCII (ENCDG {encoding}): the DATa:ENCdg"
-            " RIBinary write didn't take, so no binary data was given; nothing was"
+            f"{what}'s transfer came in ASCII (ENCDG {encoding}): the DATa:ENCdg"
+            f" {asked} write didn't take, so no binary data was given; nothing was"
             " kept",
             unit=self.unit.name,
             command="WAVFrm?",
@@ -1523,6 +1863,160 @@ class TekMSO2000Family(ScopeDriver):
                 "record_length": _count(p.get("RECORDLENGTH", "")),
                 "preamble": dict(p),
             },
+        )
+
+    # Digital record
+
+    def _lines_still_on(
+        self, ctx: SequenceContext, lines: Sequence[Line], before: str
+    ) -> None:
+        """Refuse unless each of ``lines`` reads as on (``SELect:D<x>?``), sending
+        nothing more at the first that doesn't. This goes last before each query
+        about the record, which could hang the scope if the lines were off. A
+        reply that is neither on nor off refuses too: unknown is never reported as
+        off."""
+        for line in lines:
+            n = self._line(ctx, line)
+            on = _word(self._q(ctx, "digital.select", n), _LINE_SELECTION)
+            if on is None:
+                raise ToolError(
+                    f"couldn't read whether {line} is on before {before}; nothing"
+                    " more was asked about the digital record",
+                    unit=self.unit.name,
+                    command=f"SELect:D{n}?",
+                )
+            if not on:
+                raise ToolError(
+                    f"{line} read as off before {before}; nothing more was asked"
+                    " about the digital record",
+                    unit=self.unit.name,
+                    command=f"SELect:D{n}?",
+                    next_step=f"Turn {line} on and acquire, then read it again.",
+                )
+
+    def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
+        """The digital collection: one transfer with every line's samples, on or
+        not (bench 2026-12-21). The steps are ``waveform_read``'s, but each setting
+        is read back, and the width is only read, since DIGital sets it."""
+        unit = self.unit.name
+        lines = tuple(lines)
+        for line in lines:
+            self._line(ctx, line)
+        if not lines:  # nothing would show that any line is on
+            raise ToolError("name at least one digital line to read", unit=unit)
+
+        def confirm(entry: str, header: str, *spellings: str) -> None:
+            reply = _upper(ctx.query(entry))
+            if reply not in spellings:
+                raise ToolError(
+                    f"{header} read {reply!r}, not {spellings[0]}, which the digital"
+                    " record needs; nothing was transferred",
+                    unit=unit,
+                    command=f"{header}?",
+                )
+
+        self._lines_still_on(ctx, lines, "the transfer was set up")
+        ctx.send("data.source", {"source": "DIGital"})
+        confirm("data.source", "DATa:SOUrce", "DIG", "DIGITAL")
+        # The digital record is SINGULAR_YT at full resolution in either
+        # acquisition mode (Prog B-2, bench 2026-12-21).
+        composition = "SINGULAR_YT"
+        self._lines_still_on(ctx, lines, "the record's composition was checked")
+        reply = ctx.query("data.available")
+        available = [_upper(word) for word in reply.split(",")]
+        if not _clean_text(reply) or composition not in available:
+            raise ToolError(
+                f"couldn't confirm that the digital record is available as"
+                f" {composition} (the scope replied {reply!r}); nothing was"
+                " transferred",
+                unit=unit,
+                command="DATa:COMPosition:AVAILable?",
+                next_step="Acquire a complete record, then read it.",
+            )
+        ctx.send("data.composition", {"composition": composition})
+        confirm("data.composition", "DATa:COMPosition", composition)
+        ctx.send("data.resolution", {"resolution": "FULL"})
+        confirm("data.resolution", "DATa:RESOlution", "FULL")
+        ctx.send("data.encoding", {"encoding": "RPBinary"})
+        confirm("data.encoding", "DATa:ENCdg", "RPB", "RPBINARY")
+        confirm("data.width", "DATa:WIDth", str(DIGITAL_BYTES))
+        ctx.send("data.start", {"point": 1})
+        self._lines_still_on(ctx, lines, "the record's length was read")
+        reply = ctx.query("wfm.record")
+        record = _count(reply)
+        if record is None or not 1 <= record <= DIGITAL_MAX_POINTS:
+            raise ToolError(
+                f"the digital record's length read {reply.strip(_REPLY_SPACE)!r}, not"
+                f" 1 to {DIGITAL_MAX_POINTS} points; nothing was transferred",
+                unit=unit,
+                command="WFMOutpre:RECOrdlength?",
+            )
+        ctx.send("data.stop", {"point": record})
+        estimate = TRANSFER_START_S + record * DIGITAL_BYTES / TRANSFER_BPS
+        allowed = BUSY_FACTOR * estimate
+        with ctx.busy(allowed, "digital waveform transfer"):
+            self._lines_still_on(ctx, lines, "the transfer")
+            # The catalog's own deadline is too short for the longest record.
+            reply = ctx.query_bytes("waveform", deadline_s=allowed)
+        preamble, data = self._whole_transfer(
+            ctx,
+            "the digital record",
+            reply,
+            source="DIGITAL",
+            width=DIGITAL_BYTES,
+            record=record,
+            composition=composition,
+            encoding="RPBinary",
+        )
+        return RawDigital(lines, preamble, data, record)
+
+    def to_digital(self, raw: RawDigital) -> DigitalSamples:
+        p = raw.preamble
+
+        def refuse(field: str, why: str) -> ToolError:
+            return ToolError(
+                f"the digital record's preamble {field} {why}: {p.get(field)!r}",
+                unit=self.unit.name,
+            )
+
+        expected = {
+            "BYT_NR": str(DIGITAL_BYTES),
+            "BIT_NR": str(8 * DIGITAL_BYTES),
+            "ENCDG": "BIN",
+            "BN_FMT": "RP",
+            "BYT_OR": "MSB",
+            "PT_FMT": "Y",
+            "XUNIT": '"s"',
+            "PT_OFF": "0",
+        }
+        for field, value in expected.items():
+            if _upper(p.get(field, "")) != value.upper():
+                raise refuse(field, f"isn't {value}")
+        for field in ("NR_PT", "RECORDLENGTH"):
+            if _count(p.get(field, "")) != raw.record_length:
+                raise refuse(field, f"isn't the record's {raw.record_length} points")
+        if len(raw.data) != raw.record_length * DIGITAL_BYTES:
+            raise ToolError(
+                f"the digital record has {len(raw.data)} bytes for"
+                f" {raw.record_length} points of {DIGITAL_BYTES} bytes",
+                unit=self.unit.name,
+            )
+        interval = _positive(_number(p.get("XINCR", "")))
+        if interval is None:
+            raise refuse("XINCR", "isn't a time above 0")
+        start = _number(p.get("XZERO", ""))
+        if start is None:
+            raise refuse("XZERO", "isn't a time")
+        # Bit n is line Dn. The high half, with the analog channels' logic states
+        # (Prog 2-131), isn't kept.
+        words = np.frombuffer(raw.data, dtype=">u4") & 0xFFFF
+        return DigitalSamples(
+            data=words.astype("<u2").tobytes(),
+            t0_s=start,
+            dt_s=interval,
+            points=raw.record_length,
+            record_length=raw.record_length,
+            raw=dict(p),
         )
 
     # Setups
@@ -1657,6 +2151,35 @@ class TekMSO2000Family(ScopeDriver):
                         self._q(ctx, "trigger.level", self._channel(ctx, ch))
                     )
                 compare(path, f"{ch} trigger level", level, bounds, " V")
+        # A restore keeps a state trigger's clock (bench, 2026-12-22), though the
+        # setup sets the clock line's input after it. Warn only if the clock reads
+        # back different: the panel can clear it (User p. 68).
+        saved = check.clock_source
+        if saved is not None and after.digital is not None:
+            trigger = after.trigger
+            if trigger.type == "state":
+                actual = trigger.clock.split()[0]
+            elif trigger.type == "pattern":
+                actual = "NONE"
+            elif trigger.type == "logic" or saved != "NONE":
+                actual = _clock_source(ctx.query("logic.clock_source"))
+            else:
+                return warnings
+            if saved != actual:
+                warning = (
+                    f"The saved trigger clock source was {saved}. After the restore it"
+                    f" reads {actual or 'not read'}."
+                )
+                if trigger.type is None:
+                    warning += " The active trigger type wasn't read."
+                elif trigger.type not in ("logic", "pattern", "state"):
+                    warning += f" The logic trigger is inactive. The active trigger is {trigger.type}."
+                elif trigger.type == "pattern":
+                    warning += " The scope now uses a pattern trigger instead of a state trigger."
+                warning += (
+                    f" Check the trigger with {self.unit.name}_status before arming."
+                )
+                warnings.append(warning)
         return warnings
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
@@ -1735,6 +2258,26 @@ class TekMSO2000Family(ScopeDriver):
 
     # Direct commands
 
+    def check_wire(self, form: Form, args: Mapping[str, object]) -> None:
+        """Guard digital traffic at the send point, including direct commands.
+
+        Even a logic query naming an available analog channel can hang a DPO.
+        """
+        super().check_wire(form, args)
+        if (
+            ":LOGIc:" in form.wire
+            or "D{x}" in form.wire
+            or ":DIGital:" in form.wire
+            or str(args.get("type")).upper() in ("LOG", "LOGIC")
+            or re.fullmatch(r"D[0-9]+|DIG(?:ITAL)?", str(args.get("source")).upper())
+        ):
+            identity = self._state.identity if self._state is not None else None
+            if identity is None or not identity.row.digital_channels:
+                model = identity.row.idn_model if identity else "unidentified scope"
+                raise ToolError(
+                    f"{model} has no verified digital inputs", unit=self.unit.name
+                )
+
     def check_parsed(self, parsed: ParsedCommand) -> None:
         """Reject impossible direct settings before a reconnect or a snapshot."""
         if parsed.kind != "set":
@@ -1769,15 +2312,40 @@ class TekMSO2000Family(ScopeDriver):
         self._direct_channels(ctx, parsed)
 
     def _direct_channels(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
-        """Refuse (ToolError, nothing sent) a direct command that names a channel
-        this model lacks: by a ``CH{x}`` infix in its header, or by an argument
-        such as ``CH3``. The catalog lists CH1 to CH4 for every model."""
+        """Check the model's inputs before a direct query or a set's snapshot."""
         for name in WIRE_INFIX.findall(parsed.form.wire):
             if f"CH{{{name}}}" in parsed.form.wire and name in parsed.args:
                 self._channel(ctx, f"CH{parsed.args[name]}")
-        for value in parsed.args.values():
-            if isinstance(value, str) and re.fullmatch(r"CH\d", value.upper()):
-                self._channel(ctx, value.upper())
+            elif f"D{{{name}}}" in parsed.form.wire:
+                self._direct_line(ctx, f"D{parsed.args[name]}")
+        for arg in parsed.form.args:
+            # Only enumerated arguments name inputs. A label can say "CH4".
+            if not arg.values or arg.name not in parsed.args:
+                continue
+            value = parsed.args[arg.name].upper()
+            if re.fullmatch(r"CH\d", value):
+                self._channel(ctx, value)
+            elif re.fullmatch(r"D\d+", value):
+                self._direct_line(ctx, value)
+        if (
+            parsed.entry.id in {"horizontal.digital_record", "horizontal.digital_rate"}
+            or parsed.args.get("type") == "LOGIC"
+            or parsed.args.get("source") == "DIGITAL"
+        ):
+            row = self._row(ctx)
+            if not row.digital_channels:
+                raise ToolError(
+                    f"{self.unit.name} ({row.idn_model}) has no digital lines",
+                    unit=self.unit.name,
+                )
+
+    def _direct_line(self, ctx: SequenceContext, line: str) -> None:
+        row = self._row(ctx)
+        if row.source_number(line) is None:
+            raise ToolError(
+                f"{self.unit.name} ({row.idn_model}) has no digital line {line}",
+                unit=self.unit.name,
+            )
 
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
         """The one setting a direct set names, through its own query, if the bench
@@ -1790,6 +2358,10 @@ class TekMSO2000Family(ScopeDriver):
             "horizontal.record",
         ):
             self._check_timebase(parsed, self._row(ctx))
+        # A DPO has no readable logic settings, even on a valid CH input.
+        # Leave the snapshot empty. check_wire refuses the command itself.
+        if parsed.entry.id.startswith("logic.") and not self._row(ctx).digital_channels:
+            return {}
         query = parsed.entry.query
         if (
             query is None
@@ -1934,6 +2506,13 @@ def _path(header: str, group: str | None) -> str | None:
     return None if group is None else f"{group}:{header}"
 
 
+def _clock_source(text: str) -> str | None:
+    source = _upper(text)
+    if source in ("NON", "NONE"):
+        return "NONE"
+    return source if re.fullmatch(r"CH[1-4]|D(?:[0-9]|1[0-5])", source) else None
+
+
 def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     def refuse(problem: str) -> LearnCheck:
         return LearnCheck(ok=False, problem=problem, body=None, model_hint=None)
@@ -1951,6 +2530,7 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     seen: set[str] = set()
     first = True
     targets = {}
+    clock_source = None
     out = []
     for unit in units:
         if not unit.strip(" "):  # an empty message unit: nothing to send
@@ -2010,6 +2590,8 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             r":(?:CH[1-4]:(?:OFFS|SCA|PRO:GAIN)|TRIG:A:LEV:CH[1-4]|HOR:SCA)", listed
         ):
             targets[listed] = _setting_number(value)
+        if listed == ":TRIG:A:LOGI:INP:CLOC:SOU":
+            clock_source = _clock_source(value)
         out.append(f"{before}{header}{gap}{value}{after}")
     if ":ACQ:STATE" not in seen:
         return refuse(
@@ -2028,6 +2610,7 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
         body=body,
         model_hint=None,
         targets=tuple((path, v) for path, v in targets.items() if v is not None),
+        clock_source=clock_source,
     )
 
 

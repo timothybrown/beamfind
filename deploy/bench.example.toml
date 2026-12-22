@@ -106,3 +106,31 @@ CH1 = { high = 1.0, low = -0.5, load = "high_z" }
 [units.afg.wiring]
 CH1 = "scope CH1"
 TRIGGER_OUT = "scope CH3"
+
+# Remove this table, its limits and wiring if you have no electronic load. Read the
+# model on its panel first: an OEL85 isn't supported yet. The load's own USB port
+# reports no serial number, so bench_scan names the port it is plugged in to. Keep
+# it there. Before connecting it to CH1, take the 10 Ω load off and update the
+# supply's wiring above.
+[units.load]
+driver = "owon_oel"
+usb_port = "1-2"                # the USB port the load is plugged in to
+usb_vid = "1a86"
+usb_pid = "7523"
+instrument_serial = "1234567"   # the third field of *IDN?
+baud = 115200
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+wiring_date = 2026-12-21        # the date you checked the wiring below
+
+# Give the most volts at the input, and the most amps and watts it may draw. Each
+# is a number above 0, or "none" for the model's rating. All three are required.
+# These don't change the load until its next turn-on. More current can flow before
+# the load shuts itself off, so limit the source too.
+[units.load.limits]
+INPUT = { volts = 30, amps = 2, watts = 30 }
+
+[units.load.wiring]
+INPUT = "supply CH1"

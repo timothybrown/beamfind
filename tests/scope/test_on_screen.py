@@ -8,7 +8,7 @@ import pytest
 import test_server as srv
 from conftest import WALL_START
 from scope import test_capture
-from scope.capture_observer import NOTE
+from scope.capture_observer import LINES_REUSED, NOTE
 from scope.test_arm_fetch import TRIGGERING, arm, tool
 from scope.test_capture import COUNT, PANEL, RUN, STATE, STOP, WAVE
 from scope.xfails import stopped_xfail
@@ -84,7 +84,8 @@ async def screen(r, *channels, refusal=None, **options):
     assert REUSED in saved.notes and REUSED in data["notes"]
     assert saved.warnings == data["warnings"]
     assert saved.numacq == data["settings"]["acquisition"]["numacq"]
-    assert list(data["summaries"]) == args["channels"]
+    channels = [name for name in args["channels"] if name.startswith("CH")]
+    assert list(data["summaries"]) == channels
     return data
 
 
@@ -415,6 +416,11 @@ async def test_partial_average_requires_stopped_warning(bench, by, count):
             data = await screen(r)
             assert stop_warning(r) in data["warnings"] and ZERO not in data["warnings"]
             assert r.store.get(data["capture_id"]).averages == 4
+            # The lines hold real data (bench, 2026-12-22).
+            r.sim.turn("SELect:D0", "ON")
+            data = await screen(r, "D0")
+            assert stop_warning(r) in data["warnings"]
+            assert data["digital"]["summary"]["lines"][0]["transitions"] > 0
 
 
 async def test_completed_average_retires_stop(bench):
@@ -853,11 +859,11 @@ async def test_restored_channel_waits_for_observed_acquisition(bench, completion
         r.clock.sleep(2)
         assert r.sim.numacq == 0
         await screen(r, "CH1", refusal="a setup restore turned on CH1")
-        if completion == "panel":
+        if completion == "capture":
+            await r.call()
+        else:
             panel_single(r)
             assert r.sim.numacq == 1
-        else:
-            await r.call()
         assert r.sim.record.complete and "CH1" in r.sim.record.channels
         await screen(r, "CH1", "CH4")
 
@@ -1145,8 +1151,10 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
 ):
     async with bench(keep_ready_record=False) as r:
         r.sim.turn("SELect:CH1", "ON")
+        r.sim.turn("SELect:D0", "ON")
         panel_single(r)
         snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:D0", "OFF")  # the restore turns it on
         if running == "single":
             r.quiet()
             r.sim.turn("TRIGger:A:MODe", "NORMal")
@@ -1168,7 +1176,7 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
         elif running == "single":
             assert "CH1" not in r.sim.record.channels
             assert r.sim._source_record("CH1").id != r.sim.record.id
-        for ch in ("CH4", "CH1"):
+        for ch in ("CH4", "CH1", "D0"):
             refusal = restore_refusal(ch, read=running != "unread")
             assert "take a new capture" in await screen(r, ch, refusal=refusal)
             read_only(r)
@@ -1184,7 +1192,7 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
             await r.call(channels=["CH4", "CH1"])
         assert {"CH1", "CH4"} <= set(r.sim.record.channels)
         warnings = [] if running == "single" else [ZERO]
-        assert (await screen(r, "CH4", "CH1"))["warnings"] == warnings
+        assert (await screen(r, "CH4", "CH1", "D0"))["warnings"] == warnings
 
 
 @pytest.mark.parametrize("change", [{"averages": 2}, {"mode": "sample"}, {}])
@@ -1205,7 +1213,8 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         await tool(r, "scope_configure", acquisition=change, run=False)
         r.clock.sleep(3)
         record = r.sim.record
-        assert not r.sim.running and not record.complete and r.sim.numacq == 2
+        assert not r.sim.running and not record.complete
+        assert r.sim.numacq == (0 if "mode" in change else 2)
         data = await screen(r, "CH4")
         assert r.sim.record is record
         assert stop_warning(r) in data["warnings"]
@@ -1231,3 +1240,78 @@ async def test_completed_panel_average_cannot_be_judged_by_a_later_target(bench)
         assert "acquisition count is 4, NUMAVG is 16" in message
         assert "re-run the capture" in message
         read_only(r)
+
+
+# --- The digital lines ----------------------------------------------------------------
+
+
+async def test_on_screen_lines_say_their_settings_were_read_now(bench):
+    async with bench() as r:
+        r.digital("D0", "D9")
+        record = panel_single(r)
+        data = await screen(r, "D9", "CH4", "D0")
+        assert data["notes"].count(LINES_REUSED) == 1
+        assert r.store.get(data["capture_id"]).digital.lines.asked == ("D9", "D0")
+        assert r.sim.record is record
+        writes = [c for c in r.sent if "?" not in c]
+        assert writes[0] == "HEADer OFF"
+        assert all(c.startswith("DATa:") for c in writes[1:])
+
+
+@pytest.mark.parametrize(
+    ("names", "reply", "refusal"),
+    [
+        (["D0", "D9"], (None, b""), "turn D9 on, then read the screen again"),
+        (["CH4", "D9"], ("SELect:D9?", b"?"), "couldn't read whether D9 is on"),
+        (["digital"], ("SELect:D5?", b"?"), "couldn't read whether D5 is on"),
+        (["digital"], ("SELect:D0?", b"0"), "needs a line that is on now"),
+    ],
+)
+async def test_on_screen_refuses_a_line_that_doesnt_read_on(
+    bench, names, reply, refusal
+):
+    async with bench() as r:
+        r.digital("D0")
+        panel_single(r)
+        r.reply(*reply)
+        await screen(r, *names, refusal=refusal)
+        read_only(r)
+        assert not r.sim.lines["D9"].on
+
+
+@pytest.mark.parametrize(
+    "by", ["panel", "direct", "configure", "restore", "capture", "arm", "run"]
+)
+async def test_lines_turned_on_after_the_record_are_read(bench, by):
+    # The scope records every line, on or off. The record on screen has D0's edge. The
+    # one before it, taken with D0 on, has none.
+    async with bench() as r:
+        r.sim.lines["D0"].on = True
+        panel_single(r)
+        snap = await tool(r, "scope_setup_snapshot")
+        r.digital()
+        r.sim.time_scale = 0.001
+        record = panel_single(r)
+        d0 = {"lines": {"D0": {"enabled": True}}}
+        if by == "panel":
+            r.sim.turn("SELect:D0", "ON")
+        elif by == "direct":
+            await tool(r, "command_set", instrument="scope", command="SELect:D0 ON")
+        elif by == "configure":
+            await tool(r, "scope_configure", digital=d0)
+        elif by == "restore":
+            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        elif by == "arm":
+            r.quiet()
+            await tool(r, "scope_arm", channels=["D0"])
+            await tool(r, "scope_configure", run=False)
+        else:
+            if by == "run":  # still running as the capture turns D0 on
+                r.sim.press_run()
+                r.clock.sleep(4)
+                record = None
+            r.quiet()
+            await r.call(channels=["D0"], timeout_s=0, refusal="no trigger")
+        data = await screen(r, "D0", "CH4")
+        assert record in (None, r.sim.record)
+        assert data["digital"]["summary"]["lines"][0]["transitions"] == 1

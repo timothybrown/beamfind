@@ -5,6 +5,7 @@ synthetic violations. The simulator supplies the modulation playback case.
 ``ScopeBench`` also checks G1 to G6 on every step.
 """
 
+import pytest
 from generator_check import GeneratorLog, Seen, check
 
 from beamfind.sim.tek_afg import SimTekAFG
@@ -113,6 +114,16 @@ class Story:
         self.see("outcome", op_id=op_id, status="done")
         self.end()
 
+    def set_live(self, op_id: str, high: float, low: float) -> None:
+        """An approved set_live begun, up to its synced intent."""
+        self.call("afg_set_live")
+        self.see(
+            "intent",
+            op_id=op_id,
+            effect="ENERGIZE",
+            detail={"envelope": {"CH1": {"high": high, "low": low}}},
+        )
+
     def turn_off(self) -> None:
         self.call("afg_output_off")
         self.output(False)
@@ -201,9 +212,9 @@ def test_g1_a_turn_on_just_beyond_half_a_step_past_its_envelope():
     assert story.findings() == [found]
 
 
-def covered_at_two_tenths() -> Story:
+def covered_at_two_tenths(story: Story | None = None) -> Story:
     """On under a cover of -0.2 V to +0.2 V, showing 0.4 Vpp at 0 V."""
-    story = Story()
+    story = story or Story()
     story.connect()
     story.call("afg_configure")
     story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.4", amplitude="0.4")
@@ -234,30 +245,113 @@ def test_g2_a_peak_just_beyond_half_a_step_past_the_cover():
     assert story.findings() == [found]
 
 
-def test_g2_half_a_step_is_never_added_to_a_reading_already_past():
-    story = covered_at_two_tenths()
+@pytest.mark.parametrize(
+    ("limit", "shown", "status", "past"),
+    [
+        (1.0, "0.398", "unknown", None),
+        (
+            1.0,
+            "0.3981",
+            "unknown",
+            "-0.1971 V to +0.2011 V outside -0.2 V to +0.2005 V",
+        ),
+        (0.2, "0.398", "unknown", "-0.197 V to +0.201 V outside -0.2 V to +0.2 V"),
+        (1.0, "0.397", "done", None),
+        (
+            1.0,
+            "0.398",
+            "done",
+            "-0.197 V to +0.201 V outside its envelope -0.2 V to +0.2 V",
+        ),
+    ],
+    ids=[
+        "half_its_step",
+        "past_half_its_step",
+        "past_the_limit",
+        "ends_half_a_step_past",
+        "ends_past_its_envelope",
+    ],
+)
+def test_g2_a_reading_already_past_the_cover_gets_half_its_own_step_alone(
+    limit, shown, status, past
+):
+    story = Story()
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
+    covered_at_two_tenths(story)
     story.call("afg_configure")
     story.set(HALF_PAST, amplitude="0.397", offset="0.002")
     story.end()
-    # A set_live from +0.2005 V keeps the cover. Its states may reach the peaks
-    # it started from or half a step past its envelope, never half a step past
-    # that reading: +0.201 V is found.
-    story.call("afg_set_live")
-    story.see(
-        "intent",
-        op_id="op-2",
-        effect="ENERGIZE",
-        detail={"envelope": {"CH1": {"high": 0.2, "low": -0.2}}},
-    )
+    # A set_live from +0.2005 V keeps the cover. Its states may reach half the
+    # reading's own 1 mV step past that reading, or half a step past its envelope,
+    # never both together: +0.201 V is at that, and +0.20105 V, the finest the
+    # display shows past it, is found. A limit of +0.2 V holds it to +0.2005 V, and
+    # so does its envelope once it ends done.
+    story.set_live("op-2", high=0.2, low=-0.2)
     story.set("SOURce1:FREQuency:FIXed 2000")
-    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.398"
-    story.set(unit, amplitude="0.398", offset="0.002")
+    unit = f"SOURce1:VOLTage:LEVel:IMMediate:AMPLitude {shown}"
+    story.set(unit, amplitude=shown, offset="0.002")
+    story.see("outcome", op_id="op-2", status=status)
     story.end()
-    found = (
-        f"G2: {unit!r} left CH1's peaks -0.197 V to +0.201 V outside"
-        " -0.2 V to +0.2005 V"
-    )
-    assert story.findings() == [found]
+    found = [text.partition("CH1's peaks ")[2] for text in story.findings()]
+    assert found == ([] if past is None else [past])
+
+
+@pytest.mark.parametrize(
+    ("shown", "ends", "past"),
+    [
+        ({"amplitude": "0.6505", "offset": "0.024"}, True, None),
+        (
+            {"amplitude": "0.6512", "offset": "0.024"},
+            True,
+            "-0.3016 V to +0.3496 V outside -0.451 V to +0.349 V",
+        ),
+        # Shown at 50 ohms, so in 2 mV steps: +0.35 V is half of that step past
+        # the reading, but a whole step of the reading's own.
+        (
+            {"load": 50.0, "amplitude": "0.3", "offset": "0.025"},
+            True,
+            "-0.25 V to +0.35 V outside -0.451 V to +0.349 V",
+        ),
+        (
+            {"amplitude": "0.6505", "offset": "0.024"},
+            False,
+            "-0.3013 V to +0.3493 V outside its envelope -0.352 V to +0.25 V",
+        ),
+    ],
+    ids=[
+        "same_high_held",
+        "past_half_its_step",
+        "past_at_a_coarser_step",
+        "ends_without_its_last_write",
+    ],
+)
+def test_g2_a_set_live_from_a_reading_the_display_rounded_down(shown, ends, past):
+    story = Story()
+    story.connect()
+    story.call("afg_configure")
+    low = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.301"
+    story.set(low, amplitude="0.501", offset="-0.051")  # high 0.2 V
+    story.end()
+    story.turn_on("op-1", high=0.25, low=-0.352)
+    story.set_live("op-2", high=0.399, low=-0.5)
+    # It holds a high of +0.3495 V, and shows +0.349 V: the offset, -0.0505 V, is
+    # rounded to -0.051 V.
+    story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.8", amplitude="0.8")
+    story.end()
+    # The low moves first. The generator still holds +0.3495 V, and now shows
+    # +0.34925 V: its offset, 0.02425 V, is rounded to 0.024 V.
+    story.set_live("op-3", high=0.25, low=-0.352)
+    story.set(low, **shown)
+    if ends:
+        high = "SOURce1:VOLTage:LEVel:IMMediate:HIGH 0.2"
+        story.set(high, load=float("inf"), amplitude="0.501", offset="-0.051")
+    # The panel moves the levels after their last reading: no result can know.
+    story.query("SOURce1:VOLTage:OFFSet?", story.state["offset"])
+    story.sim("panel", "panel", "amplitude", amplitude="0.9")
+    story.see("outcome", op_id="op-3", status="done")
+    story.end()
+    found = [text.partition("CH1's peaks ")[2] for text in story.findings()]
+    assert found == ([] if past is None else [past])
 
 
 def coarse_at_two_tenths() -> Story:

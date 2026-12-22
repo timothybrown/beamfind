@@ -1,0 +1,154 @@
+"""What a family supplies to the load class: its commands and its replies' meaning."""
+
+from abc import ABC, abstractmethod
+from collections.abc import Mapping
+from typing import ClassVar, Literal
+
+from beamfind.config import UnitConfig
+from beamfind.instruments.base import OutputState
+from beamfind.limits import ChannelPolicy
+from beamfind.load.limits import INPUT, limit_warnings
+from beamfind.load.types import Measurements, Mode
+from beamfind.transports.base import Transport
+from beamfind.workers import SequenceContext
+
+
+class LoadHooks(ABC):
+    # How long the load's own trips can take to turn its input off, in words.
+    trip_time: ClassVar[str]
+    # How long the input can go on reading on after a trip has stopped the current, in
+    # seconds. Once a trip flag reads set, the class waits that long for off.
+    off_lag_s: ClassVar[float]
+    # The quantities that trip at their level. The others trip only above it.
+    trips_at_level: ClassVar[frozenset[str]]
+    # How many steps a constant-current setpoint stays under the current trip level.
+    cc_margin_steps: ClassVar[int]
+    # What the class is sending that the family otherwise refuses: the trip levels, or
+    # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
+    energizing: Literal["levels", "input"] | None = None
+
+    def limit_notices(
+        self, *, policies: Mapping[str, ChannelPolicy] | None = None
+    ) -> list[str]:
+        """Standing limits text. None selects the bench policy in force."""
+        policy = self.policy(INPUT) if policies is None else policies[INPUT]
+        return limit_warnings(policy, self.row, self.unit.name, self._last_levels)
+
+    @abstractmethod
+    def read_identity(self, ctx: SequenceContext) -> str:
+        """The reply to ``*IDN?``. Raise if none that counts came."""
+
+    @abstractmethod
+    def read_input(self, ctx: SequenceContext) -> str | None:
+        """Ask once whether the input is on. Return the reply, or None if none that
+        counts came: refused, spoiled, out of time, or not verified on this model.
+        Raise only for a link that was lost or broke off."""
+
+    @abstractmethod
+    def reads_input(self, entry_id: str) -> bool:
+        """Whether a query of this catalog entry reads the input."""
+
+    @abstractmethod
+    def input_state(self, reply: str) -> OutputState:
+        """That reply as on or off, else unknown."""
+
+    def check_query_reply(
+        self, entry_id: str, reply: str, checked: OutputState | None
+    ) -> None:
+        """Check a direct reply. None means no takeover check was due, unknown
+        means the check didn't establish the input state. No I/O."""
+
+    @abstractmethod
+    def found_local(self, reply: str) -> bool:
+        """Whether that reply is the one the load gives while its panel has control."""
+
+    @abstractmethod
+    def enter_remote(self, ctx: SequenceContext) -> None:
+        """Take remote control, and send nothing else."""
+
+    @abstractmethod
+    def leave_remote(self, ctx: SequenceContext) -> None:
+        """Give the panel control, and send nothing else."""
+
+    @abstractmethod
+    def send_off(self, ctx: SequenceContext) -> None:
+        """Turn the input off, and send nothing else."""
+
+    @abstractmethod
+    def send_on(self, ctx: SequenceContext) -> None:
+        """Turn the input on, once, and send nothing else. Refuse unless the call has
+        committed. A refusal means that nothing was sent."""
+
+    @abstractmethod
+    def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
+        """Send one trip level in volts, amps or watts. The caller reads it back."""
+
+    def read_problem(self) -> str | None:
+        """None for a supported model, else why only identification and stops work."""
+        return None
+
+    @abstractmethod
+    def read_mode(self, ctx: SequenceContext) -> Mode | None:
+        """Active constant mode, or None for an unreadable or unsupported mode."""
+
+    @abstractmethod
+    def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:
+        """Stored setting in A, V, Ω or W by mode, or None if unreadable."""
+
+    @abstractmethod
+    def set_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        """Send one constant mode. Only the read-back establishes what took effect."""
+
+    @abstractmethod
+    def set_setpoint(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
+        """Send the checked setting for the active mode. The caller reads it back."""
+
+    @abstractmethod
+    def check_set(self, ctx: SequenceContext, setting: str) -> None:
+        """After read-back, report messages and name the setting in any refusal."""
+
+    @abstractmethod
+    def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
+        """All three trip levels by quantity (volts, amps, watts). None means
+        unreadable. Zero is a reading with unknown protection."""
+
+    @abstractmethod
+    def read_short(self, ctx: SequenceContext) -> OutputState:
+        """Short as on or off, unknown if unreadable."""
+
+    @abstractmethod
+    def read_remote_sense(self, ctx: SequenceContext) -> OutputState:
+        """Remote sense as on or off, unknown if unreadable."""
+
+    @abstractmethod
+    def read_test_program(self, ctx: SequenceContext) -> str | None:
+        """Normal or a named test program. None means unreadable or unrecognized."""
+
+    @abstractmethod
+    def observe_protection(
+        self, ctx: SequenceContext, entry_id: str, reply: str
+    ) -> None:
+        """Record any trip flags or levels in a direct or stop reply. No I/O."""
+
+    @abstractmethod
+    def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
+        """The readings and trip flags. None for an unreadable reply or field."""
+
+    @abstractmethod
+    def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """What the load sent unasked since the last call, in words, and whether any
+        of it could be a reply. No I/O."""
+
+    @abstractmethod
+    def restarted(self, transport: Transport) -> bool:
+        """Whether a restart left the load in local, seen on this connection since
+        the last call. No I/O."""
+
+    @abstractmethod
+    def panel_stop(self) -> str:
+        """How to turn the input off without Beamfind, on the model identified last.
+        No I/O."""
+
+    def unit_problem(self, unit: UnitConfig) -> str | None:
+        """Why the family can't use this entry, or None if it can."""
+        return None

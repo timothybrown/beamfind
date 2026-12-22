@@ -152,18 +152,21 @@ class SerialPort(Protocol):
     def close(self) -> None: ...
 
 
-def open_serial_port(node: DeviceNode, settings: LineSettings) -> SerialPort:
-    """Open the cable's tty at the unit's line settings, under an exclusive lock.
+def open_serial_port(
+    node: DeviceNode, settings: LineSettings, *, lower_dtr_rts: bool = False
+) -> SerialPort:
+    """Open the cable's tty at the instrument's line settings under an exclusive lock.
 
     ``exclusive=True`` takes an advisory ``flock``, so a second program that also
-    takes it is refused. pyserial is imported here and nowhere else.
+    takes it is refused. With ``lower_dtr_rts``, open with both control lines low
+    and disable hang-up on close. pyserial is imported here and nowhere else.
     """
     import serial  # pyserial
 
     flow = settings.flow_control
     try:
-        return serial.Serial(
-            port=str(node.path),
+        port = serial.Serial(
+            port=None if lower_dtr_rts else str(node.path),
             baudrate=settings.baud,
             bytesize=settings.data_bits,
             parity=_PARITY[settings.parity],
@@ -175,6 +178,23 @@ def open_serial_port(node: DeviceNode, settings: LineSettings) -> SerialPort:
             write_timeout=0,
             exclusive=True,
         )
+        if lower_dtr_rts:
+            # Set the initial states before open so pyserial lowers both lines
+            # as soon as it configures the tty. Check the ioctls again because
+            # pyserial can ignore a failed line change during open.
+            port.port = str(node.path)
+            port.dtr = port.rts = False
+            try:
+                port.open()
+                port.dtr = port.rts = False
+                fd = port.fileno()
+                attrs = termios.tcgetattr(fd)
+                attrs[2] &= ~termios.HUPCL
+                termios.tcsetattr(fd, termios.TCSANOW, attrs)
+            except _PORT_ERRORS as error:
+                port.close()
+                raise _open_failure(node.path, _as_oserror(error)) from error
+        return port
     except OSError as error:  # pyserial's SerialException is an OSError
         raise _open_failure(node.path, error) from error
 
@@ -226,6 +246,38 @@ def _as_oserror(error: Exception) -> OSError:
 
 def _text(line: bytes | bytearray) -> str:
     return bytes(line).decode("ascii", errors="backslashreplace")
+
+
+def _port_failure(
+    node: str | None,
+    phase: Literal["write", "read"],
+    command: str,
+    error: OSError,
+    when: str = "",
+) -> DeviceGone | AmbiguousIO:
+    """pyserial can report an unplug without an errno. A vanished node counts too."""
+    detail = when + _describe(error)
+    if error.errno in _GONE_ERRNOS or (node is not None and not os.path.exists(node)):
+        return DeviceGone(f"{node or 'the serial port'} is gone: {detail}")
+    return AmbiguousIO(phase, command, detail)
+
+
+def _encode_line(command: str, framing: LineFraming) -> bytes:
+    """The line for ``command``, or ValueError for one the instrument mustn't get."""
+    try:
+        data = command.encode("ascii")
+    except UnicodeEncodeError:
+        raise ValueError(f"not ASCII: {command!r}") from None
+    if any(byte < 0x20 or byte == 0x7F for byte in data):
+        raise ValueError(f"a control character in {command!r}")
+    if b";" in data:
+        raise ValueError(f"';' would join commands on one line: {command!r}")
+    if len(data) > framing.max_line_bytes:
+        raise ValueError(
+            f"{len(data)} bytes is over the {framing.max_line_bytes}-byte line"
+            f" limit: {command!r}"
+        )
+    return data + framing.line_ending
 
 
 class SerialTransport(Transport):
@@ -372,7 +424,7 @@ class SerialTransport(Transport):
         """
         self.just_cleared = False
         port = self._usable()
-        line = self._encode(command)
+        line = _encode_line(command, self.settings.framing)
         if self._clock() >= deadline:
             raise DeadlineExceeded("deadline passed; nothing was sent")
         self._command = command
@@ -529,24 +581,6 @@ class SerialTransport(Transport):
             raise TransportError(f"needs recovery: {self._why}")
         return port
 
-    def _encode(self, command: str) -> bytes:
-        """The line for ``command``, or ValueError for one the meter mustn't get."""
-        framing = self.settings.framing
-        try:
-            data = command.encode("ascii")
-        except UnicodeEncodeError:
-            raise ValueError(f"not ASCII: {command!r}") from None
-        if any(byte < 0x20 or byte == 0x7F for byte in data):
-            raise ValueError(f"a control character in {command!r}")
-        if b";" in data:
-            raise ValueError(f"';' would join commands on one line: {command!r}")
-        if len(data) > framing.max_line_bytes:
-            raise ValueError(
-                f"{len(data)} bytes is over the {framing.max_line_bytes}-byte line"
-                f" limit: {command!r}"
-            )
-        return data + framing.line_ending
-
     def _keep_waiting(self, port: SerialPort, deadline: float) -> None:
         """Read what is waiting and keep its lines. A partial line stays in the
         buffer, marked, so it is set aside too once the rest of it comes."""
@@ -659,19 +693,9 @@ class SerialTransport(Transport):
     def _failed(
         self, phase: Literal["write", "read"], error: OSError, when: str = ""
     ) -> TransportError:
-        """DeviceGone if the port has vanished, else AmbiguousIO; poisoned either way.
-
-        pyserial reports an unplugged cable without an errno, so a node that no
-        longer exists counts as vanished too. ``when`` starts the detail.
-        """
-        detail = when + _describe(error)
-        gone = error.errno in _GONE_ERRNOS or (
-            self.node is not None and not os.path.exists(self.node)
-        )
-        if not gone:
-            return self._ambiguous(phase, detail)
-        self._poison(f"{self.node or 'the serial port'} is gone: {detail}")
-        return DeviceGone(self._why)
+        failure = _port_failure(self.node, phase, self._command, error, when)
+        self._poison(str(failure))
+        return failure
 
     def _ambiguous(self, phase: Literal["write", "read"], detail: str) -> AmbiguousIO:
         error = AmbiguousIO(phase, self._command, detail)

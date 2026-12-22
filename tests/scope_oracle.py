@@ -1,18 +1,18 @@
 """Judge the scope's recorded behavior one step at a time (Plan 2, Task 27).
 
 1. No USBTMC clear, abort or status-byte read reaches the scope.
-2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. Requests require verified catalog forms.
+2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. For the digital lines the proof is each line's SELECT? reply of 1, all of them last before the query. Requests require verified catalog forms.
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
-5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. They send no channel-enable, acquisition or trigger write.
+5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
 6. Watch polls send state queries and at most one settled count for an earlier stop. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning.
+12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
@@ -33,7 +33,7 @@ from typing import Literal
 from beamfind.catalog import scpi
 from beamfind.catalog.model import Catalog, match_pattern
 from beamfind.instruments.tek_mso2000 import parse_events
-from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, parse
+from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, nr3, parse
 from beamfind.sim.tek_mso2000 import AVERAGE_COUNTS, STALE_S, Acquisition, SimEvent
 from beamfind.transports.base import ReplyKind
 from beamfind.transports.discovery import serial_matches
@@ -42,6 +42,17 @@ COUNT_ZERO_WARNING = "count_zero"
 STOPPED_WARNING = "beamfind_stopped"
 WINDOW_NOTE = "trigger_window"
 PANEL_NOTE = "panel_action"
+LINES_NOTE = "lines_read_now"
+# The label a service timer's turn-off is logged under. Its item writes nothing
+# else, and no session's call has this label: those are named for their tools.
+TIMER_LABEL = "service timer"
+
+# The scope's name for the one transfer that carries every digital line, and the
+# store's name for its samples.
+_COLLECTION = "DIG"
+_STORED = "digital"
+_LINE = re.compile(r"D(?:[0-9]|1[0-5])")
+_LINE_CHECK = re.compile(r"SELECT:(D[0-9]+)\?")
 
 type OtherWrite = tuple[float, str, str, str]
 type Link = tuple[str, int]
@@ -114,6 +125,9 @@ class ToolOutcome:
     """One returned result, with warnings and notes mapped to their public meanings.
 
     An on-screen result must set count to the NUMACQ count it published.
+    One with digital samples (``samples["digital"]``, the stored words) must set
+    lines to the digital lines it published and line_times to their first sample's
+    time and interval.
     """
 
     tool: str
@@ -132,6 +146,8 @@ class ToolOutcome:
     has_data: bool = False
     timeout_wall: float | None = None
     timeout_order: int | None = None
+    lines: tuple[str, ...] = ()
+    line_times: tuple[float, float] | None = None
 
 
 @dataclass
@@ -170,12 +186,16 @@ class ArmWindow:
 
 @dataclass(frozen=True)
 class WaveformState:
+    """The simulator's state as a waveform query arrived. For the digital lines'
+    transfer, source is DIG and lines_on names the lines that were on."""
+
     source: str
     source_on: bool
     composition: str
     available: frozenset[str]
     current_acquisition: int | None = None
     enabled_wall: float | None = None
+    lines_on: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -345,6 +365,24 @@ def _waveform_query(unit: Unit) -> bool:
         unit.long in {"WAVFRM", "WFMOUTPRE"}
         or (unit.long or "").startswith("WFMOUTPRE:")
     )
+
+
+def kept_words(record: Acquisition) -> bytes:
+    """What a capture keeps of the record's digital collection: the low half of
+    each 32-bit word, which comes high byte first, stored low byte first. One cut
+    short holds zeros."""
+    assert record.digital is not None
+    codes = record.codes.get(_COLLECTION)
+    if codes is None:
+        codes = (
+            record.digital.codes()
+            if record.complete
+            else bytes(4 * record.digital.length)
+        )
+    words = bytearray(len(codes) // 2)
+    words[0::2] = codes[3::4]
+    words[1::2] = codes[2::4]
+    return bytes(words)
 
 
 def _stop_and_restore(
@@ -523,7 +561,11 @@ class _Transcript:
             row for row in observed.journal_events if row.get("unit") == observed.unit
         ]
         self.records = {r.id: r for r in observed.records}
-        self.single_ends, self.average_counts = self._acquisition_history()
+        (
+            self.single_ends,
+            self.average_counts,
+            self.completed_counts,
+        ) = self._acquisition_history()
 
     def fail(self, rule: int | None, detail: str) -> None:
         name = "Evidence" if rule is None else f"Rule {rule}"
@@ -537,10 +579,14 @@ class _Transcript:
     def _event_at(self, index: int, event: SimEvent) -> _Position:
         return self.observed.wall_of_sim(event.t), self.observed.event_order.get(index)
 
-    def _acquisition_history(self) -> tuple[dict[int, int], dict[int, int]]:
-        """Find natural Single stops and the Average count through each record."""
+    def _acquisition_history(
+        self,
+    ) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
+        """Find natural Single stops, and through each record its run's Average count
+        and its completed acquisitions of either mode."""
         single_ends: dict[int, int] = {}
         average_counts: dict[int, int] = {}
+        completed_counts: dict[int, int] = {}
         active = None
         numavg = _DEFAULT_NUMAVG
         single = False
@@ -594,11 +640,12 @@ class _Transcript:
                     done += 1
                     averaged += record.mode in _AVERAGE
                 average_counts[record.id] = averaged
+                completed_counts[record.id] = done
                 target = numavg if record.mode in _AVERAGE else 1
                 if record.complete and single and done >= target:
                     single_ends[run_index] = index
                     active = None
-        return single_ends, average_counts
+        return single_ends, average_counts, completed_counts
 
     def _read_command(self, read: ReadEvent, answering_sets: list[str]) -> int | None:
         if read.command is not None:
@@ -747,27 +794,10 @@ class _Transcript:
             if candidate.index < command.index
             and candidate.connection == command.connection
         ]
-        select = f"SELECT:{state.source}"
-        source_check, selected = self._preflight_reply(earlier, command, f"{select}?")
-        if selected != "1":
-            self.fail(2, f"command {command.seq} needs an earlier {select}? reply of 1")
-        if not state.source_on or off_hang:
-            if (
-                selected == "1"
-                and source_check is not None
-                and self._panel_disabled(source_check, command, select)
-            ):
-                self.notes.append(
-                    f"Rule 2 at {self.observed.step}: panel turned {state.source} off after"
-                    f" {select}? and before {unit.logged} (command {command.seq})"
-                )
-            elif off_hang:
-                self.fail(
-                    2,
-                    f"command {command.seq} caused a simulator hang: query on an off channel",
-                )
-            else:
-                self.fail(2, f"command {command.seq} has no enabled waveform source")
+        if state.source == _COLLECTION:
+            self._lines_proven(command, unit, state, earlier, off_hang)
+        else:
+            self._channel_proven(command, unit, state, earlier, off_hang)
         if unit.long != "WAVFRM":
             return
 
@@ -789,6 +819,117 @@ class _Transcript:
             )
         ):
             self.fail(2, f"command {command.seq} has no available waveform composition")
+
+    def _channel_proven(
+        self,
+        command: _Command,
+        unit: Unit,
+        state: WaveformState,
+        earlier: list[_Command],
+        off_hang: bool,
+    ) -> None:
+        select = f"SELECT:{state.source}"
+        source_check, selected = self._preflight_reply(earlier, command, f"{select}?")
+        if selected != "1":
+            self.fail(2, f"command {command.seq} needs an earlier {select}? reply of 1")
+        if not state.source_on or off_hang:
+            if (
+                selected == "1"
+                and source_check is not None
+                and self._panel_disabled(source_check, command, select)
+            ):
+                self._panel_note(state.source, unit, command)
+            elif off_hang:
+                self.fail(
+                    2,
+                    f"command {command.seq} caused a simulator hang: query on an off channel",
+                )
+            else:
+                self.fail(2, f"command {command.seq} has no enabled waveform source")
+
+    def _panel_note(self, source: str, unit: Unit, command: _Command) -> None:
+        self.notes.append(
+            f"Rule 2 at {self.observed.step}: panel turned {source} off after"
+            f" SELECT:{source}? and before {unit.logged} (command {command.seq})"
+        )
+
+    def _lines_proven(
+        self,
+        command: _Command,
+        unit: Unit,
+        state: WaveformState,
+        earlier: list[_Command],
+        off_hang: bool,
+    ) -> None:
+        """No query names the digital source's own state, so the proof is a SELECT?
+        reply of 1 for every line the call named or published. The checks come
+        last: nothing else goes between the first of them and the query."""
+        checks: dict[str, _Command] = {}
+        for check in reversed(earlier):
+            match = _LINE_CHECK.fullmatch(check.units[0].logged or "")
+            if match is None or len(check.units) != 1:
+                break
+            checks.setdefault(match[1], check)
+        proven = {
+            line: check
+            for line, check in checks.items()
+            if not check.lost
+            and self._reply_precedes(check, command)
+            and _value(self.replies.get(check.seq)) == "1"
+        }
+        owner = self.owners.get(command.seq)
+        published = [
+            line
+            for outcome in self.observed.results
+            if outcome.sequence == owner
+            for line in outcome.lines
+        ]
+        asked = [n for n in self._asked_names(owner) or () if _LINE.fullmatch(n)]
+        wanted = dict.fromkeys([*asked, *published])
+        if unproven := [line for line in wanted if line not in proven] or (
+            [] if proven else ["D<x>"]
+        ):
+            needed = ", ".join(f"SELECT:{line}?" for line in unproven)
+            self.fail(
+                2, f"command {command.seq} needs {needed} replies of 1 last before it"
+            )
+        off = [line for line in proven if line not in state.lines_on]
+        excused = [
+            line
+            for line in off
+            if self._panel_disabled(proven[line], command, f"SELECT:{line}")
+        ]
+        for line in excused:
+            self._panel_note(line, unit, command)
+        if off_hang and (excused != off or not off or state.lines_on):
+            self.fail(
+                2,
+                f"command {command.seq} caused a simulator hang: query on an off channel",
+            )
+        elif excused != off:
+            lines = ", ".join(line for line in off if line not in excused)
+            self.fail(2, f"command {command.seq} asked for {lines}, which was off")
+
+    def _asked_names(self, name: str | None) -> list[str] | None:
+        """What the call asked for, in order, or its arm for a fetch. "digital" is the
+        lines that read on as it started: the first SELECT? reply for each. None
+        if its arguments weren't seen."""
+        sequence = self.observed.sequences.get(name) if name is not None else None
+        if sequence is not None and sequence.arm:
+            name, sequence = sequence.arm, self.observed.sequences.get(sequence.arm)
+        if sequence is None or not sequence.arguments.get("channels"):
+            return None
+        first: dict[str, str] = {}
+        for command in self._commands_for(name):
+            match = _LINE_CHECK.fullmatch(command.units[0].logged or "")
+            if match is not None and len(command.units) == 1:
+                first.setdefault(match[1], _value(self.replies.get(command.seq)))
+        on = [f"D{n}" for n in range(16) if first.get(f"D{n}") == "1"]
+        return [
+            name
+            for asked in sequence.arguments["channels"]
+            for name in (on if asked == _STORED else [asked])
+        ]
 
     def _preflight_reply(
         self, earlier: list[_Command], waveform: _Command, header: str
@@ -1881,13 +2022,15 @@ class _Transcript:
         channels = Counter(channel for channel, _ in rows)
         if (
             not rows
-            or set(channels) != outcome.samples.keys()
+            or {_STORED if c == _COLLECTION else c for c in channels}
+            != outcome.samples.keys()
             or any(count != 1 for count in channels.values())
         ):
             self.fail(
                 12,
                 f"capture {name!r} has incomplete or ambiguous per-channel transfer evidence",
             )
+        self._as_asked(outcome, [channel for channel, _ in rows])
         acquisition_ids: set[int] = set()
         transferred_records: list[tuple[int, int]] = []
         read_zero = any(
@@ -1924,6 +2067,9 @@ class _Transcript:
                 continue
             acquisition_ids.add(current.id)
             transferred_records.append((self.commands[seq].index, current.id))
+            if channel == _COLLECTION:
+                self._collection(outcome, seq, current, acquisition, on_screen)
+                continue
             late_channel = (
                 on_screen
                 and read_zero
@@ -1978,6 +2124,77 @@ class _Transcript:
                     12, f"capture {name!r} mixes acquisitions {sorted(acquisition_ids)}"
                 )
         return [self.records[record_id] for record_id in sorted(acquisition_ids)]
+
+    def _as_asked(self, outcome: ToolOutcome, transferred: list[str]) -> None:
+        """The capture holds just what the call asked for, in its order, with one
+        transfer for each channel and then one for all the lines."""
+        asked = self._asked_names(outcome.sequence)
+        if asked is None:
+            return
+        name = outcome.capture_id
+        lines = [n for n in asked if _LINE.fullmatch(n)]
+        channels = [n for n in asked if n not in lines]
+        published = [n for n in outcome.samples if n != _STORED]
+        sources = [*channels, _COLLECTION] if lines else channels
+        for did, found, wanted in (
+            ("published", [*published, *outcome.lines], [*channels, *lines]),
+            ("transferred", transferred, sources),
+        ):
+            if found != wanted:
+                self.fail(
+                    12,
+                    f"capture {name!r} {did} {', '.join(found)}, not"
+                    f" {', '.join(wanted)} as asked",
+                )
+
+    def _collection(
+        self,
+        outcome: ToolOutcome,
+        seq: int,
+        current: Acquisition,
+        acquisition: str,
+        on_screen: bool,
+    ) -> None:
+        """The digital lines' one transfer against the record on screen, as the
+        simulator made it. Every acquisition records all sixteen, on or off."""
+        name = outcome.capture_id
+        command = self.commands[seq]
+        recorded = self.acquisitions.get(current.id)
+        if (
+            current.digital is None
+            or acquisition != str(current.id)
+            or not self.waveforms[seq].detail["current"]
+            or recorded is None
+            or recorded[0] >= command.index
+            or self.observed.wall_of_sim(current.end_t) > command.wall
+        ):
+            self.fail(
+                12,
+                f"capture {name!r} transferred {_COLLECTION} from a different acquisition",
+            )
+            return
+
+        if outcome.samples.get(_STORED) != kept_words(current):
+            self.fail(
+                12,
+                f"capture {name!r} published digital words different from the record's",
+            )
+        if not outcome.lines or outcome.line_times is None:
+            self.fail(None, f"capture {name!r} has no published digital lines or times")
+        # The scope rounds both, so compare with what it sent, to the last digit.
+        sent = float(nr3(current.digital.xzero)), float(nr3(current.digital.dt))
+        if outcome.line_times is not None and outcome.line_times != sent:
+            self.fail(
+                12,
+                f"capture {name!r} published digital times different from the record's",
+            )
+        for line in outcome.lines:
+            if not on_screen and not current.digital.lines[line].on:
+                self.fail(
+                    12,
+                    f"capture {name!r} published {line}, which was off when the"
+                    " record was taken",
+                )
 
     def _panel_action(
         self,
@@ -2196,6 +2413,11 @@ class _Transcript:
             self.fail(3, f"{outcome.tool} trigger is outside its reported bracket")
         # Scope I/O after arm is wall-correlated with stimulus I/O on other workers.
         finish = self._finished_at(sequence, commands, run)
+        # A service timer's turn-off sent after both the fetch's own first command and
+        # this record's trigger can't have caused it, and the fetch had already looked
+        # for its stimulus: the newest write is then the one before it. A turn-off sent
+        # no later than either still counts, and so does the session's own write.
+        settled = max(trigger, commands[0].wall) if commands else finish
         newest = max(
             (
                 write
@@ -2203,6 +2425,11 @@ class _Transcript:
                 if run.wall < write[0] <= finish
                 and write[1] != observed.unit
                 and write[2] == outcome.session
+                and not (
+                    outcome.tool == "scope_fetch"
+                    and write[3] == TIMER_LABEL
+                    and write[0] > settled
+                )
             ),
             key=lambda write: write[0],
             default=None,
@@ -2269,6 +2496,11 @@ class _Transcript:
             self.fail(
                 5,
                 f"{outcome.tool} on-screen label or count-zero warning disagrees with the count read",
+            )
+        if _STORED in outcome.samples and LINES_NOTE not in outcome.notes:
+            self.fail(
+                5,
+                f"{outcome.tool} omitted the note that the lines' settings were read now",
             )
         if any(
             _is_acq_write(unit)
@@ -2416,13 +2648,20 @@ class _Transcript:
         target = next(iter(settings)) if len(settings) == 1 else None
         finished = self.average_counts.get(record.id, 0) if record is not None else 0
         if on_screen:
-            matches = (
-                outcome.count == 0 and COUNT_ZERO_WARNING in outcome.warnings
-            ) or (
-                target is not None
-                and outcome.count is not None
-                and target <= outcome.count <= finished
-            )
+            count = outcome.count
+            if count is None:
+                matches = False
+            elif count == 0 and COUNT_ZERO_WARNING in outcome.warnings:
+                matches = True
+            elif self._lines_alone_in_sample(outcome, commands):
+                matches = (
+                    record is not None
+                    and record.complete
+                    and record.id in self.completed_counts
+                    and count <= self.completed_counts[record.id]
+                )
+            else:
+                matches = target is not None and target <= count <= finished
         else:
             matches = target is not None and outcome.count == target == finished
         if not matches:
@@ -2430,6 +2669,24 @@ class _Transcript:
                 13,
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
+
+    def _lines_alone_in_sample(
+        self, outcome: ToolOutcome, commands: list[_Command]
+    ) -> bool:
+        """Whether a capture asked for the record on screen, published only digital
+        lines, as reused and with the note on their settings, and read only Sample.
+        The lines are never averaged, so NUMAVG says nothing about them."""
+        call = self.observed.sequences[outcome.sequence]
+        modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
+        return (
+            call.kind == "scope_capture"
+            and call.arguments.get("record") == "on_screen"
+            and set(outcome.samples) == {_STORED}
+            and bool(modes)
+            and _SAMPLE.issuperset(modes)
+            and outcome.label == "reused"
+            and LINES_NOTE in outcome.notes
+        )
 
     def _modes(
         self,

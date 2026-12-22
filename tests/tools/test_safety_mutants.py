@@ -64,6 +64,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
         "SCOPE_WATCH_DONE",
         "SCOPE_COUNT_ZERO",
         "SCOPE_SELECT",
+        "SCOPE_SELECT_DIGITAL",
         "SCOPE_SAVE_FIRST",
         "SCOPE_REAUTHORIZE_IDENTITY",
         "SCOPE_DRAIN",
@@ -604,14 +605,35 @@ def test_the_worker_gates_for_background_items_have_mutants():
         assert mutant.expect == expect, name
 
 
+def _asserts_in(node: str) -> str:
+    """The source of the file whose assertions judge ``node``: the test's own, or for
+    a class's shared check run as ``test_conformance[check]``, the one file that
+    defines that check."""
+    path, *_, test = node.split("::")
+    if not test.startswith("test_conformance["):
+        return (safety_mutants.REPO / path).read_text()
+    check = re.split(r"[][]", test)[1]
+    texts = [p.read_text() for p in (safety_mutants.REPO / "tests").rglob("*.py")]
+    [found] = [
+        t for t in texts if re.search(rf"^(async )?def {check}\(", t, re.MULTILINE)
+    ]
+    return found
+
+
 def test_every_mutant_judged_by_tests_names_its_assertion():
     """R79: tests judge a mutant only through the assertion it names, which is in
     the first test each group runs."""
     for mutant in safety_mutants.MUTANTS:
         assert (mutant.expect is not None) == bool(mutant.tests), mutant.name
         for group in mutant.groups:
-            path = safety_mutants.REPO / group[0].split("::")[0]
-            assert mutant.expect in path.read_text(), mutant.name
+            assert mutant.expect in _asserts_in(group[0]), mutant.name
+    # A shared check's assertions are looked for in its own file alone.
+    on, off = (
+        safety_mutants.BY_NAME[name]
+        for name in ("LOAD_ON_AFTER_SAFE", "LOAD_SILENCE_IS_OFF")
+    )
+    assert off.expect not in _asserts_in(on.groups[0][0])
+    assert on.expect not in _asserts_in(off.groups[0][0])
 
 
 def test_every_named_test_exists():

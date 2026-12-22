@@ -51,7 +51,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   bench_safe item that meets ambiguous I/O on its healthy route escalates once,
   within its own deadline, to that emergency route (ruling R76, D3, amending R1):
   the ordinary recovery is skipped and the unit quarantined, and a verified off
-  ends the quarantine.
+  ends the quarantine. A unit lost during that second attempt is absent.
 - **The untested notice and the connection's notes.** Whenever an identity is
   accepted and the write gate opens, wherever that happens, the driver's untested
   notice for it (``untested``: a model and firmware it wasn't checked with on a
@@ -68,7 +68,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   After ambiguous I/O the sequence stops, and the only further I/O is
   ``driver.recover``, whose answer is the health: OK, QUARANTINED (every call is
   refused but bench_safe's, until a bench_safe verifies every output off or a later
-  recover says OK) or WEDGED (each call gets one reopen attempt).
+  recover says OK) or WEDGED (each call gets one reopen attempt). Each change to
+  ABSENT, QUARANTINED or WEDGED is announced to ``on_unreachable``.
 - **A unit without outputs** (its driver's ``quarantine_exit`` is
   ``"reenumeration"``) leaves a quarantine another way, since bench_safe never
   visits it: a quarantine incident (``QuarantineIncident``), run on the worker's
@@ -672,6 +673,8 @@ class SequenceContext:
         # (ruling R76, D3).
         self._escalated = False
         self._recovering = False
+        # What the sequence asked for should the link fail after it (if_link_fails).
+        self._link_failed: Callable[[], None] | None = None
         # Inside _as_worker(): connection set-up the worker does for itself.
         self._worker_io = 0
         # Inside optional_io(): the commands sent there, else None.
@@ -840,6 +843,13 @@ class SequenceContext:
         """Leave the error queue unread at the end of this item, unless something
         is sent after this call (such as a refusal that sent nothing)."""
         self._skip_errors = True
+
+    def if_link_fails(self, then: Callable[[], None]) -> None:
+        """Have the worker call ``then`` if the link fails once this sequence has
+        returned, as its error queue is read: on the worker's thread, after the
+        recovery and before the result is delivered. What the sequence read may no
+        longer hold, and ``ctx.unit.snapshot`` says what is known now."""
+        self._link_failed = then
 
     def poison(self, reason: str) -> NoReturn:
         """A reply the driver can't make sense of is ambiguous I/O (Global
@@ -1766,6 +1776,7 @@ class InstrumentWorker:
         # (authority, unit, wrote, *, label, stimulus_wall)
         finished: Callable[..., None],
         on_generation: Callable[[str, int], None],
+        on_unreachable: Callable[[str, Health], None] = lambda unit, health: None,
         drain_turn_offs: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -1799,6 +1810,7 @@ class InstrumentWorker:
         )
         self._finished = finished
         self._on_generation = on_generation
+        self._on_unreachable = on_unreachable
         self._drain_turn_offs = drain_turn_offs
         self._bench_frozen = bench_frozen
         self._frozen_limit_units = frozen_limit_units
@@ -2276,8 +2288,8 @@ class InstrumentWorker:
             when = "an unknown time"
         # A unit with outputs: turning them off still works (the turn-off rule).
         turning_off = (
-            ". Stop requests still work through bench_safe and the instrument's own"
-            " output-off tool. Check the readings."
+            ". Stop requests still work through bench_safe and"
+            f" {self.unit.name}_{self._driver.turn_off_suffix}. Check the readings."
             if self._output_bearing
             else "."
         )
@@ -2959,7 +2971,8 @@ class InstrumentWorker:
         would leave it, and the next attempt is delegated, so the driver's
         emergency_off clears the device, identifies it, then turns every output off
         and verifies it. A verified off ends the quarantine, as after any bench_safe
-        on a quarantined unit; anything less leaves it quarantined."""
+        on a quarantined unit, and so does a recover that says OK. Anything less
+        leaves it quarantined, or absent if it is lost meanwhile (``_lost``)."""
         ctx._escalated = True
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
         message = (
@@ -3499,7 +3512,7 @@ class InstrumentWorker:
         tried: str | None = None
         command = ctx._in_flight
         if gone is not None:
-            tried = self._lost(item, gone)
+            tried = self._lost(item, ctx, gone)
         elif transport is not None and transport.poisoned:
             ambiguous = (
                 ctx._ambiguous
@@ -3556,6 +3569,8 @@ class InstrumentWorker:
             ctx._notes.extend(fault.lines(instrument=label))
             if error is not None:
                 _attach(error, fault)
+            elif ctx._link_failed is not None:
+                ctx._link_failed()
         with self._lock:
             still_wedged = self.state.health is Health.WEDGED
             text = self._unavailable_text()
@@ -3581,9 +3596,14 @@ class InstrumentWorker:
                 pass
         return error
 
-    def _lost(self, item: _Item, error: DeviceGone) -> str:
+    def _lost(self, item: _Item, ctx: SequenceContext, error: DeviceGone) -> str:
         """The device went away: unplugged, power-cycled or re-enumerated. Close the
-        transport and drop what was known about its state. Returns what was tried."""
+        transport and drop what was known about its state. Returns what was tried.
+
+        The unit is absent, unless it was quarantined before this item: that lasts
+        until bench_safe verifies its outputs off or a later recover says OK. The
+        quarantine of this item's own escalation (``_escalate``) only let its second
+        attempt go ahead, so it ends with that attempt."""
         self._close()
         state = self.state
         state.snapshot = None
@@ -3591,7 +3611,7 @@ class InstrumentWorker:
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
         with self._lock:
-            quarantined = state.health is Health.QUARANTINED
+            quarantined = state.health is Health.QUARANTINED and not ctx._escalated
         if quarantined:
             until = (
                 f": {self._next_step(Health.QUARANTINED)}"
@@ -3624,7 +3644,7 @@ class InstrumentWorker:
             gone = _find(e, DeviceGone)
             if gone is not None:
                 ctx._gone = ctx._gone or gone
-                return f"recovery found the device gone; {self._lost(item, gone)}"
+                return f"recovery found the device gone; {self._lost(item, ctx, gone)}"
             log.exception(
                 "%s: recover failed after %s; quarantined", self.unit.name, item.label
             )
@@ -4054,7 +4074,7 @@ class InstrumentWorker:
         except Exception as e:  # noqa: BLE001 - the probe failed; reported
             gone = pctx._gone or _find(e, DeviceGone)
             if gone is not None:
-                self._lost(probe, gone)
+                self._lost(probe, pctx, gone)
             else:
                 self._close()
             latest = (
@@ -4254,12 +4274,18 @@ class InstrumentWorker:
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
-        """Change the health, with its reason and time, and journal the change as a
-        notice. The worker thread calls it."""
+        """Change the health, with its reason and time, announce a unit found absent or
+        set aside to ``on_unreachable``, and journal the change as a notice. The worker
+        thread calls it."""
         with self._lock:
             changed, previous = self._apply_health(health, reason)
         if not changed:
             return
+        if health in (Health.ABSENT, Health.QUARANTINED, Health.WEDGED):
+            try:  # before the journal, which can wait on the disk
+                self._on_unreachable(self.unit.name, health)
+            except Exception:
+                log.exception("%s: on_unreachable failed", self.unit.name)
         level = logging.INFO if health is Health.OK else logging.WARNING
         log.log(level, "%s is %s: %s", self.unit.name, health, reason)
         try:

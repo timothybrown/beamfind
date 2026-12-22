@@ -534,7 +534,7 @@ def test_catalog_notes_are_optional_and_short():
 
 # A unit tool's name with a default unit name in front: what a catalog would say if
 # it named the example bench's unit instead of writing <unit>_ (Task 13b).
-HARD_CODED_UNIT = re.compile(r"\b(?:supply|scope|meter|generator|afg)_[a-z]")
+HARD_CODED_UNIT = re.compile(r"\b(?:supply|scope|meter|generator|afg|load)_[a-z]")
 
 
 def _hard_coded_unit_tools(catalog: Catalog) -> list[str]:
@@ -577,10 +577,11 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
     found = _hard_coded_unit_tools(Catalog.model_validate(data))
     assert "notes: read it with meter_read" in found
     assert "source.voltage description: see generator_status" in found
-    data["notes"] = "read it with afg_status"
-    assert "notes: read it with afg_status" in _hard_coded_unit_tools(
-        Catalog.model_validate(data)
-    )
+    for name in ("afg_status", "load_status"):
+        data["notes"] = f"read it with {name}"
+        assert f"notes: read it with {name}" in _hard_coded_unit_tools(
+            Catalog.model_validate(data)
+        )
     catalogs = Path(__file__).resolve().parents[2] / "catalogs"
     checked = 0
     for path in sorted(catalogs.glob("*.json")):
@@ -596,7 +597,9 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
 # The queries a shipped catalog leaves unverified on purpose, by model and header:
 # the meter's COMP? (its entry's header is COMP, with the set form), which the bench
 # hasn't verified on either profile (test_coverage_lists_verification_per_profile).
-EXPECTED_UNVERIFIED: dict[str, set[str]] = {"fluke45": {"COMP"}}
+EXPECTED_UNVERIFIED: dict[str, set[str]] = {
+    "fluke45": {"COMP"},
+}
 
 
 @pytest.mark.parametrize(

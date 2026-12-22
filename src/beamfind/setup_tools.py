@@ -82,6 +82,7 @@ from beamfind.config import (
     StopBits,
     UnitConfig,
     UsbId,
+    UsbPort,
 )
 from beamfind.effects import Effect
 from beamfind.generator.levels import checked_text_problem
@@ -149,6 +150,7 @@ _FIELDS = (
     "usb_vid",
     "usb_pid",
     "usb_serial",
+    "usb_port",
     "instrument_serial",
     "baud",
     "data_bits",
@@ -164,9 +166,8 @@ _FIELDS = (
 )
 _TABLES = ("limits", "wiring")
 _IDENTITY = ("driver", "usb_serial", "instrument_serial")
-# A serial unit's cable, which changes only as its serials do (its usb_serial is in
-# _IDENTITY). Its line settings change by an ordinary edit, which waits for a
-# restart like any other: a running unit can't take them (Driver.replace_unit).
+# Changing the cable's IDs requires removal. Moving it to another port or
+# changing the line settings takes effect at the next restart.
 _CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
 _ABSENT = object()
@@ -275,10 +276,25 @@ SERIAL_PORT_NOTE = (
     " If the meter reports `FLUKE, 45`, use `fluke45`, including when it is"
     " emulating a Fluke 45."
 )
-NO_CABLE_SERIAL = (
-    "This cable reports no USB serial number, so Beamfind can't tell it from another"
-    " cable and won't use it. Use a cable that has one, such as an FTDI cable."
-)
+NO_CABLE_SERIAL = "This cable reports no USB serial number."
+
+
+def _usb_port_note(app: App) -> str:
+    models = sorted(
+        {cls.model for cls in app.driver_classes.values() if cls.allow_usb_port}
+    )
+    if not models:
+        return (
+            "No loaded driver accepts `usb_port` to find a cable by its `usb_path`."
+            " Use a cable with a USB serial number."
+        )
+    names = ", ".join(f"`{model}`" for model in models)
+    return (
+        "Ask the user which instrument the cable goes to."
+        f" You can use `usb_port` with {names}."
+        " To do so, copy `usb_path` into `usb_port`, `vid` into"
+        " `usb_vid` and `pid` into `usb_pid`. Keep the cable in that port."
+    )
 
 
 def _serial_port_note(app: App, entry: UnitConfig) -> str:
@@ -327,14 +343,16 @@ def _scanned_serial_ports(
                 for other in units.values()
                 if other.usb_vid == vid.lower()
                 and other.usb_pid == pid.lower()
-                and serial_matches(serial or None, other.usb_serial)
+                and (
+                    other.usb_port == usb_device.name
+                    if other.usb_port is not None
+                    else serial_matches(serial or None, other.usb_serial)
+                )
             ),
             None,
         )
         group, can_open = _node_access(node)
-        notes = [SERIAL_PORT_NOTE]
-        if not serial:
-            notes.append(NO_CABLE_SERIAL)
+        notes = []
         if can_open is not True:
             notes.append(_no_access(node, group))
         ports.append(
@@ -353,8 +371,17 @@ def _scanned_serial_ports(
     # Two ports can share the same cable identifiers.
     matches = Counter(port.unit for port in ports)
     for port in ports:
-        if port.unit is not None and matches[port.unit] == 1:
-            port.notes[0] = _serial_port_note(app, units[port.unit])
+        if port.unit is not None and units[port.unit].usb_port is not None:
+            note = f"The bench file lists this USB port for {port.unit}."
+        elif not port.usb_serial:
+            note = _usb_port_note(app)
+        elif port.unit is not None and matches[port.unit] == 1:
+            note = _serial_port_note(app, units[port.unit])
+        else:
+            note = SERIAL_PORT_NOTE
+        port.notes.insert(0, note)
+        if not port.usb_serial:
+            port.notes.insert(0, NO_CABLE_SERIAL)
     return ports
 
 
@@ -472,14 +499,19 @@ def _proposed_lines(app: App, proposed: ProposedLimits) -> list[str]:
         raise ToolError(f"The {proposed.driver} driver takes no limits.")
     # Only the driver and limits determine the lines. The rest of the table
     # exists just to construct the driver and never reaches the bench file.
+    connection: dict[str, Any] = (
+        {"usb_port": "1-1"} if cls.allow_usb_port else {"usb_serial": "1234567"}
+    )
+    if cls.transport_kind == "serial" and cls.serial_preview_settings is not None:
+        connection.update(cls.serial_preview_settings)
     config = UnitConfig(
         name="proposed",
         driver=proposed.driver,
         limits=proposed.limits,
-        usb_serial="1234567",
         instrument_serial="1234567",
         wiring_date=date.min,
         wiring={key: "" for key in cls.wiring_keys or ()},
+        **connection,
     )
     try:
         return _limit_lines(cls(config, sleep=app.sleep))
@@ -541,6 +573,13 @@ class UnitFields(ToolInput):
     )
     usb_serial: UsbSerial | None = Field(
         None, description="The USB device's serial number"
+    )
+    usb_port: UsbPort | None = Field(
+        None,
+        description=(
+            "Use the cable's usb_path from bench_scan instead of usb_serial"
+            " if the driver supports finding it by port."
+        ),
     )
     instrument_serial: str | None = Field(
         None, description="The third field of the instrument's *IDN? reply"
@@ -617,7 +656,7 @@ class EditArgs(ToolInput):
     shown: list[str] | None = Field(
         None,
         description=(
-            "When adding a generator, copy shown from bench_file_read with the"
+            "When adding a generator or a load, copy shown from bench_file_read with the"
             " proposed driver and limits. Omit it for changes and removals."
         ),
     )
@@ -712,6 +751,17 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     if action == "add":
         driver = _driver_class(app, after["driver"]) if "driver" in after else None
         missing = [name for name in _TO_ADD if name not in after]
+        if driver is not None and driver.allow_usb_port:
+            if ("usb_serial" in after) == ("usb_port" in after):
+                raise ToolError(
+                    f"to add {unit}, after needs exactly one of usb_serial and usb_port"
+                )
+            if "usb_port" in after:
+                missing.remove("usb_serial")
+        elif driver is not None and "usb_port" in after:
+            raise ToolError(
+                f"The {driver.model} driver needs usb_serial and doesn't accept usb_port."
+            )
         needs_limits = driver is not None and driver.limits_model is not None
         if needs_limits and "limits" not in after:
             missing.append("limits")
@@ -797,7 +847,7 @@ def _remove_on_worker(
             f"Beamfind must confirm every switchable output is off before removing {unit}."
             f" {'; '.join(lines)}",
             next_step=(
-                f"Use {unit}_output_off or bench_safe and verify off."
+                f"Use {unit}_{driver.turn_off_suffix} or bench_safe and verify off."
                 f" Check {unit}_status, then try removing {unit} again."
             ),
         )
@@ -973,8 +1023,8 @@ def _allowed(
 ) -> str | None:
     """Step 5's check, under the writer's lock, against the file's configuration as
     published there (``file_config``): ``before`` against its values as loaded, an
-    addition's name and USB serial against its units, and the candidate against the
-    file with exactly this edit made."""
+    addition's name and USB serial or any new port against the other instruments, and
+    the candidate against the file with exactly this edit made."""
     current = app.file_config
     unit = plan.unit
     old = current.units.get(unit)
@@ -982,9 +1032,9 @@ def _allowed(
     if plan.action == "add":
         if old is not None:
             return f"{unit} is already in the bench file"
-        serial = plan.after["usb_serial"].strip()
+        serial = plan.after.get("usb_serial", "").strip()
         for name, other in current.units.items():
-            if other.usb_serial.strip() == serial:
+            if serial and other.usb_serial.strip() == serial:
                 return (
                     f"{name} already uses USB serial {serial}. Each instrument"
                     " needs its own."
@@ -1010,6 +1060,11 @@ def _allowed(
             if "wiring" in plan.after:
                 update["wiring"] = old.wiring | plan.after["wiring"]
             units = {**current.units, unit: old.model_copy(update=update)}
+    port = plan.after.get("usb_port")
+    if port is not None and (old is None or old.usb_port != port):
+        for name, other in current.units.items():
+            if other.usb_port == port:
+                return f"{name} already uses USB port {port}. Each instrument needs its own."
     if candidate != current.model_copy(update={"units": units}):
         return (
             f"The edit for {unit} would also change other settings, so Beamfind"
@@ -1032,7 +1087,7 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
             for name in _FIELDS
             if name not in given
             and not (name in _TABLES and not loaded[name])
-            and loaded[name] is not None
+            and loaded.get(name) is not None
         )
     for name, value in given.items():
         if name == "wiring" and plan.action == "change":
@@ -1047,7 +1102,7 @@ def _mismatches(plan: _Plan, old: UnitConfig) -> list[str]:
                 elif have is _ABSENT or not _same(text, have):
                     problems.append(_differs(f"wiring.{channel}", have, text))
         else:
-            problems.extend(_differences(name, value, loaded[name]))
+            problems.extend(_differences(name, value, loaded.get(name)))
     return problems
 
 
@@ -1196,9 +1251,9 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
                 "Beamfind can't confirm that all switchable outputs on"
                 f" {args.instrument} are off. Without that check, it can't remove the entry.",
                 next_step=(
-                    f"Ask the user to turn them off with `{args.instrument}_output_off`"
-                    " or use `bench_safe` to request a stop on all switchable outputs"
-                    " on the bench. Ask them to verify the outputs are off, remove"
+                    f"Claude Code can call `{args.instrument}_{driver.turn_off_suffix}` for this"
+                    " instrument or `bench_safe` to request a stop on all switchable"
+                    " outputs on the bench. Ask the user to verify the outputs are off, remove"
                     f" {args.instrument}'s entry from the bench file by hand and run"
                     " `beamfind restart`."
                 ),
@@ -1290,8 +1345,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Show the instrument settings Beamfind last loaded or saved."
                 " The result includes the file path, edits awaiting restart and whether"
                 " the file changed on disk. Hand edits appear only after a restart. This sends"
-                " nothing to any instrument. To preview a generator's limits at its"
-                " load, give its driver and limits in proposed."
+                " nothing to any instrument. To preview a new generator's or load's limits,"
+                " give its driver and limits in proposed."
             ),
             input_model=ReadArgs,
             output_model=BenchFileView,
@@ -1315,10 +1370,10 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " it, confirm every switchable output is off, copy all its settings from"
                 " bench_file_read into before and omit after. To change wiring,"
                 " wiring_date, fixture_revision, timer_default_s, current_jack or a"
-                " serial instrument's line settings, copy the current values from"
+                " serial instrument's usb_port or line settings, copy the current values from"
                 " bench_file_read into before and put the new values for the same"
                 " fields in after. Change limits only with the instrument's limits"
-                " tools. To change serials, the driver or a serial instrument's cable,"
+                " tools. To change serials, the driver or a cable's USB IDs,"
                 " remove the instrument and add it again. Settings stay in effect"
                 " until bench_restart. For removed instruments, use only readings"
                 " and turn-offs. Beamfind blocks changes that need approval even"
@@ -1340,8 +1395,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Restart Beamfind to load the new instrument list and settings."
                 " Beamfind restarts only when every switchable output is confirmed off, no other"
                 " call is running, no session holds an instrument and no arming grant"
-                " is active. Use bench_release to give back any instrument this"
-                " session holds. The service stops and"
+                " is active. Checking takes the panel of a load that nobody holds for"
+                " under a second, which can cancel an edit there. Use bench_release to"
+                " give back any instrument this session holds. The service stops and"
                 " closes its connections to the instruments. When it starts again,"
                 " it reconnects to each instrument in the bench file, checks its"
                 " identity and applies the file's settings, including approved limits."

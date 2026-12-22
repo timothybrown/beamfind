@@ -534,7 +534,9 @@ _HELD_TAKEOVER = (
 # in the scope machine, or by a deterministic test.
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
-_GEN_TIMER = "src/beamfind/generator/timer.py"
+_GEN_TIMER = "src/beamfind/service_timer.py"
+_GEN_COVERS = "src/beamfind/cover.py"
+_GEN_LIMITS = "src/beamfind/limit_changes.py"
 _TEK_AFG = "src/beamfind/instruments/tek_afg.py"
 _TEK_AFG_TRANSPORT = "src/beamfind/transports/tek_afg.py"
 _ARMING = "src/beamfind/arming.py"
@@ -578,6 +580,54 @@ _GEN_RESYNC = (
 )
 _GEN_EXTERNAL = '            wire.startswith("SOURCE{X}:")\n            and wire.endswith(":SOURCE")\n'
 
+
+# The load's guards, in its class, its family and the search for its cable.
+_LOAD_DRIVER = "src/beamfind/load/driver.py"
+_OWON_OEL = "src/beamfind/instruments/owon_oel.py"
+_LOAD_FAMILY = "tests/instruments/test_owon_oel.py"
+
+
+def _load_check(check: str, *cases: str) -> tuple[str, ...]:
+    """The node IDs of one of the load's conformance checks, by its cases if any."""
+    names = [f"{check}[{case}]" for case in cases] or [check]
+    return tuple(f"{_LOAD_FAMILY}::test_conformance[{name}]" for name in names)
+
+
+_LOAD_STOP = (
+    "            live = report.outputs[INPUT]\n"
+    "            return report\n"
+    "        finally:\n"
+)
+_LOAD_COMMIT = (
+    "                op_id = ctx.commit(\n"
+    "                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s\n"
+)
+_LOAD_COMMITTED = (
+    "        if ctx.op_id is None:\n"
+    '            raise Refused(f"{what} can be sent only after this call\'s commit")\n'
+)
+_LOAD_FAMILY_COMMITTED = (
+    "        if ctx.op_id is None:\n"
+    '            raise Refused("The input is turned on only after the call\'s commit.")\n'
+)
+_LOAD_SET_LEVELS = (
+    "            for quantity in QUANTITIES:\n"
+    "                level = getattr(levels, quantity)\n"
+)
+_LOAD_COMPARE_LEVELS = (
+    "        for quantity in QUANTITIES:\n"
+    "            wanted, level = getattr(approved, quantity), found[quantity]\n"
+)
+_NO_AMPS = ("in QUANTITIES:", 'in ("volts", "watts"):')
+_LOAD_READ_OFF = '        if live == "off":\n            ctx.unit.turned_on_by = {}\n'
+_LOAD_IDENTIFY = '        self._framing = None\n        self._record(ctx, "unknown")\n'
+_LOAD_CABLE_IDS = (
+    "        if (\n"
+    "            found_vid.lower() != vid.strip().lower()\n"
+    "            or found_pid.lower() != pid.strip().lower()\n"
+    "            or len(nodes) != 1\n"
+    "        ):\n"
+)
 MUTANTS = (
     Mutant(
         "A",
@@ -2313,6 +2363,16 @@ MUTANTS = (
         ),
         expect="assert sent == [",
     ),
+    Mutant(
+        "SCOPE_SELECT_DIGITAL",
+        "skip the last check of the digital lines before WAVFrm?",
+        None,
+        ((_TEK, '            self._lines_still_on(ctx, lines, "the transfer")\n', ""),),
+        tests=(
+            "tests/instruments/test_tek_mso2000_hooks.py::test_digital_read_checks_every_line_last_before_each_record_query",
+        ),
+        expect="assert sent == [",
+    ),
     # Every example starts by changing the trigger source on a fresh lease.
     Mutant(
         "SCOPE_SAVE_FIRST",
@@ -2741,7 +2801,7 @@ MUTANTS = (
         "GEN_LIVE_UNCOVERED",
         "a live generator configure is accepted with no cover, bounded by the limits"
         " alone",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2757,6 +2817,13 @@ MUTANTS = (
                 "            return None\n",
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[live_configure_outside_the_cover_"
+                "or_another_sessions_is_refused_naming_set_live]"
+            ),
+        ),
+        "assert result.is_error, result.structured_content",
     ),
     Mutant(
         "GEN_LIVE_FINAL_STATE_ONLY",
@@ -2802,8 +2869,15 @@ MUTANTS = (
     Mutant(
         "GEN_TIMER_NEVER_FIRES",
         "the generator's service timer never claims a due turn-off",
-        "ScopeNoTrouble",
+        None,
         ((_GEN_TIMER, _GEN_CLAIM, "                if True:\n"),),
+        (
+            (
+                "tests/generator/test_timer.py::"
+                "test_a_due_turn_off_retries_until_read_off_with_a_standing_notice"
+            ),
+        ),
+        'assert [a.result for a in attempts] == ["unknown"]',
     ),
     Mutant(
         "GEN_REPLAY_DROPS_OVERDUE",
@@ -2847,7 +2921,7 @@ MUTANTS = (
     Mutant(
         "GEN_EXTERNAL_SOURCE",
         "a direct set of an external modulation source passes the generator",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _TEK_AFG,
@@ -2855,6 +2929,14 @@ MUTANTS = (
                 '            False\n            and wire.endswith(":SOURCE")\n',
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::"
+                "test_lock_and_external_values_are_refused_on_every_route"
+                "[SOUR1:AM:SOUR EXT]"
+            ),
+        ),
+        "assert reason in said and not r.tap.received",
     ),
     Mutant(
         "GEN_LOWER_LOOSENS",
@@ -2862,9 +2944,9 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
-                "            direction = classify(model, before, proposed)\n",
-                '            direction = "lower"\n',
+                _GEN_LIMITS,
+                "        direction = classify(model, before, proposed)\n",
+                '        direction = "lower"\n',
             ),
         ),
         (
@@ -2924,7 +3006,7 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
+                _GEN_COVERS,
                 "        elif cover.safe_epoch != ctx.unit.safe_epoch:\n",
                 "        elif False:\n",
             ),
@@ -2938,7 +3020,7 @@ MUTANTS = (
         None,
         (
             (
-                _GEN_DRIVER,
+                _GEN_COVERS,
                 "        if cover.generation != ctx.unit.generation:\n",
                 "        if False:\n",
             ),
@@ -2980,6 +3062,260 @@ MUTANTS = (
             ),
         ),
         "assert story.findings() == [found]",
+    ),
+    Mutant(
+        "LOAD_SETPOINT_UNCOMPARED",
+        "a load's turn-on doesn't compare the setpoint it reads back with the one it"
+        " sent",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if readback is None or not matches(value, readback, step):\n",
+                "        if False:\n",
+            ),
+        ),
+        _load_check("a_readback_that_differs_stops_before_inp_1", "setpoint"),
+        "assert refused.is_error and said in text(refused), text(refused)",
+    ),
+    Mutant(
+        "LOAD_ON_AFTER_SAFE",
+        "a load's turn-on sends INP 1 though bench_safe ran since its commit",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if ctx.unit.safe_epoch != epoch:\n",
+                "        if False:\n",
+            ),
+        ),
+        _load_check(
+            "input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped",
+            "bench_safe",
+        ),
+        "assert refused.is_error and says in text(refused), text(refused)",
+    ),
+    Mutant(
+        "LOAD_ARMED_TRIP",
+        "an armed load turn-on goes on with a trip flag set, or one it couldn't read",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if problem := shutoff_problem(sample.trip_flags):\n",
+                "        if False:\n",
+            ),
+        ),
+        tuple(
+            "tests/test_load_arming.py::"
+            f"test_an_armed_input_on_is_refused_while_a_trip_is_latched[{flag}]"
+            for flag in ("set", "unreadable")
+        ),
+        "assert ADAPTER.on not in load.sent",
+    ),
+    Mutant(
+        "LOAD_LIVE_UNCOMPARED",
+        "a live load change doesn't compare the mode and trip levels it reads with the"
+        " approved ones",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        if mode != approved.mode:\n",
+                "        if False:\n",
+            ),
+            (
+                _LOAD_DRIVER,
+                "        if wrong := self._level_problem(levels, approved.levels):\n",
+                "        if wrong := None:\n",
+            ),
+        ),
+        tuple(
+            _load_check(
+                "a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense"
+                "_moved",
+                case,
+            )
+            for case in ("mode", "volts")
+        ),
+        'assert refused.is_error and "the approval has ended" in text(refused)',
+    ),
+    Mutant(
+        "LOAD_EMPTY_IS_OFF",
+        "an empty reply to INP?, which a load in local gives, reads as off",
+        None,
+        (
+            (
+                _OWON_OEL,
+                '        return {"ON": "on", "OFF": "off"}.get(reply, "unknown")\n',
+                (
+                    '        return {"ON": "on", "OFF": "off", "": "off"}.get(\n'
+                    '            reply, "unknown"\n'
+                    "        )\n"
+                ),
+            ),
+        ),
+        (f"{_LOAD_FAMILY}::test_a_strange_inp_reply_is_unknown",),
+        'assert status.structured_content["input"] == r.live == "unknown"',
+    ),
+    Mutant(
+        "LOAD_LEFT_ON_AT_STOP",
+        "a clean stop of the service leaves a timed load on, as it does a generator",
+        None,
+        ((_LOAD_DRIVER, "            clean_stop=self._clean_stop,\n", ""),),
+        (
+            (
+                "tests/test_load_app.py::"
+                "test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead"
+                "[alone]"
+            ),
+        ),
+        'assert r.sent == [*off, "end", "save", ASK, LOCAL]',
+    ),
+    Mutant(
+        "LOAD_OTHER_CABLE",
+        "a cable in the load's USB port is taken whatever its USB IDs",
+        None,
+        ((_DISCOVERY, _LOAD_CABLE_IDS, "        if len(nodes) != 1:\n"),),
+        (
+            (
+                "tests/transports/test_discovery_by_port.py::"
+                "test_wrong_ids_at_the_port_read_as_not_plugged_in"
+            ),
+        ),
+        "assert found is None",
+    ),
+    Mutant(
+        "LOAD_STOP_NO_LOOK",
+        "a stop takes a held load to remote without asking first, which hides that the"
+        " user took its panel back, so their grant stands",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "                self._look_first(ctx)\n",
+                '                ctx.record_remote("unknown")\n',
+            ),
+        ),
+        _load_check("a_stop_that_finds_a_takeover_reports_it_and_still_turns_off"),
+        "assert r.sent == [a.input, a.remote, a.off, a.input, a.measure, a.local]",
+    ),
+    Mutant(
+        "LOAD_SILENCE_IS_OFF",
+        "a load's turn-off reports off when the reply to its read is lost",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_STOP,
+                _LOAD_STOP.replace(
+                    "        finally:\n",
+                    "        except AmbiguousIO:\n"
+                    '            live = "off"\n'
+                    "            return SafeReport(\n"
+                    "                unit=self.unit.name,\n"
+                    "                outputs={INPUT: live},\n"
+                    '                details={INPUT: "off: it no longer answers"},\n'
+                    "            )\n"
+                    "        finally:\n",
+                ),
+            ),
+        ),
+        _load_check("a_stop_that_cannot_be_confirmed_reads_unknown_with_the_panel_way"),
+        "assert result.is_error and a.off in r.sent",
+    ),
+    Mutant(
+        "LOAD_ON_BEFORE_COMMIT",
+        "a load's turn-on sends INP 1 before ctx.commit journals the intent",
+        "ScopeNoTrouble",
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_COMMIT,
+                '                with self._energizing(ctx, "input"):\n'
+                "                    self.send_on(ctx)\n" + _LOAD_COMMIT,
+            ),
+            (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
+            (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
+        ),
+    ),
+    Mutant(
+        "LOAD_LEVEL_SKIPPED",
+        "a load's turn-on neither sets nor compares its trip level in amps",
+        "ScopeNoTrouble",
+        (
+            (_LOAD_DRIVER, _LOAD_SET_LEVELS, _LOAD_SET_LEVELS.replace(*_NO_AMPS)),
+            (
+                _LOAD_DRIVER,
+                _LOAD_COMPARE_LEVELS,
+                _LOAD_COMPARE_LEVELS.replace(*_NO_AMPS),
+            ),
+        ),
+    ),
+    Mutant(
+        "LOAD_LIVE_UNCOVERED",
+        "a live load change goes on with no cover, inside whatever the load holds",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                "        approved = self._require_cover(ctx, arming)\n",
+                (
+                    "        approved = Approved(\n"
+                    "            self.read_mode(ctx), Levels(**self.read_levels(ctx))\n"
+                    "        )\n"
+                ),
+            ),
+            (
+                _LOAD_DRIVER,
+                (
+                    "        self._require_cover(ctx, arming)"
+                    "  # it can have ended during those reads\n"
+                ),
+                "",
+            ),
+        ),
+        _load_check(
+            "a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way",
+            "another_session",
+        ),
+        "assert refused.is_error, text(refused)",
+    ),
+    Mutant(
+        "LOAD_READING_KEPT",
+        "a new connection to the load starts from the last off that it read",
+        None,
+        (
+            (
+                _LOAD_DRIVER,
+                _LOAD_READ_OFF,
+                _LOAD_READ_OFF + "            self._kept = ctx.unit.snapshot\n",
+            ),
+            (
+                _LOAD_DRIVER,
+                _LOAD_IDENTIFY,
+                (
+                    _LOAD_IDENTIFY
+                    + '        ctx.unit.snapshot = getattr(self, "_kept", ctx.unit.snapshot)\n'
+                ),
+            ),
+        ),
+        _load_check(
+            "an_ordinary_call_checks_for_a_takeover_before_taking_remote",
+        ),
+        'assert (await r.status())["outputs"] == {"INPUT": "unknown"}',
+    ),
+    Mutant(
+        "LOAD_TIMER_UNRECORDED",
+        "a load's turn-on journals its timer and never starts it",
+        "ScopeNoTrouble",
+        (
+            (
+                _LOAD_DRIVER,
+                "                self.timer.begin(op_id, on.plan)\n",
+                "",
+            ),
+        ),
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

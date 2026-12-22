@@ -9,7 +9,8 @@ to a grant), which is only a proposal.
 
 **The cover** is what a turn-on or a live change leaves its session: the
 envelope, usable while its connection, bench_safe epoch, deadline and grant all
-stand and the channel hasn't read anything but on since. It lives in memory only.
+stand and the channel hasn't read anything but on since. It lives in memory only,
+in the shared book (``beamfind.cover``).
 
 **Live writes** keep every state they leave behind inside a bound: the cover and
 the limits for an unmarked change, the hull of the starting peaks and the new
@@ -22,11 +23,11 @@ Nothing here talks to an instrument or knows a family's commands.
 
 import time
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from fractions import Fraction
 from itertools import permutations
 
+from beamfind.cover import Cover, CoverReasons  # noqa: F401 - Cover by its old path
 from beamfind.generator.levels import (
     GeneratorModelRow,
     Levels,
@@ -51,6 +52,15 @@ DEFAULT_TIMER_S = 600
 # What a preview leaves between an armed call's timer and its grant's end, for
 # the calls in between. The generator's own, at least a second.
 GRANT_SLACK_S = 30
+# Why a session can't use a cover on a channel, in the generator's words.
+COVER_REASONS = CoverReasons(
+    missing="this session has no current approval to change {channel} while it is on",
+    other_session="the approval for {channel} belongs to another session",
+    reconnected="{name} reconnected since the range for {channel} was approved",
+    bench_safe="bench_safe ran since the range for {channel} was approved",
+    deadline="{channel}'s timer deadline has passed",
+    grant_ended="the grant that authorized changes to {channel} has ended",
+)
 # The run modes a description names when they read on.
 _MODES = (
     ("am", "AM"),
@@ -61,21 +71,6 @@ _MODES = (
     ("sweep", "sweep"),
     ("burst", "burst"),
 )
-
-
-@dataclass(frozen=True)
-class Cover:
-    """What a turn-on or a live change approved for its session on one channel."""
-
-    channel: str
-    session: str | None
-    op_id: str
-    generation: int
-    safe_epoch: int
-    # On the service timer's clock; None for a timer of "none".
-    deadline: float | None
-    envelope: Levels
-    grant_id: str | None
 
 
 def hull(*bounds: Levels) -> Levels:

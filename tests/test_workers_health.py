@@ -1107,6 +1107,47 @@ async def test_quarantine_survives_reopen(make_rig):
         await rig.run(lambda ctx: None)
 
 
+@pytest.mark.parametrize(
+    ("set_aside", "lost"),
+    [(False, "silent"), (False, "unplugged"), (True, "silent")],
+    ids=["silent", "unplugged", "silent, set aside before"],
+)
+async def test_only_a_quarantine_from_before_bench_safe_outlasts_a_loss_in_it(
+    make_rig, set_aside, lost
+):
+    """bench_safe's second attempt finds the unit gone. It is absent, like any other
+    lost unit, unless it was set aside before this bench_safe began."""
+    rig = make_rig()
+    await rig.initialize()
+    if set_aside:
+        await rig.quarantine()
+
+    def nothing_answers(ctx, error):  # what a driver's recover can find
+        raise DeviceGone("nothing answers")
+
+    def turning_off(ctx):
+        if ctx.identity_delegated:
+            rig.device.gone = lost == "unplugged"
+            ctx.transport.clear(ctx.deadline)
+        ctx.query("instrument.combine")  # never answered
+
+    rig.driver.hooks["recover"] = nothing_answers
+    with pytest.raises(TransportError):
+        await rig.safe(turning_off)
+    state = rig.worker.state
+    assert state.snapshot is None and not state.off_verified
+    rig.device.gone = rig.device.stalled = False
+    before = len(rig.driver.calls)
+    if set_aside:
+        assert state.health is Health.QUARANTINED
+        with pytest.raises(UnitUnavailable, match="quarantined"):
+            await rig.run(lambda ctx: None)
+        return
+    assert state.health is Health.ABSENT
+    await rig.run(mark(rig.driver, "next call"))
+    assert rig.driver.calls[before:][:3] == ["identify", "on_connect", "next call"]
+
+
 async def test_safe_item_on_a_quarantined_unit_skips_identify_and_on_connect(
     make_rig,
 ):

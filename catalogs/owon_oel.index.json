@@ -1,0 +1,352 @@
+[
+  {
+    "header": "*IDN?",
+    "group": "IEEE488.2 Common Command",
+    "page": "8"
+  },
+  {
+    "header": "*RST",
+    "group": "IEEE488.2 Common Command",
+    "page": "8"
+  },
+  {
+    "header": "SYSTem:LOCal",
+    "group": "System Command",
+    "page": "10"
+  },
+  {
+    "header": "SYSTem:REMote",
+    "group": "System Command",
+    "page": "10"
+  },
+  {
+    "header": "SYSTem:SENSe[:STATe]",
+    "group": "System Command",
+    "page": "10"
+  },
+  {
+    "header": "[SOURce:]FUNCtion",
+    "group": "Source Command",
+    "page": "15"
+  },
+  {
+    "header": "[SOURce:]MODE",
+    "group": "Source Command",
+    "page": "15"
+  },
+  {
+    "header": "[SOURce:]INPut",
+    "group": "Input Command",
+    "page": "17"
+  },
+  {
+    "header": "[SOURce:]INPut:SHORt",
+    "group": "Input Command",
+    "page": "17"
+  },
+  {
+    "header": "[SOURce:]VOLTage:RANGe",
+    "group": "Voltage Command",
+    "page": "19"
+  },
+  {
+    "header": "[SOURce:]VOLTage:SLEW[:BOTH]",
+    "group": "Voltage Command",
+    "page": "19"
+  },
+  {
+    "header": "[SOURce:]VOLTage:SLEW:RISE",
+    "group": "Voltage Command",
+    "page": "20"
+  },
+  {
+    "header": "[SOURce:]VOLTage:SLEW:FALL",
+    "group": "Voltage Command",
+    "page": "20"
+  },
+  {
+    "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
+    "group": "Voltage Command",
+    "page": "21"
+  },
+  {
+    "header": "[SOURce:]VOLTage:[LEVel:]ON",
+    "group": "Voltage Command",
+    "page": "21"
+  },
+  {
+    "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Voltage Command",
+    "page": "22"
+  },
+  {
+    "header": "[SOURce:]CURRent:RANGe",
+    "group": "Current Command",
+    "page": "23"
+  },
+  {
+    "header": "[SOURce:]CURRent:SLEW[:BOTH]",
+    "group": "Current Command",
+    "page": "23"
+  },
+  {
+    "header": "[SOURce:]CURRent:SLEW:RISE",
+    "group": "Current Command",
+    "page": "24"
+  },
+  {
+    "header": "[SOURce:]CURRent:SLEW:FALL",
+    "group": "Current Command",
+    "page": "24"
+  },
+  {
+    "header": "[SOURce:]CURRent:PROTection[:LEVel]",
+    "group": "Current Command",
+    "page": "25"
+  },
+  {
+    "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Current Command",
+    "page": "25"
+  },
+  {
+    "header": "[SOURce:]CURRent:LIMit[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Current Command",
+    "page": "26"
+  },
+  {
+    "header": "[SOURce:]RESistance[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Resistance Command",
+    "page": "27"
+  },
+  {
+    "header": "[SOURce:]RESistance:SLEW:RISE",
+    "group": "Resistance Command",
+    "page": "27"
+  },
+  {
+    "header": "[SOURce:]RESistance:SLEW:FALL",
+    "group": "Resistance Command",
+    "page": "28"
+  },
+  {
+    "header": "[SOURce:]POWer:PROTection[:LEVel]",
+    "group": "Power Command",
+    "page": "29"
+  },
+  {
+    "header": "[SOURce:]POWer[:LEVel][:IMMediate][:AMPLitude]",
+    "group": "Power Command",
+    "page": "29"
+  },
+  {
+    "header": "[SOURce:]POWer:SLEW:RISE",
+    "group": "Power Command",
+    "page": "30"
+  },
+  {
+    "header": "[SOURce:]POWer:SLEW:FALL",
+    "group": "Power Command",
+    "page": "31"
+  },
+  {
+    "header": "[SOURce:]DYNamic:HIGH[:LEVel]",
+    "group": "Dynamic Command",
+    "page": "32"
+  },
+  {
+    "header": "[SOURce:]DYNamic:HIGH:DWELl",
+    "group": "Dynamic Command",
+    "page": "32"
+  },
+  {
+    "header": "[SOURce:]DYNamic:LOW[:LEVel]",
+    "group": "Dynamic Command",
+    "page": "33"
+  },
+  {
+    "header": "[SOURce:]DYNamic:LOW:DWELl",
+    "group": "Dynamic Command",
+    "page": "33"
+  },
+  {
+    "header": "[SOURce:]DYNamic:SLEW",
+    "group": "Dynamic Command",
+    "page": "34"
+  },
+  {
+    "header": "[SOURce:]DYNamic:SLEW:RISE",
+    "group": "Dynamic Command",
+    "page": "34"
+  },
+  {
+    "header": "[SOURce:]DYNamic:SLEW:FALL",
+    "group": "Dynamic Command",
+    "page": "35"
+  },
+  {
+    "header": "[SOURce:]DYNamic:MODE",
+    "group": "Dynamic Command",
+    "page": "35"
+  },
+  {
+    "header": "[SOURce:]BATtery[:LEVel][:IMMediate]",
+    "group": "Battery Test Mode Command",
+    "page": "37"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:VSTop",
+    "group": "Battery Test Mode Command",
+    "page": "37"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:CSTop",
+    "group": "Battery Test Mode Command",
+    "page": "38"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:TIMestop",
+    "group": "Battery Test Mode Command",
+    "page": "39"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:VENabstop",
+    "group": "Battery Test Mode Command",
+    "page": "39"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:CENabstop",
+    "group": "Battery Test Mode Command",
+    "page": "40"
+  },
+  {
+    "header": ":[:SOURce]:BATtery:TENabstop",
+    "group": "Battery Test Mode Command",
+    "page": "40"
+  },
+  {
+    "header": ":[SOURce]:BATtery:CAPAcity[:REAL]?",
+    "group": "Battery Test Mode Command",
+    "page": "41"
+  },
+  {
+    "header": ":[SOURce]:BATtery:ENERGY[:REAL]?",
+    "group": "Battery Test Mode Command",
+    "page": "42"
+  },
+  {
+    "header": ":[SOURce]:BATtery:TIME[:ELAPsed]?",
+    "group": "Battery Test Mode Command",
+    "page": "42"
+  },
+  {
+    "header": ":[SOURce]:BATtery:STATe?",
+    "group": "Battery Test Mode Command",
+    "page": "43"
+  },
+  {
+    "header": ":[SOURce]:BATtery:ALL?",
+    "group": "Battery Test Mode Command",
+    "page": "43"
+  },
+  {
+    "header": "[SOURce:]OCP:VON",
+    "group": "OCP Test Mode Command",
+    "page": "45"
+  },
+  {
+    "header": ":[:SOURce]:OCP:ISET",
+    "group": "OCP Test Mode Command",
+    "page": "45"
+  },
+  {
+    "header": ":[:SOURce]:OCP:ISTep",
+    "group": "OCP Test Mode Command",
+    "page": "46"
+  },
+  {
+    "header": ":[:SOURce]:OCP:IDELaystep",
+    "group": "OCP Test Mode Command",
+    "page": "46"
+  },
+  {
+    "header": ":[:SOURce]:OCP:VOCP",
+    "group": "OCP Test Mode Command",
+    "page": "47"
+  },
+  {
+    "header": ":[:SOURce]:OCP:IMAX",
+    "group": "OCP Test Mode Command",
+    "page": "47"
+  },
+  {
+    "header": "[SOURce:]OPP:VON",
+    "group": "OPP Test Mode Command",
+    "page": "49"
+  },
+  {
+    "header": ":[:SOURce]:OPP:PSET",
+    "group": "OPP Test Mode Command",
+    "page": "49"
+  },
+  {
+    "header": ":[:SOURce]:OPP:PSTep",
+    "group": "OPP Test Mode Command",
+    "page": "50"
+  },
+  {
+    "header": ":[:SOURce]:OPP:IDELaystep",
+    "group": "OPP Test Mode Command",
+    "page": "50"
+  },
+  {
+    "header": ":[:SOURce]:OPP:VOPP",
+    "group": "OPP Test Mode Command",
+    "page": "51"
+  },
+  {
+    "header": ":[:SOURce]:OPP:PMAX",
+    "group": "OPP Test Mode Command",
+    "page": "51"
+  },
+  {
+    "header": ":[:SOURce]:OPP:PMIN",
+    "group": "OPP Test Mode Command",
+    "page": "52"
+  },
+  {
+    "header": "MEASure[:SCALar]:VOLTage[:DC]?",
+    "group": "Measurement Command",
+    "page": "54"
+  },
+  {
+    "header": "MEASure[:SCALar]:CURRent[:DC]?",
+    "group": "Measurement Command",
+    "page": "54"
+  },
+  {
+    "header": "MEASure[:SCALar]:POWer[:DC]?",
+    "group": "Measurement Command",
+    "page": "55"
+  },
+  {
+    "header": "MEASure[:SCALar]:ALL[:DC]:INFO?",
+    "group": "Measurement Command",
+    "page": "55"
+  },
+  {
+    "header": ":PARallel[:STATe]?",
+    "group": "Parallel Command",
+    "page": "57"
+  },
+  {
+    "header": ":PARallel:Identity?",
+    "group": "Parallel Command",
+    "page": "57"
+  },
+  {
+    "header": ":PARallel:NUMber?",
+    "group": "Parallel Command",
+    "page": "57"
+  }
+]
