@@ -722,7 +722,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 #### Turn the load on
 
 1. With the source off, wire the load to it and check the polarity. Take off any other load. Set a current limit on the source.
-2. Switch the load on. Check on its screen that the input and SHORT are both off.
+2. Switch the load on. Check on its screen that the input and SHORT are both off. On a new load, `load_status` usually warns that its shutoff settings are above your bench limits. That's expected: the next `load_input_on` sets them.
 3. Turn the source on. The preview reads its voltage to propose shutoff settings.
 4. Ask for a preview. This one is for 0.1 A from a 5 V supply.
 
@@ -760,7 +760,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 
 **Turning the source off doesn't turn the load off.** The input stays on, and draws again as soon as the source comes back.
 
-**Preview with the source on.** If the source reads below 0.5 V, the preview proposes the highest `max_volts` the bench limits allow, and in `cr` and `cp` the highest `max_amps` too. The preview's own notes mention `max_volts`. The prompt mentions neither.
+**Preview with the source on.** If the source reads below 0.5 V, the preview proposes the highest `max_volts` the bench limits allow, and in `cv`, `cr` and `cp` the highest `max_amps` too. The preview's own notes say so. The prompt doesn't.
 
 Beamfind won't turn the input on while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change them at the panel. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then.
 
