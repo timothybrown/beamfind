@@ -1223,8 +1223,8 @@ def _store_lines(
     settings: dict[str, LineSettings],
     trigger: dict,
 ) -> list[str]:
-    """Stage the digital record. A label or threshold that couldn't be read is left
-    out of it, never made up. Return what was."""
+    """Stage the digital record, and return what couldn't be read of its settings.
+    A label or threshold among that is left out, never made up."""
     labels = {
         line: label
         for line in asked.lines
