@@ -86,9 +86,9 @@ class LoadDriver(LoadHooks, Driver):
     _purpose: Purpose = "query"
     _entered = False
     _checked: OutputState | None = None
-    # The stop under way (``_turn_off``): whether it may leave the load in remote, and
-    # whether it found a takeover that it hasn't reported yet.
-    _keep_remote = False
+    # The stop under way (``_turn_off``): whether Beamfind had left the load in remote,
+    # and whether the stop found a takeover that it hasn't reported yet.
+    _was_held = False
     _unreported = False
 
     @classmethod
@@ -360,7 +360,8 @@ class LoadDriver(LoadHooks, Driver):
         stop = self._purpose == "stop"
         if not (entered or stop):
             return
-        may_keep = self._keep_remote if stop else self._purpose == "write"
+        self._report_found(ctx)  # it decides who gets the panel
+        may_keep = self._was_held if stop else self._purpose == "write"
         if may_keep and ctx.remote_hold() == "held":
             ctx.record_remote("held")
         else:
@@ -400,7 +401,8 @@ class LoadDriver(LoadHooks, Driver):
         """Report a takeover, which ends the leases and grants on the load. It can
         wait on the disk."""
         ctx.report_takeover("a read was answered as in local", remote=remote)
-        # The worker's notice says that the user took the panel back, and how.
+        # The worker's notice says that the user took the panel back, and how. In a
+        # bench_safe it is written once the stop has answered, so it keeps those words.
         how = f", with its {self.local_key} key or its power switch."
 
         def reworded(notice: str) -> str:
@@ -482,26 +484,24 @@ class LoadDriver(LoadHooks, Driver):
         if emergency or transport.poisoned:
             self._clear_link(ctx)
             self.identify(ctx)
-        held = ctx.unit.remote == "held"
+        self._was_held = ctx.unit.remote == "held"
         self._unreported = False
         try:
-            if held:
+            if self._was_held:
                 self._look_first(ctx)
-            self._keep_remote = held and not self._unreported
             self._record(ctx, "unknown")
             with self._sequence(ctx, "stop"):
                 self.send_off(ctx)
                 self._heard_reply(ctx)  # what came before the turn-off
                 live, local = self._ask(ctx)
                 if local:
-                    self._unreported, self._keep_remote = True, False
+                    self._unreported = True
                     self._enter(ctx)
                     self.send_off(ctx)
                     live, _ = self._ask(ctx)
                 readings = self.read_measurements(ctx)
-                self._report_found(ctx)
         finally:
-            self._report_found(ctx)
+            self._report_found(ctx)  # if the link failed before end_write could
         if self._heard_reply(ctx):
             live = "unknown"
             self._record(ctx, live)
@@ -551,7 +551,7 @@ class LoadDriver(LoadHooks, Driver):
             self.identify(ctx)
 
     def _report_found(self, ctx: SequenceContext) -> None:
-        """Report the takeover this stop found, unless it has done so already."""
+        """Report the takeover a stop found, unless it has done so already."""
         if not self._unreported:
             return
         self._unreported = False
