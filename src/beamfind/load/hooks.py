@@ -1,15 +1,25 @@
 """What a family supplies to the load class: its commands and its replies' meaning."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Mapping
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
+from beamfind.limits import ChannelPolicy
+from beamfind.load.limits import INPUT, limit_warnings
 from beamfind.load.types import Measurements
 from beamfind.transports.base import Transport
 from beamfind.workers import SequenceContext
 
 
 class LoadHooks(ABC):
+    def limit_notices(
+        self, *, policies: Mapping[str, ChannelPolicy] | None = None
+    ) -> list[str]:
+        """Standing limits text. None selects the bench policy in force."""
+        policy = self.policy(INPUT) if policies is None else policies[INPUT]
+        return limit_warnings(policy, self.row, self.unit.name)
+
     @abstractmethod
     def read_identity(self, ctx: SequenceContext) -> str:
         """The reply to ``*IDN?``. Raise if none that counts came."""

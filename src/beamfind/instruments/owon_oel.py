@@ -78,6 +78,12 @@ def _row(
         amps=amps,
         watts=watts,
         profile=profile,
+        # U pp. 37–38. The bench showed the OEL1520 takes finer power steps.
+        volts_step=0.001 if profile == COMPACT else None,
+        amps_step=0.001 if profile == COMPACT else None,
+        watts_step=0.001 if profile == COMPACT else None,
+        ohms_step=0.01 if profile == COMPACT else None,
+        ohms_range=(0.05, 7500) if profile == COMPACT else None,
     )
 
 
@@ -178,8 +184,13 @@ class OwonOELFamily(LoadDriver):
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
+        """None means the field lacks a version immediately after FV:."""
         version = field.removeprefix("FV:")
-        return version if version != field and version.strip() == version else None
+        return (
+            version
+            if version and version != field and version.strip() == version
+            else None
+        )
 
     def _query(self, ctx: SequenceContext, entry: str) -> str:
         """The reply, asked for again once if a fault message ran into it."""

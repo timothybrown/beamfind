@@ -79,3 +79,41 @@ def test_the_family_says_what_taking_control_does_to_its_panel():
 @pytest.mark.parametrize("check", CHECKS)
 async def test_conformance(check, tmp_path):
     await run_conformance(ADAPTER, tmp_path=tmp_path, only=check)
+
+
+def test_firmware_comes_from_fv():
+    parse = OwonOELFamily.parse_firmware
+    assert parse("FV:V1.5.0") == "V1.5.0"
+    for bad in ("V1.5.0", "FV:", "FV: V1.5.0", "fv:V1.5.0"):
+        assert parse(bad) is None
+
+
+def test_the_rows_and_their_ratings():
+    # Compact user manual pp. 3, 37–38 and OEL85 user manual pp. 3, 47–54.
+    rows = {row.idn_model: row for row in OwonOELFamily.models}
+    assert len(rows) == 21
+    for volts in (150, 300, 600):
+        for amps in (15, 20, 30):
+            row = rows[f"OEL{volts // 10}{amps}"]
+            assert (row.volts, row.amps, row.watts) == (
+                volts,
+                amps,
+                150 if amps == 15 else 300,
+            )
+            assert row.profile == "compact"
+            assert row.ohms_range == (0.05, 7500)
+            assert row.amps_step == row.volts_step == row.watts_step == 0.001
+            assert row.ohms_step == 0.01
+    for i, (amps, watts) in enumerate(((20, 200), (40, 400), (40, 500), (80, 1000)), 1):
+        for suffix, volts in (("", 150), ("B", 300), ("C", 600)):
+            row = rows[f"OEL851{i}{suffix}"]
+            assert (row.volts, row.amps, row.watts) == (volts, amps, watts)
+            assert row.profile == "oel85" and row.ohms_range is None
+            assert (
+                row.amps_step
+                is row.volts_step
+                is row.watts_step
+                is row.ohms_step
+                is None
+            )
+    assert [row.idn_model for row in rows.values() if row.name_seen] == ["OEL1520"]
