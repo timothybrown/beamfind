@@ -432,16 +432,17 @@ async def test_a_due_turn_off_retries_until_read_off_with_a_standing_notice(tmp_
 async def test_a_turn_off_that_fails_waits_ten_seconds_for_its_next_try(tmp_path):
     book, clock, log = due_book(tmp_path)
     overdue = overdue_notice(clock.wall())
-    await fire(book, FakeCtx(), log, ["unknown"])
+    ctx = FakeCtx(identity_delegated=True)
+    await fire(book, ctx, log, ["unknown"])
     # Not again until 10 s have passed.
     log.events.clear()
-    ctx = FakeCtx()
     assert (await fire(book, ctx, log, []))[0] == []
     assert book.next_wake() == clock.monotonic() + RETRY_S
     clock.sleep(RETRY_S - 1)
     assert (await fire(book, ctx, log, []))[0] == []
     clock.sleep(1)
     # A lost reply after the OFF: still stamped, still pending, notice standing.
+    ctx = FakeCtx()
     [attempt] = (await fire(book, ctx, log, [TimeoutError("no reply")]))[0]
     assert (attempt.result, attempt.detail) == ("failed", "no reply")
     assert log.kinds() == ["started", "OFF", "stimulus"]
@@ -457,8 +458,7 @@ async def test_a_turn_off_that_fails_waits_ten_seconds_for_its_next_try(tmp_path
     )
     assert (attempt.result, attempt.detail) == ("failed", "the unit is restarting")
     assert book.claim_due() == []
-    # So is one whose own open made a new connection that then failed to
-    # identify: it isn't retried at once, over and over.
+    # So is one whose own new connection then failed to identify.
     clock.sleep(RETRY_S)
 
     async def unidentified(fn, **kwargs):
@@ -470,9 +470,13 @@ async def test_a_turn_off_that_fails_waits_ten_seconds_for_its_next_try(tmp_path
     )
     assert attempt.result == "failed"
     assert book.claim_due() == []
-    # An old generation announced late is no new connection.
+    # An old generation announced late is no new connection. The next try still
+    # goes out once its ten seconds have passed.
     book.on_generation(book.connections - 1)
     assert book.claim_due() == []
+    clock.sleep(RETRY_S)
+    [attempt] = (await fire(book, ctx, log, ["off"]))[0]
+    assert attempt.result == "off"
 
 
 async def test_a_failure_holds_back_only_its_own_connection_and_operation(tmp_path):
@@ -509,6 +513,16 @@ async def test_a_failure_holds_back_only_its_own_connection_and_operation(tmp_pa
     assert attempt.result == "failed"
     clock.sleep(1)
     assert [c.op_id for c in book.claim_due()] == ["op-1b"]
+    book.release("CH1")
+    # Its own OFF goes out, and ends the notice the failures left standing.
+    assert len(ctx.notices) == 2
+    log.events.clear()
+    reconnect(book)
+    attempts, _ = await fire(book, ctx, log, ["off"])
+    assert [(a.op_id, a.result) for a in attempts] == [("op-1b", "off")]
+    assert log.kinds() == ["started", "OFF", "read", "stimulus", "end record"]
+    assert ctx.notices == ["an unrelated notice"] and book.notices() == []
+    assert standing(book) == []
 
 
 async def test_a_channel_that_keeps_failing_never_keeps_another_from_its_off(tmp_path):
@@ -542,9 +556,13 @@ async def test_a_channel_that_keeps_failing_never_keeps_another_from_its_off(tmp
 
 
 async def test_a_cancelled_wait_releases_every_claim(tmp_path):
-    # None is left never to fire.
+    # None is left never to fire. CH1 has been off and on again, so CH2 came due
+    # before it: claims go by channel, not by deadline.
     book, clock, log = due_book(tmp_path)
-    clock.sleep(6000)  # CH2 is due too
+    await fire(book, FakeCtx(), log, ["off"])
+    clock.sleep(6000)
+    turn_on(book, "op-3", 60)
+    clock.sleep(60)
     submit = FakeSubmit(FakeCtx())
     submit.refuse = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
@@ -907,7 +925,7 @@ async def test_a_replay_of_damaged_details_keeps_what_it_can_read(tmp_path):
 
 def test_an_ended_timer_stays_ended_when_its_instrument_comes_back(tmp_path):
     # One bench name, CH1: instrument A's timer ended by a verified off, then
-    # instrument B's, then A is back. A's end must still stand.
+    # instrument B's (so a second serial), then A is back. A's end still stands.
     clock = FakeClock()
     journal = Journal(tmp_path)
     for serial, op_id in ((SERIAL, "A"), (OTHER_SERIAL, "B")):
@@ -1053,7 +1071,8 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
 
 async def test_a_turn_off_that_sent_no_off_is_stamped_with_no_stimulus(tmp_path):
     # A link that couldn't be cleared, an OFF whose deadline passed before it was
-    # sent, or a route that read off without sending OFF, which ends nothing.
+    # sent, or a route that read off without sending OFF, which ends nothing: a
+    # real OFF still goes out after it.
     book, _, log = due_book(tmp_path)
     started = ("started", "afg", "service timer")
     for reading, result, detail in (
@@ -1067,6 +1086,8 @@ async def test_a_turn_off_that_sent_no_off_is_stamped_with_no_stimulus(tmp_path)
         assert log.events == [started, ("stimulus", "afg", "service timer", None)]
         assert standing(book) == ["op-1"]
         reconnect(book)
+    [attempt] = (await fire(book, FakeCtx(), log, ["off"]))[0]
+    assert attempt.result == "off" and standing(book) == []
 
 
 async def test_an_end_record_that_cant_be_written_is_written_later(tmp_path):
@@ -1119,8 +1140,14 @@ async def test_channels_due_together_are_all_sent_off_before_any_end_record(tmp_
 
 
 async def test_a_later_channels_lost_reply_keeps_an_earlier_verified_end(tmp_path):
-    # The record is still written, once the item's OFFs are done.
+    # The record is still written, once the item's OFFs are done, in place of the
+    # end it already held for that channel.
     book, clock, log = due_book(tmp_path, ch2_s=60)
+    await fire(book, FakeCtx(), log, ["off", "off"])
+    log.events.clear()
+    turn_on(book, "op-3", 60)
+    turn_on(book, "op-4", 60, channels=("CH2",))
+    clock.sleep(60)
     attempts, _ = await fire(book, FakeCtx(), log, ["off", TimeoutError("lost")])
     assert [(a.channel, a.result) for a in attempts] == [
         ("CH1", "off"),
@@ -1129,20 +1156,22 @@ async def test_a_later_channels_lost_reply_keeps_an_earlier_verified_end(tmp_pat
     assert log.kinds() == ["started", "OFF", "read", "OFF", "stimulus", "end record"]
     restarted = make_book(tmp_path, clock, channels=("CH1", "CH2"))
     journal = Journal(tmp_path)
-    for op_id, channel in (("op-1", "CH1"), ("op-2", "CH2")):
+    for op_id, channel in (("op-3", "CH1"), ("op-4", "CH2")):
         plan = restarted.plan([channel], 60)
         journal_intent(journal, op_id, plan.detail(), channels=[channel])
         journal.outcome(op_id, "done", {})
     restarted.restore_from(journal)
-    assert standing(restarted) == [] and standing(restarted, "CH2") == ["op-2"]
+    assert standing(restarted) == [] and standing(restarted, "CH2") == ["op-4"]
 
 
 async def test_a_channel_due_while_the_item_waits_is_off_before_the_end_record(
     tmp_path,
 ):
-    # The same item turns it off: still no disk wait before an OFF.
-    clock, log = FakeClock(), Log()
-    book = make_book(tmp_path, clock, channels=("CH1", "CH2"), log=log)
+    # The same item turns it off: still no disk wait before an OFF. The operation
+    # it replaced failed under ten seconds ago, which doesn't hold it back.
+    book, clock, log = due_book(tmp_path, ch2_s=60)
+    await fire(book, FakeCtx(), log, ["off", TimeoutError("lost")])
+    log.events.clear()
     turn_on(book, "op-5", 1)
     turn_on(book, "op-6", 2, channels=("CH2",))
     clock.sleep(1)
