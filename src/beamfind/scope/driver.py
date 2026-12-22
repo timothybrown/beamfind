@@ -2973,9 +2973,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         record (bench, 2026-12-13). Another restore needn't replace it. A
         restore that stops a running acquisition can leave any channel's
         waveform from an earlier one, so it refuses every channel; so does
-        one whose run state before the write is unread. The restore watch
-        starts from ``count``, the count it kept read settled, if any."""
+        one whose run state before the write is unread. One transfer carries
+        every digital line, so if all of them read off before and the restore may
+        have turned one on, it refuses them all, as change_line does. The restore
+        watch starts from ``count``, the count it kept read settled, if any."""
         unseen = " and no later acquisition has been observed"
+        turned_on = {}
         current = after.inputs() if after is not None else {}
         for ch, channel in before.inputs().items():
             enabled = current[ch].enabled if ch in current else None
@@ -2985,13 +2988,19 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     if channel.enabled is False and enabled is True
                     else "may have turned on"
                 )
-                self._restored_channels[ch] = f"a setup restore {action} {ch}{unseen}"
+                turned_on[ch] = f"a setup restore {action} {ch}"
+                self._restored_channels[ch] = turned_on[ch] + unseen
             elif at_stop.running is not False:
                 stopped = "stopped" if at_stop.running else "may have stopped"
                 self._restored_channels[ch] = (
                     f"a setup restore {stopped} a running acquisition, so {ch} may"
                     f" hold an earlier record's data,{unseen}"
                 )
+        lines = before.digital.lines if before.digital is not None else {}
+        first = next((line for line in lines if line in turned_on), None)
+        if first is not None and all(read.enabled is False for read in lines.values()):
+            why = f"every digital line was off until {turned_on[first]},{unseen}"
+            self._restored_channels.update(dict.fromkeys(lines, why))
         self._restore_since = _Since() if count is None else _Since((0, count))
 
     def check_restored_channel(self, ch: str) -> None:

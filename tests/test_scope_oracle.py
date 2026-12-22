@@ -3178,6 +3178,9 @@ def test_12_only_a_noted_on_screen_result_keeps_older_digital_data(
         ("scope_configure", {5: "?"}, None),  # a line it couldn't read
         ("scope_configure", {3: "1"}, None),  # on at the panel already
         ("command_set", {}, None),  # the tools can't see a direct command
+        ("scope_setup_restore", {}, "though a tool had turned on the first line since"),
+        ("scope_setup_restore", {5: "?"}, None),
+        ("scope_setup_restore", {3: "1"}, None),  # which the restore turns off
     ],
 )
 def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
@@ -3192,7 +3195,14 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
     other = t.sequence("other", tool)
     for n in range(16):
         t.command(other, f"SELect:D{n}?", replies.get(n, "0"), t=2.22 + n / 1000)
-    t.command(other, "SELect:D0 ON", t=2.35)
+    if tool == "scope_setup_restore":
+        t.journal("busy", 2.34, until_wall=40, reason="restore")
+        t.command(other, "*RST;:SELect:D0 1;D3 0", t=2.35)
+        seq = t.command(other, "*IDN?", t=2.36)
+        t.observed.reads.append(ReadEvent(2.37, 1, 30, "ok", seq, 2.38))
+        t.journal("busy_cleared", 2.39)
+    else:
+        t.command(other, "SELect:D0 ON", t=2.35)
     call = on_screen_lines(t)
     digital_transfer(t, call, current=2)
     t.busy()

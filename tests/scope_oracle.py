@@ -2153,6 +2153,8 @@ class _Transcript:
                 changes = [(unit.long or "", _arg(unit)) for unit in command.writes]
             else:
                 continue
+            # One restored setup can turn lines off before it turns another on.
+            all_off = not on
             for header, value in changes:
                 if header == "*RST":
                     on.clear()
@@ -2162,20 +2164,19 @@ class _Transcript:
                 if not _enabled(value):
                     on.discard(match[1])
                     continue
-                if not on and command is not None and self._tool_read_lines(command):
+                if all_off and command is not None and self._tool_read_lines(command):
                     return True
                 on.add(match[1])
         return False
 
     def _tool_read_lines(self, turn_on: _Command) -> bool:
-        """Whether a tool sent this line's turn-on, itself and not in a restored
-        setup, with every line's state it had asked for read as on or off."""
+        """Whether a tool sent this line's turn-on, itself or in a restored setup,
+        with every line's state it had asked for read as on or off."""
         owner = self.owners.get(turn_on.seq)
         sequence = self.observed.sequences.get(owner)
         return (
             sequence is not None
             and sequence.kind.startswith("scope_")
-            and len(turn_on.units) == 1
             and all(
                 _value(self.replies.get(check.seq)) in {"0", "1"}
                 for check in self._commands_for(owner)
