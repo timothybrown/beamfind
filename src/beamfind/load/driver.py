@@ -3,9 +3,11 @@ its input off. Families translate commands and replies (``hooks``)."""
 
 import inspect
 import time
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import AbstractContextManager, contextmanager
+from functools import partial
 from math import isfinite
+from pathlib import Path
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.arming import LevelRange
@@ -60,6 +62,7 @@ from beamfind.load.types import (
     RaiseArgs,
     StatusArgs,
 )
+from beamfind.service_timer import OffMark, TimerBook, TimerHooks
 from beamfind.transports.base import (
     AmbiguousIO,
     DeviceGone,
@@ -117,6 +120,8 @@ class LoadDriver(LoadHooks, Driver):
     # The model identified last. It outlives the connection: the limits and the
     # panel's own stop depend on it while the load can't be reached.
     row: LoadModelRow | None = None
+    # The input's service timer, once the App has started (``_new_timer``).
+    timer: TimerBook | None = None
     # The connection identified last (``identify``).
     _link: Transport | None = None
     # The purpose the class gave the sequence about to begin (``_sequence``).
@@ -301,13 +306,18 @@ class LoadDriver(LoadHooks, Driver):
         snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
         another thread never sees half a change."""
         observed = time.time()
+        pending = self.timer.pending_op(INPUT) if self.timer else None
+        timer_on = pending is not None if self.timer else None
         ctx.unit.snapshot = {
             "observed_at": observed,
-            "channels": {INPUT: {"live": live, "timer_on": None}},
+            "channels": {INPUT: {"live": live, "timer_on": timer_on}},
         }
         ctx.unit.snapshot_at = observed
         if live == "off":
             ctx.unit.turned_on_by = {}
+        elif live == "on" and pending is not None:
+            # A new connection forgets what turned the input on. Its timer doesn't.
+            ctx.unit.turned_on_by = {INPUT: pending}
         self._notice(
             ctx,
             f"{self.unit.name} {INPUT} was found on",
@@ -415,6 +425,8 @@ class LoadDriver(LoadHooks, Driver):
                 f"{unit} {INPUT} last read unknown: {unit}_status reads it again, and"
                 f" {unit}_input_off turns it off"
             )
+        if self.timer is not None:
+            reasons.extend(self.timer.busy_reasons())
         return reasons
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
@@ -647,9 +659,85 @@ class LoadDriver(LoadHooks, Driver):
         """Use the takeover check if it already read the input in this sequence."""
         return self._checked if self._checked is not None else self._ask(ctx)[0]
 
+    # The service timer
+
+    def service_timer(self) -> TimerHooks:
+        """The input's timer. A clean stop of the service ends it early, since a load
+        left on goes on drawing with nothing to turn it off."""
+        return TimerHooks(
+            new_book=self._new_timer,
+            turn_off=self._timer_off,
+            clean_stop=self._clean_stop,
+        )
+
+    def _new_timer(
+        self,
+        unit: str,
+        state_dir: Path,
+        *,
+        state: UnitState,
+        clock: Callable[[], float],
+        wall: Callable[[], float],
+        edit_notices: Callable[[Callable[[list[str]], list[str]]], None],
+        on_change: Callable[[], None],
+    ) -> TimerBook:
+        """The load's timer book, kept as ``timer``."""
+        self.timer = TimerBook(
+            unit,
+            self.unit.instrument_serial,
+            self.unit.limits,
+            state_dir,
+            instrument=self.instrument_label,
+            off_tool=f"{unit}_input_off",
+            clock=clock,
+            wall=wall,
+            edit_notices=edit_notices,
+            on_change=on_change,
+            on_update=partial(self._refresh_timer, state),
+        )
+        return self.timer
+
+    def _refresh_timer(self, state: UnitState) -> None:
+        """Show whether a timer is pending now beside the input's last reading."""
+        if self.timer is None or state.snapshot is None:
+            return
+        timer_on = self.timer.pending_op(INPUT) is not None
+        channels = {
+            name: {**entry, "timer_on": timer_on}
+            for name, entry in state.snapshot["channels"].items()
+        }
+        state.snapshot = {**state.snapshot, "channels": channels}
+
+    def _timer_off(
+        self,
+        ctx: SequenceContext,
+        channel: str,
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager[None]],
+    ) -> OutputState:
+        """The timer's own turn-off (``ChannelTurnOff``). The timer's item marks each
+        one with ``sending`` and ends the timer itself."""
+        report = self._turn_off(ctx, emergency=emergency, sending=sending)
+        return report.outputs[channel]
+
+    def _clean_stop(self, ctx: SequenceContext) -> bool:
+        """Turn the input off if a timer is pending (``TimerHooks.clean_stop``). An
+        input on without one was left on by choice, or turned on at the panel."""
+        if self.timer is None or self.timer.pending_op(INPUT) is None:
+            return False
+        self._turn_off(ctx, emergency=ctx.identity_delegated)
+        return True
+
     # Turning off
 
-    def _turn_off(self, ctx: SequenceContext, *, emergency: bool) -> SafeReport:
+    def _turn_off(
+        self,
+        ctx: SequenceContext,
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager[None]] | None = None,
+    ) -> SafeReport:
         """Every Beamfind turn-off. Once it runs, no lease, drain, quarantine, limit
         or reading stops it.
 
@@ -663,6 +751,9 @@ class LoadDriver(LoadHooks, Driver):
            between and the turn-off may not have counted: it goes out once more.
         4. If a line that could be a reply turns up at any point after the turn-off,
            the input's reading may have answered something else, so it is unknown.
+        5. A timer pending as the last turn-off went out ends once the input is off by
+           those rules, and on nothing less. Saving that comes last. The timer's item
+           does both itself (``sending``).
 
         A takeover is only remembered until the turn-off has been read back. Reporting
         it saves the leases and writes the journal, and the turn-off waits for
@@ -676,18 +767,30 @@ class LoadDriver(LoadHooks, Driver):
             self.identify(ctx)
         self._was_held = ctx.unit.remote == "held"
         self._unreported = False
+        mark: OffMark | None = None
+
+        def send_off() -> None:
+            nonlocal mark
+            if sending is not None:
+                with sending():
+                    self.send_off(ctx)
+                return
+            if self.timer is not None:
+                mark = self.timer.before_off(INPUT)
+            self.send_off(ctx)
+
         try:
             if self._was_held:
                 self._look_first(ctx)
             self._record(ctx, "unknown")
             with self._sequence(ctx, "stop"):
-                self.send_off(ctx)
+                send_off()
                 self._heard_reply(ctx)  # what came before the turn-off
                 live, local = self._ask(ctx)
                 if local:
                     self._unreported = True
                     self._enter(ctx)
-                    self.send_off(ctx)
+                    send_off()
                     live, _ = self._ask(ctx)
                 readings = self.read_measurements(ctx)
         finally:
@@ -698,6 +801,10 @@ class LoadDriver(LoadHooks, Driver):
         if live == "off":
             ctx.unit.off_verified = True
             detail = "off, read after the turn-off"
+            if self.timer is not None and mark is not None:
+                self.timer.verified_off(INPUT, mark)
+                if problem := self.timer.write_end_record():
+                    ctx.note(problem)
         elif live == "on":
             detail = "on, read after the turn-off"
         else:

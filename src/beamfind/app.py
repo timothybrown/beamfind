@@ -73,7 +73,9 @@ App is built once, before the first is accepted (Design 5.1).
   a worker, and a bench_safe queued behind it, never waits on that lock for it.
 - **stop()** sets ``draining`` first, so no new call starts, drains every worker at
   once, then waits for them together. ``unfinished`` then names each unit whose work
-  didn't finish, with why, in words that say whether anything was journaled.
+  didn't finish, with why, in words that say whether anything was journaled. An
+  instrument whose outputs mustn't outlast the service (``TimerHooks.clean_stop``)
+  has them turned off as its worker's last work, if a service timer is pending.
 - **Calls in flight.** ``calls`` counts, by tool name, the calls the server has let
   past its draining check and not yet answered (Task 22). The server counts a call
   in the same step on the event loop as the check, so the daemon's idle check sees
@@ -168,7 +170,14 @@ from beamfind.limits import ChannelPolicy, LimitsError, PolicyValue, classify
 from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
-from beamfind.service_timer import TimerBook, TimerHooks, Wakeup, run_timer
+from beamfind.service_timer import (
+    TIMER_AUTHORITY,
+    TIMER_ITEM_S,
+    TimerBook,
+    TimerHooks,
+    Wakeup,
+    run_timer,
+)
 from beamfind.setup_tools import (
     EDIT_RUNNING,
     EDIT_WAITING,
@@ -195,7 +204,9 @@ from beamfind.workers import (
     Authority,
     Hold,
     InstrumentWorker,
+    Priority,
     Refused,
+    SequenceContext,
 )
 
 log = logging.getLogger(__name__)
@@ -212,6 +223,7 @@ _RAISE_ROUTES = {
 }
 _FIELDS = (("volts", "V"), ("amps", "A"))
 _LIMITS_WRITTEN = "limits-written.json"
+CLEAN_STOP_LABEL = "service stop"
 # The freeze's reason until the failure is described (which can't fail either).
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
 # How waiting_for_restart names each edit's action.
@@ -997,7 +1009,13 @@ class App:
         other worker has stopped, in the time left, so a timer that falls due
         while another instrument drains still finds its worker taking turn-offs.
         A timer due by the time its loop is cancelled that hasn't read off, for
-        whatever reason, also prevents a clean stop."""
+        whatever reason, also prevents a clean stop.
+
+        One whose driver declares a ``clean_stop`` never waits for the others. Its
+        worker gets that turn-off at once, behind whatever it had in flight, and
+        its stop marker right behind it, with the whole ``drain_s``. For it, a
+        timer still pending at the end prevents a clean stop however far ahead its
+        deadline is, and ``unfinished`` says how to stop it at the panel."""
         if (
             not isinstance(drain_s, (int, float))
             or isinstance(drain_s, bool)
@@ -1017,8 +1035,10 @@ class App:
         timed = self._timed_units()
         # Only a running timer can still submit: its instrument stops last.
         last = timed if self._timer_supervisor is not None else {}
+        clean_stops = {n: stop for n in timed if (stop := self._clean_stop(n))}
         others = [w for w in workers if w.unit.name not in last]
-        timed_workers = [w for w in workers if w.unit.name in last]
+        timed_workers = [w for w in workers if w.unit.name in last.keys() - clean_stops]
+        turned_off = [w for w in workers if w.unit.name in last.keys() & clean_stops]
 
         async def stop_one(worker: InstrumentWorker, drain_s: float) -> None:
             name = worker.unit.name
@@ -1031,17 +1051,45 @@ class App:
                     "its worker couldn't be stopped (the service log has why)"
                 )
 
+        async def turn_off_and_stop(worker: InstrumentWorker) -> None:
+            name = worker.unit.name
+            # Started eagerly, so the turn-off is queued ahead of the stop marker.
+            turn_off = asyncio.create_task(
+                worker.submit(
+                    partial(self._run_clean_stop, name, clean_stops[name]),
+                    label=CLEAN_STOP_LABEL,
+                    authority=TIMER_AUTHORITY,
+                    writes=True,
+                    deadline_s=TIMER_ITEM_S,
+                    priority=Priority.SAFE,
+                    allow_unhealthy=True,
+                ),
+                eager_start=True,
+            )
+            try:
+                await stop_one(worker, drain_s)
+            finally:
+                # Past the drain only this wait ends: the turn-off still runs if the
+                # worker gets to it.
+                turn_off.cancel()
+            [failure] = await asyncio.gather(turn_off, return_exceptions=True)
+            if isinstance(failure, Exception):
+                log.warning("%s: the turn-off at the stop failed: %r", name, failure)
+
         try:
-            async with anyio.create_task_group() as tg:
-                for worker in others:
-                    tg.start_soon(stop_one, worker, drain_s)
-            if timed_workers:
-                # Each timed instrument's worker kept taking turn-offs meanwhile,
-                # its timer still running: now it stops too, within the same bound.
-                left = max(0.0, drain_s - (self.monotonic() - began))
+            async with anyio.create_task_group() as stops:
+                for worker in turned_off:
+                    stops.start_soon(turn_off_and_stop, worker)
                 async with anyio.create_task_group() as tg:
-                    for worker in timed_workers:
-                        tg.start_soon(stop_one, worker, left)
+                    for worker in others:
+                        tg.start_soon(stop_one, worker, drain_s)
+                if timed_workers:
+                    # Each timed instrument's worker kept taking turn-offs meanwhile,
+                    # its timer still running: now it stops too, within the same bound.
+                    left = max(0.0, drain_s - (self.monotonic() - began))
+                    async with anyio.create_task_group() as tg:
+                        for worker in timed_workers:
+                            tg.start_soon(stop_one, worker, left)
         finally:
             # Keep taking due stops through the drain. A stop already queued
             # outlives this wait if the drain time ran out.
@@ -1071,14 +1119,26 @@ class App:
         # A timer due by now that hasn't read off: its worker may have exited
         # before the loop could submit it, or its OFF may have failed.
         for name, book in timed.items():
-            late = _overdue(book, self.drivers[name].unit.limits)
-            if not late:
+            driver = self.drivers[name]
+            channels = driver.unit.limits
+            if name in clean_stops:
+                pending = _overdue(book, channels, ahead=True)
+                if not pending and name not in self.unfinished:
+                    continue
+                message = (
+                    "The service stopped without confirming that"
+                    f" {pending or ' and '.join(sorted(channels))} is off. It may still"
+                    f" be on. {driver.panel_stop()} Use bench_safe when the service"
+                    " returns and verify off."
+                )
+            elif late := _overdue(book, channels):
+                message = (
+                    f"The service timer could not confirm a stop on {late} before"
+                    " shutdown. The output state is unknown. Check at the panel now."
+                    " Use bench_safe when the service returns and verify off."
+                )
+            else:
                 continue
-            message = (
-                f"The service timer could not confirm a stop on {late} before"
-                " shutdown. The output state is unknown. Check at the panel now."
-                " Use bench_safe when the service returns and verify off."
-            )
             why = self.unfinished.get(name)
             self.unfinished[name] = message if why is None else f"{why} {message}"
             log.error("%s: %s", name, message)
@@ -1087,6 +1147,29 @@ class App:
     def _timed_units(self) -> dict[str, TimerBook]:
         """Each instrument with a service timer, by name: its book."""
         return dict(self._timer_books)
+
+    def _clean_stop(self, name: str) -> Callable[[SequenceContext], bool] | None:
+        """The turn-off a timed instrument's driver wants as the service stops."""
+        hooks = self.drivers[name].service_timer()
+        return None if hooks is None else hooks.clean_stop
+
+    def _run_clean_stop(
+        self,
+        name: str,
+        clean_stop: Callable[[SequenceContext], bool],
+        ctx: SequenceContext,
+    ) -> None:
+        """On the worker: ``clean_stop``, counted as a stimulus no session sent."""
+        self.sessionless_started(name, label=CLEAN_STOP_LABEL)
+        sent = True
+        try:
+            sent = clean_stop(ctx)
+        finally:
+            self.record_stimulus(
+                name,
+                label=CLEAN_STOP_LABEL,
+                stimulus_wall=self.wall() if sent else None,
+            )
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
@@ -1668,13 +1751,14 @@ def _report_stopped(book: TimerBook) -> None:
         log.exception("%s: couldn't mark the service timer stopped", book.unit)
 
 
-def _overdue(book: TimerBook, channels: Iterable[str]) -> str:
+def _overdue(book: TimerBook, channels: Iterable[str], *, ahead: bool = False) -> str:
     """Each of ``channels`` whose service timer is due without a confirmed stop, with
-    its deadline, such as "CH1 (due at 12:00:05)"; empty with none."""
+    its deadline, such as "CH1 (due at 12:00:05)"; empty with none. With ``ahead``,
+    each whose deadline is still to come too."""
     late = []
     for channel in sorted(channels):
         view = book.view(channel)
-        if view is not None and view["overdue"]:
+        if view is not None and (ahead or view["overdue"]):
             late.append(f"{channel} (due at {view['deadline']})")
     return " and ".join(late)
 
