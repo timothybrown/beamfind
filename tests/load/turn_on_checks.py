@@ -341,6 +341,12 @@ def _use_the_panel(r):
         "live": "unknown",
         "then": _use_the_panel,
     },
+    on_with_the_panel_locked_again={
+        "answers": lambda a: {a.levels["volts"]: a.low_level},
+        "sent": LEVELS,
+        "live": "on",
+        "then": lambda r: r.toggle(),
+    },
 )
 async def a_readback_that_differs_stops_before_inp_1(
     r, answers, sent, live="off", then=None
@@ -351,7 +357,9 @@ async def a_readback_that_differs_stops_before_inp_1(
     if then is not None:
         r.tap.after[r.adapter.setpoints["cc"]] = lambda sim: then(r)
     refused = await r.tool("load_input_on", **call)
-    assert refused.is_error and f"Sent before that: {sent}." in text(refused)
+    now = f" INPUT now reads {live}. Turn it off with load_input_off."
+    said = f"Sent before that: {sent}.{now if live != 'off' else ''}\n"
+    assert refused.is_error and said in text(refused), text(refused)
     assert r.adapter.on not in r.sent and r.live == live
     # Journaled as failed too: as unknown, a restart would bring its timer back.
     op = r.app.journal.operations()[-1]

@@ -1842,7 +1842,11 @@ class LoadDriver(LoadHooks, Driver):
             raise
         if local:
             self._report_local(ctx)
-        return "" if live == "off" else f" {INPUT} now reads {live}."
+        if live == "off":
+            return ""
+        return (
+            f" {INPUT} now reads {live}. Turn it off with {self.unit.name}_input_off."
+        )
 
     def _lost_after_on(self, error: TransportError) -> Unconfirmed:
         return Unconfirmed(
