@@ -2626,8 +2626,9 @@ async def test_connect_installs_limits_and_reports_previous(make_rig):
     assert [t for t in rig.sim.transitions if t.origin == "server"] == []
 
 
-async def test_connect_keeps_a_tighter_cap(make_rig):
-    rig = make_rig()
+@layouts
+async def test_connect_keeps_a_tighter_cap(make_rig, unit_config, layout):
+    rig = make_rig(**rig_options(unit_config, layout))
     rig.sim.panel_set_vlimit("CH1", 5, True)
     await rig.initialize()
     assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (
@@ -2635,8 +2636,8 @@ async def test_connect_keeps_a_tighter_cap(make_rig):
         True,
     )
     assert (
-        "CH1 cap 5.0 V on the 2230 is tighter than the bench file's 12.0 V; kept"
-        in rig.state.notices
+        f"CH1 cap 5.0 V on the {layout.model_prefix} is tighter than the bench file's"
+        " 12.0 V; kept" in rig.state.notices
     )
 
 
@@ -2970,8 +2971,9 @@ async def test_a_written_channel_reads_unknown_until_read_back(make_rig):
 # Turning off (brief: make_safe and output_off; Design 9.3)
 
 
-async def test_output_off_master_verifies_all_off(make_rig):
-    rig = make_rig()
+@layouts
+async def test_output_off_master_verifies_all_off(make_rig, unit_config, layout):
+    rig = make_rig(**rig_options(unit_config, layout))
     await rig.initialize()
     panel_on(rig.sim, "CH1", "CH2")
     rig.state.turned_on_by = {"CH1": "op-1"}
@@ -2979,12 +2981,12 @@ async def test_output_off_master_verifies_all_off(make_rig):
     report = await rig.call("output_off", {})
     assert isinstance(report, SafeReport)
     assert report.unit == "supply"
-    assert report.outputs == ALL_OFF
+    assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")
     assert rig.sim.master is False
     assert "OUTPUT OFF" in rig.sent_since(mark)
     assert rig.state.off_verified is True
     assert rig.state.turned_on_by == {}
-    for channel in ("CH1", "CH2", "CH3"):
+    for channel in layout.channels:
         assert "A" in report.details[channel] and "V" in report.details[channel]
     assert rig.busy() == []
 

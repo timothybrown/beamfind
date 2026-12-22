@@ -599,8 +599,9 @@ async def test_output_on_installs_protections(make_rig):
     assert rig.sim.pon_received == []
 
 
-async def test_output_on_keeps_a_tighter_cap(make_rig):
-    rig = await ready(make_rig)
+@base.layouts
+async def test_output_on_keeps_a_tighter_cap(make_rig, unit_config, layout):
+    rig = await ready(make_rig, **base.rig_options(unit_config, layout))
     rig.sim.panel_set_vlimit("CH1", 8, True)
     mark = len(rig.sim.received)
     await call(rig, "output_on", on_args(CH1_5V))
@@ -2025,9 +2026,10 @@ async def test_setup_save_refused_before_the_commit_saves_nothing(make_rig):
     assert ops(rig) == []
 
 
+@base.layouts
 @pytest.mark.usefixtures("set_live_enabled")
-async def test_every_energizing_tool_journals_an_intent(make_rig):
-    rig = await ready(make_rig)
+async def test_every_energizing_tool_journals_an_intent(make_rig, unit_config, layout):
+    rig = await ready(make_rig, **base.rig_options(unit_config, layout))
     on = await call(rig, "output_on", on_args(CH1_5V))
     live = await call(rig, "set_live", live_args(volts=4.0))
     saved = await call(rig, "setup_save", {"slot": 1})

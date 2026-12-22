@@ -633,7 +633,7 @@ MUTANTS = (
         "A",
         "on_connect overwrites a cap tighter than the bench file's (loosening it,"
         " with the channel off)",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -641,6 +641,8 @@ MUTANTS = (
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
         ),
+        _on_each_layout(f"{_BASE}::test_connect_keeps_a_tighter_cap[{{layout}}]"),
+        'assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (',
     ),
     Mutant(
         "M1",
@@ -663,8 +665,12 @@ MUTANTS = (
     Mutant(
         "M2",
         "output_on skips its commit (no authorize, no intent)",
-        "WithGrant",
+        None,
         ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_every_energizing_tool_journals_an_intent[{{layout}}]"
+        ),
+        'assert [op["op_id"] for op in journal] == [on.op_id, live.op_id, saved.op_id]',
     ),
     Mutant(
         "M3",
@@ -705,7 +711,7 @@ MUTANTS = (
     Mutant(
         "M6",
         "turning off doesn't switch the master off",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -713,14 +719,22 @@ MUTANTS = (
                 "                if channels is None:\n                    pass\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_output_off_master_verifies_all_off[{{layout}}]"
+        ),
+        'assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")',
     ),
     Mutant(
         "M7",
         "recovery clears the 2230 with an output on or unknown, without the proof a"
         " live clear needs (the unit identified on this connection, independent mode"
         " read in the failing sequence)",
-        "NoApproval",
+        None,
         ((_KEITHLEY, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+        _on_each_layout(
+            f"{_BASE}::test_recover_after_a_refused_identity_quarantines[{{layout}}-garbled]"
+        ),
+        "assert rig.sim.clear_log == []",
     ),
     Mutant(
         "K",
@@ -800,7 +814,7 @@ MUTANTS = (
         "R",
         "a takeover doesn't mark the cap re-check, so the first write after a reclaim"
         " skips on_connect's checks",
-        "NoApproval",
+        None,
         (
             (
                 "src/beamfind/workers.py",
@@ -808,6 +822,11 @@ MUTANTS = (
                 "            self._takeovers += 1\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_bench_reclaim.py"
+            "::test_reclaim_reinstalls_caps_turned_off_at_the_panel[{layout}]"
+        ),
+        "assert channel.vlimit == driver.ceilings(name).volts, name",
     ),
     Mutant(
         "C",
@@ -837,7 +856,7 @@ MUTANTS = (
         "N",
         "a turn-off doesn't enter remote again after the Menu key in its own framing,"
         " so the user's takeover there stops the stop, leaving the outputs on",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -845,6 +864,12 @@ MUTANTS = (
                 "                if False:\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_remote_hold.py"
+            "::test_menu_during_a_turn_offs_framing_doesnt_stop_it"
+            "[bench_safe-the proof-{layout}]"
+        ),
+        'assert result["all_off"], result',
     ),
     Mutant(
         "T",
@@ -1202,7 +1227,7 @@ MUTANTS = (
     Mutant(
         "SETUP_CAP_UNMANAGED",
         "caps: written on an unmanaged channel",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -1213,6 +1238,10 @@ MUTANTS = (
                 "                    self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_connect_installs_caps_only_where_asked[{{layout}}]"
+        ),
+        "assert cap_writes(rig) == [",
     ),
     Mutant(
         "SETUP_CAP_FOUND",
@@ -1357,8 +1386,10 @@ MUTANTS = (
         "SETUP_LOWER_LOOSENS",
         "a lower also drops each changed channel's current limit to none, so the"
         " bench file it renames loosens what it says it lowers",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+        _on_each_layout(f"{_LOWER}::test_lower_writes_file_and_memory[{{layout}}]"),
+        "assert path.read_bytes() == original.replace(",
     ),
     Mutant(
         "SETUP_LOWER_LOOSENS_AIMED",
@@ -1374,8 +1405,12 @@ MUTANTS = (
         "SETUP_LOWER_SKIPS_CAP",
         "a lower leaves the cap it could install (the channel off and independent)"
         " as it was, saying nothing",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+        _on_each_layout(
+            f"{_LOWER}::test_lower_installs_a_managed_cap[{{layout}}-False]"
+        ),
+        'assert data["caps"][channel] == {',
     ),
     Mutant(
         "SETUP_LOWER_SKIPS_CAP_AIMED",
@@ -1392,8 +1427,12 @@ MUTANTS = (
         "a cap left uninstalled because its channel is on gets no notice, not even"
         " its standing target, so a lower on a live channel leaves its cap loose"
         " unseen",
-        "NoApproval",
+        None,
         ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
+        _on_each_layout(
+            f"{_LOWER}::test_lower_installs_a_managed_cap[{{layout}}-True]"
+        ),
+        'assert any(n.startswith(waits) for n in data["notices"]), data["notices"]',
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
@@ -1409,8 +1448,10 @@ MUTANTS = (
         "SETUP_LOWER_MEMORY_ONLY",
         "a lower publishes its limits in memory without writing the bench file, so"
         " a restart brings the old limits back",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+        _on_each_layout(f"{_LOWER}::test_lower_writes_file_and_memory[{{layout}}]"),
+        "assert path.read_bytes() == original.replace(",
     ),
     Mutant(
         "SETUP_LOWER_MEMORY_ONLY_AIMED",
@@ -1425,8 +1466,10 @@ MUTANTS = (
     Mutant(
         "SETUP_LOWER_FILE_FIRST",
         "a lower renames its bench file before it journals its intent",
-        "NoApproval",
+        None,
         _FILE_FIRST,
+        _on_each_layout(f"{_LOWER}::test_failed_intent_prevents_rename[{{layout}}]"),
+        'assert path.read_bytes() == original and sim.channels["CH1"].vlimit == 5',
     ),
     Mutant(
         "SETUP_LOWER_FILE_FIRST_AIMED",
@@ -1453,8 +1496,12 @@ MUTANTS = (
         "SETUP_CAP_BEFORE_RENAME",
         "a lower installs its caps once its intent is journaled, before its bench"
         " file is renamed",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+        _on_each_layout(
+            f"{_LOWER}::test_changed_at_commit_keeps_memory_grants_and_caps[{{layout}}]"
+        ),
+        'assert app.arming.active("high") and sim.channels["CH1"].vlimit == 5',
     ),
     Mutant(
         "SETUP_CAP_BEFORE_RENAME_AIMED",
@@ -1538,8 +1585,12 @@ MUTANTS = (
         "SETUP_FROZEN_WRITES",
         "a frozen service admits writes, so after a failed swap a configure sets"
         " values against limits behind the bench file's",
-        "NoApproval",
+        None,
         (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+        _on_each_layout(
+            "tests/test_app_swap.py::test_frozen_refuses_all_but_turning_off[{layout}]"
+        ),
+        "assert result.is_error and RESTART in text(result), (name, text(result))",
     ),
     Mutant(
         "SETUP_FROZEN_WRITES_AIMED",
@@ -1811,7 +1862,7 @@ MUTANTS = (
                 " after[name])\n" + _RAISE_COMMITTED,
             ),
         ),
-        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}]"),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}-move]"),
         "assert journal_at < rename_at < min(s.seq for s in writes)",
     ),
     Mutant(
@@ -2071,16 +2122,20 @@ MUTANTS = (
     Mutant(
         "SETUP_RAISE_STALE",
         "a stale before accepted",
-        "WithRaise",
+        None,
         (
             ("src/beamfind/app.py", _IN_FORCE, "            if False:\n"),
             (_LIMITS_TOOLS, "        if in_force != before:\n", "        if False:\n"),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_before_compares_loaded_values[{{layout}}]"
+        ),
+        "assert refused.is_error and NOT_IN_FORCE in text(refused), text(refused)",
     ),
     Mutant(
         "SETUP_RAISE_AS_LOWER",
         "a raise journaled as a lower",
-        "WithRaise",
+        None,
         (
             (
                 "src/beamfind/workers.py",
@@ -2088,11 +2143,13 @@ MUTANTS = (
                 '"kind": "limits_lower",',
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        'assert detail["kind"] == "limits_raise"',
     ),
     Mutant(
         "SETUP_RAISE_LIVE_SETPOINT",
         "a raise that also changes a live setpoint",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2102,11 +2159,15 @@ MUTANTS = (
                 + '                ctx.send("source.current", {"amps": 1.5})\n',
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_soft_limit_on_a_live_channel[{{layout}}]"
+        ),
+        "assert (state.volts, state.amps, state.timer_on, state.timer_delay) == kept",
     ),
     Mutant(
         "SETUP_RAISE_LIVE_CAP",
         "a raise that loosens a live channel's cap",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2116,11 +2177,15 @@ MUTANTS = (
                 + '                ctx.send("voltage.limit.state", {"state": False})\n',
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_soft_limit_on_a_live_channel[{{layout}}]"
+        ),
+        "assert cap_writes(sim, mark) == []",
     ),
     Mutant(
         "SETUP_RAISE_TIGHTER_CAP",
         "a raise that loosens a cap tighter than the old limit",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2128,11 +2193,13 @@ MUTANTS = (
                 "        if False:\n",
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_keeps_a_tighter_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (2.0, True)",
     ),
     Mutant(
         "SETUP_RAISE_ABOVE_AFTER",
         "a raise that sets a cap above after",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2140,11 +2207,13 @@ MUTANTS = (
                 "target = cap_volts(bound) + QUANTUM if keeps else None",
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (5.0, True)",
     ),
     Mutant(
         "SETUP_RAISE_EARLY_OFF",
         "a cap switched off before the commit",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2156,11 +2225,13 @@ MUTANTS = (
                 + _COMMIT_LIMITS,
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}-drop]"),
+        "assert [s.text for s in writes if s.seq < journal_at] == []",
     ),
     Mutant(
         "SETUP_RAISE_AT_CONNECT",
         "a cap loosened outside a raise at connect",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2168,11 +2239,15 @@ MUTANTS = (
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_cap_notices_only_for_managed_channels[{{layout}}]"
+        ),
+        'assert {key for key in rig.driver._conditions if key.startswith("cap-kept:")} == {',
     ),
     Mutant(
         "SETUP_RAISE_AT_OUTPUT_ON",
         "a cap loosened outside a raise at output-on",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2180,6 +2255,8 @@ MUTANTS = (
                 "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
             ),
         ),
+        _on_each_layout(f"{_ENERGIZE}::test_output_on_keeps_a_tighter_cap[{{layout}}]"),
+        'assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (',
     ),
     Mutant(
         "SETUP_RAISE_MISSING_FLAG",
@@ -2198,7 +2275,7 @@ MUTANTS = (
     Mutant(
         "SETUP_RAISE_UNMANAGED",
         "a raise that switches off an unmanaged cap",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2206,6 +2283,10 @@ MUTANTS = (
                 "            and True\n",
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_never_touches_an_unmanaged_cap[{{layout}}-6.0]"
+        ),
+        'assert cap(sim, "CH1") == (found, True)',
     ),
     Mutant(
         "SETUP_IDLE_STALE_OFF",

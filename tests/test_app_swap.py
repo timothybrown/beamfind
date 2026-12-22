@@ -44,9 +44,9 @@ def write_bench(tmp_path, body=None):
     return write_test_bench(tmp_path, EXAMPLE.read_text() if body is None else body)
 
 
-def from_file(path, *, second_serial=None, **options):
+def from_file(path, *, second_serial=None, model="2230-30-1", **options):
     clock = FakeClock()
-    sims = {"supply": sim_on(clock)}
+    sims = {"supply": sim_on(clock, model=model)}
     if second_serial is not None:
         sims["second"] = Sim2230(clock=clock.monotonic, serial=second_serial)
     return daemon.build_app(
@@ -359,8 +359,15 @@ async def test_swap_refuses_a_new_channel_set(tmp_path, unit_config, invalid):
         assert app.limits_revision == {"supply": 0}
 
 
-async def test_frozen_refuses_all_but_turning_off(tmp_path, session, set_live_enabled):
-    app = from_file(write_bench(tmp_path))
+@pytest.mark.parametrize("layout", ["2230", "2220"])
+async def test_frozen_refuses_all_but_turning_off(
+    tmp_path, session, set_live_enabled, layout
+):
+    body = EXAMPLE.read_text()
+    if layout == "2220":
+        lines = body.splitlines()
+        body = "\n".join(line for line in lines if not line.startswith("CH3"))
+    app = from_file(write_bench(tmp_path, body), model=f"{layout}-30-1")
     sim = app.sims["supply"]
     blocked = {
         "supply_configure": {"channels": {"CH1": {"volts": 1.0}}},
