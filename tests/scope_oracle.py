@@ -43,6 +43,9 @@ STOPPED_WARNING = "beamfind_stopped"
 WINDOW_NOTE = "trigger_window"
 PANEL_NOTE = "panel_action"
 OLDER_LINES_NOTE = "older_lines"
+# The label a service timer's turn-off is logged under. Its item writes nothing
+# else, and no session's call has this label: those are named for their tools.
+TIMER_LABEL = "service timer"
 
 # The scope's name for the one transfer that carries every digital line, and the
 # store's name for its samples.
@@ -2470,6 +2473,11 @@ class _Transcript:
             self.fail(3, f"{outcome.tool} trigger is outside its reported bracket")
         # Scope I/O after arm is wall-correlated with stimulus I/O on other workers.
         finish = self._finished_at(sequence, commands, run)
+        # A service timer's turn-off sent after both the fetch's own first command and
+        # this record's trigger can't have caused it, and the fetch had already looked
+        # for its stimulus: the newest write is then the one before it. A turn-off sent
+        # no later than either still counts, and so does the session's own write.
+        settled = max(trigger, commands[0].wall) if commands else finish
         newest = max(
             (
                 write
@@ -2477,6 +2485,11 @@ class _Transcript:
                 if run.wall < write[0] <= finish
                 and write[1] != observed.unit
                 and write[2] == outcome.session
+                and not (
+                    outcome.tool == "scope_fetch"
+                    and write[3] == TIMER_LABEL
+                    and write[0] > settled
+                )
             ),
             key=lambda write: write[0],
             default=None,
