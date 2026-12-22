@@ -529,6 +529,34 @@ class RawWaveform:
 
 
 @dataclass(frozen=True)
+class RawDigital:
+    """The digital record as transferred: the lines asked for, each read as on
+    just before the transfer, the family's preamble, field by field as text, the
+    samples of every line as the scope packed them, and the record length read
+    before the transfer. ``to_digital`` turns it into ``DigitalSamples``."""
+
+    lines: tuple[Line, ...]
+    preamble: dict[str, str]
+    data: bytes
+    record_length: int
+
+
+@dataclass(frozen=True)
+class DigitalSamples:
+    """A digital record as it is stored. ``data`` holds a little-endian 16-bit
+    word for each point, with bit n for line Dn, whichever lines were asked for.
+    Point i is at ``t0_s`` + i × ``dt_s`` seconds from the trigger. ``raw`` is the
+    transfer's preamble."""
+
+    data: bytes
+    t0_s: float
+    dt_s: float
+    points: int
+    record_length: int
+    raw: dict[str, str]
+
+
+@dataclass(frozen=True)
 class LearnCheck:
     """What a family found checking a stored setup before it is sent back: ``ok``
     with the ``body`` to send, or not, with the ``problem``; and the model the

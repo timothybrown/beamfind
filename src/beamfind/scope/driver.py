@@ -96,7 +96,7 @@ import threading
 import time
 from abc import ABCMeta, abstractmethod
 from annotationlib import Format
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
 from types import FunctionType, MappingProxyType
@@ -163,12 +163,14 @@ from beamfind.scope.types import (
     Channel,
     ChannelChange,
     ChannelSettings,
+    DigitalSamples,
     DigitalSettings,
     LearnCheck,
     Line,
     LineSettings,
     LogicChange,
     LogicSettings,
+    RawDigital,
     RawWaveform,
     ScreenImage,
     Source,
@@ -1665,6 +1667,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @abstractmethod
     def to_waveform(self, raw: RawWaveform) -> Waveform:
         """Turn a transferred record into the calibrated waveform. No I/O."""
+
+    def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
+        """Transfer the whole digital record, checking the family's preconditions
+        first: each of ``lines`` must read as on just before every query about the
+        record. The samples of all the lines come together."""
+        raise Unsupported("This scope has no digital lines")
+
+    def to_digital(self, raw: RawDigital) -> DigitalSamples:
+        """Turn a transferred digital record into the words to store. No I/O."""
+        raise Unsupported("This scope has no digital lines")
 
     # Setups
 

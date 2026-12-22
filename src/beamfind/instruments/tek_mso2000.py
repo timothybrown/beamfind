@@ -36,6 +36,11 @@ Programmer Manual, 077-0738-00; "User" its user manual; "bench" is
   ``WAVFrm?``. The panel stays live, so this narrows the race rather than closing
   it; a hang that still happens is recovered by re-authorizing the device (Task
   6).
+- **The digital record.** ``digital_read`` is its one path. ``DATa:SOUrce DIGital``
+  sends every line in one transfer of four bytes a point, whether each is on or not
+  (bench 2026-12-21). It was never tried with every line off, which is taken to hang
+  the scope as an off channel does. So ``SELect:D<x>?`` is read for each line asked
+  for just before every query about the record, as for a channel.
 - **Codes.** On 2026-12-19 a 2.08 Vpp sine at 0.2 V/div clipped at both
   -127 and 127 in Sample (COMPOSITE_YT). Troughs stayed at -127 for about
   21 points between -126 readings. None reached -128. At width 2 the 8-bit
@@ -66,7 +71,7 @@ import functools
 import json
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from decimal import ROUND_DOWN, Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -98,6 +103,7 @@ from beamfind.scope.types import (
     Bounds,
     ChannelChange,
     ChannelSettings,
+    DigitalSamples,
     DigitalSettings,
     LearnCheck,
     Line,
@@ -105,6 +111,7 @@ from beamfind.scope.types import (
     LogicChange,
     LogicSettings,
     OffsetBasis,
+    RawDigital,
     RawWaveform,
     Timebase,
     TimebaseChange,
@@ -308,6 +315,11 @@ PREAMBLE_FIELDS = (
 TRANSFER_START_S = 1.0
 TRANSFER_BPS = 400e3
 BUSY_FACTOR = 3
+# The digital record: four bytes a point (Prog 2-130, B-2), and no more points
+# than the longest analog record. With both pods on it can have half as many
+# (bench 2026-12-21), so its length isn't checked against the known counts above.
+DIGITAL_BYTES = 4
+DIGITAL_MAX_POINTS = max(_NOMINAL_BY_ACTUAL)
 _NR1 = re.compile(r"\+?[0-9]+")
 
 # What the user can do about a quarantine: the worker's incident has already tried
@@ -1084,6 +1096,16 @@ class TekMSO2000Family(ScopeDriver):
             sample_rate_hz=_positive(_number(ctx.query("horizontal.digital_rate"))),
         )
 
+    def _line(self, ctx: SequenceContext, line: str) -> int:
+        """``line``'s number, if this model has it; ToolError, nothing sent, if not."""
+        row = self._row(ctx)
+        n = row.source_number(line)
+        if n is None or not line.startswith("D"):
+            raise ToolError(
+                f"{row.idn_model} has no digital line {line}", unit=self.unit.name
+            )
+        return n
+
     def line_set(
         self,
         ctx: SequenceContext,
@@ -1093,12 +1115,7 @@ class TekMSO2000Family(ScopeDriver):
         label: str | None = None,
         threshold_v: float | None = None,
     ) -> LineSettings:
-        row = self._row(ctx)
-        n = row.source_number(line)
-        if n is None or not line.startswith("D"):
-            raise ToolError(
-                f"{row.idn_model} has no digital line {line}", unit=self.unit.name
-            )
+        n = self._line(ctx, line)
         if threshold_v is not None:
             ctx.send("digital.threshold", {"x": n, "volts": threshold_v})
         if label is not None:
@@ -1814,6 +1831,160 @@ class TekMSO2000Family(ScopeDriver):
                 "record_length": _count(p.get("RECORDLENGTH", "")),
                 "preamble": dict(p),
             },
+        )
+
+    # Digital record
+
+    def _lines_still_on(
+        self, ctx: SequenceContext, lines: Sequence[Line], before: str
+    ) -> None:
+        """Refuse unless each of ``lines`` reads as on (``SELect:D<x>?``), sending
+        nothing more at the first that doesn't. This goes last before each query
+        about the record, which could hang the scope if the lines were off. A
+        reply that is neither on nor off refuses too: unknown is never reported as
+        off."""
+        for line in lines:
+            n = self._line(ctx, line)
+            on = _word(self._q(ctx, "digital.select", n), _LINE_SELECTION)
+            if on is None:
+                raise ToolError(
+                    f"couldn't read whether {line} is on before {before}; nothing"
+                    " more was asked about the digital record",
+                    unit=self.unit.name,
+                    command=f"SELect:D{n}?",
+                )
+            if not on:
+                raise ToolError(
+                    f"{line} read as off before {before}; nothing more was asked"
+                    " about the digital record",
+                    unit=self.unit.name,
+                    command=f"SELect:D{n}?",
+                    next_step=f"Turn {line} on and acquire, then read it again.",
+                )
+
+    def digital_read(self, ctx: SequenceContext, lines: Sequence[Line]) -> RawDigital:
+        """The digital collection: one transfer with every line's samples, on or
+        not (bench 2026-12-21). The steps are ``waveform_read``'s, but each setting
+        is read back, and the width is only read, since DIGital sets it."""
+        unit = self.unit.name
+        lines = tuple(lines)
+        for line in lines:
+            self._line(ctx, line)
+        if not lines:  # nothing would show that any line is on
+            raise ToolError("name at least one digital line to read", unit=unit)
+
+        def confirm(entry: str, header: str, *spellings: str) -> None:
+            reply = _upper(ctx.query(entry))
+            if reply not in spellings:
+                raise ToolError(
+                    f"{header} read {reply!r}, not {spellings[0]}, which the digital"
+                    " record needs; nothing was transferred",
+                    unit=unit,
+                    command=f"{header}?",
+                )
+
+        self._lines_still_on(ctx, lines, "the transfer was set up")
+        ctx.send("data.source", {"source": "DIGital"})
+        confirm("data.source", "DATa:SOUrce", "DIG", "DIGITAL")
+        # The digital record is SINGULAR_YT at full resolution in either
+        # acquisition mode (Prog B-2, bench 2026-12-21).
+        composition = "SINGULAR_YT"
+        self._lines_still_on(ctx, lines, "the record's composition was checked")
+        reply = ctx.query("data.available")
+        available = [_upper(word) for word in reply.split(",")]
+        if not _clean_text(reply) or composition not in available:
+            raise ToolError(
+                f"couldn't confirm that the digital record is available as"
+                f" {composition} (the scope replied {reply!r}); nothing was"
+                " transferred",
+                unit=unit,
+                command="DATa:COMPosition:AVAILable?",
+                next_step="Acquire a complete record, then read it.",
+            )
+        ctx.send("data.composition", {"composition": composition})
+        confirm("data.composition", "DATa:COMPosition", composition)
+        ctx.send("data.resolution", {"resolution": "FULL"})
+        confirm("data.resolution", "DATa:RESOlution", "FULL")
+        ctx.send("data.encoding", {"encoding": "RPBinary"})
+        confirm("data.encoding", "DATa:ENCdg", "RPB", "RPBINARY")
+        confirm("data.width", "DATa:WIDth", str(DIGITAL_BYTES))
+        ctx.send("data.start", {"point": 1})
+        self._lines_still_on(ctx, lines, "the record's length was read")
+        reply = ctx.query("wfm.record")
+        record = _count(reply)
+        if record is None or not 1 <= record <= DIGITAL_MAX_POINTS:
+            raise ToolError(
+                f"the digital record's length read {reply.strip(_REPLY_SPACE)!r}, not"
+                f" 1 to {DIGITAL_MAX_POINTS} points; nothing was transferred",
+                unit=unit,
+                command="WFMOutpre:RECOrdlength?",
+            )
+        ctx.send("data.stop", {"point": record})
+        estimate = TRANSFER_START_S + record * DIGITAL_BYTES / TRANSFER_BPS
+        allowed = BUSY_FACTOR * estimate
+        with ctx.busy(allowed, "digital waveform transfer"):
+            self._lines_still_on(ctx, lines, "the transfer")
+            # The catalog's own deadline is too short for the longest record.
+            reply = ctx.query_bytes("waveform", deadline_s=allowed)
+        preamble, data = self._whole_transfer(
+            ctx,
+            "the digital record",
+            reply,
+            source="DIGITAL",
+            width=DIGITAL_BYTES,
+            record=record,
+            composition=composition,
+            encoding="RPBinary",
+        )
+        return RawDigital(lines, preamble, data, record)
+
+    def to_digital(self, raw: RawDigital) -> DigitalSamples:
+        p = raw.preamble
+
+        def refuse(field: str, why: str) -> ToolError:
+            return ToolError(
+                f"the digital record's preamble {field} {why}: {p.get(field)!r}",
+                unit=self.unit.name,
+            )
+
+        expected = {
+            "BYT_NR": str(DIGITAL_BYTES),
+            "BIT_NR": str(8 * DIGITAL_BYTES),
+            "ENCDG": "BIN",
+            "BN_FMT": "RP",
+            "BYT_OR": "MSB",
+            "PT_FMT": "Y",
+            "XUNIT": '"s"',
+            "PT_OFF": "0",
+        }
+        for field, value in expected.items():
+            if _upper(p.get(field, "")) != value.upper():
+                raise refuse(field, f"isn't {value}")
+        for field in ("NR_PT", "RECORDLENGTH"):
+            if _count(p.get(field, "")) != raw.record_length:
+                raise refuse(field, f"isn't the record's {raw.record_length} points")
+        if len(raw.data) != raw.record_length * DIGITAL_BYTES:
+            raise ToolError(
+                f"the digital record has {len(raw.data)} bytes for"
+                f" {raw.record_length} points of {DIGITAL_BYTES} bytes",
+                unit=self.unit.name,
+            )
+        interval = _positive(_number(p.get("XINCR", "")))
+        if interval is None:
+            raise refuse("XINCR", "isn't a time above 0")
+        start = _number(p.get("XZERO", ""))
+        if start is None:
+            raise refuse("XZERO", "isn't a time")
+        # Bit n is line Dn. The high half, with the analog channels' logic states
+        # (Prog 2-131), isn't kept.
+        words = np.frombuffer(raw.data, dtype=">u4") & 0xFFFF
+        return DigitalSamples(
+            data=words.astype("<u2").tobytes(),
+            t0_s=start,
+            dt_s=interval,
+            points=raw.record_length,
+            record_length=raw.record_length,
+            raw=dict(p),
         )
 
     # Setups
