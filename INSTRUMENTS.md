@@ -2,7 +2,7 @@
 
 Beamfind drives instruments by class, then by model family. Each family below has one driver, named by the `driver` key in the bench file.
 
-- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
+- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind, or with test scripts where the table says so. Neither gets the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
 - **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
 - **To add a family,** see [DRIVERS.md](DRIVERS.md).
@@ -285,3 +285,40 @@ The [generator tools](README.md#using-the-generator) use USBTMC. The driver read
 - **CH1** has a [service timer](README.md#the-generator-timer). A lost USB link can leave CH1 on past the deadline. Know the [panel stop action](README.md#read-this-first).
 - **Trigger Out** can drive 0 to 3.5 V even with CH1 off. Its pulses stop in DC mode. Neither `afg_output_off` nor `bench_safe` switches it off.
 - **Waveform files.** Pass the absolute path on the machine running Beamfind as `file` to `afg_arb_load`. Use UTF-8 text or CSV (up to 4 MiB) with 2 to 131,072 sample codes, one whole number from 0 to 16382 per line. Each line may start with a numeric index or time followed by a comma, spaces or tabs. Use the same number of columns throughout. A header must contain a word. Numbers alone are data. Since pandas labels an unnamed column `0`, name the column or pass `header=False`.
+
+## Electronic loads
+
+### OWON OEL (`owon_oel` driver)
+
+The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 models over the USB port on the front panel. Read the model on the panel before you add a load.
+
+| Model | Volts | Amps | Watts | Driven | Catalog profile | Bench-checked firmware |
+|---|---:|---:|---:|---|---|---|
+| `OEL1515` | 150 | 15 | 150 | Yes | `compact` | — |
+| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0`, tested with scripts |
+| `OEL1530` | 150 | 30 | 300 | Yes | `compact` | — |
+| `OEL3015` | 300 | 15 | 150 | Yes | `compact` | — |
+| `OEL3020` | 300 | 20 | 300 | Yes | `compact` | — |
+| `OEL3030` | 300 | 30 | 300 | Yes | `compact` | — |
+| `OEL6015` | 600 | 15 | 150 | Yes | `compact` | — |
+| `OEL6020` | 600 | 20 | 300 | Yes | `compact` | — |
+| `OEL6030` | 600 | 30 | 300 | Yes | `compact` | — |
+| `OEL8511`, `OEL8511B`, `OEL8511C` | 150, 300, 600 | 20 | 200 | No | `oel85` | — |
+| `OEL8512`, `OEL8512B`, `OEL8512C` | 150, 300, 600 | 40 | 400 | No | `oel85` | — |
+| `OEL8513`, `OEL8513B`, `OEL8513C` | 150, 300, 600 | 40 | 500 | No | `oel85` | — |
+| `OEL8514`, `OEL8514B`, `OEL8514C` | 150, 300, 600 | 80 | 1,000 | No | `oel85` | — |
+
+The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) and *OEL85 Series User Manual* (V1.1.0, pp. 3 and 47 to 54). Each has one input, named `INPUT`.
+
+**What the OEL1520's bench check covers.** A person ran test scripts on it, not Beamfind. They checked its commands, replies, automatic shutoff and panel lock, on a 5 V supply limited to 0.2 A. Beamfind itself hasn't run a real load yet. On an OEL1520 with V1.5.0 it shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
+
+**An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](README.md#updating). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
+
+**What to know about the supported models**
+
+- **The panel.** Remote control locks the keys. Every time Beamfind takes control, the panel goes to its home screen and an edit is lost. The panel's own lock (SHIFT, then On/Off) is the same state as remote, and handing the panel back clears it. See [the load's panel](README.md#the-loads-panel).
+- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
+- **SHORT** has its own key on the OEL1520 we tested. While it's on, that load ignores a mode change, and Beamfind won't turn the input on.
+- **USB port.** The load's port reports no USB serial number, so [`usb_port`](README.md#load-limits-and-usb-port) says where it's plugged in. Beamfind accepts only the USB IDs `1a86:7523` at 115200 baud, 8 data bits, no parity, 1 stop bit and no flow control. The rear port isn't supported.
+- **If the load doesn't answer,** check at the panel that its protocol is SCPI and its baud rate is 115200 (the first manual above, p. 19).
+- **Not supported yet:** turning SHORT or remote sense on, dynamic mode, the battery and protection test programs, triggers, parallel loads, slew rates, ranges, a start voltage, saved setups and reset. No direct command can change a setting. `command_query` sends the verified queries. Apart from `*IDN?`, they get data only while the load is in remote.

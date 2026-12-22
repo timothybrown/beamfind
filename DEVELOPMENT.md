@@ -73,9 +73,19 @@ With [`--simulate` and the example bench](README.md#the-simulator), `afg` is a `
 
 Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read `SIM_ASSUMPTIONS` before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
 
+### Checking a load change
+
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_load_bridge.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover and the limits frame are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
+
+With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts fresh with each daemon, even with `--sim-state`, in local with its input off and nothing connected.
+
+Connect a source with `set_source(volts, current_limit)`, and use 0 V to take it away. `input_on` and `trip` give the real state, whatever Beamfind believes. The panel has methods such as `panel_on_off()`, `panel_shift_on_off()` and `panel_short()`. `switch_off()` and `switch_on()` work its power switch, `gone` unplugs the cable and `lose_next_reply()` drops one reply. The log tells the service's commands from panel actions and the load's own shutoffs (`trip`).
+
+The simulator models settling and shutoff times, the fault message a shutoff sends, and the lines a load prints as it starts. It leaves out dynamic mode, the test programs, remote sense, reverse voltage and over-temperature. An OEL85 answers only `*IDN?`. Read `SIM_ASSUMPTIONS` before relying on a behavior: several, such as what SHORT does with the input on, are guesses.
+
 ### Clocks and other tools
 
-**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and generator timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
+**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
 
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.

@@ -3,7 +3,7 @@ the generator's words, under the names the generator and its tests use.
 
 What stays the generator's: its book (``TimerBook``), whose texts call the
 instrument a generator and name its output_off tool, and the clock that counts
-time spent in suspend, with the start-up refusal that names generator timers.
+time spent in suspend, with the start-up refusal for a host that lacks it.
 """
 
 import time
@@ -87,7 +87,7 @@ __all__ = [
 
 BOOTTIME_REQUIRED = (
     "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
-    " for arming grants and generator timers."
+    " for arming grants and service timers."
 )
 
 

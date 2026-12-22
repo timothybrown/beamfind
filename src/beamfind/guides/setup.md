@@ -1,7 +1,7 @@
 # Set up the bench
 
 Guide the user through setup one instrument at a time. Use plain words.
-Use “instrument”, “supply”, “generator”, “scope”, “meter” or the chosen name.
+Use “instrument”, “supply”, “generator”, “scope”, “meter”, “load” or the chosen name.
 
 1. Call `bench_status` and `bench_file_read`. Compare what's running with what's
    in the file. An empty bench is a first setup. Tell the user about pending
@@ -30,7 +30,7 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      on Arch or `dialout` on Debian, Ubuntu and Fedora). Have the user reboot
      after joining the group, then scan again. A null value means access is
      unknown. Check the cable and node and repeat the scan.
-   - For a serial instrument, ask the user to read its RS-232 settings from
+   - For a serial meter, ask the user to read its RS-232 settings from
      its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
      Match them exactly. If Beamfind hasn't identified the meter, ask the user
      for its model. Use `driver = "dmm4020"` for a DMM4020, `driver = "fluke8808a"`
@@ -38,6 +38,25 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      `FLUKE, 45` reply, which a DMM4020 or 8808A also gives in emulation mode.
      Use the meter's own serial for `instrument_serial`. Confirm flow control is
      `none`. Ask the user to turn off print-only mode and close the menu.
+   - For an electronic load, first ask for the model printed on its front
+     panel. Beamfind supports the OWON OEL1515, OEL1520, OEL1530, OEL3015,
+     OEL3020, OEL3030, OEL6015, OEL6020 and OEL6030. For any other model, go
+     to step 7. For an OEL85, such as the OEL8511, stop there and don't add it. Tell the user "The OEL85 is not supported yet. To help add it, send a
+     bench report", and point them to step 7.
+   - A supported load connects with a USB-C data cable from the port on its front
+     panel, not the rear port. It appears under `serial_ports` with `vid` `1a86` and `pid`
+     `7523`, and no USB serial number. Use `driver = "owon_oel"`. Copy the
+     scan's `usb_path` into `usb_port`, `vid` into `usb_vid` and `pid` into
+     `usb_pid`. Leave out `usb_serial`. Other devices use the same USB IDs, so
+     ask the user to confirm which port is the load's. Tell them to keep the
+     load in that port. Use the load's own serial number for `instrument_serial`.
+   - For a load use `baud = 115200`, `data_bits = 8`, `parity = "none"`,
+     `stop_bits = 1` and `flow_control = "none"`. If it doesn't answer, ask the
+     user to check that its panel is set to SCPI and 115200 baud (OWON
+     *OEL15/30/60 Series User Manual*, V1.0.5, p. 19).
+   - No other program may use the load's port. `brltty`, a braille display
+     program, can claim ports with these USB IDs. If the port is missing from
+     the scan or can't be used, ask the user to check for it.
 
 3. Ask what's connected to each channel, one at a time. Record the connections
    in `wiring` in the user's words. For a supply, suggest `limits` based on
@@ -81,6 +100,21 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    - Include both combined outputs, `V1+V2` and `I1+I2`. Suggest 0 V and 0 A
      for both, so Claude can't set a positive voltage or current on them until
      the user raises the limits. They can still be turned on at 0 V.
+   - For a load, ask what source its input is connected to, and record it as
+     `INPUT` in `wiring`. An electronic load draws current from that source while
+     its input is on. Ask the user to limit the source's current too, since more
+     current can flow before the load shuts itself off.
+   - A load needs three limits for `INPUT`. Each is a number above 0 or `"none"`,
+     which uses the model's own rating. `volts` is the most the source may show
+     at the input. `amps` is the most the load may draw. `watts` is the most
+     power it may take in. Values round down to 1 mV, 1 mA and 1 mW, and each
+     must be at least that. Suggest `volts` a little above the source's highest
+     voltage, at least 1 mV, and `amps` no higher than the source and wiring can safely give.
+   - If the source is a battery, tell the user that Beamfind doesn't stop a
+     discharge at a low voltage, and that the load shouldn't run unattended.
+   - The lingering check above applies to a load too. Its timer can turn the
+     input off only while the service runs, the computer is awake and USB is
+     connected.
 
 4. Ask what to call the instrument, when the wiring was recorded (`wiring_date`,
    YYYY-MM-DD) and which version of the setup this is (`fixture_revision`).
@@ -95,6 +129,12 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    {"proposed":{"driver":"tek_afg","limits":{"CH1":{"high":1,"low":-1,"load":"high_z"}}}}
    ```
 
+   For a load, do the same with its driver and limits.
+
+   ```json
+   {"proposed":{"driver":"owon_oel","limits":{"INPUT":{"volts":30,"amps":2,"watts":30}}}}
+   ```
+
    Check the returned `shown` lines with the user. Copy the list exactly into
    `shown` alongside `after` in `bench_file_edit`. Include the same driver and
    limits inside `after`. Repeat the preview if either changes.
@@ -103,13 +143,17 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    before approving. Call `bench_file_edit` with a short reason.
    Give the instrument's name in `instrument`. To add an instrument, put
    all its settings in `after` and omit `before`. Include the
-   driver that controls the instrument (`driver`), both serial numbers, the
+   driver that controls the instrument (`driver`), its serial numbers, the
    setup version, wiring date, wiring, and for a supply its timer and limits.
    For a meter, include its cable's IDs, line settings and `current_jack`.
+   For a load, give its instrument serial, `usb_port`, USB IDs, line settings
+   and limits. Omit `usb_serial`.
    Save the returned `allow_rules` for later. Never treat the chat as approval.
    Never answer the prompt yourself or edit `bench.toml` by hand.
 
-5. Use `bench_release` to give back any instrument this session holds. When the
+5. If the bench has a load, warn the user first that a restart and each reading
+   send its panel to the home screen and cancel an edit there.
+   Use `bench_release` to give back any instrument this session holds. When the
    bench is idle, call `bench_restart`. If refused, explain why and wait. Never
    restart another way. After reconnecting, check `bench_status`. Ask the user
    to run `/mcp` in Claude Code to see a new instrument's tools. Show the user
@@ -119,6 +163,10 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
    exceptions without a prompt. `bench_safe` skips the meter. It has no
    output-off tool.
 
+   - For a load, show the user how to stop it at the panel. If the lock icon
+     shows, press SHIFT, then On/Off. Then press On/Off once if the screen shows
+     ON (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17). If
+     unsure, disconnect the source.
    - To load a waveform file into a generator from another computer, copy
      it to the machine running Beamfind first, for example with `scp` over
      the same ssh connection. For a generator named `afg`, pass the file's
@@ -143,6 +191,27 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter” or
      Copy its `change` line into `afg_limits_raise` with the complete current
      `before` and proposed `after` tables. Check the wiring again before
      asking for approval.
+   - If a load has moved to another USB port, suggest moving it back. To keep
+     the new port, run `bench_scan` and change `usb_port` with
+     `bench_file_edit`. `bench_restart` then refuses, since it can't read the
+     load at the old port. `beamfind restart --force` can restart a busy bench.
+     So first finish other calls, run `bench_safe` to end every grant, verify
+     that every other output reads off and release every hold. Have the user
+     check at the load's panel that its input is off. Go through any other
+     reason for the refusal, then ask the user to run the command on the lab
+     machine. Check the bench again.
+   - If a load doesn't answer, ask the user whether it's switched on. If it is,
+     treat its input as on and have the user stop it at the panel. If it was
+     off, have them switch it on, then call its status tool.
+   - If a load blocks a restart, read the refusal. If the load was set aside,
+     run `bench_safe` and verify off. If its panel was taken back, ask the user
+     to approve `bench_reclaim` when they're ready. If it's on or its timer is
+     pending, call its `input_off` tool and verify off. Then call
+     `bench_release` and try `bench_restart` again.
+   - For a load named `load`, use `load_limits_lower` to tighten limits. To
+     loosen them, preview with `load_status` and the complete `after` table.
+     Copy its `change` line into `load_limits_raise` with complete `before`
+     and `after` tables.
    - To change `wiring`, `wiring_date`, `current_jack`, `fixture_revision` or
      `timer_default_s`, call `bench_file_edit` with the current values in
      `before` and the new values for the same fields in `after`. Then call

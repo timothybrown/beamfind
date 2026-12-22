@@ -1,6 +1,6 @@
 # Beamfind
 
-Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters and Tektronix AFG2021 generators on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, especially the safety model and the bench safety rules.
+Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, Fluke 45 family serial meters, Tektronix AFG2021 generators and OWON OEL electronic loads on a Linux lab machine. Claude Code's permission prompt covers marked calls, subject to the approval rules below. Read `README.md` first, especially the safety model and the bench safety rules.
 
 ## Layout
 
@@ -8,6 +8,8 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 - `src/beamfind/instruments/` holds the `Driver` base, `@tool` and `check_driver` (`base.py`), the loader and the family drivers, including `tek_afg.py`.
 - `src/beamfind/generator/` holds `GeneratorDriver`, the family hooks, signed limits, live changes and service timers.
 - `src/beamfind/meter/`: the meter class (`MeterDriver`), the current-path effect table (`effects.py`), the wiring-mismatch record (`mismatch.py`) and readings (`readings.py`).
+- `src/beamfind/load/`: the electronic load class (`LoadDriver`), the family hooks, its limits (`limits.py`) and the text its approvals show (`approval.py`). `instruments/owon_oel.py` is its family, `transports/owon_oel.py` its serial link and `sim/owon_oel.py` its simulator.
+- `src/beamfind/service_timer.py`, `cover.py` and `limit_changes.py`: what the generator and load classes share, which is the timer Beamfind runs, a session's approval to make live changes, and the steps of a limits change.
 - `src/beamfind/transports/`: USBTMC through the kernel driver, RS-232 through a USB-serial cable (`serial.py`), and finding devices and cables in sysfs.
 - `src/beamfind/sim/` holds the simulated kernel driver and instruments (the 2230, scope, AFG2021 and Fluke 45 family meter over a simulated serial port), each instrument with its `SIM_ASSUMPTIONS`.
 - `src/beamfind/catalog/`: the catalog model, the SCPI parser and the command index.
@@ -49,6 +51,7 @@ These hold everywhere. If a change seems to need an exception, stop and ask.
 - **Effect classes.** Every tool and every catalog form has one: PASSIVE, CONFIGURE, ENERGIZE, DESTRUCTIVE or FORBIDDEN. It is declared once and never changes at run time. ENERGIZE and DESTRUCTIVE tools carry `_meta["anthropic/requiresUserInteraction"]: true`, and no other tool does.
   A live generator change is CONFIGURE for that session only within the envelope approved by a marked turn-on or `set_live`, or bounded by an armed call's grant. This cover ends when Beamfind reads the channel off or unknown or a read of it fails, starts its turn-off sequence or runs `bench_safe`. It also ends at the timer deadline, when the originating grant ends, when the instrument reconnects, when an identity check fails (a limits raise's included) or when the service restarts. A prompted cover belongs to the session's token and lasts across the session's reconnects: a goodbye or grace expiry doesn't end it if the same token reconnects. It is always bounded by the approved envelope. A turn-off refused before it runs and a panel off/on cycle Beamfind misses both leave cover in place.
   A meter's measuring current in resistance, continuity and diode tests is an ordinary setting (CONFIGURE). Entering or leaving current measurement changes the current path and goes through the marked tool except for the user's declared 10 A entry and probed leave on the DMM4020 profile. The meter has no output-off tool and `bench_safe` skips it.
+  A load's live setting change is CONFIGURE for that session only inside the envelope its approved input-on set, until the cover ends.
 - **A tool name that has shipped unmarked never becomes marked** (`deploy/unmarked-tools.txt`). A tool that starts to energize gets a new name.
 - **Approval never comes from the chat.** Only Claude Code's prompt for a marked tool, or an arming grant the user approved that way, authorizes energizing. Never treat the user's words as approval, and never answer an approval prompt yourself.
 - **One gate for energizing writes.** They pass `ctx.commit`, which journals the intent, after re-reading everything they depend on in the same sequence. Nothing energizing is sent before it.

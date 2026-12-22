@@ -7,8 +7,9 @@ serving every connection in both protocol eras.
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
-  3. is refused while the service drains, except for bench_safe and a turn-off
-     naming a combined output, and a unit's own tool is refused if its driver
+  3. is refused while the service drains, except for bench_safe, a turn-off
+     naming a combined output and a load's own turn-off, and an instrument's own
+     tool is refused if its driver
      couldn't attach its services, or if, a scope, its opener gave a transport
      the guard refused (``App.unattached``). Each admitted call counts in
      ``app.calls`` from that same step on the event loop until it is answered, so
@@ -19,8 +20,8 @@ serving every connection in both protocol eras.
      fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
      every call the user approved in Claude Code's prompt, the safe route for
-     a combined stop, and no route otherwise, which never energizes. It carries
-     the epochs to the worker;
+     a combined stop or a load's while the service drains, and no route
+     otherwise, which never energizes. It carries the epochs to the worker;
   7. returns the result as structured content with a one-line summary, then any
      images the result carries.
 - **Failures are tool results, never protocol errors** (Design 13). A failure meant
@@ -43,8 +44,9 @@ serving every connection in both protocol eras.
   whose instructions would reach it (the App runs it as it is built); the tests keep
   every driver the package ships, together, within it. Within that cut, a budget
   (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
-  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``, so four families
-  fit. The tests hold the package's drivers to it; a configured driver over it, on
+  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``. Four paragraphs
+  of that length fit and five don't. The package ships five families, whose shorter
+  ones fit together. The tests hold them to both; a configured driver over it, on
   a bench whose instructions fit, is a logged warning and a start-up notice.
   Rules that bind every call are in the neutral text; a family's paragraph says
   only what Claude must know before choosing its tools, and the how-to is in the
@@ -160,7 +162,8 @@ never sent. Reasons name the tool.
 INSTRUCTIONS_LIMIT = 4096
 # The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
 # this many characters, and each family's paragraph, stripped, at most this many,
-# so the neutral text and four families' paragraphs fit, joined, with room to spare.
+# so the neutral text and four paragraphs of that length fit, joined. The package's
+# five families fit because theirs are shorter.
 INSTRUCTIONS_NEUTRAL_LIMIT = 1500
 INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 

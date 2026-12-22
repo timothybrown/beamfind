@@ -189,10 +189,10 @@ class OwonOELFamily(LoadDriver):
         " turns on."
     )
     instructions_paragraph = (
-        "The load's input can keep drawing if Beamfind or the link stops. Turn it off"
-        " with its input_off tool, bench_safe or the panel. Beamfind clears a shutoff"
-        " warning only through the input_on prompt. Taking control returns the panel to"
-        " its home screen and cancels an edit."
+        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
+        " with input_off, bench_safe or the panel. It can also shut itself off. Beamfind"
+        " clears a shutoff warning only at the input_on prompt. Taking control returns the"
+        " panel to its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
