@@ -108,10 +108,7 @@ SIM_ASSUMPTIONS: list[str] = [
         "In local, On/Off turns the input on and clears a latched OCP trip."
         " The bench showed this once at CC 0.000 A." + _SETTLED
     ),
-    (
-        "Assume turning on with the panel's On/Off also clears OVP and OPP."
-        + _OPEN
-    ),
+    ("Assume turning on with the panel's On/Off also clears OVP and OPP." + _OPEN),
     (
         "The Short key toggles short without turning the input on. INP:SHOR? reads"
         " ON or OFF. FUNC leaves short on and a mode change is silently ignored"
@@ -126,10 +123,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " changed mode, all four setpoints (including inactive ones), protection"
         " levels and CURR:LIM." + _SETTLED
     ),
-    (
-        "A power cycle clears a latched OCP trip. The bench showed this once."
-        + _SETTLED
-    ),
+    ("A power cycle clears a latched OCP trip. The bench showed this once." + _SETTLED),
     ("Assume a power cycle also clears OVP and OPP." + _OPEN),
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
