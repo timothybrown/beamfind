@@ -520,8 +520,7 @@ def _write_one(directory: Path) -> None:
     try:
         _write_authorized(directory, "1")
     except DiscoveryError as error:
-        cause = error.__cause__
-        if isinstance(cause, OSError) and cause.errno in (errno.ENOENT, errno.ENODEV):
+        if not (directory / "authorized").exists():
             raise DiscoveryError(
                 f"{directory.name} is gone, so 1 wasn't written to its authorized file"
             ) from error

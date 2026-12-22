@@ -322,6 +322,8 @@ class UsbtmcTransport(Transport):
         reads each reply at once, never polling the status byte (``stb_mode``
         becomes NONE). It can't be undone. ``on_foreign`` is told of a port that
         ``open`` refuses."""
+        if not why:
+            raise ValueError("say why class requests are barred: it can't be undone")
         self._on_foreign = on_foreign
         self._barred = why
         self.stb_mode = StbMode.NONE

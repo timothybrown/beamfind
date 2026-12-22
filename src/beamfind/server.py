@@ -299,10 +299,12 @@ def build_server(app: App) -> Server:
         # Only an instrument's own validated turn-off may use the unit's safe route,
         # and only where its driver says so: a supply's that names a combined output,
         # and a load's while the service drains.
+        driver = None if spec.unit is None else app.drivers[spec.unit]
         safe_stop = (
-            _is_turn_off(spec)
+            driver is not None
+            and name == f"{spec.unit}_{driver.turn_off_suffix}"
             and spec.effect is Effect.CONFIGURE
-            and app.drivers[spec.unit].stops_on_safe_route(args, draining=app.draining)
+            and driver.stops_on_safe_route(args, draining=app.draining)
         )
         if app.draining and name not in RUNS_WHILE_DRAINING and not safe_stop:
             if _is_turn_off(spec):

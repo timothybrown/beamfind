@@ -422,15 +422,15 @@ def test_a_write_error_names_its_errno(scope_bench, monkeypatch):
 
 @pytest.fixture
 def fail_ones(monkeypatch):
-    """Every write of 1 to ``authorized`` fails, as without the udev rule."""
-    real = discovery._write_authorized
+    """Every write of 1 to ``authorized`` fails, though the device is still there."""
+    real = os.write
 
-    def write(directory, value: str) -> None:
-        if value == "1":
-            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
-        real(directory, value)
+    def write(fd: int, data: bytes) -> int:
+        if data == b"1":
+            raise OSError(errno.ENODEV, "No such device")
+        return real(fd, data)
 
-    monkeypatch.setattr(discovery, "_write_authorized", write)
+    monkeypatch.setattr(discovery.os, "write", write)
 
 
 def test_a_failed_write_of_one_says_the_device_may_be_deauthorized(

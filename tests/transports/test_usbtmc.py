@@ -259,6 +259,8 @@ def test_a_barred_transport_sends_no_class_request():
     t, port, _, clock = make({b"MEAS?\n": [(b"1.5\n", True)]}, StbMode.POLL)
     t.bar_class_requests("scope: no class requests")
     assert t.stb_mode is StbMode.NONE
+    with pytest.raises(ValueError, match="can't be undone"):
+        t.bar_class_requests("")
     for request in (t.clear, t.read_stb):
         with pytest.raises(ClassRequestRefused, match="no class requests.*nothing was"):
             request(clock.monotonic() + 2)
