@@ -51,7 +51,7 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   bench_safe item that meets ambiguous I/O on its healthy route escalates once,
   within its own deadline, to that emergency route (ruling R76, D3, amending R1):
   the ordinary recovery is skipped and the unit quarantined, and a verified off
-  ends the quarantine.
+  ends the quarantine. A unit lost during that second attempt is absent.
 - **The untested notice and the connection's notes.** Whenever an identity is
   accepted and the write gate opens, wherever that happens, the driver's untested
   notice for it (``untested``: a model and firmware it wasn't checked with on a
@@ -2959,7 +2959,8 @@ class InstrumentWorker:
         would leave it, and the next attempt is delegated, so the driver's
         emergency_off clears the device, identifies it, then turns every output off
         and verifies it. A verified off ends the quarantine, as after any bench_safe
-        on a quarantined unit; anything less leaves it quarantined."""
+        on a quarantined unit; anything less leaves it quarantined, or absent if it
+        is lost meanwhile (``_lost``)."""
         ctx._escalated = True
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
         message = (
@@ -3499,7 +3500,7 @@ class InstrumentWorker:
         tried: str | None = None
         command = ctx._in_flight
         if gone is not None:
-            tried = self._lost(item, gone)
+            tried = self._lost(item, ctx, gone)
         elif transport is not None and transport.poisoned:
             ambiguous = (
                 ctx._ambiguous
@@ -3581,9 +3582,14 @@ class InstrumentWorker:
                 pass
         return error
 
-    def _lost(self, item: _Item, error: DeviceGone) -> str:
+    def _lost(self, item: _Item, ctx: SequenceContext, error: DeviceGone) -> str:
         """The device went away: unplugged, power-cycled or re-enumerated. Close the
-        transport and drop what was known about its state. Returns what was tried."""
+        transport and drop what was known about its state. Returns what was tried.
+
+        The unit is absent, unless it was quarantined before this item: that lasts
+        until bench_safe verifies its outputs off. The quarantine of this item's own
+        escalation (``_escalate``) only let its second attempt go ahead, so it ends
+        with that attempt."""
         self._close()
         state = self.state
         state.snapshot = None
@@ -3591,7 +3597,7 @@ class InstrumentWorker:
         state.off_verified = False
         state.turned_on_by = {}  # replaced, not cleared, so a reader never sees it change
         with self._lock:
-            quarantined = state.health is Health.QUARANTINED
+            quarantined = state.health is Health.QUARANTINED and not ctx._escalated
         if quarantined:
             until = (
                 f": {self._next_step(Health.QUARANTINED)}"
@@ -3624,7 +3630,7 @@ class InstrumentWorker:
             gone = _find(e, DeviceGone)
             if gone is not None:
                 ctx._gone = ctx._gone or gone
-                return f"recovery found the device gone; {self._lost(item, gone)}"
+                return f"recovery found the device gone; {self._lost(item, ctx, gone)}"
             log.exception(
                 "%s: recover failed after %s; quarantined", self.unit.name, item.label
             )
@@ -4054,7 +4060,7 @@ class InstrumentWorker:
         except Exception as e:  # noqa: BLE001 - the probe failed; reported
             gone = pctx._gone or _find(e, DeviceGone)
             if gone is not None:
-                self._lost(probe, gone)
+                self._lost(probe, pctx, gone)
             else:
                 self._close()
             latest = (
