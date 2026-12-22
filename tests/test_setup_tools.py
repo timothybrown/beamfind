@@ -1018,6 +1018,7 @@ async def test_bench_scan_with_only_a_cable_with_no_serial(tmp_path, monkeypatch
     assert (port["usb_path"], port["usb_serial"]) == ("1-6.6", None)
     notes = " ".join(port["notes"])
     assert "`usb_port` with `owon_oel`" in notes and "fluke" not in notes
+    assert "can't tell who may open it" in notes  # the port has no node here
     summary = setup_tools.ScanResult.model_validate(result).summary()
     assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")
 
