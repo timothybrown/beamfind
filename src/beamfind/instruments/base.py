@@ -1793,6 +1793,9 @@ def check_hooks(cls: type, owner: type, hooks: Iterable[str]) -> None:
         declared = inspect.getattr_static(owner, hook)
         value = inspect.getattr_static(cls, hook)
         where = f"{cls.__qualname__}.{hook}"
+        if getattr(value, "__isabstractmethod__", False):
+            # Not in __abstractmethods__ if it comes from an ordinary class.
+            raise TypeError(f"{cls.__qualname__} must implement {hook}")
         if isinstance(declared, classmethod):
             if not isinstance(value, classmethod):
                 raise TypeError(

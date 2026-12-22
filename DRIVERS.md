@@ -622,8 +622,9 @@ run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
 Call `check_driver` on the family class in tests. The loader checks every driver before use and
 `Driver.__init__` checks again. See `src/beamfind/instruments/base.py` for the checks on
 attributes, rows, hook signatures, tools and their models. Each hook must be callable as `Driver`
-or its equipment class declares it, so read its signature there. Leave `tool_specs` and
-`write_sequence` to the base.
+or its equipment class declares it, so read its signature there. For a generator or a load, that's
+its `hooks.py`. If a mixin supplies hooks, list it before the equipment class. Leave `tool_specs`
+and `write_sequence` to the base.
 
 For family rules, define `check_class(cls)` as a `@classmethod`. Raise `TypeError` naming the
 problem. Each layer's check runs, families first, then the framework and equipment classes. A

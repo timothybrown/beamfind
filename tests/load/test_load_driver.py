@@ -115,6 +115,11 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
         with pytest.raises(TypeError, match=wanted):
             check_driver(changed)
 
+    # Python lists no abstract method that comes from an ordinary class.
+    shared = type("Shared", (), {"send_off": LoadDriver.send_off})
+    with pytest.raises(TypeError, match="must implement send_off"):
+        check_driver(type("Changed", (shared, ExampleFamily), {}))
+
     monkeypatch.setattr(LoadDriver, "model", "concrete", raising=False)
     with pytest.raises(TypeError, match="model"):
         check_driver(ExampleFamily)
