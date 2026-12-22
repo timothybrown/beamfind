@@ -12,6 +12,7 @@ import math
 import re
 import sys
 import time
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
@@ -1279,6 +1280,11 @@ async def _fine(self, call: CallContext, args: NoArgs) -> Reading:
     return Reading()
 
 
+def _declared(**fields) -> Callable[[], None]:
+    """Check a driver with a tool declared with ``fields``."""
+    return lambda: check_driver(_driver_with_tool({}, **fields))
+
+
 def _declare_twice() -> None:
     async def fine(self, call: CallContext, args: NoArgs) -> Reading:
         """A well-formed tool."""
@@ -1291,21 +1297,26 @@ def _declare_twice() -> None:
 @pytest.mark.parametrize(
     ("declare", "message"),
     [
-        (lambda: tool(name="x", title="X", effect=Effect.FORBIDDEN), "FORBIDDEN"),
-        (lambda: tool(name="x", title="X", effect=2), "Effect"),
+        (_declared(effect=Effect.FORBIDDEN), "FORBIDDEN"),
+        (_declared(effect=2), "Effect"),
+        (_declared(effect=Effect.ENERGIZE, read_only=False), "read_only"),
         (lambda: tool(name="Output-On", title="X", effect=Effect.PASSIVE), "name"),
         (lambda: tool(name="x" * 33, title="X", effect=Effect.PASSIVE), "name"),
-        (lambda: tool(name="x", title=" ", effect=Effect.PASSIVE), "title"),
+        (_declared(title=" "), "title"),
+        (_declared(always_load=1), "always_load"),
+        (_declared(on_invalid=1), "on_invalid must be callable"),
         (
-            lambda: tool(name="x", title="X", effect=Effect.PASSIVE, always_load=1),
-            "always_load",
-        ),
-        (
-            lambda: tool(name="x", title="X", effect=Effect.PASSIVE, on_invalid=1),
-            "on_invalid must be callable",
-        ),
-        (
-            lambda: tool(name="x", title="X", effect=Effect.PASSIVE)(_undocumented),
+            lambda: check_driver(
+                type(
+                    "Extra",
+                    (Psu,),
+                    {
+                        "extra": tool(name="x", title="X", effect=Effect.PASSIVE)(
+                            _undocumented
+                        )
+                    },
+                )
+            ),
             "docstring",
         ),
         (
@@ -1318,6 +1329,7 @@ def _declare_twice() -> None:
     ids=[
         "forbidden",
         "int effect",
+        "read_only on a tool that writes",
         "bad name",
         "long name",
         "blank title",
@@ -1338,8 +1350,9 @@ class Flat(RootModel[list[int]]):
     pass
 
 
-def _driver_with_tool(annotations: dict[str, object]) -> type[Driver]:
-    """A Psu subclass with one more tool, whose annotations are ``annotations``."""
+def _driver_with_tool(annotations: dict[str, object], **declared) -> type[Driver]:
+    """A Psu subclass with one more tool, whose annotations are ``annotations`` and
+    whose declaration is ``declared``."""
 
     async def extra(self, call, args):
         """An extra tool."""
@@ -1351,7 +1364,10 @@ def _driver_with_tool(annotations: dict[str, object]) -> type[Driver]:
         (Psu,),
         {
             "model": "extra",
-            "extra": tool(name="extra", title="Extra", effect=Effect.PASSIVE)(extra),
+            "extra": tool(
+                **{"name": "extra", "title": "Extra", "effect": Effect.PASSIVE}
+                | declared
+            )(extra),
         },
     )
 
