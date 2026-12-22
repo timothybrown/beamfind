@@ -726,10 +726,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON"
         " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
         " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
-        " 20 s become 4 s, both silently, and 11, 25, 70 and 125 ns hold, unlike"
-        " the 39.6 ns to 10 s range in Prog p. 2-322. The holdoff has 4 ns steps:"
-        " 25 ns read 24, and 125 read 124. D8 still read HIGH once made the clock,"
-        " and X written to it then, with the trigger on edge, took. LOW written to"
+        " 20 s become 4 s, both silently, unlike the 39.6 ns to 10 s range in Prog"
+        " p. 2-322. The limit rounds to the nearest whole ns: 2.5 read 3, 11.5 read"
+        " 12 and 123.4 read 123. The holdoff has 4 ns steps: 25 ns read 24, and 125"
+        " read 124. D8 still read HIGH once made the clock, and X"
+        " written to it then, with the trigger on edge, took. LOW written to"
         " D8 as the clock brought no event. The bench read D8 only after clearing"
         " the clock, and it read X, so two rules fit: the write is ignored while D8"
         " is the clock, or D8 becomes X as the clock clears. A saved state trigger,"
@@ -765,8 +766,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " writes, as level writes"
         " for restarts and counting. Keep the existing edge timings"
         " for fills and counts. A pending script lasts until it fires or is replaced."
-        " Assume that the holdoff rounds down, at any length, and that the time limit"
-        " has no step. Check with a holdoff of 27 ns and with limits of several us. "
+        " Assume that the holdoff rounds down, at any length. Check with 27 ns. "
         "Not yet settled on the bench."
     ),
     (
@@ -2879,7 +2879,8 @@ class SimMSO2000(SimDevice):
         return self.logic_when
 
     def _set_logic_time(self, call: Call) -> None:
-        self.logic_time = min(4.0, max(2e-9, call.number()))
+        ns = (Fraction(str(call.number())) * 10**9 + Fraction(1, 2)) // 1
+        self.logic_time = min(max(ns, 2), 4 * 10**9) / 1e9
         self._setting_changed()
 
     def _logic_time(self, call: Call) -> str:

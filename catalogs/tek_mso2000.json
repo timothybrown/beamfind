@@ -528,7 +528,7 @@
       "header": "TRIGger:A:LOGIc:PATtern:DELTatime",
       "page": "2-322",
       "group": "Trigger",
-      "description": "Sets or reads the pattern time limit. The manual gives 39.6 ns to 10 s. The bench on 2026-12-21 clamped it to 2 ns to 4 s.",
+      "description": "Sets or reads the pattern time limit. The manual gives 39.6 ns to 10 s. The bench on 2026-12-21 clamped it to 2 ns to 4 s. It keeps whole nanoseconds.",
       "pattern": "TRIGger:A:LOGIc:PATtern:DELTatime",
       "set": {
         "wire": "TRIGger:A:LOGIc:PATtern:DELTatime",

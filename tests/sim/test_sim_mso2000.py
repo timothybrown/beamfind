@@ -2947,10 +2947,15 @@ def test_logic_trigger_settings_read_back(scope):
     ):
         scope.send(f"{header} {value}")
         assert [scope.ask(h + "?") for h in limits] == [expected] * 3
-    # Bench, 2026-12-22: these limits read back as asked, and the holdoff has 4 ns steps.
-    for value in ("11", "25", "125"):
+    # Bench, 2026-12-22: the limit rounds to a whole ns, and the holdoff has 4 ns steps.
+    for value, kept in (
+        ("25", "25.0000"),
+        ("2.5", "3.0000"),
+        ("11.5", "12.0000"),
+        ("123.4", "123.0000"),
+    ):
         scope.send(f"{limits[0]} {value}e-9")
-        assert scope.ask(limits[0] + "?") == f"{value}.0000E-9"
+        assert scope.ask(limits[0] + "?") == f"{kept}E-9"
     for value, step in (("25", "24"), ("125", "124"), ("20", "20")):
         scope.send(f"TRIGger:A:HOLDoff:TIMe {value}e-9")
         assert scope.ask("TRIGger:A:HOLDoff:TIMe?") == f"{step}.0000E-9"
