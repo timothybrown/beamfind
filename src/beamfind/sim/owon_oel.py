@@ -1,6 +1,6 @@
 """Compact OWON OEL loads on the front USB serial link.
 
-The bench showed these behaviours on an OEL1520 at V1.5.0 on 2026-12-21.
+The bench showed these behaviours on an OEL1520 at V1.5.0 on 2026-12-21 and 22.
 The simulator starts with the load already running, local and disconnected
 from a source. Give the port and the load the same monotonic clock.
 """
@@ -85,9 +85,32 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lowering a level below the reading trips the input off and latches the"
-        " flag. Restoring the level leaves the flag set, as does INP 0. INP 1"
-        " clears it and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP."
-        + _SETTLED
+        " flag. Restoring the level leaves the flag set, as does INP 0."
+        " MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP." + _SETTLED
+    ),
+    (
+        "In nine of ten tries INP 1 didn't clear a trip. The load came back tripped:"
+        " 0 A, the flag set, the fault message sent again and INP? ON for 0.5 to"
+        " 0.8 s, then OFF. That held at levels from 0.101 to 5 A, and after a mode"
+        " change, INP 0, SYST:LOC or ENTER at the panel." + _SETTLED_LATER
+    ),
+    (
+        "One INP 1 did clear a trip, as some did on 2026-12-21 and a press of the"
+        " panel's On/Off that day. Why is unknown. Assume that only a power cycle ever"
+        " does, for all three trips." + _OPEN_LATER
+    ),
+    (
+        "After a trip the current is 0 and the flag set within 0.3 s, but INP? goes"
+        " on answering ON for 0.5 to 1.2 s." + _SETTLED_LATER
+    ),
+    (
+        "Use the longest time that INP? went on answering ON after a trip, and after"
+        " an INP 1 that came back tripped. Assume that INP 0 doesn't cut it short."
+        + _OPEN_LATER
+    ),
+    (
+        "Setting up another trip while still tripped crashed the firmware once, and"
+        " it restarted with the flag set. The simulator leaves that out." + _OPEN_LATER
     ),
     (
         "CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP)"
@@ -107,11 +130,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " lock. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
         + _SETTLED
     ),
-    (
-        "In local, On/Off turns the input on and clears a latched OCP trip."
-        " The bench showed this once at CC 0.000 A." + _SETTLED
-    ),
-    ("Assume turning on with the panel's On/Off also clears OVP and OPP." + _OPEN),
+    ("In local, On/Off turns the input on." + _SETTLED),
     (
         "The Short key toggles short without turning the input on. INP:SHOR? reads"
         " ON or OFF. FUNC leaves short on and a mode change is silently ignored"
@@ -135,7 +154,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " changed mode, all four setpoints (including inactive ones), protection"
         " levels and CURR:LIM." + _SETTLED
     ),
-    ("A power cycle clears a latched OCP trip. The bench showed this once." + _SETTLED),
+    ("A power cycle cleared a latched OCP trip every time." + _SETTLED_LATER),
+    (
+        "The power switch stops the draw. At 5 V, 0.0998 A fell to 0.0001 A."
+        + _SETTLED_LATER
+    ),
     ("Assume a power cycle also clears OVP and OPP." + _OPEN),
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
@@ -146,9 +169,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " serial writes. Short blocks both at the panel." + _OPEN
     ),
     (
-        "The panel can clear a protection trip without switching the input back"
-        " on (compact user manual V1.0.5, p. 21). Assume this clears all latched"
-        " flags." + _OPEN
+        "The compact user manual (V1.0.5, p. 21) gives two ways to clear a trip, the"
+        " power button and ENTER. ENTER didn't clear one." + _SETTLED_LATER
     ),
     (
         "Short also blocks setpoint writes, survives a power cycle and draws all"
@@ -192,8 +214,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " Three of 19 readings reached 0.497 W." + _SETTLED
     ),
     (
-        "In CP, assume power at its own level does not trip. The bench tried"
-        " only CC. This guess is not known to be the stricter one." + _OPEN
+        "In CP at 0.50 W, power at its level did not trip in 5 s, at 0.500 to"
+        " 0.501 W." + _SETTLED_LATER
     ),
     (
         "A current level below the draw at turn-on trips the input off. With"
@@ -203,6 +225,15 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "During CC turn-on, count the target current towards OCP if it exceeds"
         " the level. At equality wait for the displayed current." + _OPEN
+    ),
+    (
+        "In CC at 0.100 A a level of 0.101 A trips while the current rises. The load"
+        " ran six times of six at 0.110 A and once at 0.150 A." + _SETTLED_LATER
+    ),
+    (
+        "Assume that every turn-on but one in CV trips at a level under a tenth above"
+        " its current. Round the tenth down to a milliamp. Count it for 0.5 s, from"
+        " when current first shows." + _OPEN_LATER
     ),
     (
         "Assume a zero level gives no protection. Outside short, check only"
@@ -276,6 +307,13 @@ _FIRST_POLL = {
     "CURR": {"MEAS:CURR?": 0.020},
     "CURR:LIM": {"MEAS:CURR?": 0.020, "MEAS:ALL:INFO?": 0.020},
 }
+
+# The longest that INP? went on answering ON after a trip, and after an INP 1 that
+# came back tripped, in seconds.
+_ON_AFTER_TRIP_S = 1.2
+_ON_AFTER_RETRY_S = 0.8
+# How long after a turn-on its rising current counts as a tenth higher.
+_SURGE_S = 0.5
 
 _INPUT = {"INP 0": False, "INP 1": True}
 _MODES = {"CURR": "current", "VOLT": "voltage", "RES": "resistance", "POW": "power"}
@@ -460,6 +498,7 @@ class SimOwonOEL:
         self._trip: str | None = None
         self._restore: tuple[str, float] | None = None
         self._flags: set[str] = set()
+        self._reads_on_until = -math.inf  # whatever the input is, after a trip
         self.fault_position: Literal["before", "after"] = "after"
         self._tail: tuple[float, bytes] | None = None
         self._faults: deque[tuple[float, str]] = deque()
@@ -549,6 +588,7 @@ class SimOwonOEL:
             self.editing = self._trip = self._over = None
             self._restore = None
             self._flags.clear()
+            self._reads_on_until = -math.inf
             self._ready_at = self._sample_at = math.inf
             self._last_write = -math.inf
             self._fast_pair = False
@@ -656,14 +696,6 @@ class SimOwonOEL:
                 self.editing = None
                 self._set_number(self.mode, value, now)
 
-    def panel_clear_trip(self) -> None:
-        """Clear the latched protection flags without changing the input."""
-        with self._lock:
-            if self._key("clear_trip") is not None:
-                self._restore = None
-                self._trip = None
-                self._flags.clear()
-
     def panel_set_level(self, quantity: str, value: float) -> None:
         """Change a VOLT, CURR or POW protection level at the panel."""
         with self._lock:
@@ -693,11 +725,20 @@ class SimOwonOEL:
             if self.powered:
                 self._settle(now, "source")
 
+    def _shut_off(self, at: float, name: str, reads_on_s: float) -> None:
+        """Trip, or come back tripped. Only a power cycle clears it."""
+        self._trip = name
+        self._flags.add(name)
+        self._log.append(SimEvent(at, "load", "trip", name))
+        self._reads_on_until = at + reads_on_s
+        self._faults.append((at, f"CH1 Output_Fault_Code {_CODES[name]}"))
+
     def _input(self, on: bool, now: float, origin: str) -> None:
+        if on and self._trip is not None:
+            self._shut_off(now, self._trip, _ON_AFTER_RETRY_S)
+            return
         if on:
             self._restore = None
-            self._trip = None
-            self._flags.clear()
         if self._input_on != on:
             self._over = None
             self._input_on = on
@@ -775,6 +816,18 @@ class SimOwonOEL:
             "POW": round(volts * amps, 3),
         }
 
+    def _surges(self, at: float, level: float) -> bool:
+        """Whether a turn-on's rising current passes a level under a tenth above it."""
+        if (
+            self._change != "start"
+            or self.mode == "VOLT"
+            or at - self._changed_at > _SURGE_S
+            or not self._reading[1]
+        ):
+            return False
+        tenth_above = math.floor(round(self._target[1], 3) * 1100 + 1e-6) / 1000
+        return level < tenth_above
+
     def _sample(self, at: float) -> None:
         reading = self._transient(at)
         self._reading = self._target if reading is None else reading
@@ -791,16 +844,15 @@ class SimOwonOEL:
                 target = round(self._target[1], 3)
                 if target > level:
                     value = target
+            if name == "CURR" and self._surges(at, level):
+                value = max(value, level)
             if level > 0 and (value >= level if name != "POW" else value > level):
                 if name != "VOLT" and self._over != name:
                     self._over = name
                     self._wake_samples(at)
                     return
-                self._trip = name
-                self._flags.add(name)
-                self._log.append(SimEvent(at, "load", "trip", name))
+                self._shut_off(at, name, _ON_AFTER_TRIP_S)
                 self._input(False, at, "load")
-                self._faults.append((at, f"CH1 Output_Fault_Code {_CODES[name]}"))
                 break
         self._over = None
 
@@ -893,7 +945,7 @@ class SimOwonOEL:
             if command == "*IDN?":
                 reply = f"OWON,{self.model},{self.serial},FV:{self.firmware}"
             elif self.model in _RATINGS:
-                reply = self._query(command) if self.remote else ""
+                reply = self._query(command, now) if self.remote else ""
         elif self.model not in _RATINGS:
             kind = "dropped"
         else:
@@ -925,13 +977,13 @@ class SimOwonOEL:
         tolerance = min(0.001, math.ulp(deadline))
         return now < deadline - tolerance
 
-    def _query(self, command: str) -> str:
+    def _query(self, command: str, now: float) -> str:
         if command in _FIXED:
             return _FIXED[command]
         if command == "FUNC?":
             return _MODES[self.mode]
         if command == "INP?":
-            return _switch(self._input_on)
+            return _switch(self._input_on or now < self._reads_on_until)
         if command == "INP:SHOR?":
             return _switch(self.short)
         if command.startswith("MEAS:"):

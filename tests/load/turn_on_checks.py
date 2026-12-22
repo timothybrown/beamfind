@@ -305,14 +305,25 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
 @cases(
     the_bench_limits={"asked": {"max_volts": 30, "max_amps": 2}, "held": (30, 2, 60)},
     a_step_over_the_source={"asked": {"max_volts": 5.001}, "held": (5.001, 0.11, 0.55)},
-    cc_under_its_level={"asked": {"setpoint": None}, "held": (5.5, 0.11, 0.605)},
+    # Drawing this near its level the load would shut itself off, so with no source.
+    cc_under_its_level={
+        "asked": {"setpoint": None, "max_volts": 5.5},
+        "held": (5.5, 0.11, 0.605),
+        "source": 0,
+    },
     cv_at_max_volts={
         "asked": {"mode": "cv", "setpoint": 5.5, "max_amps": 0.11},
         "held": (5.5, 0.11, 0.605),
     },
     cp_at_its_cap={
-        "asked": {"mode": "cp", "setpoint": 0.605, "max_amps": 0.11},
+        "asked": {
+            "mode": "cp",
+            "setpoint": 0.605,
+            "max_volts": 5.5,
+            "max_amps": 0.11,
+        },
         "held": (5.5, 0.11, 0.605),
+        "source": 0,
     },
     cr_at_the_end_of_its_range={
         "asked": {"mode": "cr", "setpoint": 7500, "max_amps": 0.11},
@@ -325,9 +336,12 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
     },
     the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, 0.605)},
 )
-async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=None):
+async def input_on_accepts_values_exactly_at_the_bounds(
+    r, asked, held, sent=None, source=5
+):
+    r.adapter.set_source(r.sim, source, 0.2)
     if asked.get("setpoint", 0) is None:
-        asked = {"setpoint": under(r, 0.11), "max_amps": 0.11}
+        asked = asked | {"setpoint": under(r, 0.11), "max_amps": 0.11}
     call = await r.arguments(**asked) | (sent or {})
     result = await r.tool("load_input_on", **call)
     assert not result.is_error, text(result)
@@ -856,6 +870,10 @@ async def _shut_off_by_a_change(r):
         " has ended. To turn it on again, start with load_preview_input_on."
     )
     await _changed(r, 0.1, "off", says)
+    assert (await r.tool("load_status")).structured_content["cover"] is None
+    r.adapter.restart(r.sim)  # only that lets the input come on again
+    r.clock.sleep(3)
+    r.adapter.set_source(r.sim, 0, 0.2)  # it still has too low a power level
     r.toggle()
 
 
