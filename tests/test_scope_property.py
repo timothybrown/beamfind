@@ -75,6 +75,8 @@ CHANNELS = st.sampled_from(
     [["CH4"], ["CH1"], ["CH4", "CH2"], ["D0"], ["D8", "CH1"], ["digital"]]
 )
 ON_SCREEN = st.sampled_from([["CH4"], ["D0"], ["D8", "CH4"], ["digital"]])
+# The lines on as the machine starts.
+LINES_ON = [(), ("D8",), ("D0", "D8")]
 NO_LINE = "no digital line is on"
 FIRST_LINE = re.compile("every digital line was off until Beamfind turned on (D[0-9]+)")
 LINE_OFF = re.compile("(D[0-9]+) is off, so its samples can't be used")
@@ -741,7 +743,7 @@ class ScopeBench(RuleBasedStateMachine):
         self.stack = ExitStack()
         self.load_log = None  # until ``start``
 
-    @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
+    @initialize(lines=st.sampled_from(LINES_ON))
     def start(self, lines=()):
         assert STATE_ROOT is not None
         root = self.stack.enter_context(tempfile.TemporaryDirectory(dir=STATE_ROOT))
@@ -1144,6 +1146,29 @@ class ScopeBench(RuleBasedStateMachine):
     @rule(channels=ON_SCREEN)
     def on_screen(self, channels=("CH4",)):
         self._call("scope_capture", channels=list(channels), record="on_screen")
+
+    @precondition(
+        lambda self: (
+            not self._lines_on()
+            and self.driver.pending_arm is None
+            and self._can_start_run()
+        )
+    )
+    @rule()
+    def screen_after_first_line(self):
+        # Steps drawn at random seldom turn on the first line just after a record
+        # was taken without one.
+        capture = {"channels": ["CH4"], "timeout_s": 1, "if_no_trigger": "force"}
+        if self._call("scope_capture", **capture).is_error:
+            return
+        self.safety()
+        if not self._can_reset_count():
+            self._advance(COUNT_SETTLE_S)
+        lines = {"D8": {"enabled": True}}
+        if self._call("scope_configure", digital={"lines": lines}).is_error:
+            return
+        self.safety()
+        self.on_screen(["D8", "CH4"])
 
     @precondition(_can_start_run)
     @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
@@ -3278,33 +3303,47 @@ def test_a_generator_change_from_hidden_digits(machine):
 
 
 class Published(Exception):
-    """A run published the digital capture it was looking for."""
+    """A run reached the digital capture, or the refusal, it was looking for."""
 
 
-def first_published(wanted):
+def first_published(wanted, starts=LINES_ON, on_screen=False, refusal=None):
     """Run the machine until a new capture, or a fetch, of the sources ``wanted``
-    accepts is published and passes the oracle. Return those sources, the lines and
-    words published, and the simulator's own record. The seed is fixed."""
+    accepts is published and passes the oracle; or, if ``on_screen``, a read of the
+    record on screen that has lines of its own; or, given a ``refusal``, such a read
+    refused in its words. Return those sources, the lines and words published (None
+    if refused), and the simulator's own record. The seed is fixed, and ``starts`` has
+    the lines that can be on as a run starts."""
 
     class Looking(ScopeNoTrouble):
         published = None
         load = None  # its rule captures nothing, and would change what the seed draws
 
+        @initialize(lines=st.sampled_from(starts))
+        def start(self, lines=()):
+            super().start(lines)
+
         def _call(self, name, **args):
             result = super()._call(name, **args)
-            if name in ("scope_capture", "scope_fetch") and not result.is_error:
-                data = result.structured_content
-                calls = self.observer.history.sequences
-                call = calls[self.observer.call]
-                asked = calls.get(call.arm, call).arguments["channels"]
-                if data["trigger"] != "reused" and wanted(asked):
-                    store, key = self.app.capture_store, data["capture_id"]
-                    self.published = (
-                        asked,
-                        store.get(key).digital.lines.asked,
-                        store.load(key, "digital").tobytes(),
-                        self.sim.record,
-                    )
+            if name not in ("scope_capture", "scope_fetch"):
+                return result
+            calls = self.observer.history.sequences
+            call = calls[self.observer.call]
+            asked = calls.get(call.arm, call).arguments.get("channels", ())
+            screen = call.arguments.get("record") == "on_screen"
+            if screen is not on_screen or not wanted(asked):
+                return result
+            record = self.sim.record
+            if result.is_error:
+                if refusal is not None and refusal.search(srv.text(result)):
+                    self.published = asked, None, None, record
+            elif refusal is None and (record.digital is not None or not on_screen):
+                store, key = self.app.capture_store, self.captures[-1][0]
+                self.published = (
+                    asked,
+                    store.get(key).digital.lines.asked,
+                    store.load(key, "digital").tobytes(),
+                    record,
+                )
             return result
 
         @invariant()
@@ -3338,3 +3377,19 @@ def test_the_machine_publishes_every_line_that_is_on():
     _, lines, words, record = first_published(lambda names: "digital" in names)
     assert lines == tuple(n for n, line in record.digital.lines.items() if line.on)
     assert words == kept_words(record)
+
+
+# Each starts where it is soonest reached, with a line on or with none.
+@pytest.mark.parametrize(
+    ("starts", "refusal"),
+    [(LINES_ON[1:], None), (LINES_ON[:1], FIRST_LINE)],
+    ids=["published", "refused"],
+)
+def test_the_machine_reads_lines_from_the_screen(starts, refusal):
+    _, lines, words, record = first_published(
+        lambda names: names != ["CH4"], starts, on_screen=True, refusal=refusal
+    )
+    if refusal is None:
+        assert lines and words == kept_words(record)
+    else:
+        assert record.digital is None
