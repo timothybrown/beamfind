@@ -1,7 +1,7 @@
 # Safety
 
 > [!WARNING]
-> **Beamfind is safe to use only with Claude Code.** Its approval prompts depend on Claude Code honoring the `_meta["anthropic/requiresUserInteraction"]` mark on tools that can energize something or loosen protection. Another MCP client may ignore that mark and run those tools with no prompt at all, because the server takes a marked call as one the user approved. Don't connect any other client.
+> **Beamfind is safe to use only with Claude Code, version 2.1.246 or newer.** Its approval prompts depend on Claude Code honoring the `_meta["anthropic/requiresUserInteraction"]` mark on tools that can energize something or loosen protection. Another MCP client may ignore that mark and run those tools with no prompt at all, because the server takes a marked call as one the user approved. Don't connect any other client. We don't know how older versions of Claude Code behave. We tested with 2.1.346.
 
 ## Read this first
 

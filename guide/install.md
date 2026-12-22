@@ -16,9 +16,9 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 - **Groups.** The USBTMC group, `testgear`, is Beamfind's own. The serial port group is usually `uucp` on Arch and `dialout` on Debian, Ubuntu and Fedora.
 - **Lingering** (`loginctl enable-linger`), so the service runs while nobody is logged in. Some distributions need `sudo` for it.
 
-**Where Claude Code runs:** Claude Code (tested with 2.1.346), on the lab machine itself or on another computer. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
+**Where Claude Code runs:** Claude Code 2.1.246 or newer (tested with 2.1.346), on the lab machine itself or on another computer. We don't know how older versions behave with Beamfind's approval prompts. From another computer it also needs OpenSSH with key-based login to the lab machine; `BatchMode=yes` means ssh never stops to ask for a password.
 
-The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions; the parts that differ between distributions are the groups and lingering (see [Requirements](#requirements)).
+The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions, but Arch is the only one tried so far.
 
 ## 1. Clone
 
@@ -63,10 +63,12 @@ It writes only under your home directory and in the clone, and needs no `sudo`. 
 
 ## 4. Connect Claude Code
 
+**We've only tried Claude Code on another computer,** a Mac, over ssh. Running it on the lab machine itself is meant to work, but nobody has tried it yet.
+
 **On the lab machine itself,** register the bridge in Claude Code under the name `beamfind`:
 
 ```sh
-claude mcp add-json --scope user beamfind "{\"type\": \"stdio\", \"command\": \"$HOME/.local/bin/beamfind-bridge\"}"
+claude mcp add --scope user beamfind -- "$HOME/.local/bin/beamfind-bridge"
 ```
 
 Claude Code starts the bridge without a shell, so the entry needs the full path; the double quotes let your shell fill in `$HOME`. The bridge finds the service's socket through `$XDG_RUNTIME_DIR`, which a normal login session sets. Claude Code's own shell commands then run as a user who can open the instruments directly, so keep its shell permissions tight (see [What it doesn't protect against](safety.md#what-it-doesnt-protect-against)).
