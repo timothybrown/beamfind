@@ -18,15 +18,14 @@ so the tool list never changes while the service runs.
   command_ or job_. A unit's tools are named ``<unit>_<tool>`` (``ToolSpec``).
 - **Every tool's input refuses unknown keys,** nested models included, so the
   arguments the user approves in Claude Code's prompt are the ones the server acts
-  on (Design 9.2). Drivers' tools are checked when declared (Task 13); built-in
-  tools are checked here, with the same check.
+  on (Design 9.2). ``ToolSpec`` refuses any other.
 - **Two tools with one name** stop the service from starting (Design 6).
 """
 
 from mcp_types import Tool, ToolAnnotations
 
 from beamfind.config import RESERVED_UNIT_NAMES, ConfigError
-from beamfind.instruments.base import ToolSpec, _accepts_unknown_keys
+from beamfind.instruments.base import ToolSpec
 
 REQUIRES_USER_INTERACTION = "anthropic/requiresUserInteraction"
 ALWAYS_LOAD = "anthropic/alwaysLoad"
@@ -46,10 +45,8 @@ class Registry:
 
     def add(self, spec: ToolSpec) -> None:
         """Add a tool. Raises ConfigError for a second tool with its name, for any
-        tool once frozen, for a built-in tool without a reserved prefix, for
-        alwaysLoad on any tool but those the module docstring names, for a model
-        whose JSON schema hasn't an object at its root, and for an input that
-        accepts unknown keys (its own or a nested model's)."""
+        tool once frozen, for a built-in tool without a reserved prefix, and for
+        alwaysLoad on any tool but those the module docstring names."""
         if not isinstance(spec, ToolSpec):
             raise TypeError(f"the registry takes a ToolSpec, not {spec!r}")
         name = spec.name
@@ -74,23 +71,6 @@ class Registry:
             raise ConfigError(
                 f"{name} asks to load upfront (alwaysLoad), which only"
                 f" {', '.join(sorted(ALWAYS_LOADED))} and an instrument's {parts} tool do"
-            )
-        for kind, model in (("input", spec.input_model), ("output", spec.output_model)):
-            kind_at_root = model.model_json_schema().get("type")
-            if kind_at_root != "object":
-                raise ConfigError(
-                    f"{name}: its {kind} model {model.__name__} must have an object at"
-                    f" its schema's root, not {kind_at_root!r}"
-                )
-        loose = _accepts_unknown_keys(
-            spec.input_model, spec.input_model.model_json_schema()
-        )
-        if loose:
-            raise ConfigError(
-                f"{name}: its input accepts unknown keys in {', '.join(loose)}: the"
-                " arguments the user approves must be the ones the server acts on, so"
-                " tool inputs subclass ToolInput (extra='forbid'), nested models"
-                " included"
             )
         self._specs[name] = spec
 

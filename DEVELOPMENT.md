@@ -60,7 +60,7 @@ explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
 ### On GitHub
 
-Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. The demo's test also runs on macOS. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
+Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. The demo's test also runs on macOS, in a workflow of its own (`demo-macos.yml`): GitHub sometimes has no Mac free and cancels it. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
 
 ### Checking a meter change
 

@@ -140,13 +140,16 @@ def recorded_rig(monkeypatch):
     monkeypatch.setattr(bench_module, "App", app)
 
 
-async def restore(client, setup_id: str):
+async def restore(client, setup_id: str, *, offsets: tuple[str, ...] = ()):
     """The tool's result, once what every restore owes the scope is checked in the
     traffic it saw and the journal it kept: nothing but reads before the learn
     string (R3a); no write but the framing from a restore that didn't send it
     (R3b); the busy marker cleared once, after the identity read's reply (R3c);
     every write of the call, in order and counted (R4a, R4b); and the marker's
     records on disk, counted (R4c).
+
+    ``offsets`` are the offset writes the call sends again after all that, in order.
+    With none given, there must be none.
 
     Three more are observed where and when they must hold, never taken from the
     code under test (R5a-R5c). As the device takes the call's one write that
@@ -176,8 +179,9 @@ async def restore(client, setup_id: str):
     forced_at_body: list[dict] = []
 
     def body_like(text: str) -> bool:
-        # A write that isn't the framing: in a restore, only its learn string.
-        return text != HEADER_OFF and writes([text]) == [text]
+        # A write that isn't the framing: in a restore, only its learn string,
+        # but for the offsets the test expects after it.
+        return text != HEADER_OFF and text not in offsets and writes([text]) == [text]
 
     def next_transfer(max_len: int):
         chunk = transfer(max_len)
@@ -260,7 +264,7 @@ async def restore(client, setup_id: str):
         # and, once its identity read has its reply, the framing that follows it,
         # each once. After an identity read that failed, nothing more.
         framed = [HEADER_OFF] if replied else []
-        assert writes(traffic) == [HEADER_OFF, sent, *framed], writes(traffic)
+        assert writes(traffic) == [HEADER_OFF, sent, *framed, *offsets], writes(traffic)
         # The journal's records (R4c): one marker for the restore and, unless a
         # test's own stand-in refuses to clear it, one clear, written after the
         # identity read; the learn string and that read in between.
@@ -280,8 +284,8 @@ async def restore(client, setup_id: str):
     return result
 
 
-async def restored(client, setup_id: str) -> dict:
-    result = await restore(client, setup_id)
+async def restored(client, setup_id: str, **expected) -> dict:
+    result = await restore(client, setup_id, **expected)
     assert not result.is_error, srv.text(result)
     return result.structured_content
 
@@ -727,9 +731,9 @@ async def test_a_labelled_setup_keeps_its_labels_through_a_restore_and_undo(benc
 
 
 @pytest.mark.parametrize("offset", [1, 2, 25])
-async def test_a_labelled_setup_clips_the_offset_before_restoring_scale(bench, offset):
-    # R1c, through the tool: CH2 at 1 V/div, labelled, with an offset its reset
-    # 2 mV/div wouldn't take beyond 1 V (Prog 2-102, 2-105).
+async def test_a_labelled_setup_gets_its_offset_back(bench, offset):
+    # R1c, through the tool: CH2 at 1 V/div, labelled. Its reset 2 mV/div clips an
+    # offset beyond 1 V (Prog 2-102, 2-105), which then goes again.
     async with bench() as (client, sim, _tap, _app, _clock):
         sim.turn("CH1:LAB", '"Vout"')
         sim.turn("CH2:SCA", "1")
@@ -737,9 +741,10 @@ async def test_a_labelled_setup_clips_the_offset_before_restoring_scale(bench, o
         target = await snapshot(client)
         sim.turn("CH2:SCA", "0.002")
         sim.turn("CH1:LAB", '""')
-        await restored(client, target)
+        clipped = (f"CH2:OFFSet {offset:.6E}",) if offset > 1 else ()
+        await restored(client, target, offsets=clipped)
         ch = sim.channels["CH2"]
-        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, 1, "Vout")
+        assert (ch.scale, ch.offset, sim.channels["CH1"].label) == (1, offset, "Vout")
 
 
 # The note on the record on screen (bench 2026-12-13: a restore sent stopped kept
@@ -829,7 +834,7 @@ async def test_the_description_names_the_reason_the_replaced_setup_is_kept_under
         assert 'as "replaced"' not in described, described
         assert (
             "as far as the scope allows" in described
-            and "offsets can be clipped" in described
+            and "Beamfind then sends that offset once more" in described
         )
         out = await restored(client, await snapshot(client))
         assert out["replaced"]["reason"] == "asked for"
@@ -1083,23 +1088,49 @@ async def test_restore_reports_edge_applicability_on_each_side(bench, before, af
         }
 
 
-async def test_replay_warns_when_the_saved_offset_clips(bench):
-    async with bench() as (client, sim, _tap, _app, _clock):
+@pytest.mark.parametrize(
+    ("case", "gain", "offset", "clipped"),
+    [
+        ("sent", 1, 1.5, 1),  # bench 2026-12-22
+        ("sent", 0.5, 20, 2),  # bench 2026-12-19
+        ("too late", 1, 1.5, 1),
+        ("offset unread", 1, 1.5, 1),
+        ("scale unread", 1, 1.5, 1),  # so the offset's limit isn't known
+        ("not stopped", 1, 1.5, 1),  # the write could start its run over
+    ],
+)
+async def test_a_clipped_offset_is_sent_once_more_or_warned_of(
+    bench, monkeypatch, case, gain, offset, clipped
+):
+    async with bench() as (client, sim, tap, _app, _clock):
+        for setting, value in (("PRO:GAIN", gain), ("SCA", 1), ("OFFS", offset)):
+            sim.turn(f"CH2:{setting}", str(value))
         target = await snapshot(client)
-        result = await client.call_tool(
-            "scope_configure",
-            {
-                "channels": {
-                    "CH1": {"probe_ratio": 2, "volts_per_div": 1, "offset_v": 20}
-                }
-            },
-        )
-        assert not result.is_error and sim.channels["CH1"].offset == 20
-        before = (await restored(client, target))["replaced"]["id"]
-        replay = await restored(client, before)
-        assert sim.channels["CH1"].offset == 2
-        [warning] = [n for n in replay["notes"] if "CH1 offset" in n]
-        assert "saved as 20 V" in warning and "read back as 2 V" in warning
+        tap.received.clear()
+        if case == "too late":
+            monkeypatch.setattr(driver_module, "RESTORE_SEQUENCE_S", 40.0)
+        query, reply = {
+            "offset unread": ("CH2:OFFSet?", b"?\n"),
+            "scale unread": ("CH2:SCAle?", b"?\n"),
+            "not stopped": ("ACQuire:STATE?", b"1\n"),
+        }.get(case, (None, b""))
+
+        def rewrite(text):
+            restoring = any(t.startswith("*RST") for t in tap.received)
+            return (lambda _: reply) if restoring and text == query else None
+
+        tap.rewrite = rewrite
+        sent = (f"CH2:OFFSet {offset:.6E}",) if case == "sent" else ()
+        out = await restored(client, target, offsets=sent)
+        assert sim.channels["CH2"].offset == (offset if sent else clipped)
+        notes = [n for n in out["notes"] if "CH2" in n and "offset" in n]
+        if sent:
+            [note] = notes
+            assert "sent again" in note and "warning" not in note
+        else:
+            read = "could not be read" if case == "offset unread" else f"as {clipped} V"
+            [note] = notes
+            assert f"saved as {offset} V and" in note and read in note
 
 
 async def test_matching_restore_checks_every_level_without_warning(bench):
@@ -1158,7 +1189,8 @@ async def test_exact_restore_allows_the_offset_query_precision(bench, offset):
             tap.rewrite = lambda cmd, reply=reply: (
                 (lambda _: (reply + "\n").encode()) if cmd == "CH1:OFFSet?" else None
             )
-            out = await restored(client, target)
+            again = (f"CH1:OFFSet {offset:.6E}",)
+            out = await restored(client, target, offsets=again)
             assert any("CH1 offset" in n for n in out["notes"])
 
 
@@ -1173,7 +1205,8 @@ async def test_restore_uses_the_actual_digits_either_side_of_a_power(bench, sign
                 tap.rewrite = lambda cmd, reply=reply: (
                     (lambda _: reply) if cmd == "CH1:OFFSet?" else None
                 )
-                out = await restored(client, target)
+                again = (f"CH1:OFFSet {sign * saved:.6E}",) if expected else ()
+                out = await restored(client, target, offsets=again)
                 assert any("CH1 offset" in n for n in out["notes"]) == expected
 
 

@@ -1,7 +1,7 @@
 """One stopped record, new or on screen. All poll times use the worker clock."""
 
 from collections.abc import Callable
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Annotated, Literal, get_args
@@ -2057,6 +2057,7 @@ def fetch_new(
     arm: PendingArm,
     args: FetchIn,
     store: CaptureStore,
+    stage: CaptureStaging | None,
     *,
     refusal: str | None = None,
     arrived: float | None = None,
@@ -2066,8 +2067,9 @@ def fetch_new(
     counted from the call's arrival at the driver (``arrived``, on the worker
     clock; this sequence's start without it). Whatever the outcome, the scope
     is stopped and its trigger mode put back; a ``refusal`` (the arm lost) does
-    only that. The record's label is the watch's ``verdict`` against
-    ``stimulus``, the session's last write elsewhere since the arm."""
+    only that, and has no ``stage``. The record's label is the watch's
+    ``verdict`` against ``stimulus``, the session's last write elsewhere since the
+    arm."""
     unit = ctx.unit.name
     started, began = ctx.clock(), driver.services.wall()
     if arrived is None:
@@ -2107,7 +2109,7 @@ def fetch_new(
         elif seq.triggered_at is not None and watch.first_triggered_wall is None:
             watch.first_triggered_wall = seq.trigger_wall
 
-    with store.stage() as stage:
+    with stage or nullcontext():
         before_stop = None
         seq = None
         try:

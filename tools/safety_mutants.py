@@ -2665,8 +2665,15 @@ MUTANTS = (
     Mutant(
         "METER_LEAVE_UNPROBED",
         "meter_configure leaves current with no probe confirming the 10 A jack",
-        "ScopeNoTrouble",
+        None,
         ((_FLUKE45, '                    if "before" in judged.probe:\n', _NEVER),),
+        (
+            (
+                f"{_FLUKE45_TESTS}::test_conformance[leaving_current_needs_a_confirmed_"
+                "10a_probe_or_the_prompt]"
+            ),
+        ),
+        'assert [p.outcome for p in result.probes] == ["10A"]',
     ),
     Mutant(
         "METER_ENTRY_MISMATCH",
