@@ -41,7 +41,11 @@ CTRL_C = 0x03
 
 
 class SimLineDevice(Protocol):
-    """A simulated instrument on a serial line, as the simulated port drives it."""
+    """A simulated instrument on a serial line, as the simulated port drives it.
+
+    A device may optionally implement ``port_opened(now)``. Each new port calls
+    it once at construction with the opening time on the shared clock.
+    """
 
     gone: bool  # the cable is unplugged; tests set it, and clear it to plug it back
 
@@ -85,6 +89,9 @@ class SimSerialPort:
         self._clock = clock
         self._sleep = sleep
         self._received = bytearray()  # bytes come from the device and not yet read
+        port_opened = getattr(device, "port_opened", None)
+        if port_opened is not None:
+            port_opened(clock())
 
     @property
     def in_waiting(self) -> int:

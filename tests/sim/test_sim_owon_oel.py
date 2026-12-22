@@ -6,6 +6,7 @@ from threading import Event
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
+from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
 
@@ -20,7 +21,9 @@ class Load:
         self.reopen()
 
     def reopen(self):
-        self.port = self.sim.open_port(LINE_SETTINGS, sleep=self.clock.sleep)
+        self.port = SimSerialPort(
+            self.sim, LINE_SETTINGS, clock=self.clock.monotonic, sleep=self.clock.sleep
+        )
 
     def read(self, after):
         self.clock.sleep(after)
@@ -428,6 +431,20 @@ def test_output_is_lost_with_the_cable_out_or_the_port_closed():
     load.clock.sleep(2)
     sim.gone = False
     assert load.exchange("INP?") == b"\n"
+
+    sim.switch_off()
+    load.port.close()
+    sim.switch_on()
+    load.clock.sleep(2)
+    load.reopen()
+    assert load.read(0) == b""
+
+    load.port.write(b"*IDN?\n")
+    load.port.close()
+    load.clock.sleep(0.005)
+    load.reopen()
+    assert load.read(0) == b""
+    assert load.read(0.010) == IDN
 
     load.port.close()
     sim.power_cycle()

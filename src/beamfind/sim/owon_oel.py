@@ -15,7 +15,6 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
-from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.serial import LineSettings
 
 _SETTLED = " Settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
@@ -367,8 +366,8 @@ class SimOwonOEL:
     Set fault_position to "before" or "after" for a reply arriving 600 to
     850 ms after a trip. With "after", CH1 follows LF and the rest comes
     20 ms later. Outside that window the fault goes out on its own.
-    Use lose_next_reply() for a lost line and gone for an unplug. Use open_port()
-    for each new connection so it inherits the settings and lock but no old bytes.
+    Use lose_next_reply() for a lost line and gone for an unplug. A new port
+    inherits the settings and lock but no old bytes.
     """
 
     def __init__(
@@ -427,14 +426,12 @@ class SimOwonOEL:
         self._pending: deque[tuple[float, bytes]] = deque()
         self._sent: deque[tuple[float, bytes]] = deque()
 
-    def open_port(
-        self, settings: LineSettings, *, sleep: Callable[[float], None] = time.sleep
-    ) -> SimSerialPort:
+    def port_opened(self, now: float) -> None:
         """Discard output through the open time, including time spent closed."""
         with self._lock:
-            self._advance(self.clock())
-            self._sent.clear()
-            return SimSerialPort(self, settings, clock=self.clock, sleep=sleep)
+            self._advance(now)
+            while self._sent and self._sent[0][0] <= now:
+                self._sent.popleft()
 
     @property
     def gone(self) -> bool:
