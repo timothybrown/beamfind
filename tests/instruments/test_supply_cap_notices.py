@@ -329,28 +329,6 @@ async def test_late_live_check_retires_after_a_verified_stop(
         assert live not in after
 
 
-async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypatch):
-    async with bench(audit=True) as (_, sim, _, client):
-        sim.panel_set_vlimit("CH1", 6, False)
-        sim.gone = True
-        sim.gone = False
-        send = SequenceContext.send
-
-        def after_value(ctx, entry, args=None):
-            send(ctx, entry, args)
-            if entry == "voltage.limit":
-                sim.panel_enable("CH1", True)
-                sim.panel_on("CH1")
-
-        monkeypatch.setattr(SequenceContext, "send", after_value)
-        status = await client.call_tool("supply_status", {})
-        assert not status.is_error and sim.live() == {"CH1"}
-        assert not sim.channels["CH1"].vlimit_on
-        lines = await supply_notices(client)
-        assert targets(lines) == ["5 V"]
-        assert any("wasn't enabled because the channel reads on" in n for n in lines)
-
-
 @pytest.mark.parametrize("change", ["lower", "reconnect", "unread"])
 async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
     bench, monkeypatch, change
@@ -381,6 +359,7 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
         assert sim.live() == {"CH1"}
         assert sim.channels["CH1"].vlimit == value  # its value was written first
         assert not sim.channels["CH1"].vlimit_on, change
+        assert targets(await supply_notices(client)) == [f"{value} V"]
 
 
 async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monkeypatch):
@@ -404,9 +383,12 @@ async def test_a_raise_does_not_move_a_cap_once_its_channel_is_live(bench, monke
         assert targets(await supply_notices(client)) == ["4 V"]
 
 
-async def test_a_cap_is_not_written_once_the_output_is_unknown(bench, monkeypatch):
-    """A connect reads CH1 off, then can't read it again just before it would write
-    the cap: the cap keeps its value, and is said to be missing."""
+@pytest.mark.parametrize("last", ["unknown", "live"])
+async def test_a_cap_is_not_written_once_the_output_isnt_known_off(
+    bench, monkeypatch, last
+):
+    """A connect reads CH1 off. Just before it would write the cap, CH1 can't be
+    read, or reads on: the cap keeps its value, and is said to be missing."""
     async with bench(audit=True) as (app, sim, _, client):
         sim.gone = True
         sim.gone = False
@@ -414,11 +396,15 @@ async def test_a_cap_is_not_written_once_the_output_is_unknown(bench, monkeypatc
         driver = app.drivers["supply"]
         live = driver._channel_live
 
-        def garble(ctx, master):
-            sim.garble_next("CHANNEL:OUTPUT?")
-            return live(ctx, master)
+        def last_check(ctx, master):
+            if last == "unknown":
+                sim.garble_next("CHANNEL:OUTPUT?")
+            elif not sim.master:  # pressed just before the master is read
+                sim.panel_enable("CH1", True)
+                sim.panel_on("CH1")
+            return live(ctx, sim.master)
 
-        monkeypatch.setattr(driver, "_channel_live", garble)
+        monkeypatch.setattr(driver, "_channel_live", last_check)
         # A direct query reads no cap after the connect.
         result = await client.call_tool(
             "command_query", {"instrument": "supply", "command": "*IDN?"}

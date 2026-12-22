@@ -1689,22 +1689,26 @@ MUTANTS = (
         'assert not sim.channels["CH1"].vlimit_on, change',
     ),
     Mutant(
-        "SUPPLY_CAP_WRITTEN_WHEN_UNKNOWN",
-        "a connect writes a cap although the last check can't read whether the"
-        " channel is off",
+        "SUPPLY_CAP_WRITTEN_WHEN_NOT_OFF",
+        "a connect writes a cap although its last check reads the channel on, or"
+        " can't read it",
         None,
         (
             (
                 _KEITHLEY,
                 '        if live != "off":\n            seen.skip = _CapSkip(live, at_connect)\n',
-                '        if live == "on":\n            seen.skip = _CapSkip(live, at_connect)\n',
+                "        if False:\n            seen.skip = _CapSkip(live, at_connect)\n",
             ),
         ),
-        (
+        # A group for each case, so both must catch it.
+        tuple(
             (
-                "tests/instruments/test_supply_cap_notices.py"
-                "::test_a_cap_is_not_written_once_the_output_is_unknown[2230]"
-            ),
+                (
+                    "tests/instruments/test_supply_cap_notices.py::test_a_cap_is_not"
+                    f"_written_once_the_output_isnt_known_off[2230-{last}]"
+                ),
+            )
+            for last in ("unknown", "live")
         ),
         'assert not result.is_error and sim.channels["CH1"].vlimit == 6',
     ),
