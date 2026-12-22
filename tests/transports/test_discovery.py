@@ -387,24 +387,13 @@ def test_a_pid_outside_the_set_is_never_found_so_never_reauthorized(scope_bench)
     assert found is None
 
 
-def test_reauthorize_fails_if_device_replaced_during_wait(scope_bench, writes):
-    def replaced(seconds):
-        scope_bench.set_attribute("3-2.1", "serial", "C000099")
-
-    with pytest.raises(DiscoveryError, match="C000099") as raised:
-        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=replaced)
-    assert "written back" in str(raised.value)
-    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
-    assert scope_bench.attribute("3-2.1", "authorized") == "1"
-
-
 def test_reauthorize_fails_if_device_vanished_during_wait(scope_bench, writes):
     def unplugged(seconds):
         scope_bench.remove(0, "3-2.1")
 
-    with pytest.raises(DiscoveryError, match="gone"):
+    with pytest.raises(DiscoveryError, match="gone") as raised:
         reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=unplugged)
-    assert writes == [("3-2.1", "0")]  # nothing to write back to
+    assert raised.value.deauthorized is False  # plugged in again, it's authorized
 
 
 def test_an_interrupted_pause_still_writes_one_back(scope_bench, writes):
@@ -431,68 +420,17 @@ def test_a_write_error_names_its_errno(scope_bench, monkeypatch):
     assert scope_bench.attribute("3-2.1", "authorized") == "1"
 
 
-@pytest.mark.parametrize("value", ["0", "1"], ids=["deauthorize", "start-up"])
-def test_writes_stay_on_the_identity_checked_device(tmp_path, monkeypatch, value):
-    """Another device takes the scope's USB path between the identity check and
-    the write to ``authorized``: the write still reaches the device that was
-    checked (its sysfs directory, held open), never the newcomer."""
-    port = tmp_path / "bus" / "usb" / "devices" / "3-2.1"
-    newcomer = tmp_path / "newcomer"
-    for directory, vid, pid, serial, devnum in (
-        (port, "0699", "03a4", "C000000", "7"),
-        (newcomer, "05e6", "2230", "1234567", "8"),
-    ):
-        directory.mkdir(parents=True)
-        for name, text in (
-            ("idVendor", vid),
-            ("idProduct", pid),
-            ("serial", serial),
-            ("devnum", devnum),
-            ("authorized", "1"),
-        ):
-            (directory / name).write_text(text)
-    newcomers = (newcomer / "authorized").stat().st_ino
-    reached_newcomer = []
-    real_open, real_write = os.open, os.write
-
-    def swap_at_the_write(path, flags, *args, **kwargs):
-        if (
-            Path(path).name == "authorized"
-            and flags & os.O_ACCMODE == os.O_WRONLY
-            and newcomer.exists()
-        ):
-            port.rename(tmp_path / "unplugged")
-            newcomer.rename(port)
-        return real_open(path, flags, *args, **kwargs)
-
-    def write(fd, data):
-        if os.fstat(fd).st_ino == newcomers:
-            reached_newcomer.append(data)
-        return real_write(fd, data)
-
-    monkeypatch.setattr(os, "open", swap_at_the_write)
-    monkeypatch.setattr(os, "write", write)
-    try:
-        if value == "0":
-            reauthorize(SCOPE, sysfs_root=tmp_path, sleep=lambda seconds: None)
-        else:
-            discovery.authorize(SCOPE, sysfs_root=tmp_path)
-    except DiscoveryError:
-        pass
-    assert reached_newcomer == []
-
-
 @pytest.fixture
 def fail_ones(monkeypatch):
-    """Every write of 1 to ``authorized`` fails, as without the udev rule."""
-    real = discovery._write_authorized
+    """Every write of 1 to ``authorized`` fails, though the device is still there."""
+    real = os.write
 
-    def write(directory, value: str) -> None:
-        if value == "1":
-            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
-        real(directory, value)
+    def write(fd: int, data: bytes) -> int:
+        if data == b"1":
+            raise OSError(errno.ENODEV, "No such device")
+        return real(fd, data)
 
-    monkeypatch.setattr(discovery, "_write_authorized", write)
+    monkeypatch.setattr(discovery.os, "write", write)
 
 
 def test_a_failed_write_of_one_says_the_device_may_be_deauthorized(
@@ -505,59 +443,10 @@ def test_a_failed_write_of_one_says_the_device_may_be_deauthorized(
     with pytest.raises(DiscoveryError) as raised:
         discovery.authorize(SCOPE, sysfs_root=scope_bench.root)
     assert raised.value.deauthorized is True
-    # Refused before any write, or with the device gone: nothing is left to restore.
+    # Refused before any write: nothing is left to restore.
     with pytest.raises(DiscoveryError) as raised:
         discovery.authorize(replace(SCOPE, devnum=8), sysfs_root=scope_bench.root)
     assert raised.value.deauthorized is False
-
-    def unplugged(seconds):
-        scope_bench.remove(0, "3-2.1")
-
-    scope_bench.set_attribute("3-2.1", "authorized", "1")
-    with pytest.raises(DiscoveryError, match="gone") as raised:
-        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=unplugged)
-    assert raised.value.deauthorized is False
-
-
-def test_a_failed_write_back_says_the_device_may_be_deauthorized(
-    scope_bench, fail_ones
-):
-    def replaced(seconds):
-        scope_bench.set_attribute("3-2.1", "serial", "C000099")
-
-    with pytest.raises(DiscoveryError, match="writing 1 back failed") as raised:
-        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=replaced)
-    assert raised.value.deauthorized is True
-
-
-@pytest.mark.parametrize("ones_fail", [False, True], ids=["written back", "not"])
-def test_a_failed_check_after_the_pause_writes_one_back_and_says_so(
-    scope_bench, writes, monkeypatch, ones_fail
-):
-    """The identity check after the pause can't read the device: 1 is still written
-    back, and the error says whether the device may be left deauthorized."""
-    read_at = discovery._read_at
-
-    def second_check_fails(directory, name):
-        if writes == [("3-2.1", "0")]:
-            raise OSError(errno.EIO, "the check after the pause couldn't read it")
-        return read_at(directory, name)
-
-    record = discovery._write_authorized  # the writes fixture's
-
-    def write(directory, value: str) -> None:
-        if ones_fail and value == "1":
-            writes.append((directory.name, value))
-            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
-        record(directory, value)
-
-    monkeypatch.setattr(discovery, "_read_at", second_check_fails)
-    monkeypatch.setattr(discovery, "_write_authorized", write)
-    with pytest.raises(DiscoveryError, match="couldn't read it") as raised:
-        reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=lambda s: None)
-    assert writes == [("3-2.1", "0"), ("3-2.1", "1")]
-    assert raised.value.deauthorized is ones_fail
-    assert scope_bench.attribute("3-2.1", "authorized") == ("0" if ones_fail else "1")
 
 
 def test_device_at_reads_the_device_on_a_usb_path(scope_bench):

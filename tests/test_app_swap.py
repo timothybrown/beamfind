@@ -633,16 +633,25 @@ async def test_frozen_status_reads_old_layout_after_rename_failure(
 
 
 @pytest.mark.parametrize(
-    ("old", "new", "expected"),
+    ("old", "new", "cap3", "expected"),
     [
-        (policy(5), policy(12), ("volts", "5", "12")),
-        (policy(5, cap=False), policy("none", cap=False), ("volts", "5", "none")),
-        (policy(5), policy(5, cap=False), ("supply_volts_cap", "true", "false")),
-        (policy(15), policy(12), ()),
+        (policy(5), policy(12), True, ["CH1 volts 5 12"]),
+        (policy(5, cap=False), policy("none", cap=False), True, ["CH1 volts 5 none"]),
+        (policy(5), policy(5, cap=False), True, ["CH1 supply_volts_cap true false"]),
+        (
+            policy(5),
+            policy(12),
+            False,
+            ["CH1 volts 5 12", "CH3 supply_volts_cap true false"],
+        ),
+        (policy(15), policy(12), True, []),
     ],
 )
-async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
+async def test_hand_raised_limit_noticed(tmp_path, session, old, new, cap3, expected):
     body = EXAMPLE.read_text()
+    if not cap3:
+        ch3 = "CH3 = { volts = 0.0, amps = 0.1, supply_volts_cap = "
+        body = body.replace(f"{ch3}true", f"{ch3}false")
     ch1 = "CH1 = { volts = 12.0, amps = 1.0, supply_volts_cap = true }"
     volts = json.dumps(new["volts"])
     cap = json.dumps(new["supply_volts_cap"])
@@ -658,15 +667,14 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, expected):
         for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
     }
     recorded["CH1"] = old
+    recorded["CH3"]["supply_volts_cap"] = True
     record(limits_record(tmp_path), {"supply": recorded})
     async with running(app, session), connected(app, "legacy", session) as client:
         await settle(app)
         notices = app.hand_raised.get("supply", [])
-        if expected:
-            [line] = notices
-            assert all(part in line for part in ("CH1", "raised by hand", *expected))
-        else:
-            assert not notices
+        assert len(notices) == len(expected), notices
+        for line, parts in zip(notices, expected, strict=True):
+            assert all(part in line for part in ("raised by hand", *parts.split()))
         status = await client.call_tool("supply_status", {})
         bench = await client.call_tool("bench_status", {})
         assert not status.is_error and not bench.is_error

@@ -932,6 +932,15 @@ class Adapter:
         self._backend.poison(reason)
 
 
+class ClearsAsItOpens(UsbtmcTransport):
+    """A UsbtmcTransport of a family's own that clears the device as it opens, at
+    the port, where the bar on its own ``clear`` isn't asked."""
+
+    def open(self) -> None:
+        super().open()
+        self._port.clear()
+
+
 class PortThatClears(SimKernelPort):
     """A kernel port of a family's own that clears the device before each write."""
 
@@ -960,32 +969,33 @@ def foreign_transport(kind: str, sim: SimMSO2000, clock: FakeClock):
     """What a family's open_transport returns, for each kind of transport whose
     class requests the guard can't bar."""
     port = PORTS.get(kind, SimKernelPort)
-    transport = UsbtmcTransport(
+    transport = (ClearsAsItOpens if kind == "subclass" else UsbtmcTransport)(
         lambda: port(sim, clock=clock.monotonic, sleep=clock.sleep),
         StbMode.POLL if kind == "polling_adapter" else StbMode.NONE,
         clock=clock.monotonic,
         sleep=clock.sleep,
     )
-    if kind in PORTS:
+    if kind in PORTS or kind == "subclass":
         return transport
     return Adapter(transport, clock, clears=kind == "clearing_adapter")
 
 
 @pytest.mark.anyio
 @pytest.mark.parametrize(
-    "kind", ["clearing_adapter", "polling_adapter", "own_port", "equal_port"]
+    "kind",
+    ["clearing_adapter", "polling_adapter", "subclass", "own_port", "equal_port"],
 )
 async def test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar(
     tmp_path, monkeypatch, kind
 ):
-    """A family's open_transport that returns a transport of its own around a
-    UsbtmcTransport, or a UsbtmcTransport over a kernel port of its own (one whose
-    class compares equal to the simulator's included), could send a class request
-    where the guard can't stop it. So at its first open, which start-up makes, the
-    scope unit fails closed: nothing reaches the device, it never connects, a notice
-    says why, every call to it but bench_safe's is refused as for a failed attach,
-    and its opener isn't asked again. bench_safe still turns off a live supply
-    output beside it."""
+    """A family's open_transport that returns a transport of its own, around a
+    UsbtmcTransport or a subclass of one, or a UsbtmcTransport over a kernel port of
+    its own (one whose class compares equal to the simulator's included), could send
+    a class request where the guard can't stop it. So at its first open, which
+    start-up makes, the scope unit fails closed: nothing reaches the device, it never
+    connects, a notice says why, every call to it but bench_safe's is refused as for
+    a failed attach, and its opener isn't asked again. bench_safe still turns off a
+    live supply output beside it."""
     monkeypatch.setattr("beamfind.app.SysfsUsb", lambda path: None)
     clock = FakeClock()
     sim = SimMSO2000(serial="C000000", clock=clock.monotonic)

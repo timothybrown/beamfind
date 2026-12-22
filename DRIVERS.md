@@ -528,7 +528,8 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `quarantine_exit="safe"`.
 - Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
   uses it to name the tool in a refusal. The server recognizes those two names alone as an
-  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`.
+  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
+  `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
 - Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
   can't reach the instrument.
 
@@ -540,9 +541,10 @@ entering or leaving current except where the [10 A rules](guide/meter.md#using-t
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
 clear hung a busy scope on the bench. The scope class requires `clear_safe_when_busy=False` and
-`stb_mode=StbMode.NONE`. `src/beamfind/app.py` wraps the transport in `NoClassRequests` to block
+`stb_mode=StbMode.NONE`. `src/beamfind/app.py` calls the transport's `bar_class_requests` to block
 USBTMC clears and status-byte reads. Tek uses `quarantine_exit="reenumeration"` and
-`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine.
+`reauthorize_on_quarantine=True` to try resetting the USB link once per quarantine
+(`src/beamfind/scope/incident.py`).
 
 ## 4. Classify each tool and command form
 

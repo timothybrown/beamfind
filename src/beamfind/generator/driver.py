@@ -12,6 +12,7 @@ from typing import ClassVar, NoReturn
 
 import anyio.to_thread
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import LevelRange, outside_limits
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ConfigError, UnitConfig
@@ -25,7 +26,6 @@ from beamfind.generator.levels import (
     Setting,
     Settings,
     SignedLimits,
-    checked_text_problem,
     contains,
     format_change,
     format_range,
