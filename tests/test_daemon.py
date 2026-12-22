@@ -576,11 +576,14 @@ def test_check_lists_quantities_without_limits(tmp_path, capsys):
     assert len(capsys.readouterr().out.splitlines()) == 1
 
 
-@pytest.mark.parametrize("seconds", ["-1", "nan", "inf"])
-def test_a_bad_drain_time_is_refused(tmp_path, seconds):
+@pytest.mark.parametrize(
+    "option", ["--drain-s=-1", "--drain-s=nan", "--drain-s=inf", "--sim-state=sim"]
+)
+def test_a_bad_option_is_refused(tmp_path, option):
+    """``--sim-state`` without ``--simulate`` would start on the real instruments."""
     config = write_bench(tmp_path)
     with pytest.raises(SystemExit) as exited:
-        daemon.main(["--drain-s", seconds, "--check", "--config", str(config)])
+        daemon.main([option, "--check", "--config", str(config)])
     assert exited.value.code == 2
 
 
@@ -897,7 +900,7 @@ async def test_sigterm_with_a_stuck_sequence_exits_1_and_journals_unknown(
     assert outcome["detail"] == {"reason": STOPPED_DURING_CALL}
     err = process.stderr()
     # The daemon's own line claims nothing of the journal. The worker's reason does.
-    assert "stopped with work unfinished: supply: " in err
+    assert "stopped with work unfinished: supply: supply_output_on (" in err
     assert "journaled as unknown" in err
     assert intent["op_id"] in err
 

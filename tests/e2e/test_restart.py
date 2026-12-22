@@ -520,6 +520,6 @@ async def test_restart_tool_then_reconnect(
             assert {"supply2_status", "supply2_output_off"} <= names
 
     [event] = [e for e in audit(state) if e["type"] == "restart"]
-    assert event["detail"]["waiting_for_restart"] == waiting
+    assert event["detail"] == {"label": "bridge", "waiting_for_restart": waiting}
     assert AGAIN in bridges.stderr(0)
     assert_no_token(tmp_path, {event["session_id"]}, replies)
