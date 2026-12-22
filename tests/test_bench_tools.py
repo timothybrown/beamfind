@@ -329,6 +329,52 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
     assert summary["all_off"] is False
 
 
+@pytest.mark.parametrize(
+    ("fault", "start", "health", "outputs"),
+    [
+        ("gone", "off", Health.ABSENT, ALL_UNKNOWN),
+        ("no reply", "off", Health.QUARANTINED, ALL_UNKNOWN),
+        ("no reply", "held", Health.OK, ALL_OFF),
+        ("gone", "stays on", Health.ABSENT, ALL_UNKNOWN | {"CH1": "on"}),
+    ],
+)
+async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
+    app, session, monkeypatch, fault, start, health, outputs
+):
+    """The outputs read off, then the worker's read of the error queue fails: they
+    are unknown, unless recovery (in remote, under a hold) read them off again. One
+    that read on is still reported on."""
+    sim, driver = app.sims["supply"], app.drivers["supply"]
+    collect = driver.collect_errors
+
+    def failing(ctx):
+        if fault == "gone":
+            sim.gone = True
+        else:
+            sim.ignore_next("SYSTEM:ERROR?")
+        return collect(ctx)
+
+    async with Client(server=build_server(app), mode="legacy") as c:
+        if start == "held":
+            await configure_ch1(c)
+        await settle(app)
+        if start == "stays on":
+            panel_on(sim, "CH1")
+            sim.ignore_next("OUTPUT OFF")
+        monkeypatch.setattr(driver, "collect_errors", failing)
+        safe = await c.call_tool("bench_safe")
+        status = unit_status(await c.call_tool("bench_status"))
+    report = safe_report(safe)
+    assert status["health"] == health
+    known = health is Health.OK
+    assert status["outputs"] == (ALL_OFF if known else ALL_UNKNOWN)
+    assert report["outputs"] == outputs
+    assert safe.structured_content["all_off"] is known
+    lost = "read off, then stopped answering before the check finished"
+    assert any(lost in note for note in report["notes"]) is not known
+    assert (lost in report["details"]["CH2"]) is not known
+
+
 async def test_bench_safe_on_a_replugged_quarantined_unit_turns_off_first(app, session):
     """Brief step 2 and ruling R26: the reopen skips on_connect, so no cap is
     written before OUTPUT OFF, and no OUTPUT:PON form is ever sent."""

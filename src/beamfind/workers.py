@@ -672,6 +672,8 @@ class SequenceContext:
         # (ruling R76, D3).
         self._escalated = False
         self._recovering = False
+        # What the sequence asked for should the link fail after it (if_link_fails).
+        self._link_failed: Callable[[], None] | None = None
         # Inside _as_worker(): connection set-up the worker does for itself.
         self._worker_io = 0
         # Inside optional_io(): the commands sent there, else None.
@@ -840,6 +842,13 @@ class SequenceContext:
         """Leave the error queue unread at the end of this item, unless something
         is sent after this call (such as a refusal that sent nothing)."""
         self._skip_errors = True
+
+    def if_link_fails(self, then: Callable[[], None]) -> None:
+        """Have the worker call ``then`` if the link fails once this sequence has
+        returned, as its error queue is read: on the worker's thread, after the
+        recovery and before the result is delivered. What the sequence read may no
+        longer hold, and ``ctx.unit.snapshot`` says what is known now."""
+        self._link_failed = then
 
     def poison(self, reason: str) -> NoReturn:
         """A reply the driver can't make sense of is ambiguous I/O (Global
@@ -3556,6 +3565,8 @@ class InstrumentWorker:
             ctx._notes.extend(fault.lines(instrument=label))
             if error is not None:
                 _attach(error, fault)
+            elif ctx._link_failed is not None:
+                ctx._link_failed()
         with self._lock:
             still_wedged = self.state.health is Health.WEDGED
             text = self._unavailable_text()
