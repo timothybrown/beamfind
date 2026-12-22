@@ -303,8 +303,8 @@ class Journal:
         the outcome is written.
 
         With ``whole``, a journal that may have held more than can be read now is a
-        JournalError: one with a line that isn't a record, or one that is missing
-        while the audit log names an operation.
+        JournalError: one with a line that isn't a record, or one that holds none, or
+        is missing, while the audit log names an operation.
         """
         with self._lock:
             intents, outcomes = self._read_intents(whole=whole)
@@ -602,12 +602,13 @@ class Journal:
                     else:
                         self._report(self._intents, number, len(line))
         except FileNotFoundError:
-            if whole and self._audit_names_operation():
-                raise JournalError(
-                    f"{self._intents} is missing, and the audit log names an operation"
-                ) from None
+            pass
         except OSError as e:
             raise JournalError(f"{self._intents}: can't read it: {e}") from e
+        if whole and not records and self._audit_names_operation():
+            raise JournalError(
+                f"{self._intents} holds no record, but the audit log names an operation"
+            )
         intents = [r for r in records if r["type"] == "intent"]
         outcomes = {r["op_id"]: r for r in records if r["type"] == "outcome"}
         return intents, outcomes

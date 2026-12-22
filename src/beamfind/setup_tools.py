@@ -932,16 +932,9 @@ def _check_never_controlled(app: App, authority: Authority, plan: _Plan) -> None
     service timer stands for it, and the journal, read whole, has no energizing
     operation on it. Its holder is checked as for any removal. Sends nothing."""
     _check_holder(app, authority, plan)
-    serial = plan.after.get("instrument_serial")
-    for name, other in app.file_config.units.items():
-        if name != plan.unit and other.instrument_serial == serial:
-            raise ToolError(
-                f"{name} already has instrument serial {serial}. Each instrument needs"
-                " its own."
-            )
     reason = app.controlled_since_start(plan.unit) or _operated(app, plan)
     if reason is not None:
-        raise _controlled(plan, reason)
+        raise _controlled(app, plan, reason)
 
 
 def _retire_never_controlled(app: App, authority: Authority, plan: _Plan) -> None:
@@ -951,24 +944,36 @@ def _retire_never_controlled(app: App, authority: Authority, plan: _Plan) -> Non
     if not app.retire_unidentified(plan.unit):
         reason = app.controlled_since_start(plan.unit)
         assert reason is not None
-        raise _controlled(plan, reason)
+        raise _controlled(app, plan, reason)
 
 
-def _controlled(plan: _Plan, reason: str) -> ToolError:
+def _controlled(app: App, plan: _Plan, reason: str) -> ToolError:
     unit = plan.unit
     refused = _refused(plan)
-    if plan.action == "change":
-        first = f"remove {unit}, which needs every output read off, and add it again"
-    else:
+    by_hand = (
+        ". If Beamfind can't read it, ask the user to check that its outputs are off,"
+        " correct the bench file by hand and run beamfind restart"
+    )
+    if plan.action == "remove":
         refused += " without reading its outputs"
-        first = f"turn {unit}'s outputs off and leave out without_reading_outputs"
+        step = f"turn {unit}'s outputs off and leave out without_reading_outputs"
+    elif _has_outputs(app, unit):
+        step = f"remove {unit}, which needs every output read off, and add it again"
+    else:
+        step, by_hand = f"remove {unit} and add it again", ""
     return ToolError(
         f"Beamfind may have controlled {unit}, so {refused}: {reason}",
-        next_step=(
-            f"{first}. If Beamfind can't read it, ask the user to check that its outputs"
-            " are off, correct the bench file by hand and run beamfind restart"
-        ),
+        next_step=step + by_hand,
     )
+
+
+def _has_outputs(app: App, unit: str) -> bool:
+    """By its loaded driver, or its filed entry's. An unknown one may have some."""
+    driver = app.drivers.get(unit)
+    entry = app.file_config.units.get(unit)
+    if driver is None and entry is not None:
+        driver = app.driver_classes.get(entry.driver)
+    return driver is None or driver.output_bearing
 
 
 def _operated(app: App, plan: _Plan) -> str | None:
@@ -1374,8 +1379,7 @@ def _next(app: App, plan: _Plan) -> str:
         change = f"{unit} keeps its current settings until the restart."
         if plan.never_controlled:
             change += " After it, every call still needs a reply with the new serial."
-            driver = app.drivers.get(unit)
-            if driver is None or driver.output_bearing:
+            if _has_outputs(app, unit):
                 change += f" {_never_controlled(unit)}"
     return (
         f"{change} Call bench_restart when the bench is idle. Until then the limits"
@@ -1386,7 +1390,8 @@ def _next(app: App, plan: _Plan) -> str:
 def _never_controlled(unit: str) -> str:
     return (
         f"As far as its records show, Beamfind never controlled {unit}'s outputs under"
-        " this entry. It hasn't read them, so they could be on: look at the instrument."
+        " this entry. This edit didn't read them, so they could be on: look at the"
+        " instrument."
     )
 
 
@@ -1540,17 +1545,16 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " serial instrument's usb_port or line settings, copy the current values from"
                 " bench_file_read into before and put the new values for the same"
                 " fields in after. Change limits only with the instrument's limits"
-                " tools. To correct an instrument_serial that was wrong from the start,"
-                " change it the same way. That works only if the instrument hasn't"
-                " passed its identity check since Beamfind started, no timer stands"
-                " for it and the journal shows no operation on it. On the same terms,"
-                " without_reading_outputs removes one whose outputs can't be read."
-                " Otherwise, to change a serial, and always to change the driver or a"
-                " cable's USB IDs,"
-                " remove the instrument and add it again. Settings stay in effect"
-                " until bench_restart. For removed instruments, use only readings"
-                " and turn-offs. Beamfind blocks changes that need approval even"
-                " under a grant, but some settings can still change."
+                " tools. To correct a wrong instrument_serial, change it the same way."
+                " That works only if the instrument hasn't passed its identity check"
+                " since Beamfind started, no timer stands for it and the journal shows no"
+                " energizing operation on it. On the same terms, without_reading_outputs"
+                " removes one whose outputs can't be read. To change any other serial, the"
+                " driver or a cable's USB IDs, remove the instrument and add it again."
+                " Settings stay in effect until bench_restart. After a removal or a"
+                " corrected serial, use only readings and turn-offs until then. Beamfind"
+                " blocks changes that need approval even under a grant, but some settings"
+                " can still change."
             ),
             input_model=EditArgs,
             output_model=EditResult,

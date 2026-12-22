@@ -20,7 +20,7 @@ WRONG, STILL_WRONG, RIGHT = "1234576", "1234657", "1234567"
 SERIAL = 'instrument_serial = "{}"'
 NEVER_CONTROLLED = (
     "As far as its records show, Beamfind never controlled supply's outputs under this"
-    " entry. It hasn't read them, so they could be on: look at the instrument."
+    " entry. This edit didn't read them, so they could be on: look at the instrument."
 )
 
 
@@ -36,33 +36,47 @@ async def remove_unread(client, unit):
     )
 
 
-@pytest.mark.parametrize("way", ["change", "remove"])
-async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(tmp_path, way):
+async def change(client, unit, old, new):
+    before, after = ({"instrument_serial": serial} for serial in (old, new))
+    return await edit(client, unit, before=before, after=after)
+
+
+@pytest.mark.parametrize("way", ["change", "swapped", "failed", "added", "remove"])
+async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(
+    tmp_path, monkeypatch, way
+):
     supply = FIXTURE.read_text().replace(SERIAL.format(RIGHT), SERIAL.format(WRONG))
-    scope = REST[REST.index("[units.scope]") :].replace(RIGHT, "7654321")
+    scope = REST[REST.index("[units.scope]") :]
+    if way != "swapped":  # else the scope's entry has the supply's number
+        scope = scope.replace(RIGHT, "7654321")
     path = write_bench(tmp_path, supply + scope)
     async with served(path) as (app, client):
         await settle(app)
         found = text(await client.call_tool("supply_status"))
         assert f"expected '{WRONG}', found '{RIGHT}'" in found
         whole = await table(client, "supply")
-        await operated("scope", {})(app, client, None)  # on another instrument
-        if way == "change":
-            # The second time, the journal holds the first edit under its name.
-            for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
-                before = {"instrument_serial": old}
-                taken = {"instrument_serial": "7654321"}
-                refused = await edit(client, "supply", before=before, after=taken)
-                assert refused.is_error and "scope already has" in text(refused)
-                after = {"instrument_serial": new}
-                done = edited(await edit(client, "supply", before=before, after=after))
-                assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
-        else:
+        if way != "swapped":
+            await operated("scope", {})(app, client, None)  # on another instrument
+        if way == "added":  # and not loaded yet; a scope has no outputs
+            new = {**await table(client, "scope"), "usb_serial": "7654322"}
+            new["instrument_serial"] = WRONG
+            edited(await edit(client, "scope2", after=new))
+            done = edited(await change(client, "scope2", WRONG, RIGHT))
+            assert "outputs" not in done["next"]
+        if way == "remove":
             assert (await edit(client, "supply", before=whole)).is_error
             done = edited(await remove_unread(client, "supply"))
             after = {**whole, "instrument_serial": RIGHT}
             edited(await edit(client, "supply", after=after))
+        else:
+            # The second time, the journal holds the first edit under its name.
+            for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
+                done = edited(await change(client, "supply", old, new))
+                assert done["changes"] == [f'instrument_serial: "{old}" → "{new}"']
         assert NEVER_CONTROLLED in done["next"]
+        if way == "failed":  # one more edit, which changes nothing
+            await the_rename_fails(app, client, monkeypatch)
+            assert "no room" in text(await change(client, "supply", RIGHT, WRONG))
         # An instrument with the old serial turns up before the restart.
         app.sims["supply"].serial = WRONG
         with pytest.raises(AssertionError, match="Until Beamfind restarts, you can"):
@@ -148,6 +162,11 @@ async def no_journal(app, client, monkeypatch):
     app.journal.audit(None, "afg", "OUTPUT1:STATE ON", None, [], op_id="1")
 
 
+async def an_emptied_journal(app, client, monkeypatch):
+    await no_journal(app, client, monkeypatch)
+    app.journal._intents.touch()
+
+
 async def an_unreadable_journal(app, client, monkeypatch):
     app.journal._intents.mkdir()
 
@@ -169,7 +188,8 @@ CASES = [
     (operated("old", {}), "doesn't say which serial"),
     (a_timer, "afg CH1's timer is pending"),
     (a_damaged_line, "line 1 isn't a record"),
-    (no_journal, "is missing"),
+    (no_journal, "holds no record"),
+    (an_emptied_journal, "holds no record"),
     (an_unreadable_journal, "can't read it"),
     (held, "another session"),
     (taken_back, "took afg's front panel back"),
@@ -196,8 +216,7 @@ async def test_a_serial_or_an_unread_entry_stays_if_beamfind_may_have_controlled
         await settle(app)
         await missing(app, client, monkeypatch)
         if action == "change":
-            before, after = ({"instrument_serial": s} for s in (WRONG, "7654321"))
-            refused = await edit(client, "afg", before=before, after=after)
+            refused = await change(client, "afg", WRONG, "7654321")
         else:
             refused = await remove_unread(client, "afg")
         assert refused.is_error and reason in text(refused), text(refused)

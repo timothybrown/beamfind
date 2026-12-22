@@ -538,9 +538,9 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
   - The instrument hasn't passed its identity check since the service started.
   - No timer stands for it.
   - The journal can be read whole, with no damaged line.
-  - The journal has no energizing operation, even a failed one, under the instrument's name, or its old or new serial. One that recorded no serial counts too, unless its name is still another instrument's in the bench file.
+  - The journal has no energizing operation, even a failed one, under the instrument's name, or its old or new serial. One that recorded no serial counts too, unless the bench file now uses that name for a different instrument.
 
-  Beamfind hasn't read the outputs of such an instrument, so they could be on. Look at the instrument. If Beamfind refuses and can't read the instrument either, check that its outputs are off and [edit the file by hand](#editing-the-file-by-hand).
+  The edit doesn't read the outputs, so they could be on. Look at the instrument. If Beamfind refuses and can't read the instrument either, check that its outputs are off and [edit the file by hand](#editing-the-file-by-hand).
 
 Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every switchable output is confirmed off, all reservations and arming grants have ended, and no other tool is running. An instrument that Beamfind can't reach [has a rule of its own](#updating). Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
