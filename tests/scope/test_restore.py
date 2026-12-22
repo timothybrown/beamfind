@@ -8,6 +8,7 @@ the server sends and reads, not what the scope does with it.
 """
 
 import json
+import re
 
 import pytest
 import scope.bench as bench_module
@@ -1254,13 +1255,40 @@ async def test_digital_restore_unread_edge_level(bench):
         } in out["changed"]
 
 
-async def test_digital_restore_refuses_dpo_before_io(bench):
-    async with bench(model="DPO2024B") as (client, sim, _tap, app, _):
-        for setting in [
-            ":SEL:D0 1",
-            ":TRIG:A:LOGI:INP:CLOC:SOU NON",
-            ":TRIG:A:EDGE:SOU D1",
-        ]:
-            await refused_before_io(
-                client, sim, app, keep(app, RUNNING + ";" + setting), "DPO2024B"
+@pytest.mark.parametrize("active", [True, False])
+async def test_dpo_restores_own_analog_logic_setup(bench, active):
+    async with bench(model="DPO2024B") as (client, sim, tap, _app, _):
+        sim.trigger_type = "LOG" if active else "EDG"
+        # A saved edge setup can include inactive analog logic (Prog 2-289).
+        inactive = b";:TRIG:A:LOGI:CLA LOGIC;FUNC AND;:TRIG:A:LOGI:INP:CH1 X"
+        if not active:
+            # The DPO simulator doesn't model these saved settings. Model
+            # their round trip behind the tap, which sees the complete write.
+            class AnalogLogicSetup(DeviceTap):
+                def handle(self, message):
+                    if message.startswith(b"*RST"):
+                        assert message.endswith(inactive + b"\n")
+                        message = message.removesuffix(inactive + b"\n") + b"\n"
+                    super().handle(message)
+
+            tap.device = AnalogLogicSetup(sim)
+            tap.rewrite = lambda w: (
+                (lambda data: data.rstrip() + inactive + b"\n") if w == SAVE else None
             )
+        saved = await snapshot(client)
+        tap.rewrite = None
+        sim.trigger_type = "EDG" if active else "LOG"
+        out = await restored(client, saved)
+        assert sim.trigger_type == ("LOG" if active else "EDG")
+        assert not any("Undefined header" in note for note in out["notes"]), out[
+            "notes"
+        ]
+        assert {
+            "setting": "trigger.type",
+            "before": "edge" if active else "logic",
+            "after": "logic" if active else "edge",
+        } in out["changed"]
+        if not active:
+            assert any(w.endswith(inactive.decode()) for w in tap.received)
+        queries = [w for w in tap.received if w.endswith("?")]
+        assert not any(re.search(r"LOGI|DIGital|\bD\d+\b", w) for w in queries)

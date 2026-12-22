@@ -2284,7 +2284,6 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     first = True
     targets = {}
     clock_source = None
-    requires_digital = False
     out = []
     for unit in units:
         if not unit.strip(" "):  # an empty message unit: nothing to send
@@ -2346,13 +2345,6 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             targets[listed] = _setting_number(value)
         if listed == ":TRIG:A:LOGI:INP:CLOC:SOU":
             clock_source = _clock_source(value)
-        # Inspect resolved paths and arguments, never the text inside a label.
-        if (
-            re.search(r":(?:D[0-9]+|DIG|LOGI)(?:$|:)", listed)
-            or re.fullmatch(r"D[0-9]+|DIG(?:ITAL)?", value.upper())
-            or (listed.endswith(":TYP") and value.upper() in ("LOG", "LOGIC"))
-        ):
-            requires_digital = True
         out.append(f"{before}{header}{gap}{value}{after}")
     if ":ACQ:STATE" not in seen:
         return refuse(
@@ -2372,7 +2364,6 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
         model_hint=None,
         targets=tuple((path, v) for path, v in targets.items() if v is not None),
         clock_source=clock_source,
-        requires_digital=requires_digital,
     )
 
 

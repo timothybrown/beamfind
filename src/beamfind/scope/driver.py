@@ -2740,11 +2740,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         worker = call.app.workers[unit]
         identity = worker.state.identity
         if identity is not None:  # else checked once identified
-            self._check_origin(record, identity, check)
+            self._check_origin(record, identity)
 
         def check_origin(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
-            self._check_origin(record, ctx.unit.identity, check)
+            self._check_origin(record, ctx.unit.identity)
 
         def restore(ctx: SequenceContext) -> SetupRestoreOut:
             return self._restore(ctx, record, check)
@@ -2767,9 +2767,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return result
 
-    def _check_origin(
-        self, record: SetupRecord, identity: Identity | None, check: LearnCheck
-    ) -> None:
+    def _check_origin(self, record: SetupRecord, identity: Identity | None) -> None:
         """Refuse a setup kept from another model or firmware than the scope
         identified now: the learn string's headers and ranges are the
         firmware's."""
@@ -2787,11 +2785,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     f"restore a setup kept from this scope as it is now"
                     f" ({unit}_setup_list), or set it with {unit}_configure"
                 ),
-            )
-
-        if check.requires_digital and not identity.row.digital_channels:
-            raise ToolError(
-                f"{model} has no digital lines for setup {record.id}", unit=unit
             )
 
     def _restore_warnings(
