@@ -71,7 +71,7 @@ Beamfind drives power supplies, generators, oscilloscopes and meters. [INSTRUMEN
 - **Supply** — Keithley 2230-30-1, firmware 1.15-1.03, on a USB 2.0 hub.
 - **Scope** — Tektronix MSO2024B, firmware v1.56.
 - **Meter** — Tektronix DMM4020, firmware 2.5 D2.0.
-- **Generator** — Tektronix AFG2021, firmware 1.1.9. Beamfind drove it remotely, with nobody at the bench: settings, approved and granted turn-ons, live changes, the timer, turn-offs, limits, a triggered burst and a short waveform upload. That didn't test the panel, a power cycle, a stuck USB link or playing a waveform.
+- **Generator** — Tektronix AFG2021, firmware 1.1.9. Beamfind drove it remotely, with nobody at the bench: settings, approved and granted turn-ons, live changes, the timer, turn-offs, limits, a triggered burst and a short waveform upload. It has since played an uploaded waveform of 131,072 points. Its power switch stopped CH1 and Trigger Out (0 V), and Beamfind then reported the output as unknown. Switched back on, the generator came up with CH1 off, and Beamfind reconnected by itself, turned it off and read it off. The rest of the panel and a stuck USB link are still untested.
 - **Load** — OWON OEL1520, firmware V1.5.0. Test scripts checked its commands, replies and automatic shutoff on the bench. Beamfind itself has only run a simulated load so far.
 - **Start-up**, from launching the ssh command to the tool list: about 1 s with the service stopped, 0.3 s with it running.
 
