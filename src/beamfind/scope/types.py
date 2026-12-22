@@ -524,6 +524,8 @@ class LearnCheck:
     model_hint: str | None
     # Numeric restore targets by the family's resolved learn-string paths.
     targets: tuple[tuple[str, float], ...] = ()
+    clock_source: str | None = None
+    requires_digital: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):

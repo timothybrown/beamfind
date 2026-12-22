@@ -142,6 +142,7 @@ from beamfind.scope.capture import (
 )
 from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
+    LOGIC_NOTE,
     ConfigureIn,
     ConfigureOut,
     Setting,
@@ -206,14 +207,14 @@ ARM_PERMITS: tuple[str, ...] = get_args(ArmPermit)
 SETUP_SEQUENCE_S = 30.0
 # Allow for a full set of channel readings on a four-channel model.
 STATUS_SEQUENCE_S = 30.0
-# The plan's number for a restore: the readings before and after, the SET? that
-# keeps what it replaces, and the send with its wait (the family's, such as the
-# Tek's 30 s identity read after a silence of about 10.5 s, bench).
-RESTORE_SEQUENCE_S = 60.0
+# Allow for both sets of readings, SET? and the send with its identity wait.
+# The 48 additional line readings on each side get another status window.
+ANALOG_RESTORE_S = 60.0
+RESTORE_SEQUENCE_S = ANALOG_RESTORE_S + STATUS_SEQUENCE_S
 # A setting the read-back couldn't read, in a restore's report.
 NOT_READ = "not read"
 # A setting that has no value as read, such as an edge trigger's level on a
-# source that isn't a channel (LINE, AUX, a digital one), in a restore's report.
+# source without an adjustable level (LINE), in a restore's report.
 DOESNT_APPLY = "doesn't apply"
 
 
@@ -1516,7 +1517,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not self.probe_ratio_settable(ctx, ch):
             raise ToolError(f"{ch}'s probe ratio can't be set", unit=self.unit.name)
 
-    def digital_get(self, ctx: SequenceContext) -> DigitalSettings:
+    def digital_get(
+        self, ctx: SequenceContext, *, timebase: bool = True
+    ) -> DigitalSettings:
         """Read the digital settings of a model with digital inputs."""
         raise Unsupported("This scope has no digital lines")
 
@@ -1730,11 +1733,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             self._channels(ctx), self.running(ctx), self.trigger_state(ctx)
         )
 
-    def _status(self, ctx: SequenceContext) -> ScopeStatus:
+    def _status(self, ctx: SequenceContext, *, restoring: bool = False) -> ScopeStatus:
         channels = self._channels(ctx)
         identity = ctx.unit.identity
         assert identity is not None
-        digital = self.digital_get(ctx) if identity.row.digital_channels else None
+        digital = (
+            self.digital_get(ctx, timebase=not restoring)
+            if identity.row.digital_channels
+            else None
+        )
         timebase = self.timebase_get(ctx)
         trigger = self.trigger_get(ctx)
         acquisition = self.acquisition_get(ctx)
@@ -1779,8 +1786,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Check the scope's settings and status without changing them.
         Read the channels, digital lines where fitted, timebase, trigger and
-        acquisition without interrupting a pending arm. The trigger fields source, slope and level_v are omitted
-        unless the trigger type reads as edge. Pattern shows when, state shows
+        acquisition without interrupting a pending arm. The trigger fields
+        source, slope and level_v are omitted unless the trigger type reads
+        as edge. Pattern shows when, state shows
         the clock, and logic means the active conditions can't be described.
         A null reading is unavailable or inapplicable. An unread trigger state
         is "unknown". See notices for what the trigger reply can establish.
@@ -1859,8 +1867,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Pattern takes when ("true" by default, or longer_than_s or shorter_than_s).
         State takes a clock with a separate line and rising or falling edge.
         Use digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl or ecl).
-        Probe ratio is attenuation (10 for a 10× probe). The first change in a lease saves the
-        setup. Compare requested with accepted, the read-back or "not read".
+        Probe ratio is attenuation (10 for a 10× probe). The first change in
+        a lease saves the setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.
         Use <instrument>_status for trigger state and its limitations."""
         worker = call.app.workers[self.unit.name]
@@ -2730,21 +2738,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ),
             )
         worker = call.app.workers[unit]
-        if worker.state.identity is not None:  # else checked once identified
-            self._check_origin(record, worker.state.identity)
+        identity = worker.state.identity
+        if identity is not None:  # else checked once identified
+            self._check_origin(record, identity, check)
 
         def check_origin(ctx: SequenceContext) -> None:
             # Identification may have changed while the request waited.
-            self._check_origin(record, ctx.unit.identity)
+            self._check_origin(record, ctx.unit.identity, check)
 
         def restore(ctx: SequenceContext) -> SetupRestoreOut:
             return self._restore(ctx, record, check)
 
+        deadline = RESTORE_SEQUENCE_S
+        if identity is not None and not identity.row.digital_channels:
+            deadline = min(deadline, ANALOG_RESTORE_S)
         result = await self.sequence_call(
             call,
             restore,
             label="setup_restore",
-            deadline_s=RESTORE_SEQUENCE_S,
+            deadline_s=deadline,
             writes=True,
             before_framing=check_origin,
         )
@@ -2755,7 +2767,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return result
 
-    def _check_origin(self, record: SetupRecord, identity: Identity | None) -> None:
+    def _check_origin(
+        self, record: SetupRecord, identity: Identity | None, check: LearnCheck
+    ) -> None:
         """Refuse a setup kept from another model or firmware than the scope
         identified now: the learn string's headers and ranges are the
         firmware's."""
@@ -2775,6 +2789,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ),
             )
 
+        if check.requires_digital and not identity.row.digital_channels:
+            raise ToolError(
+                f"{model} has no digital lines for setup {record.id}", unit=unit
+            )
+
     def _restore_warnings(
         self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
     ) -> list[str]:
@@ -2787,7 +2806,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         body = check.body
         assert body is not None
         unit = self.unit.name
-        before = self._status(ctx)
+        before = self._status(ctx, restoring=True)
         # One SET? for both saves: what this restore replaces, for replay,
         # then, on the lease's first write, its automatic save, last before the
         # send as for every write (so a refused save keeps no automatic one).
@@ -2825,7 +2844,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # The count kept is evidence only if read settled after the write
             # (the bench's restore silence is far longer than that).
             settled = ctx.clock() >= at_stop.at + COUNT_SETTLE_S
-            after = self._status(ctx)
+            after = self._status(ctx, restoring=True)
             warnings = self._restore_warnings(ctx, check, after)
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)
@@ -2835,6 +2854,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 e.add_note(undo)
             raise
         self._remember_restored_channels(before, after, at_stop, count)
+        if (
+            after.trigger.type in ("pattern", "state", "logic")
+            and after.digital is not None
+        ):
+            warnings.append(LOGIC_NOTE)
         result = SetupRestoreOut(
             restored=SetupInfo.of(record),
             replaced=SetupInfo.of(replaced),
@@ -2860,8 +2884,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         one whose run state before the write is unread. The restore watch
         starts from ``count``, the count it kept read settled, if any."""
         unseen = " and no later acquisition has been observed"
-        for ch, channel in before.channels.items():
-            enabled = None if after is None else after.channels[ch].enabled
+        current = after.inputs() if after is not None else {}
+        for ch, channel in before.inputs().items():
+            enabled = current[ch].enabled if ch in current else None
             if channel.enabled is not True and enabled is not False:
                 action = (
                     "turned on"
@@ -2943,7 +2968,8 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
     A known non-edge type rules out all edge fields. A known non-channel
     edge source rules out only the level. Unread values stay unknown."""
     flat: dict[str, object] = {}
-    for ch, settings in status.channels.items():
+    inputs = status.inputs()
+    for ch, settings in inputs.items():
         for f in dataclasses.fields(settings):
             flat[f"{ch}.{f.name}"] = getattr(settings, f.name)
     for name, part in (
@@ -2961,10 +2987,20 @@ def _settings(status: ScopeStatus) -> dict[str, object]:
         source = status.trigger.source
         if (
             source is not None
-            and source not in status.channels
+            and source not in inputs
             and status.trigger.level_v is None
         ):
             flat["trigger.level_v"] = DOESNT_APPLY
+    if status.digital is not None:
+        kind = status.trigger.type
+        if kind not in ("pattern", "state"):
+            missing = None if kind in (None, "logic") else DOESNT_APPLY
+            for field in ("pattern", "when", "clock"):
+                flat[f"trigger.{field}"] = missing
+        elif kind == "pattern":
+            flat["trigger.clock"] = DOESNT_APPLY
+        else:
+            flat["trigger.when"] = DOESNT_APPLY
     return flat
 
 
@@ -3020,6 +3056,10 @@ class ScopeStatus(ToolResult):
     saved_setup_id: str | None
     outputs: list[str]
     pending_arm: ArmView | None
+
+    def inputs(self) -> dict[str, ChannelSettings | LineSettings]:
+        """Physical inputs for the change list and the on-screen record check."""
+        return self.channels | (self.digital.lines if self.digital else {})
 
     @field_serializer("trigger")
     def _trigger_fields(self, trigger: TriggerSettings) -> dict:

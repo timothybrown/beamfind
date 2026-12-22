@@ -1055,13 +1055,18 @@ class TekMSO2000Family(ScopeDriver):
             threshold_v=_setting_number(self._q(ctx, "digital.threshold", n)),
         )
 
-    def digital_get(self, ctx: SequenceContext) -> DigitalSettings:
+    def digital_get(
+        self, ctx: SequenceContext, *, timebase: bool = True
+    ) -> DigitalSettings:
         row = self._row(ctx)
         if not row.digital_channels:
             raise ToolError(
                 f"{row.idn_model} has no digital lines", unit=self.unit.name
             )
         lines = {f"D{n}": self._line_get(ctx, n) for n in range(row.digital_channels)}
+        if not timebase:
+            # Neither derived value is a setting in a restore's change list.
+            return DigitalSettings(lines, None, None)
         # Both replies use engineering notation (bench 2026-12-21, Prog 2-168).
         length = _positive(_number(ctx.query("horizontal.digital_record")))
         return DigitalSettings(
@@ -1841,6 +1846,24 @@ class TekMSO2000Family(ScopeDriver):
                         self._q(ctx, "trigger.level", self._channel(ctx, ch))
                     )
                 compare(path, f"{ch} trigger level", level, bounds, " V")
+        # A saved state can lose its clock when the setup later sets the
+        # clock line's input (User p. 68, SET? order on 2026-12-21).
+        saved = check.clock_source
+        if saved is not None and after.digital is not None:
+            trigger = after.trigger
+            if trigger.type == "state":
+                actual = trigger.clock.split()[0]
+            elif trigger.type == "pattern":
+                actual = "NONE"
+            elif trigger.type == "logic" or saved != "NONE":
+                actual = _clock_source(ctx.query("logic.clock_source"))
+            else:
+                return warnings
+            if saved != actual:
+                warnings.append(
+                    f"Restore warning for logic clock source, saved as {saved}"
+                    f" and read back as {actual or 'not read'}."
+                )
         return warnings
 
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
@@ -2146,6 +2169,13 @@ def _path(header: str, group: str | None) -> str | None:
     return None if group is None else f"{group}:{header}"
 
 
+def _clock_source(text: str) -> str | None:
+    source = _upper(text)
+    if source in ("NON", "NONE"):
+        return "NONE"
+    return source if re.fullmatch(r"CH[1-4]|D(?:[0-9]|1[0-5])", source) else None
+
+
 def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     def refuse(problem: str) -> LearnCheck:
         return LearnCheck(ok=False, problem=problem, body=None, model_hint=None)
@@ -2163,6 +2193,8 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
     seen: set[str] = set()
     first = True
     targets = {}
+    clock_source = None
+    requires_digital = False
     out = []
     for unit in units:
         if not unit.strip(" "):  # an empty message unit: nothing to send
@@ -2222,6 +2254,15 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
             r":(?:CH[1-4]:(?:OFFS|SCA|PRO:GAIN)|TRIG:A:LEV:CH[1-4]|HOR:SCA)", listed
         ):
             targets[listed] = _setting_number(value)
+        if listed == ":TRIG:A:LOGI:INP:CLOC:SOU":
+            clock_source = _clock_source(value)
+        # Inspect resolved paths and arguments, never the text inside a label.
+        if (
+            re.search(r":(?:D[0-9]+|DIG|LOGI)(?:$|:)", listed)
+            or re.fullmatch(r"D[0-9]+|DIG(?:ITAL)?", value.upper())
+            or (listed.endswith(":TYP") and value.upper() in ("LOG", "LOGIC"))
+        ):
+            requires_digital = True
         out.append(f"{before}{header}{gap}{value}{after}")
     if ":ACQ:STATE" not in seen:
         return refuse(
@@ -2240,6 +2281,8 @@ def _learn_check(text: str, headers: frozenset[str]) -> LearnCheck:
         body=body,
         model_hint=None,
         targets=tuple((path, v) for path, v in targets.items() if v is not None),
+        clock_source=clock_source,
+        requires_digital=requires_digital,
     )
 
 
