@@ -1600,6 +1600,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         elif entry == "channel.output":
             bit = _bit(reply)
             seen.output("unknown" if bit is None else "on" if bit else "off")
+            ctx.unit.read_outputs({name: "on"} if bit else {})
         else:
             return
         self._publish_explanations(ctx, name)
@@ -2517,6 +2518,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ]
         ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
+        ctx.unit.read_outputs(
+            {name: c["live"] for name, c in ctx.unit.snapshot["channels"].items()}
+        )
         stopped = self._turning_off is ctx
         if not stopped:
             # A blank channel (e.g. CH2 in series) has no off verdict. A
@@ -3426,7 +3430,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
         master = _bit(ctx.query("output.state"))
-        live = self._channel_live(ctx, master)
+        live = channel["live"] = self._channel_live(ctx, master)
         if live != "off":
             raise _CapEnableRefused(
                 live,
@@ -3894,7 +3898,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         the health when it isn't OK. Without a snapshot all outputs are unknown.
         With panel access, only an on read after the last change of control
         still counts. An off needs the idle check's own successful read or a
-        continuous hold."""
+        continuous hold. While the supply can't be reached, the idle check goes by
+        ``maybe_on`` instead."""
+        if state.unreachable:
+            return []
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         if not trust_off and (
             state.remote_since is None
@@ -5828,7 +5835,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return
         self._select(ctx, name)
         master = _bit(ctx.query("output.state"))
-        live = self._channel_live(ctx, master)
+        live = channel["live"] = self._channel_live(ctx, master)
         if live != "off":
             raise ToolError(
                 f"{name}'s cap wasn't written because the channel reads {live}",

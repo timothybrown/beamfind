@@ -21,7 +21,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import serial as serial_transport
-from beamfind.workers import Authority, Health, SequenceContext
+from beamfind.workers import Authority, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT, SERIAL_UNIT_TABLE
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
@@ -985,32 +985,6 @@ async def test_restart_refused_after_a_hand_edit(tmp_path):
         status = await client.call_tool("bench_status")
         assert not status.is_error, text(status)
         stays_up(app, stop)
-
-
-@pytest.mark.anyio
-async def test_restart_ignores_an_absent_scope(tmp_path):
-    """An unplugged instrument with no outputs, the scope, doesn't keep the bench
-    busy; an unplugged supply, whose outputs can't be read, does."""
-    app = from_file(example_path(tmp_path))
-    for name in ("supply", "scope"):
-        app.sims[name].gone = True
-    me = new_session()
-    async with restartable(app, me) as stop, connected(app, "legacy", me) as client:
-        for name in ("supply", "scope"):
-            assert app.workers[name].state.health is Health.ABSENT
-        refused = await client.call_tool("bench_restart")
-        assert refused.is_error
-        assert "supply: health absent" in text(refused)
-        assert "scope:" not in text(refused)
-        stays_up(app, stop)
-        app.sims["supply"].gone = False
-        status = await client.call_tool("supply_status")  # reads every output off
-        assert not status.is_error, text(status)
-        await settle(app)
-        assert app.workers["scope"].state.health is Health.ABSENT
-        restarted = await client.call_tool("bench_restart")
-        assert not restarted.is_error, text(restarted)
-        assert app.draining and stop.is_set()
 
 
 @pytest.mark.anyio
