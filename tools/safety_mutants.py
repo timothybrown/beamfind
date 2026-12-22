@@ -2801,7 +2801,7 @@ MUTANTS = (
         "GEN_LIVE_UNCOVERED",
         "a live generator configure is accepted with no cover, bounded by the limits"
         " alone",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2817,6 +2817,13 @@ MUTANTS = (
                 "            return None\n",
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[live_configure_outside_the_cover_"
+                "or_another_sessions_is_refused_naming_set_live]"
+            ),
+        ),
+        "assert result.is_error, result.structured_content",
     ),
     Mutant(
         "GEN_LIVE_FINAL_STATE_ONLY",
@@ -2862,8 +2869,15 @@ MUTANTS = (
     Mutant(
         "GEN_TIMER_NEVER_FIRES",
         "the generator's service timer never claims a due turn-off",
-        "ScopeNoTrouble",
+        None,
         ((_GEN_TIMER, _GEN_CLAIM, "                if True:\n"),),
+        (
+            (
+                "tests/generator/test_timer.py::"
+                "test_a_due_turn_off_retries_until_read_off_with_a_standing_notice"
+            ),
+        ),
+        'assert [a.result for a in attempts] == ["unknown"]',
     ),
     Mutant(
         "GEN_REPLAY_DROPS_OVERDUE",
@@ -2907,7 +2921,7 @@ MUTANTS = (
     Mutant(
         "GEN_EXTERNAL_SOURCE",
         "a direct set of an external modulation source passes the generator",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _TEK_AFG,
@@ -2915,6 +2929,14 @@ MUTANTS = (
                 '            False\n            and wire.endswith(":SOURCE")\n',
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::"
+                "test_lock_and_external_values_are_refused_on_every_route"
+                "[SOUR1:AM:SOUR EXT]"
+            ),
+        ),
+        "assert reason in said and not r.tap.received",
     ),
     Mutant(
         "GEN_LOWER_LOOSENS",
@@ -3262,7 +3284,7 @@ MUTANTS = (
     Mutant(
         "LOAD_READING_KEPT",
         "a new connection to the load starts from the last off that it read",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3278,6 +3300,10 @@ MUTANTS = (
                 ),
             ),
         ),
+        _load_check(
+            "an_ordinary_call_checks_for_a_takeover_before_taking_remote",
+        ),
+        'assert (await r.status())["outputs"] == {"INPUT": "unknown"}',
     ),
     Mutant(
         "LOAD_TIMER_UNRECORDED",
