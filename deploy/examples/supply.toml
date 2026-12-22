@@ -9,6 +9,7 @@
 driver = "keithley2230"         # for a 2220 too: take CH3 out of both tables below
 usb_serial = "1234567"          # the USB device's serial number, from bench_scan
 instrument_serial = "1234567"   # the supply's own, from its label or menus
+timer_default_s = 600           # the timer the preview proposes, in seconds
 wiring_date = 2026-12-22        # the date you checked the wiring below
 
 # The most Claude may set on each channel. "none" allows the channel's full rating.
