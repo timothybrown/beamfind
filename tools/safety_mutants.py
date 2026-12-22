@@ -3284,7 +3284,7 @@ MUTANTS = (
     Mutant(
         "LOAD_READING_KEPT",
         "a new connection to the load starts from the last off that it read",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3300,6 +3300,10 @@ MUTANTS = (
                 ),
             ),
         ),
+        _load_check(
+            "an_ordinary_call_checks_for_a_takeover_before_taking_remote",
+        ),
+        'assert (await r.status())["outputs"] == {"INPUT": "unknown"}',
     ),
     Mutant(
         "LOAD_TIMER_UNRECORDED",

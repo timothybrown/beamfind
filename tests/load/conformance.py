@@ -495,6 +495,10 @@ async def an_ordinary_call_checks_for_a_takeover_before_taking_remote(r):
     r.mark()
     await r.tool("command_query", instrument="load", command=a.query)
     assert r.sent == [a.query]
+    # So on a new connection, the input is still unknown after one.
+    await r.unplug()
+    assert not (await r.direct(a.identify)).is_error
+    assert (await r.status())["outputs"] == {"INPUT": "unknown"}
 
 
 async def a_takeover_ends_the_lease_and_nothing_takes_remote_back(r):
