@@ -243,13 +243,14 @@ def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
 def test_mutants_m7_and_k_break_recoverys_gate():
     """Recovery's live clear (R67) needs an identity accepted on this connection,
     independent mode proven in the failing framing, and no sign of local mode. M7
-    drops the whole gate, and K only the identity condition. The driver's regressions
-    judge both on each layout, at the assertion that nothing was cleared."""
+    drops the whole gate, so one test for each condition judges it on each layout. K
+    drops only the identity condition. Both are judged at the assertion that nothing
+    was cleared."""
     m7, k = safety_mutants.BY_NAME["M7"], safety_mutants.BY_NAME["K"]
     [(path, gate, whole)] = m7.edits
     assert path == SUPPLY_DRIVER and m7.machine is None
     assert whole == gate.replace("if not off_verified and", "if False and")
-    assert m7.expect == "assert rig.sim.clear_log == []" and len(m7.groups) == 2
+    assert m7.expect == "assert rig.sim.clear_log == []" and len(m7.groups) == 6
     assert "1.15-1.03" not in m7.breaks and "firmware" not in m7.breaks
     [(path, old, new)] = k.edits
     assert path == SUPPLY_DRIVER and old == gate and k.machine is None

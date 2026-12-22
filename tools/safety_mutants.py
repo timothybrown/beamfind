@@ -346,6 +346,25 @@ _GATE = (
     "            and self._local_sign is not ctx\n"
     "        ):\n"
 )
+# Each condition the gate needs, on each layout, in a group of its own: the identity,
+# the mode proven in the failing framing, and no sign of local mode.
+_GATE_TESTS = tuple(
+    (f"{_BASE}::{test}",)
+    for test in (
+        "test_recover_after_a_refused_identity_quarantines[2230-garbled]",
+        "test_recover_after_a_refused_identity_quarantines[2220-garbled]",
+        "test_recover_refuses_evidence_from_before_local_in_same_item[2230-status]",
+        "test_recover_refuses_evidence_from_before_local_in_same_item[2220-status]",
+        (
+            "test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+            "[2230-NONE, Menu in the check-nothing relit]"
+        ),
+        (
+            "test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+            "[2220 after a hold-NONE, Menu in the check-nothing relit]"
+        ),
+    )
+)
 # An off check that reads every output off grants recovery's off licence only with
 # no sign of local mode since the latest remote proof passed.
 _LICENCE_AFTER_A_SIGN = (
@@ -732,9 +751,7 @@ MUTANTS = (
         " read in the failing sequence)",
         None,
         ((_KEITHLEY, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
-        _on_each_layout(
-            f"{_BASE}::test_recover_after_a_refused_identity_quarantines[{{layout}}-garbled]"
-        ),
+        _GATE_TESTS,
         "assert rig.sim.clear_log == []",
     ),
     Mutant(
@@ -2243,7 +2260,7 @@ MUTANTS = (
         _on_each_layout(
             f"{_BASE}::test_cap_notices_only_for_managed_channels[{{layout}}]"
         ),
-        'assert {key for key in rig.driver._conditions if key.startswith("cap-kept:")} == {',
+        "assert rig.sim.channels[managed].vlimit == 3",
     ),
     Mutant(
         "SETUP_RAISE_AT_OUTPUT_ON",
@@ -2922,7 +2939,7 @@ MUTANTS = (
                 "envelope_or_an_envelope_outside_the_limits]"
             ),
         ),
-        'assert preview["arguments"] is None and why in preview["blocked"][0]',
+        "assert r.adapter.on not in r.tap.received[mark:]",
     ),
     Mutant(
         "GEN_GRANT_HIGH_ONLY",

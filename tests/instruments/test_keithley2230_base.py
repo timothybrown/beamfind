@@ -1086,6 +1086,7 @@ async def test_cap_notices_only_for_managed_channels(make_rig, unit_config, layo
     rig.sim.panel_set_vlimit("CH1", 5, True)
     rig.sim.panel_set_vlimit(managed, 3, True)
     await rig.initialize()
+    assert rig.sim.channels[managed].vlimit == 3
     status = await rig.call("status")
     assert status.channels["CH1"].cap == "found, not managed by Beamfind"
     assert {key for key in rig.driver._conditions if key.startswith("cap-kept:")} == {

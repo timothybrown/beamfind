@@ -510,6 +510,7 @@ async def test_raise_order(bench, capped, change):
         app.bench_file._on_rename = renamed
         mark = len(sim.sent)
         result = await raise_to(app, client, {capped: change})
+        assert events, text(result)
         writes, journal_at = cap_writes(sim, mark), events[0][1]
         assert [s.text for s in writes if s.seq < journal_at] == []
         assert not result.is_error, text(result)
