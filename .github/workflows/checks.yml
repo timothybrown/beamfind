@@ -1,0 +1,147 @@
+# The four checks in DEVELOPMENT.md, split into jobs that run side by side.
+# Pull requests and pushes to main run them at the light property setting.
+# release.yml calls this file with "full".
+name: Checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      property:
+        description: How deep the property machines go
+        type: choice
+        options: [light, full]
+        default: light
+  workflow_call:
+    inputs:
+      property:
+        type: string
+        required: true
+
+# A pull request's code runs here, so nothing in this file may have write access
+# or use a secret.
+permissions:
+  contents: read
+
+# A new push to a pull request stops the run it replaces. Other runs finish.
+concurrency:
+  group: checks-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
+env:
+  BEAMFIND_PROPERTY: ${{ inputs.property || 'light' }}
+  UV_LOCKED: "1" # fail if uv.lock doesn't match pyproject.toml
+  UV_PYTHON_PREFERENCE: only-managed
+
+defaults:
+  run:
+    shell: bash # with pipefail, which the default shell leaves out
+
+jobs:
+  tests:
+    name: Tests (${{ matrix.part }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # Every test runs in exactly one part. The last part takes whatever the
+        # others don't name, so a new test file can't be left out: when you give a
+        # path to another part, ignore it there.
+        include:
+          - part: supply machines
+            select: tests/test_safety_property.py
+          - part: scope machines
+            select: tests/test_scope_property.py
+          - part: instruments and scope
+            select: tests/instruments tests/scope
+          - part: everything else
+            select: >-
+              --ignore=tests/test_safety_property.py
+              --ignore=tests/test_scope_property.py
+              --ignore=tests/instruments
+              --ignore=tests/scope
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - run: uv sync
+      - name: Run pytest
+        env:
+          SELECT: ${{ matrix.select }}
+        run: |
+          # Hypothesis switches to fixed examples when it sees either of these, and
+          # the property machines should draw new ones, as they do anywhere else.
+          unset CI GITHUB_ACTIONS
+          # SELECT is several arguments, so it isn't quoted.
+          # shellcheck disable=SC2086
+          uv run pytest -W error $SELECT | tee "$RUNNER_TEMP/pytest.txt"
+          if ! grep -q "^property machines: $BEAMFIND_PROPERTY " "$RUNNER_TEMP/pytest.txt"; then
+            echo "::error::pytest didn't print 'property machines: $BEAMFIND_PROPERTY'"
+            exit 1
+          fi
+
+  mutants:
+    name: Mutation check (${{ matrix.part }} of 2)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - run: uv sync
+      - name: Run every second mutant
+        env:
+          PART: ${{ matrix.part }}
+        run: |
+          unset CI GITHUB_ACTIONS # as in the tests
+          uv run python tools/safety_mutants.py --list > "$RUNNER_TEMP/mutants.txt"
+          mapfile -t names < <(awk -v part="$PART" 'NR % 2 == part % 2 { print $1 }' "$RUNNER_TEMP/mutants.txt")
+          echo "${#names[@]} of $(wc -l < "$RUNNER_TEMP/mutants.txt") mutants"
+          uv run python tools/safety_mutants.py "${names[@]}"
+
+  style:
+    name: Ruff
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: latest-known
+          require-checksums: true
+      - run: uv sync
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+        if: ${{ !cancelled() }}
+
+  # One name to require before a merge, whatever the parts above are called.
+  # It must always run, because GitHub counts a skipped check as passed.
+  all:
+    name: All checks
+    if: always()
+    needs: [tests, mutants, style]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          echo "tests, mutation check, ruff: $RESULTS"
+          [ "$RESULTS" = "success success success" ]
