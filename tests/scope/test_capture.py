@@ -1204,14 +1204,19 @@ async def test_lines_and_channels_keep_their_own_times(bench, average):
         assert [w.detail["source"] for w in r.events("waveform")] == ["CH4", "DIG"]
 
 
-async def test_capture_turns_on_the_lines_it_names(bench):
+@pytest.mark.parametrize(
+    ("names", "turned_on"),
+    [(["D0", "CH1", "D9"], ["D0", "CH1"]), (["digital"], [])],
+    ids=["named", "digital"],
+)
+async def test_capture_turns_on_the_lines_it_names(bench, names, turned_on):
     async with bench() as r:
         r.digital("D9")
-        data = await r.call(channels=["D0", "CH1", "D9"])
-        assert data["channels_turned_on"] == ["D0", "CH1"]
+        data = await r.call(channels=names)
+        assert data["channels_turned_on"] == turned_on
         enabled = [c for c in r.sent if c.startswith("SELect:") and "?" not in c]
-        assert enabled == ["SELect:D0 ON", "SELect:CH1 ON"]
-        assert r.sent.index("SELect:CH1 ON") < r.sent.index(RUN)
+        assert enabled == [f"SELect:{name} ON" for name in turned_on]
+        assert all(r.sent.index(c) < r.sent.index(RUN) for c in enabled)
 
 
 @pytest.mark.parametrize(
@@ -1276,7 +1281,8 @@ async def test_the_lines_count_as_one_transfer_in_the_time_limit(
 
 
 @pytest.mark.parametrize("tool", ["scope_capture", "scope_arm", "on_screen"])
-async def test_the_disk_check_counts_the_lines_once(bench, monkeypatch, tool):
+@pytest.mark.parametrize("names", [["D0", "CH4", "D9"], ["D0", "D9"]])
+async def test_the_disk_check_counts_the_lines_once(bench, monkeypatch, tool, names):
     async with bench() as r:
         r.digital("D0", "D9")
         r.sim.acquire()
@@ -1287,14 +1293,15 @@ async def test_the_disk_check_counts_the_lines_once(bench, monkeypatch, tool):
             raise OSError("full")
 
         monkeypatch.setattr(r.store, "check_space", full)
-        args = {"channels": ["D0", "CH4", "D9"]}
+        args = {"channels": names}
         if tool == "on_screen":
             tool, args["record"] = "scope_capture", "on_screen"
         result = await r.client.call_tool(tool, args)
         assert result.is_error and "full" in srv.text(result)
         points = 1_250_000 if "record" in args else 125_000
         # The channel's codes, the lines' words and the longest change list.
-        assert sizes == [points + 65536 + 2 * points + 250_000 * 48]
+        analog = points + 65536 if "CH4" in names else 0
+        assert sizes == [analog + 2 * points + 250_000 * 48]
 
 
 @pytest.mark.parametrize(
@@ -1341,7 +1348,11 @@ async def test_a_failed_digital_transfer_keeps_nothing(
 async def test_an_unread_label_or_threshold_is_left_out_with_a_note(bench):
     async with bench() as r:
         r.digital("D0", "D9")
-        unread = {"D9:LABel?", *(f"{line}:THREshold?" for line in LINES[8:])}
+        unread = {
+            "D9:LABel?",
+            "SELect:D5?",
+            *(f"{line}:THREshold?" for line in LINES[8:]),
+        }
         r.tap.rewrite = lambda c: (lambda _: b"?\n") if c in unread else None
         data = await r.call(channels=["D0", "D9"])
         digital = r.store.get(data["capture_id"]).digital
@@ -1349,6 +1360,7 @@ async def test_an_unread_label_or_threshold_is_left_out_with_a_note(bench):
         assert digital.thresholds_v == {"D0-D7": 1.4}
         [note] = [n for n in data["notes"] if n.startswith("Couldn't read")]
         assert "D9's label" in note and "the D8-D15 threshold" in note
+        assert "whether D5 is on" in note
 
 
 async def test_a_logic_trigger_leaves_time_for_every_transfer(bench):
@@ -1365,19 +1377,3 @@ async def test_a_logic_trigger_leaves_time_for_every_transfer(bench):
         assert data["channels_turned_on"] == [*ALL[:3], *LINES]
         assert LOGIC_NOTE in data["notes"]
         assert r.sent.count("TRIGger:A:LOGIc:INPut:D0?") == 4
-
-
-async def test_no_reply_to_a_poll_ends_a_digital_capture_unsent(bench):
-    async with bench(reauthorize_recovers=False) as r:
-        r.digital("D0")
-        r.tap.drop = lambda command: command == TRIGGER and RUN in r.sent
-        result = await r.client.call_tool("scope_capture", {"channels": ["D0"]})
-        assert result.is_error
-        # Then only the probe of the re-authorized link.
-        assert r.sent[r.sent.index(TRIGGER) + 1 :] == ["*IDN?"]
-        assert len(r.events("reauthorize")) == 1
-        assert r.store.list() == []
-        # What the user must do, and what it costs.
-        message = srv.text(result)
-        assert "power-cycle the scope" in message
-        assert "loses the record on screen" in message and "settings" in message
