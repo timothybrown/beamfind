@@ -289,10 +289,11 @@ def _digital_window(
 
     words = store.load(args.capture_id, "digital")
     sample_time = digital_time(digital.t0_s, digital.dt_s)
-    first, held = _digital_bounds(digital, sample_time, args.start_s)
-    _, last = _digital_bounds(digital, sample_time, args.stop_s)
-    first = max(0, first)
-    last = min(len(words) - 1, last)
+    start_first, held = _digital_bounds(digital, sample_time, args.start_s)
+    stop_first, stop_last = _digital_bounds(digital, sample_time, args.stop_s)
+    # Either endpoint can name a listed sample that rounds past the other end.
+    first = max(0, min(start_first, stop_first))
+    last = min(len(words) - 1, max(held, stop_last))
     window = DigitalWindow()
     result = CaptureWindowResult(
         capture_id=args.capture_id,

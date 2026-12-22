@@ -868,3 +868,50 @@ async def test_digital_reads_hold_the_record_off_the_event_loop(bench, monkeypat
     assert window["word"] == ["0x0008"]
     assert reads == ["digital", "digital"]
     assert store.prune() == [record.id]
+
+
+@pytest.mark.parametrize(("t0", "edge"), [(49.99999, 5), (49.95, 3)])
+async def test_listed_and_computed_endpoints_keep_the_same_edge(bench, t0, edge):
+    app, _, client = bench
+    dt = 1.25e-9
+    record = save_digital(bench, [0] * edge + [8, 0], t0=t0, dt=dt, asked=["D3"])
+    with (app.capture_store.root / record.id / "digital-changes.csv").open() as file:
+        _, rising, _ = csv.DictReader(file)
+    listed = float(rising["time_s"])
+    computed = t0 + edge * dt
+    assert listed != computed
+    start, stop = sorted((listed, computed))
+    result = await client.call_tool(
+        "capture_window",
+        {
+            "capture_id": record.id,
+            "channel": "digital",
+            "start_s": start,
+            "stop_s": stop,
+        },
+    )
+    assert not result.is_error, text(result)
+    window = result.structured_content["digital"]
+    assert window["index"] == [edge]
+    assert window["time_s"] == [listed]
+    assert window["word"] == window["changed"] == ["0x0008"]
+    assert window["change_count"] == result.structured_content["points"] == 1
+
+
+async def test_digital_window_between_samples_has_zero_points(bench):
+    _, _, client = bench
+    record = save_digital(bench, [0, 8, 0])
+    result = await client.call_tool(
+        "capture_window",
+        {
+            "capture_id": record.id,
+            "channel": "digital",
+            "start_s": -0.09,
+            "stop_s": -0.01,
+        },
+    )
+    assert not result.is_error, text(result)
+    window = result.structured_content["digital"]
+    assert window["index"] == [1]
+    assert window["word"] == ["0x0008"] and window["changed"] == ["0x0000"]
+    assert window["change_count"] == result.structured_content["points"] == 0
