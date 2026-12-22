@@ -6,6 +6,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from math import isfinite
+from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.arming import LevelRange
@@ -41,6 +42,7 @@ from beamfind.load.limits import (
     LoadModelRow,
     bound,
     checked_setpoint,
+    level_problems,
     limit_line,
     matches,
     rating_problems,
@@ -48,7 +50,6 @@ from beamfind.load.limits import (
 )
 from beamfind.load.types import (
     MODES,
-    QUANTITIES,
     TRIPS,
     ConfigureArgs,
     ConfigureResult,
@@ -120,6 +121,8 @@ class LoadDriver(LoadHooks, Driver):
     row: LoadModelRow | None = None
     # The connection identified last (``identify``).
     _link: Transport | None = None
+    # Replace on each reading. bench_status can read these on another thread.
+    _last_levels: Mapping[str, float] = MappingProxyType({})
     # The purpose the class gave the sequence about to begin (``_sequence``).
     _named: tuple[SequenceContext, Purpose] | None = None
     # The open sequence, its purpose, whether it took remote, and what the takeover
@@ -296,17 +299,21 @@ class LoadDriver(LoadHooks, Driver):
     def _record_level(
         self, ctx: SequenceContext, field: str, value: float | None
     ) -> None:
-        if value is None:
+        if value is None or not isfinite(value):
             return
-        detail = None
-        if value == 0:
-            detail = " read 0. The load accepts zero. It may mean no protection."
-        elif value > bound(self.policy(INPUT), field, self._rated()):
-            detail = (
-                f" read {value:g}, above the bench limit. Beamfind sets it at"
-                f" the next {self.unit.name}_input_on."
-            )
-        self._notice(ctx, f"{self.unit.name} protection in {field}", detail)
+        self._last_levels = {**self._last_levels, field: value}
+        # Only the warning about zero is independent of the limits in force.
+        self._notice(
+            ctx,
+            f"{self.unit.name} protection in {field}",
+            " read 0. The load accepts zero. It may mean no protection."
+            if value == 0
+            else None,
+        )
+
+    def _forget_levels(self, ctx: SequenceContext) -> None:
+        self._last_levels = {}
+        self._notice(ctx, f"{self.unit.name} protection in ", None)
 
     def _record(self, ctx: SequenceContext, live: OutputState) -> None:
         """Store the input's latest reading, or "unknown" before each new one. The
@@ -354,11 +361,9 @@ class LoadDriver(LoadHooks, Driver):
             assert identity is not None
             if self.row != identity.row:
                 self._record(ctx, "unknown")
+                self._forget_levels(ctx)
                 name = self.unit.name
-                old = (
-                    f"{name} protection in ",
-                    *(f"{name} {k.upper()} trip" for k in TRIPS),
-                )
+                old = tuple(f"{name} {k.upper()} trip" for k in TRIPS)
                 ctx.edit_notices(
                     lambda notices: [n for n in notices if not n.startswith(old)]
                 )
@@ -385,6 +390,8 @@ class LoadDriver(LoadHooks, Driver):
         # Until this identity is accepted, nothing known before it stands.
         self._framing = None
         self._record(ctx, "unknown")
+        if ctx.transport is not self._link:
+            self._forget_levels(ctx)
         identity = self.check_identity(self.read_identity(ctx))
         if ctx.transport is not self._link:
             links = [link for link in (self._link, ctx.transport) if link is not None]
@@ -1079,21 +1086,11 @@ class LoadDriver(LoadHooks, Driver):
         if live != "on":
             self._require_off(live)
             return
-        for field in QUANTITIES:
-            level = levels[field]
-            if level is not None and not isfinite(level):
-                level = None
+        for field, level in levels.items():
             self._record_level(ctx, field, level)
-            if level is None:
-                reason = "is unknown"
-            elif level <= 0:
-                reason = "may mean no protection"
-            elif level > bound(policy, field, self._rated()):
-                reason = "is above the proposed limit"
-            else:
-                continue
+        if problems := level_problems(levels, policy, self._rated()):
             raise ToolError(
-                f"{unit} {INPUT} is on and its protection level in {field} {reason}.",
+                f"{unit} {INPUT} is on. " + " ".join(problems),
                 next_step=f"Turn the input off with {unit}_input_off first.",
             )
 

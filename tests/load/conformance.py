@@ -1481,6 +1481,45 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
     assert r.driver.policy("INPUT")["volts"] == 5
 
 
+async def protection_notices_follow_the_limits_in_force(r):
+    a = r.adapter
+    r.turn_on()
+    r.tap.answers = {a.levels["volts"]: [a.low_level], a.levels["amps"]: [a.zero_level]}
+    limits = {"INPUT": {"volts": 0.5}}
+    refused = await r.tool("load_limits_lower", limits=limits)
+    assert refused.is_error and "load_input_off" in text(refused)
+    notices = (await r.status())["notices"]
+    assert any("amps" in n and "no protection" in n for n in notices)
+    assert any("watts" in n and "320" in n for n in notices)
+    assert not any("protection in volts" in n for n in notices)
+    for part in ("1 V", "0.5 V", "0 A", "no protection", "320 W", "300 W"):
+        assert part in text(refused), text(refused)
+
+    # Once off, the same lower changes what the last 1 V reading means.
+    a.on_off(r.sim)
+    r.mark()
+    lowered = await r.tool("load_limits_lower", limits=limits)
+    assert not lowered.is_error, text(lowered)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.remote, a.input, a.local]
+    assert any("1 V" in n and "above the bench limit of 0.5 V" in n for n in notices)
+
+    args = await _raise_args(r, volts=1)
+    r.mark()
+    raised = await r.tool("load_limits_raise", **args)
+    assert not raised.is_error, text(raised)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.identify]
+    assert not any("protection in volts" in n for n in notices)
+    assert any("no protection" in n for n in notices)
+    assert any("320 W" in n and "300 W" in n for n in notices)
+
+    # A new connection to the same model has no readings of its own yet.
+    await r.unplug()
+    assert await r.read() == []
+    assert not any("protection in " in n for n in (await r.status())["notices"])
+
+
 async def _waiting_turn_off(r, name, **arguments):
     file = r.app.bench_file
     original = file.path.read_bytes()
@@ -1694,6 +1733,7 @@ CHECKS = {
         limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
+        protection_notices_follow_the_limits_in_force,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
         limits_raise_needs_the_prompt_its_change_line_and_the_gate,
         a_raise_writes_nothing_to_the_load_and_ends_no_grant,

@@ -1,8 +1,10 @@
 """A load's bench limits: the most volts, amps and watts at its one input."""
 
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass
 from decimal import Decimal
+from math import isfinite
 from typing import Final
 
 from beamfind.instruments.base import ModelRow, ToolError
@@ -195,10 +197,36 @@ def step_problems(
     return problems
 
 
-def limit_warnings(
-    policy: ChannelPolicy, row: LoadModelRow | None, name: str
+def level_problems(
+    levels: Mapping[str, float | None], policy: ChannelPolicy, row: LoadModelRow
 ) -> list[str]:
-    """A missing ceiling resolves on identification. An excessive one needs a lower."""
+    """Every protection level that prevents lowering limits with the input on."""
+    problems = []
+    for field, symbol in _FIELDS:
+        level = levels.get(field)
+        ceiling = bound(policy, field, row)
+        if level is None or not isfinite(level):
+            problems.append(f"Protection in {field} is unknown.")
+        elif level <= 0:
+            problems.append(
+                f"Protection in {field} reads {_exact(level)} {symbol},"
+                " which may mean no protection."
+            )
+        elif level > ceiling:
+            problems.append(
+                f"Protection in {field} reads {_exact(level)} {symbol},"
+                f" above the limit of {_exact(ceiling)} {symbol}."
+            )
+    return problems
+
+
+def limit_warnings(
+    policy: ChannelPolicy,
+    row: LoadModelRow | None,
+    name: str,
+    levels: Mapping[str, float],
+) -> list[str]:
+    """Judge the last readings against the same limits the caller is showing."""
     warnings = [limit_line(policy, row)] if NONE in policy.values() else []
     if row is not None:
         for problem in rating_problems(policy, row):
@@ -209,4 +237,13 @@ def limit_warnings(
             warnings.append(
                 f"{problem} Use {name}_limits_raise before turning the input on."
             )
+        for field, symbol in _FIELDS:
+            level = levels.get(field)
+            ceiling = bound(policy, field, row)
+            if level is not None and level > ceiling:
+                warnings.append(
+                    f"{name} protection in {field} read {_exact(level)} {symbol},"
+                    f" above the bench limit of {_exact(ceiling)} {symbol}."
+                    f" Beamfind sets it at the next {name}_input_on."
+                )
     return warnings

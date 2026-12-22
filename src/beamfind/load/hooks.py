@@ -18,7 +18,7 @@ class LoadHooks(ABC):
     ) -> list[str]:
         """Standing limits text. None selects the bench policy in force."""
         policy = self.policy(INPUT) if policies is None else policies[INPUT]
-        return limit_warnings(policy, self.row, self.unit.name)
+        return limit_warnings(policy, self.row, self.unit.name, self._last_levels)
 
     @abstractmethod
     def read_identity(self, ctx: SequenceContext) -> str:
