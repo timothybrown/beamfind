@@ -378,6 +378,30 @@ class LogicSettings(TriggerSettings):
     when: str | None = None
     clock: str | None = None
 
+    @classmethod
+    def from_inputs(
+        cls,
+        inputs: Mapping[Line, str],
+        condition: str,
+        seconds: float | None,
+        clock: tuple[Line, str] | None,
+        mode: str | None,
+        holdoff_s: float | None,
+    ) -> LogicSettings:
+        pattern = " ".join(
+            f"{line}={inputs[line]}" for line in get_args(Line) if line in inputs
+        )
+        if seconds is not None:
+            condition += " " + str(seconds).removesuffix(".0")
+        return cls(
+            type="state" if clock else "pattern",
+            pattern=pattern,
+            when=None if clock else condition,
+            clock=" ".join(clock) if clock else None,
+            mode=mode,
+            holdoff_s=holdoff_s,
+        )
+
 
 @dataclass(frozen=True)
 class LogicChange:
@@ -391,21 +415,13 @@ class LogicChange:
     holdoff_s: float | None
 
     def settings(self) -> LogicSettings:
-        pattern = " ".join(
-            f"{line}={self.pattern[line]}"
-            for line in get_args(Line)
-            if line in self.pattern
-        )
-        when = self.condition
-        if self.seconds is not None:
-            when += " " + str(self.seconds).removesuffix(".0")
-        return LogicSettings(
-            type="state" if self.clock else "pattern",
-            pattern=pattern,
-            when=None if self.clock else when,
-            clock=" ".join(self.clock) if self.clock else None,
-            mode=self.mode,
-            holdoff_s=self.holdoff_s,
+        return LogicSettings.from_inputs(
+            self.pattern,
+            self.condition,
+            self.seconds,
+            self.clock,
+            self.mode,
+            self.holdoff_s,
         )
 
 

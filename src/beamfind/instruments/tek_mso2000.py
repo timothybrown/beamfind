@@ -103,6 +103,7 @@ from beamfind.scope.types import (
     Line,
     LineSettings,
     LogicChange,
+    LogicSettings,
     OffsetBasis,
     RawWaveform,
     Timebase,
@@ -212,6 +213,9 @@ _TRIGGER_TYPES = {
 }
 _TRIGGER_MODES = {"AUTO": "auto", "NORM": "normal", "NORMAL": "normal"}
 _SLOPES = {"RIS": "rising", "RISE": "rising", "FALL": "falling"}
+# Prog 2-321. Either edge can be read from the panel.
+_CLOCK_EDGES = {**_SLOPES, "EIT": "either", "EITHER": "either"}
+_LINE_SELECTION = {"0": False, "1": True, "OFF": False, "ON": True}  # Prog 2-287
 _COUPLINGS = {"AC": "ac", "DC": "dc", "GND": "gnd"}
 # TRIGger:STATE? reads ARMED, AUTO, READY, SAVE or TRIGGER (Prog 2-347).
 _TRIGGER_STATES: dict[str, TriggerState] = {
@@ -450,18 +454,17 @@ def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | No
     )
 
 
-def _unquoted(reply: str, *, allow_empty: bool = False) -> str | None:
-    """A quoted string's text (bench: ``"No Probe Detected"``); None for a reply
-    that isn't one, or is empty unless allowed."""
+def _unquoted(reply: str, *, label: bool = False) -> str | None:
+    """Labels may be empty and use either delimiter (Prog 2-7–8).
+    Keep the narrower double-quoted form for probe identification."""
     text = reply.strip(_REPLY_SPACE)
-    if not re.fullmatch(r'"(?:[^"]|"")*"', text):
+    if re.fullmatch(r'"(?:[^"]|"")*"', text):
+        text = text[1:-1].replace('""', '"')
+    elif label and re.fullmatch(r"'(?:[^']|'')*'", text):
+        text = text[1:-1].replace("''", "'")
+    else:
         return None
-    text = text[1:-1].replace('""', '"')
-    return (
-        text
-        if text.isprintable() and (allow_empty or text.strip(_REPLY_SPACE))
-        else None
-    )
+    return text if text.isprintable() and (label or text.strip(_REPLY_SPACE)) else None
 
 
 # ALLEv?'s reply: <code>,<quoted string> pairs, with a header first while headers
@@ -1054,8 +1057,8 @@ class TekMSO2000Family(ScopeDriver):
 
     def _line_get(self, ctx: SequenceContext, n: int) -> LineSettings:
         return LineSettings(
-            enabled=_switch(self._q(ctx, "digital.select", n)),
-            label=_unquoted(self._q(ctx, "digital.label", n), allow_empty=True),
+            enabled=_word(self._q(ctx, "digital.select", n), _LINE_SELECTION),
+            label=_unquoted(self._q(ctx, "digital.label", n), label=True),
             threshold_v=_setting_number(self._q(ctx, "digital.threshold", n)),
         )
 
@@ -1188,7 +1191,7 @@ class TekMSO2000Family(ScopeDriver):
         ]
         condition = _word(ctx.query("logic.when"), _CONDITIONS)
         source = _upper(ctx.query("logic.clock_source"))
-        edge = _word(ctx.query("logic.clock_edge"), _SLOPES)
+        edge = _word(ctx.query("logic.clock_edge"), _CLOCK_EDGES)
         if (
             kind != "LOGIC"
             or function != "AND"
@@ -1218,9 +1221,9 @@ class TekMSO2000Family(ScopeDriver):
         }
         if not pattern:
             return trigger
-        return LogicChange(
+        return LogicSettings.from_inputs(
             pattern, condition, seconds, clock, trigger.mode, trigger.holdoff_s
-        ).settings()
+        )
 
     def _logic_set(self, ctx: SequenceContext, change: LogicChange) -> TriggerSettings:
         row = self._row(ctx)

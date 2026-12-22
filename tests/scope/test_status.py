@@ -604,6 +604,22 @@ async def test_digital_status_with_no_lines_on_and_unknown_readings(bench):
         assert result["trigger"]["level_v"] == 1.4
 
 
+async def test_digital_label_and_selection_spellings(bench):
+    async with bench() as (client, _, tap, *_):
+        replies = {
+            "SELect:D0?": b"ON\n",
+            "SELect:D1?": b"OFF\n",
+            "D0:LABel?": b"'clk''s'\n",
+            "D1:LABel?": b"''\n",
+        }
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        lines = (await read(client))["digital"]["lines"]
+        assert lines["D0"]["enabled"] is True
+        assert lines["D1"]["enabled"] is False
+        assert lines["D0"]["label"] == "clk's"
+        assert lines["D1"]["label"] == ""
+
+
 async def test_logic_status_active_conditions_and_spellings(bench):
     async with bench() as (client, sim, tap, app, _):
         sim.trigger_type = "LOGIC"
@@ -625,7 +641,13 @@ async def test_logic_status_active_conditions_and_spellings(bench):
             }
         sim.logic_clock = "D8"
         sim.logic_when = "TRU"
-        for word, edge in [("RISE", "rising"), ("RIS", "rising"), ("FALL", "falling")]:
+        for word, edge in [
+            ("RISE", "rising"),
+            ("RIS", "rising"),
+            ("FALL", "falling"),
+            ("EIT", "either"),
+            ("EITHER", "either"),
+        ]:
             sim.logic_edge = word
             assert (await read(client))["trigger"] == common | {
                 "type": "state",
