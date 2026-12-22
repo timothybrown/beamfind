@@ -1165,8 +1165,10 @@ async def test_digital_result_has_the_summary_and_the_files(bench):
             "changes": str(folder / "digital-changes.csv"),
         }
         assert digital["changes"] == {"state": "written", "rows": 3}
-        assert (digital["summary"]["points"], digital["summary"]["dt_s"]) == (
+        summary = digital["summary"]
+        assert (summary["points"], summary["t0_s"], summary["dt_s"]) == (
             125000,
+            -0.2,
             3.2e-6,
         )
         assert [

@@ -37,6 +37,7 @@ class DigitalChange:
 @dataclass(frozen=True)
 class DigitalSummary:
     span_s: float
+    t0_s: float
     dt_s: float
     rate_hz: float
     points: int
@@ -72,6 +73,7 @@ def digital_summary(words: np.ndarray, digital: DigitalRecord) -> DigitalSummary
     changes = digital_changes(words, digital.lines.mask)
     return DigitalSummary(
         span_s=digital_time(0.0, digital.dt_s)(len(words) - 1),
+        t0_s=digital.t0_s,
         dt_s=digital.dt_s,
         rate_hz=float(f"{1 / digital.dt_s:.12g}"),
         points=len(words),
