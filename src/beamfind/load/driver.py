@@ -33,10 +33,17 @@ from beamfind.load.limits import (
     limit_line,
 )
 from beamfind.load.types import InputOffArgs, NoArgs
-from beamfind.transports.base import DeviceGone, Transport, TransportError
+from beamfind.transports.base import (
+    AmbiguousIO,
+    DeviceGone,
+    Transport,
+    TransportError,
+)
 from beamfind.workers import (
+    IDN_ENTRY,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
+    Health,
     Priority,
     SequenceContext,
     UnitState,
@@ -48,6 +55,9 @@ TURN_OFF_S = 30.0
 
 # All that a reply given in local shows. It names no one: a power cut does it too.
 FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
+NOT_ANSWERING = (
+    "the load isn't answering; if it's switched off, switch it on and try again"
+)
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
 
 # What a sequence is for, which decides how it takes and leaves remote control.
@@ -272,6 +282,32 @@ class LoadDriver(LoadHooks, Driver):
         return messages
 
     # A link that failed
+
+    def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
+        """After a lost reply, tell a load that has stopped answering from one that
+        lost a single reply. The USB port of a load that is switched off stays up, so
+        only its silence shows it.
+
+        One that doesn't answer ``*IDN?`` is absent, like an unplugged one: the next
+        call opens the port again and checks the identity before anything else. If the
+        lost reply wasn't that one, the link is cleared and ``*IDN?`` asked once. A
+        load that answers is set aside, whatever it says, and so is one whose link
+        can't be cleared: the worker does that with whatever else is raised here.
+
+        This runs once the sequence is over, so a stop has sent all that it can. With
+        another one waiting, nothing is asked and the load is set aside."""
+        if ctx.unit.identity is not None:  # a lost reply to *IDN? takes it away
+            if ctx.turn_off_waiting:
+                return Health.QUARANTINED
+            ctx.clear()
+            try:
+                ctx.query(IDN_ENTRY)
+            except AmbiguousIO:
+                pass
+            else:
+                return Health.QUARANTINED
+        ctx.note(NOT_ANSWERING)
+        raise DeviceGone(NOT_ANSWERING) from error
 
     def _panel_notice(self) -> str:
         return (

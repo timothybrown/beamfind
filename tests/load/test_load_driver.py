@@ -89,7 +89,7 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
         return None
 
     # The sequences and the refusals stay the class's, and so does the tool list.
-    for name in ("begin_write", "make_safe", "input_off", "validate_unit"):
+    for name in ("begin_write", "make_safe", "recover", "input_off", "validate_unit"):
         changed = type("Changed", (ExampleFamily,), {name: replaced})
         with pytest.raises(TypeError, match=name):
             check_driver(changed)
