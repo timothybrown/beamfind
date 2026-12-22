@@ -599,16 +599,18 @@ class LoadDriver(LoadHooks, Driver):
 
         ctx.edit_notices(lambda notices: [reworded(n) for n in notices])
 
-    def _refuse_taken_back(self, ctx: SequenceContext) -> NoReturn:
+    def _refuse_taken_back(
+        self, ctx: SequenceContext, *, for_limits: bool = False
+    ) -> NoReturn:
         unit = self.unit.name
+        way = "writes are refused until the user approves bench_reclaim."
+        if not for_limits:
+            way += f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
         raise ToolError(
             f"{TREATED_AS_TAKEN_BACK} ({ctx.takeover_why or FOUND_LOCAL}), so nothing"
             " was changed",
             unit=unit,
-            next_step=(
-                "writes are refused until the user approves bench_reclaim."
-                f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
-            ),
+            next_step=way,
         )
 
     def _require_off(self, live: OutputState | None) -> None:
@@ -1026,18 +1028,25 @@ class LoadDriver(LoadHooks, Driver):
 
     # Limits changes
 
+    def _check_limits_access(self, ctx: SequenceContext) -> None:
+        # Turning the input off cannot give Beamfind control of the panel.
+        if ctx.remote_hold() == "taken_back":
+            self._refuse_taken_back(ctx, for_limits=True)
+
     def _lower_policies(self, limits: LimitTables) -> tuple[Policies, Policies]:
         return lower_policies(self, limits, LIMITS_WORDS)
 
     def _check_lower(self, ctx: SequenceContext, policy: ChannelPolicy) -> None:
         """Off, the next turn-on sets protection. On, each level must already fit."""
         unit = self.unit.name
-        if self.read_problem() or ctx.remote_hold() == "taken_back":
+        if problem := self.read_problem():
             self._record(ctx, "unknown")
-            self._require_off("unknown")
+            raise ToolError(problem, unit=unit)
         try:
             with self._sequence(ctx, "read"), ctx.optional_io([]):
                 live = self._read_in_frame(ctx)
+                # The takeover check itself may have found the load in local.
+                self._check_limits_access(ctx)
                 if live == "on":
                     levels = self.read_levels(ctx)
         except TurnOffFirst:
@@ -1079,6 +1088,7 @@ class LoadDriver(LoadHooks, Driver):
         # Keep the disk work and yields in GeneratorDriver._lower's order.
         yield_to_turn_off(ctx)
         call.app.check_writable_bench()
+        self._check_limits_access(ctx)
         unit = self.unit.name
         before, after = self._lower_policies(args.limits)
         change = self._change_line(before, after)
@@ -1137,6 +1147,7 @@ class LoadDriver(LoadHooks, Driver):
         app, unit = call.app, self.unit.name
         yield_to_turn_off(ctx)
         app.check_writable_bench()
+        self._check_limits_access(ctx)
         before = complete_policies(self, args.before, LIMITS_WORDS)
         after = complete_policies(self, args.after, LIMITS_WORDS)
         app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)

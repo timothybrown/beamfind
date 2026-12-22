@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1326,6 +1327,33 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
     assert r.worker.takeovers() == takeovers and a.is_remote(r.sim)
 
 
+async def limits_lower_while_the_user_has_the_panel_names_bench_reclaim(
+    r, *, recorded=False, raise_limits=False
+):
+    tool = "load_limits_raise" if raise_limits else "load_limits_lower"
+    args = (
+        await _raise_args(r, amps=3)
+        if raise_limits
+        else {"limits": {"INPUT": {"amps": 1}}}
+    )
+    await r.hold()
+    r.adapter.take_panel(r.sim)
+    r.turn_on()
+    if recorded:
+        assert (await r.tool("load_status")).structured_content["input"] == "unknown"
+    r.mark()
+    with patch.object(
+        r.app.bench_file, "prepare", wraps=r.app.bench_file.prepare
+    ) as prepare:
+        result = await r.tool(tool, **args)
+    assert result.is_error and "bench_reclaim" in text(result), text(result)
+    assert "load_input_off" not in text(result)
+    assert r.sent == ([] if recorded else [r.adapter.input])
+    assert r.sim.input_on and not r.adapter.is_remote(r.sim)
+    prepare.assert_not_called()
+    assert not r.app.journal.operations()
+
+
 async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     a = r.adapter
     path = r.app.bench_file.path
@@ -1647,6 +1675,7 @@ async def a_raise_yields_to_a_waiting_turn_off_before_disk_work(r):
 CHECKS = {
     check.__name__: check
     for check in (
+        limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
@@ -1678,6 +1707,14 @@ CHECKS = {
         a_load_that_stops_answering_is_absent_until_it_answers,
     )
 }
+CHECKS["limits_lower_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim, recorded=True
+)
+CHECKS["limits_raise_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
+    recorded=True,
+    raise_limits=True,
+)
 SWITCHED_OFF_AT_START = {
     a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on
 }
