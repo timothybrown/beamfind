@@ -21,7 +21,7 @@ from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.transports import serial as serial_transport
-from beamfind.workers import Authority, Health, SequenceContext
+from beamfind.workers import Authority, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT, SERIAL_UNIT_TABLE
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
@@ -46,7 +46,14 @@ EDIT_WAITING = (
 )
 LIMITS_REFUSAL = "change limits with supply_limits_lower or supply_limits_raise"
 SERIALS_REFUSAL = (
-    "to change an instrument's serials or driver, remove it and add it again"
+    "to change an instrument's USB serial or driver, remove it and add it again"
+)
+IDENTIFIED = (
+    "Beamfind may have controlled supply, so its serial number can't be changed: supply"
+    " has passed its identity check since Beamfind started\nnext step: remove supply,"
+    " which needs every output read off, and add it again. If Beamfind can't read it,"
+    " ask the user to check that its outputs are off, correct the bench file by hand and"
+    " run beamfind restart"
 )
 REMOVED = (
     "supply has been removed from the bench file. Until Beamfind restarts, you can"
@@ -370,6 +377,7 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
     path = example_path(tmp_path)
     original = path.read_bytes()
     async with served(path) as (app, client):
+        await settle(app)
         ch1 = (await table(client, "supply"))["limits"]["CH1"]
         cases = [
             (
@@ -381,7 +389,7 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
             (
                 {"instrument_serial": "1234567"},
                 {"instrument_serial": "7654321"},
-                SERIALS_REFUSAL,
+                IDENTIFIED,
             ),
             ({"driver": "keithley2230"}, {"driver": "tek_mso2000"}, SERIALS_REFUSAL),
         ]
@@ -857,32 +865,6 @@ async def test_restart_refused_after_a_hand_edit(tmp_path):
         status = await client.call_tool("bench_status")
         assert not status.is_error, text(status)
         stays_up(app, stop)
-
-
-@pytest.mark.anyio
-async def test_restart_ignores_an_absent_scope(tmp_path):
-    """An unplugged instrument with no outputs, the scope, doesn't keep the bench
-    busy; an unplugged supply, whose outputs can't be read, does."""
-    app = from_file(example_path(tmp_path))
-    for name in ("supply", "scope"):
-        app.sims[name].gone = True
-    me = new_session()
-    async with restartable(app, me) as stop, connected(app, "legacy", me) as client:
-        for name in ("supply", "scope"):
-            assert app.workers[name].state.health is Health.ABSENT
-        refused = await client.call_tool("bench_restart")
-        assert refused.is_error
-        assert "supply: health absent" in text(refused)
-        assert "scope:" not in text(refused)
-        stays_up(app, stop)
-        app.sims["supply"].gone = False
-        status = await client.call_tool("supply_status")  # reads every output off
-        assert not status.is_error, text(status)
-        await settle(app)
-        assert app.workers["scope"].state.health is Health.ABSENT
-        restarted = await client.call_tool("bench_restart")
-        assert not restarted.is_error, text(restarted)
-        assert app.draining and stop.is_set()
 
 
 @pytest.mark.anyio

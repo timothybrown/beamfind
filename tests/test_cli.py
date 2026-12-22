@@ -71,6 +71,8 @@ daemons = test_daemon.daemons
 CLI = [sys.executable, "-m", "beamfind.cli"]
 WAIT_S = 10.0  # real seconds a test waits for the CLI or the fake service
 QUICK_S = 0.3  # a shortened wait, for an answer that never comes
+# The service's line for an instrument that can't be reached.
+UNREACHED = "supply: couldn't be reached. Its outputs are unknown and may be on"
 SERVICE_UNIT = (
     "[Service]\nExecStart=%h/.local/share/beamfind/current/.venv/bin/beamfindd\n"
 )
@@ -262,6 +264,7 @@ class FakeService:
         self.requests: list[dict] = []
         self.current_at: list[str | None] = []
         self.reasons: list[str] = []
+        self.unreached: list[str] = []
         self.answers: list[list[str]] = []
         self.silent: set[str] = set()
         self.silent_releases: set[str] = set()
@@ -339,6 +342,8 @@ class FakeService:
                 self.draining = True
                 if self.drain_silently:
                     return None
+            if self.unreached:
+                return {"idle": True, "unreached": self.unreached}
             return {"idle": True}
         if op == "undrain":
             if not self.draining:
@@ -435,16 +440,20 @@ def test_a_service_that_may_run_is_asked_even_when_not_enabled(
     laptop, fake, capsys, active
 ):
     """Not enabled isn't "nothing runs": a socket or service started by hand, or
-    stopping, or one systemctl can't report on, is asked as usual. ``--socket`` may
-    come before the command."""
+    stopping, or one systemctl can't report on, is asked as usual. An idle answer
+    names each instrument that can't be reached. ``--socket`` may come before the
+    command."""
     laptop.release("r1")
     laptop.link("current", "r1")
     laptop.configure(is_enabled="disabled", active=active, active_fails=active is None)
+    asking = ("--socket", str(fake.path), "status", "--idle")
+    fake.unreached = [UNREACHED]
+    code, out, _ = run(capsys, *asking)
+    assert code == 0 and UNREACHED in out
     fake.reasons = ["supply: CH1 on"]
-    code, out, _ = run(capsys, "--socket", str(fake.path), "status", "--idle")
-    assert code == 3
-    assert "supply: CH1 on" in out
-    assert fake.requests == [{"op": "idle"}]
+    code, out, _ = run(capsys, *asking)
+    assert code == 3 and "supply: CH1 on" in out
+    assert fake.requests == [{"op": "idle"}, {"op": "idle"}]
 
 
 @pytest.mark.parametrize(
@@ -683,10 +692,12 @@ def test_safe_without_an_answer_says_outputs_may_be_on(
 def test_restart_switches_only_after_drain(laptop, fake, capsys, busy):
     """Idle: drain_if_idle first, then current is switched and the service
     restarted, and the new release answers. Busy: nothing is switched or restarted,
-    exit 3, with the reasons and what --force does."""
+    exit 3, with the reasons and what --force does. An instrument that can't be
+    reached is named."""
     promoting(laptop)
     if busy:
-        fake.reasons = ["supply: CH1 unknown", "supply: health absent"]
+        fake.reasons = ["supply: CH1 last read on"]
+    fake.unreached = [UNREACHED]
     code, text = restart(capsys, fake)
     if busy:
         assert code == 3
@@ -709,6 +720,7 @@ def test_restart_switches_only_after_drain(laptop, fake, capsys, busy):
         ]
         assert laptop.running() == "new"
         assert "new" in text
+        assert UNREACHED in text
         # L577, L630: the promoted release is current; pending no longer names it.
         assert laptop.target("pending") is None
         assert "removed pending" in text

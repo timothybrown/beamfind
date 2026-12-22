@@ -1,13 +1,13 @@
 name: Works on my model
-description: Report a supply or scope you tried with Beamfind.
+description: Report a supply, scope, meter, generator or load you tried with Beamfind.
 body:
   - type: textarea
     id: identity
     attributes:
       label: Instrument identity
       description: >-
-        For a scope, paste the model and firmware lines from `scope_status`. Blank any serial numbers.
-        For a supply, paste the *IDN? reply with the model and firmware exactly as the supply gives them. Blank the serial number in the third field.
+        Paste the model and firmware from the instrument's status tool, such as `supply_status` or `meter_status`, or its *IDN? reply, exactly as the instrument gives them.
+        Blank any serial numbers. In an *IDN? reply, that's the third field.
     validations:
       required: true
   - type: textarea
@@ -20,7 +20,5 @@ body:
   - type: textarea
     id: probe
     attributes:
-      label: Supply probe report
-      description: For a scope, enter N/A. For a supply, attach or paste the JSON from tools/probe_2230.py. The probe blanks serial numbers by default. Check that instrument and USB serials are blanked before sharing.
-    validations:
-      required: true
+      label: Supply probe report (optional)
+      description: For a Keithley 2220 or 2230, if you ran the probe, attach or paste the JSON from tools/probe_2230.py. The probe blanks serial numbers by default. Check that instrument and USB serials are blanked before sharing.

@@ -1012,12 +1012,12 @@ async def test_an_earlier_instances_incomplete_intent_is_still_idle(
         assert await control(short_socket_path, "drain_if_idle") == {"idle": True}
 
 
-async def test_outputs_not_verified_off_are_busy(
+async def test_an_earlier_runs_unfinished_turn_on_is_unknown_not_busy(
     bench_app, short_socket_path, tmp_path
 ):
     """An earlier instance's unfinished intent on a unit that can't be read (gone at
-    start-up, so nothing has read its outputs): its outputs are unknown, so the
-    bench isn't idle until they are read off."""
+    start-up, so nothing has read its outputs): they are unknown and may be on, which
+    the answer says, but the intent would keep the bench busy for good."""
     app = bench_app
     journal = Journal(tmp_path)
     journal.intent(
@@ -1038,12 +1038,10 @@ async def test_outputs_not_verified_off_are_busy(
     async with serving(app, short_socket_path):
         await settle(app)
         assert app.workers["supply"].state.health is Health.ABSENT
-        answer = await control(short_socket_path, "drain_if_idle")
-        assert answer["idle"] is False
-        assert {"supply: CH1 unknown", "supply: health absent"} <= set(
-            answer["reasons"]
-        )
-        assert not app.draining
+        answer = await control(short_socket_path, "idle")
+        assert answer["idle"] is True
+        [line] = answer["unreached"]
+        assert "supply: hasn't been reached since" in line and "may be on" in line
         sim.gone = False
         async with client(short_socket_path, "reading") as c:
             status = await c.call_tool("supply_status", {})  # reads them: all off

@@ -1,0 +1,126 @@
+# Using the supply
+
+## Read this first
+
+**Learn this before you turn anything on. Output is a toggle: pressed while the outputs are off, it turns them on.** Menu doesn't switch the outputs.
+
+**To stop a Keithley 2220 or 2230 supply. Not sure what's on? Use the power switch,** which cuts every output at once. With Output Recall on, outputs come back on when you switch it on again. Otherwise:<br>
+**1.** If the display shows **REM** (remote mode, where a computer has control and the panel ignores every key except **Menu**), press **Menu** first to return control to the panel.<br>
+**2.** With the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16).<br>
+**3.** Press **Output** once, but only if some channel's display shows readings rather than **OFF**. The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on.
+
+**To stop it through Claude,** ask for `supply_output_off` or `bench_safe`. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
+
+**Keep Output Recall off, and check the outputs after every power-up.** With it on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut (Keithley Series 2200 user manual, p. 20).
+
+Beamfind includes the following note in the first result on each supply connection.
+
+> If Output Recall is on (Menu > User Settings), outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up; Beamfind can't read that setting.
+
+## The tools
+
+This table lists the 28 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `bench_status` | PASSIVE | Instruments, limits, notices, cached outputs, [leases](safety.md#sharing-the-bench-leases-and-the-front-panel), grants and unfinished operations, even while an instrument is busy. After an ordinary [hand-back](safety.md#sharing-the-bench-leases-and-the-front-panel) of the panel, `panel_handed_back_since_read` is true and outputs show only the last readings at `observed_at`. During a [takeover](safety.md#sharing-the-bench-leases-and-the-front-panel), after you took the panel back, every output shows unknown. Use the instrument's status tool for fresh readings. |
+| `bench_scan` | PASSIVE | List the USB instruments connected to the lab machine without sending them anything. Lists USBTMC instruments and USB-serial cables separately. |
+| `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
+| `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. |
+| `bench_restart` | CONFIGURE | Restart Beamfind to load the new instrument list and settings. The bench must be idle. Names each instrument it couldn't reach. |
+| `bench_log` | PASSIVE | The newest audit records |
+| `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
+| `bench_release` | CONFIGURE | Give them back, and hand the panel back |
+| `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips the meter |
+| `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed an instrument's local key |
+| `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
+| `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
+| `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
+| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |
+| `command_search` | PASSIVE | Find a command in the instrument's catalog and index |
+| `command_query` | PASSIVE | Send a verified query |
+| `command_set` | CONFIGURE | Send an ordinary setting. Meter tests can pass current |
+| `command_live` | ENERGIZE, marked | Send an energizing setting (none on the 2230 yet) |
+| `supply_status` | PASSIVE | Master output, combine mode, and each channel's setpoints, enable, live state, measured volts and amps, cap and timer |
+| `supply_limits_lower` | CONFIGURE | Tighten bench limits or request a voltage cap |
+| `supply_limits_raise` | ENERGIZE, marked | Raise or remove bench limits or drop a managed cap, with approval on every call |
+| `supply_configure` | CONFIGURE | Change setpoints and enables of channels that are off, or enter or leave series or parallel mode |
+| `supply_output_off` | CONFIGURE | Turn off and verify named channels, or the whole supply if no list is given, a series or parallel pair is targeted, or the combine mode can't be read |
+| `supply_preview_output_on` | PASSIVE | What `supply_output_on` needs: the channels that will go live, their setpoints, a proposed timer and any required high-voltage text |
+| `supply_output_on` | ENERGIZE, marked | Turn channels on, each with its dead-man timer armed (or, approved in the prompt, none) |
+| `supply_set_live` | ENERGIZE, marked | Change a live channel's voltage setpoint or current limit, and its timer |
+| `supply_setup_save` | DESTRUCTIVE, marked | Save the settings in setup slot 1 to 30 |
+
+## Turning an output on
+
+**The master switch turns on every enabled channel,** not only the one you ask for. So first ask Claude to check `supply_status`: the channels are independent, the master is off and every other channel is disabled. For a first try, leave everything disconnected.
+
+Then ask: "Set CH1 to 5 V, limited to 0.2 A, and turn it on for ten minutes." These settings fit the [example supply limits](bench-file.md), even once CH1 is [tightened](bench-file.md#changing-limits-through-beamfind) to 5 V and 0.2 A. Claude makes these calls:
+
+```text
+bench_reserve(instruments=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
+supply_configure(channels={"CH1": {"volts": 5.0, "amps": 0.2, "enabled": true}})
+supply_preview_output_on(channels=["CH1"])
+supply_output_on(channels=["CH1"], expect={"CH1": {"volts": 5.0, "amps": 0.2}}, timer_s=600)
+```
+
+With the [allow rules](install.md#6-choose-which-unmarked-tools-to-allow) installed, the first three calls run without a prompt. Check the preview before proceeding. Here `blocked` is empty, `will_go_live` lists only CH1 and `expect` shows 5 V and 0.2 A. The last call uses those readings and a 600 s timer for this job.
+
+Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, CH1's enable and its armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
+
+**When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`.
+
+- **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
+- **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
+- **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values. For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If the delay could already have elapsed given the master command time or an earlier sighting, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep the count between calls, reserve the supply before turning the channel on. It then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
+
+## The supply's timer
+
+Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say.
+
+## Series and parallel
+
+Check the wiring yourself before changing modes. Beamfind cannot tell how the terminals are connected. With the master and every output verified off, use `supply_configure(combine="series")` for `V1+V2` (60 V, 1.5 A) or `supply_configure(combine="parallel")` for `I1+I2` (30 V, 3 A). Use `combine="off"` to return to independent channels before switching modes. On the bench-tested 2230, a remote mode change reset the pair on entry and both members on exit to 1 V and 0.1 A, before any settings requested in the same call. Beamfind refuses a mode change if that reset would be above the limits set for the destination; raise them with `supply_limits_raise`, then try again. You can still turn the outputs off. For supplies that may sum or copy settings, Beamfind also lowers and verifies any setpoints that could exceed the new limits. Check the resulting setpoints, enables and caps in `supply_status`.
+
+Name the combined output in calls. While paired, CH1 means that output and uses its limits and high-voltage line. In `supply_status`, CH1 shows the combined output's limits and CH2 keeps its own. A grant must name the combined output explicitly. CH2 accepts only a turn-off. Every turn-on must include the pair. Turning the pair off by either member or its combined name stops the whole supply, including CH3.
+
+Before changing a combined setpoint, `supply_configure` must verify both members off. It checks the master, CH1's state and both voltage readings, then confirms the mode again. An unreadable or changed mode leaves CH2 unknown. The same checks apply to status and idle readings.
+
+CH1's timer controls the pair. If the carrier reads off but the pair remains unknown, `supply_set_live` keeps the verified timer's `due_by`. With the timer disabled, `bench_status` lists both CH1 and the live combined output under `no_timer`. After a turn-off, even one naming only CH3, `supply_output_off` reports any change in combine mode.
+
+The combined rows start at zero in the example file. Beamfind enforces their limits in software. An active cap on CH1 can restrict the pair further. Check the preview for a missing cap. When you leave the mode, Beamfind tries to restore each managed member cap. If a cap remains unconfirmed, turning the pair on is blocked until Beamfind verifies the cap in independent mode.
+
+## The high-voltage line
+
+A turn-on needs extra confirmation when any voltage setpoint is **strictly above** its row's line. A live change needs it whenever the resulting voltage exceeds the line, even if only the current changes. Both `supply_status` and `bench_status` warn about high setpoints even while the output is off.
+
+Copy `high_voltage` from `supply_preview_output_on` word for word into `supply_output_on` or `supply_set_live`. Omit it when the preview returns `null`. To preview new setpoints, pass them as `proposed`. For example, to check a live change from 5 V to 35 V in series, use this read-only call.
+
+```text
+supply_preview_output_on(channels=["V1+V2"], proposed={"V1+V2": {"volts": 35, "amps": 0.1}})
+```
+
+At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high-voltage line`. The preview leaves the supply settings alone. Its `expect` still shows held setpoints and `blocked` still describes a turn-on. Check the text in Claude Code's permission prompt. **Only that prompt can approve a crossing.** The text grants no authority, chat cannot approve it, and an armed call cannot cross even if its grant covers the voltage.
+
+## Under an arming grant
+
+With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, which also fits CH1's limits once they're [tightened](bench-file.md#changing-limits-through-beamfind) to those values.
+
+```text
+bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
+bench_arm(envelope={"supply": {"CH1": {"volts": 5.0, "amps": 0.2}}}, minutes=30, label="load sweep")
+supply_configure(channels={"CH1": {"volts": 3.3, "amps": 0.2, "enabled": true}})
+supply_preview_output_on(channels=["CH1"])
+bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expect": {"CH1": {"volts": 3.3, "amps": 0.2}}, "timer_s": 600})
+```
+
+`bench_arm` prompts once. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.
+
+`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant and at least 600 seconds must remain on it at commit. A grant never allows `timer_s` set to `"none"`.
+
+**Turning the outputs off, or releasing the supply, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn them on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Verify that every output reads off, then release the supply as above.
+
+## Limitations
+
+- **Beamfind owns the 2230's error queue.** Every sequence that enters remote clears its status registers and error queue (`*CLS`).

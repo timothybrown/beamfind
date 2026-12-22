@@ -1,0 +1,57 @@
+# Using the generator
+
+The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, p. 1). **Treat Trigger Out as live** even when CH1 reads off or `bench_safe` reports `all_off`. It can drive 0 to 3.5 V. Pulses stop in DC mode. The generator's power switch stops both outputs: each read 0 V on the AFG2021 we tested. Beamfind lists Trigger Out under `fixed_outputs` in `afg_status` and `cannot_switch` after a stop.
+
+## Read this first
+
+**Learn this before you turn anything on. Channel On/Off is a toggle: pressed while CH1 is off, it turns it on.** Cancel doesn't switch the output.
+
+**To stop a Tektronix AFG2021 generator. Not sure? Switch off the generator,** which stops CH1 and Trigger Out. Otherwise:<br>
+**1.** If the panel is locked, press **Cancel** twice.<br>
+**2.** Press **Channel On/Off** only if CH1 shows on. The key toggles (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 23 and 33).<br>
+**Trigger Out can still drive 3.5 V with CH1 off.**
+
+## Set up a signal and turn it on
+
+For a generator named `afg`, try a 1 kHz sine wave only after checking the [wiring and load](bench-file.md#generator-wiring-and-limits). Reserve the generator for the job, read `afg_status` and verify CH1 is off. Beamfind releases a panel lock it finds on connection. The panel stays usable during USB control, so leave it alone while Beamfind works.
+
+```text
+afg_configure(channel="CH1", shape="sine", frequency=1000, amplitude=0.5, offset=0)
+afg_preview_output_on(channels=["CH1"], timer_s=120)
+```
+
+1. Check the settings read back, including any changes to other settings. Use internal modulation sources and leave the external add input off. While CH1 is off, the generator can accept levels outside the bench limits. Check the levels before using the panel to switch on. Beamfind checks them before turning on. It reports the generator's own limits but leaves them alone.
+2. Read the preview's `expect` and `notes` inside `arguments`. If `arguments` is null, follow `blocked` and preview again. For example, `afg_configure()` restores the declared load and Vpp display without changing the signal.
+3. Check the **envelope** and timer. The envelope is the voltage range you allow at the declared load, including both endpoints. It must contain the signal's peaks and fit within the bench limits. The preview adds 10% of the larger absolute peak on each side, at least 50 mV, subject to the limits and any applicable grant. With the example bench and no grant, the peaks are ±0.25 V and the proposed range is **CH1 −0.3 V to +0.3 V at High Z**. You can request a different `envelope` in the preview.
+4. Have Claude pass the returned `arguments` unchanged to `afg_output_on`. Check the entire range in the permission prompt. Beamfind rechecks the signal and approval text before switching on. Confirm CH1 reads on before measuring.
+5. When finished, use `afg_output_off()`, verify CH1 reads off and release the reservation. If you used a grant, that [doesn't end it](#grant-a-range-for-repeated-calls). If a stop fails, use `bench_safe` or [stop at the panel](#read-this-first).
+
+Beamfind calculates settled peaks from the offset plus and minus half the peak-to-peak amplitude. For DC both peaks equal the offset. Check the actual voltage where it matters. **The envelope does not bound switching transients.** A peak can land a few millivolts past a limit (about 1 mV, or 8 mV at 10 Vpp and above), because the display rounds.
+
+## Change a live signal
+
+After a confirmed turn-on, `afg_status` shows your session's approved range as `cover`. **Within that range, levels, frequency, shape and modulation can change without another safety prompt.** For example, use `afg_configure(frequency=2000)` or fire a burst or sweep with `afg_trigger`. For these unmarked live changes, Beamfind checks the starting signal, each intermediate setting and the final signal against both the approved envelope and the current limits using the rounding rule above. Beamfind checks the readback after each setting. Neither tool extends the timer.
+
+Cover ends when Beamfind reads CH1 as off or unknown or a read of it fails, starts its turn-off sequence for CH1 or runs `bench_safe`. It also ends at the timer deadline, when the grant that authorized it ends, when the instrument reconnects, when an identity check fails (a limits raise's included) or when the service restarts. Cover from a prompt belongs to your session's token and lasts across the session's reconnects: if the same token reconnects after a goodbye or a grace expiry, the cover still holds. It never reaches past the approved range. A pending timer can still turn CH1 off after cover ends.
+
+If you switch CH1 off and back on at the panel between readings, Beamfind misses the interruption and cover stays in place. A turn-off request refused before the sequence starts also leaves cover in place. Panel changes can take the signal outside the approved range even while cover exists.
+
+If CH1 is already on without cover, or you need a different range, use `afg_preview_set_live(change={"amplitude": 0.8}, timer_s=120)` with the settings you want. Check `before`, the change, envelope and notes. Copy the returned `arguments` into `afg_set_live`. This marked call never switches CH1 on. Success replaces the cover and timer. After each step, the signal must fit both the bench limits and the range spanning the starting peaks and the new approved range. An armed call must also keep each step within its grant. The same [rounding rule](#set-up-a-signal-and-turn-it-on) applies. If no safe order of writes fits, turn CH1 off, configure it and preview a new turn-on.
+
+## Grant a range for repeated calls
+
+Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview. For `bench_arm`, put that range under `afg` in `envelope` and copy `grant_notes` into `notes`. Check the signed range, load, Trigger Out and timer warning before approving. Preview again under the grant. Use `bench_armed_call` with `afg_output_on` or `afg_set_live` and the preview's arguments. The entire envelope must fit the grant. The timer must fit the time left. Under an active grant the preview sets aside 30 seconds for the intervening calls.
+
+**Turning CH1 off, or releasing the generator, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn it on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Check that CH1 reads off, treat Trigger Out as live, and then release the generator.
+
+## The generator timer
+
+**Beamfind runs this timer in software.** For `afg_output_on` or `afg_set_live`, choose `timer_s` from 1 to 60,000 seconds. The countdown starts just before Beamfind commits the call, so the time left after the write can be shorter. The preview normally suggests 600 seconds. Only a direct prompt can approve `"none"`, which leaves you responsible for turning CH1 off. Check the deadline and time left in `afg_status`.
+
+Sleep counts toward the deadline, but Beamfind cannot switch off CH1 while the lab machine sleeps, the service is stopped or the USB link is lost. **CH1 can stay on past the deadline.** Beamfind tries an overdue stop when it can run again. If it cannot confirm off, it retries after 10 seconds or on reconnection. After a restart it reconstructs pending timers from the journal and saved turn-off records using the recorded wall-clock deadlines. A clock change can affect the restored time. Check for notices if those records could not be read. If the timer itself stops unexpectedly, a notice says so, and Beamfind refuses every turn-on and `afg_set_live`, even with `"none"`, until `bench_restart`. `afg_output_off` and `bench_safe` still work.
+
+Changing settings at the panel, even switching CH1 off and back on, leaves the timer pending. Reading off alone doesn't cancel it. Beamfind must send a turn-off and read back off. A successful new turn-on or `afg_set_live` replaces the previous timer. If the outcome is uncertain, the earliest pending deadline applies.
+
+## Use an arbitrary waveform
+
+First turn off any channel that might play edit memory, including through modulation. Use `afg_arb_load` to replace edit memory with one cycle of 2 to 131,072 integer samples from 0 to 16,382. Select it with `afg_configure(shape="edit")`. To save a copy, approve `afg_arb_save` for an unlocked slot from `user1` through `user4` that no channel or active modulator has selected. This overwrites the slot (Tektronix *AFG2021 Programmer Manual*, 077-0587-01, pp. 2-89 to 2-92 and 4-2 to 4-4).

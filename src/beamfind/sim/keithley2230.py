@@ -936,43 +936,9 @@ _LOCAL_READINGS = {
     )
 }
 # Of the state file: 2 added the queued replies and clear_log; 3 each channel's
-# live_since and timer_start; 4 the model and firmware. An older file is migrated a
-# version at a time (_from_version_2, then _from_version_3).
+# live_since and timer_start; 4 the model and firmware. A file of any other version
+# is refused.
 STATE_VERSION = 4
-
-
-def _from_version_2(state: dict) -> dict:
-    """A version 2 state file (an earlier sim's, before the bench's timer
-    model) as version 3. A live channel's count starts at its last recorded live
-    edge, as version 2's own count did when its timer was on, and its deadline is
-    that plus its delay, as the model has it; a live channel with no recorded edge
-    gets no count (none it could vouch for, and the sim never protects what the
-    supply might not); a channel not live, none."""
-    state = dict(state)
-    master = state["master"]
-    edges: dict[str, float] = {}
-    for t in state["transitions"]:
-        if t["field"] == "live" and t["new"] and t["channel"] is not None:
-            edges[t["channel"]] = t["t"]
-    channels = {}
-    for ch, saved in state["channels"].items():
-        s = dict(saved)
-        live = master and s["enabled"] and not s["timed_out"]
-        start = edges.get(ch) if live else None
-        s["live_since"] = s["timer_start"] = start
-        s["timer_deadline"] = (
-            start + s["timer_delay"] if start is not None and s["timer_on"] else None
-        )
-        channels[ch] = s
-    state["channels"] = channels
-    state["version"] = 3
-    return state
-
-
-def _from_version_3(state: dict) -> dict:
-    """A version 3 state file (0.1.0's) as version 4. That sim played only the
-    2230-30-1 on 1.15-1.03, so that is what saved it."""
-    return state | {"model": "2230-30-1", "firmware": "1.15-1.03", "version": 4}
 
 
 # --- Messages ---------------------------------------------------------------------
@@ -2371,10 +2337,9 @@ class Sim2230(SimDevice):
         os.replace(partial, self.state_file)
 
     def _load(self, state: Any) -> None:
-        """The state a state file holds: this version's, or version 2's or 3's,
-        migrated a version at a time (fix round 1, Sol 3). Anything else is
-        refused, naming the file and how to start afresh, and so is a file saved by
-        another model or firmware than this sim plays."""
+        """The state a state file holds. One of another version is refused, naming
+        the file and how to start afresh, and so is a file saved by another model or
+        firmware than this sim plays."""
         fresh = (
             "; remove it (or give --sim-state another directory) to start a fresh"
             f" simulated {self.model}"
@@ -2387,16 +2352,12 @@ class Sim2230(SimDevice):
             )
 
         version = state.get("version") if isinstance(state, dict) else None
-        if version not in (2, 3, STATE_VERSION):
+        if version != STATE_VERSION:
             raise ValueError(
                 f"{self.state_file}: not a Sim2230 state file of version"
-                f" {STATE_VERSION} (or 2 or 3, which are migrated){fresh}"
+                f" {STATE_VERSION}{fresh}"
             )
         try:
-            if version == 2:
-                state = _from_version_2(state)
-            if version in (2, 3):
-                state = _from_version_3(state)
             model, firmware = state["model"], state["firmware"]
         except (KeyError, TypeError, ValueError, AttributeError) as error:
             raise incomplete(error) from error

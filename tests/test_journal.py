@@ -408,11 +408,6 @@ def test_bad_record_is_skipped_by_every_reader(tmp_path, kind, change):
             (first, "pending"),
             (second, "pending"),
         ]
-    approvals = journal.last_approvals()
-    assert {route: i["op_id"] for route, i in approvals.items()} == {
-        "prompt": first,
-        "arming": second,
-    }
     (diagnostic,) = journal.diagnostics
     assert "intents.jsonl" in diagnostic
     assert "line 2" in diagnostic
@@ -435,7 +430,6 @@ def test_missing_files_read_as_empty(tmp_path):
     journal = Journal(tmp_path)
     assert journal.incomplete() == []
     assert journal.operations() == []
-    assert journal.last_approvals() == {}
     assert journal.recent_audit(5) == []
     assert journal.diagnostics == []
 
@@ -492,20 +486,6 @@ def test_binary_reply_is_recoverable(tmp_path):
     journal.audit(None, "scope", "HARDCOPY START", reply, [])
     (record,) = lines(tmp_path / "audit.jsonl")
     assert record["reply"].encode("latin-1") == reply
-
-
-def test_last_approvals_by_route(tmp_path):
-    journal = Journal(tmp_path)
-    record_intent(journal, route="prompt", detail={"n": 1})
-    armed = record_intent(journal, route="arming", grant_id="g-1")
-    newest_prompt = record_intent(journal, route="prompt", detail={"n": 2})
-    record_intent(journal, route="safe")
-    record_intent(journal, route="none")
-    approvals = journal.last_approvals()
-    assert set(approvals) == {"prompt", "arming"}
-    assert approvals["prompt"]["op_id"] == newest_prompt
-    assert approvals["arming"]["op_id"] == armed
-    assert approvals["arming"]["grant_id"] == "g-1"
 
 
 def test_no_token_in_files(tmp_path):

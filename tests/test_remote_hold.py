@@ -64,6 +64,7 @@ def bench_on(config, layout=LAYOUT_2230):
             sims={"supply": sim},
             wall=clock.wall,
             monotonic=clock.monotonic,
+            boot=clock.monotonic,
             sleep=clock.sleep,
             hand_back_poll_s=None,
         )
@@ -784,6 +785,7 @@ async def test_menu_after_a_passing_takeover_check_refuses_an_armed_call(
         sims={"supply": sim},
         wall=clock.wall,
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         hand_back_poll_s=None,
     )

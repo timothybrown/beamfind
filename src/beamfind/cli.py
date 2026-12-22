@@ -10,10 +10,10 @@
   ``beamfind.socket`` isn't enabled (not commissioned yet) and neither it nor
   ``beamfind.service`` is active, starting or stopping (``nothing_runs``; one
   started by hand is asked as usual). Otherwise it asks the service with the
-  control request ``{"op": "idle"}``, which never drains: idle is 0, busy is 3 with
-  the service's reasons, and no answer within ``ANSWER_S`` (or a failed service) is
-  4, "outputs may be on". A failed service isn't idle, and the CLI never works out
-  idleness itself.
+  control request ``{"op": "idle"}``, which never drains: idle is 0, naming each
+  instrument that couldn't be reached, busy is 3 with the service's reasons, and no
+  answer within ``ANSWER_S`` (or a failed service) is 4, "outputs may be on". A failed
+  service isn't idle, and the CLI never works out idleness itself.
 - ``safe`` calls ``bench_safe`` and prints each instrument's readings. A drain,
   lease or quarantine never blocks it. Exit 0 requires at least one switchable
   output and an off reading for each. The report lists fixed outputs such as
@@ -32,8 +32,8 @@
      file) and name itself (its ``RELEASE`` file).
   3. It sends the control request ``drain_if_idle``; connecting may start the
      service through its socket, which then takes stock of the instruments. Not
-     idle is exit 3 with the reasons (an instrument switched off or unplugged is
-     never idle: then, after checking the bench, ``--force``); no answer is exit 4.
+     idle is exit 3 with the reasons; no answer is exit 4. An instrument that can't
+     be reached doesn't by itself keep the bench busy: an idle answer names it.
      ``--force`` goes on regardless, and says so. If start-up is all that keeps the
      bench from idle (``starting_up``: the socket was started just before, so the
      service is taking stock of the instruments), it says so in one line and asks
@@ -68,6 +68,9 @@
   Once a restart or promotion has worked (exit 0), a ``pending`` that names the
   current release is removed: nothing in it is left to promote. A failed one leaves
   ``pending`` as it was.
+- ``demo`` serves a simulated bench to the Claude Code that started it, over stdin
+  and stdout (``beamfind.demo``). It asks no service, and in a terminal it only says
+  how to start it.
 
 **Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't confirm all
 switchable outputs off, the deploy lock wasn't free in time, nothing to promote,
@@ -176,9 +179,9 @@ UNREAD = " unknown"
 NO_ANSWER_HINT = "outputs may be on: check the bench, then use --force"
 SAFE_HINT = "outputs may be on: check the bench"
 BUSY_HINT = (
-    "Run `beamfind restart` again once the bench is idle. An instrument that is"
-    " switched off or unplugged never reads as idle (its outputs are unknown): if"
-    " that's why, check the bench, then run `beamfind restart --force`."
+    "Run `beamfind restart` again once the bench is idle. If the reason is an"
+    " instrument that's switched off or unplugged, check at it that its outputs are"
+    " off, then run `beamfind restart --force`."
 )
 CLOSED = (
     "the service closed the connection before answering (it closes a connection"
@@ -370,6 +373,14 @@ def _parser() -> argparse.ArgumentParser:
         help="go on even if the bench isn't idle or the service doesn't answer",
     )
     restart.set_defaults(run=_restart)
+
+    demo = commands.add_parser(
+        "demo",
+        help="a simulated bench, which Claude Code starts from the demo folder",
+        description="Serve a simulated bench of five instruments to Claude Code over"
+        " stdin and stdout. Claude Code starts it: run claude in the demo folder.",
+    )
+    demo.set_defaults(run=_demo)
     return parser
 
 
@@ -401,6 +412,12 @@ def deploy_dir() -> Path:
 def units_dir() -> Path:
     """Where the units are installed."""
     return Path.home() / ".config" / "systemd" / "user"
+
+
+def _demo(args: argparse.Namespace) -> int:
+    from beamfind import demo  # only this command needs the simulators
+
+    return demo.run()
 
 
 # Printing
@@ -458,7 +475,8 @@ def _idle(args: argparse.Namespace) -> int:
         _error(f"couldn't tell whether the service runs ({why}); asking it")
     path = _socket(args)
     try:
-        reasons = idle_reasons(control(path, "idle", ANSWER_S))
+        answer = control(path, "idle", ANSWER_S)
+        reasons = idle_reasons(answer)
     except NoAnswer as e:
         raise Failed(
             f"couldn't ask the service whether the bench is idle: {e}\n{NO_ANSWER_HINT}",
@@ -466,6 +484,7 @@ def _idle(args: argparse.Namespace) -> int:
         ) from None
     if not reasons:
         _note("idle")
+        _note_unreached(answer)
         return EXIT_OK
     _note(f"the bench isn't idle:\n{_listed(reasons)}")
     return EXIT_BUSY
@@ -650,7 +669,7 @@ def control(path: str, op: str, timeout: float) -> dict:
 def idle_reasons(answer: dict) -> list[str]:
     """Why the bench isn't idle, from the idle check's answer; empty when it is.
     Anything but the service's two answers is NoAnswer: never taken as idle."""
-    if answer == {"idle": True}:
+    if answer.get("idle") is True and set(answer) <= {"idle", "unreached"}:
         return []
     reasons = answer.get("reasons")
     if (
@@ -661,6 +680,12 @@ def idle_reasons(answer: dict) -> list[str]:
     ):
         return reasons or ["the service gave no reason"]
     raise NoAnswer("the service's answer isn't an idle check's")
+
+
+def _note_unreached(answer: dict) -> None:
+    """What an idle answer says of each instrument that couldn't be reached."""
+    for line in answer.get("unreached", []):
+        _note(line)
 
 
 def starting_up(reasons: list[str]) -> list[str]:
@@ -1291,7 +1316,8 @@ class _Promotion:
         # here on ends with undrain, which is harmless if nothing drained.
         self.may_be_draining = True
         try:
-            reasons = idle_reasons(control(self.path, "drain_if_idle", ANSWER_S))
+            answer = control(self.path, "drain_if_idle", ANSWER_S)
+            reasons = idle_reasons(answer)
         except NoAnswer as e:
             if not self.args.force:
                 # No undrain on this exit: a drain whose answer went astray ends by
@@ -1306,6 +1332,7 @@ class _Promotion:
             return None
         if reasons:
             self.may_be_draining = False  # busy: the service didn't drain
+        _note_unreached(answer)
         return reasons
 
     def _await_startup(self, units: list[str]) -> None:

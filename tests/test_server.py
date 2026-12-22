@@ -226,6 +226,7 @@ async def app(example_config, session, clock):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -887,8 +888,8 @@ def test_instructions_cover_the_working_rules():
 async def test_reservation_distinguishes_a_lease_from_remote_control(app):
     description = app.registry.get("bench_reserve").description
     assert "first write" in description and "remote" in description
-    readme = (ROOT / "README.md").read_text()
-    remote = readme.split("**Remote while held.**")[1].splitlines()[0]
+    page = (ROOT / "guide/safety.md").read_text()
+    remote = page.split("**Remote while held.**")[1].splitlines()[0]
     for cue in ("bench_reserve", "supply_status", "first write", "local key", "Menu"):
         assert cue in remote
 
@@ -976,9 +977,9 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
-    readme = (ROOT / "README.md").read_text()
+    page = (ROOT / "guide/safety.md").read_text()
     marks = sum(spec.marked for spec in specs.values())
-    assert f"example bench has {len(specs)} tools and {marks} marks" in readme
+    assert f"example bench has {len(specs)} tools and {marks} marks" in page
 
 
 # Calls
@@ -2030,6 +2031,7 @@ async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
             for index, name in enumerate(names)
         },
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2172,13 +2174,8 @@ async def test_start_creates_the_state(tmp_path, session):
             await built.start()
 
 
-async def test_start_reads_the_journals_incomplete_intents(
-    tmp_path, session, clock, monkeypatch
-):
-    """An intent left by an earlier run is kept for bench_status (Task 19), and the
-    worker waits the driver's start-up time before its first query (Task 12) on the
-    App's sleep: 30 s of fake time, no real time."""
-    monkeypatch.setattr(Keithley2230, "startup_wait_s", 30.0)
+async def test_start_reads_the_journals_incomplete_intents(tmp_path, session, clock):
+    """An intent left by an earlier run is kept for bench_status."""
     config = example(tmp_path)
     journal = Journal(tmp_path)
     journal.intent(
@@ -2201,12 +2198,9 @@ async def test_start_reads_the_journals_incomplete_intents(
         monotonic=clock.monotonic,
         sleep=clock.sleep,
     )
-    fake_start, real_start = clock.now, time.monotonic()
     async with running(built, session):
         await settle(built)
         assert [i["label"] for i in built.incomplete] == ["earlier run"]
-        assert clock.now - fake_start >= 30.0
-        assert time.monotonic() - real_start < 5.0
 
 
 async def test_an_unreadable_journal_still_starts(tmp_path, session, clock):
@@ -2256,6 +2250,7 @@ async def test_fake_time_reaches_the_stack(session, tmp_path):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     assert built.drivers["supply"].sleep == clock.sleep
@@ -2738,6 +2733,7 @@ async def app_with(tmp_path: Path, clock: FakeClock, session, limits: dict):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2912,7 +2908,7 @@ async def test_none_bounds_every_check_by_the_rating(
 
 
 def test_authorize_needs_an_arming_grant_that_covers_the_values(tmp_path):
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
     grant = app.arming.grant(
         "t",
         "l",
@@ -2980,7 +2976,7 @@ async def test_no_repr_shows_a_session_token(tmp_path):
     token = "tok-5f2b9c1e-never-shown"
     info = SessionInfo(token=token, label="session A", connection_id="c1", peer_uid=7)
     authority = Authority(token, "session A", "arming", "grant-1")
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
 
     async def no_progress(progress, total, message) -> None:
         return None
@@ -3041,6 +3037,7 @@ def two_supplies(tmp_path, clock: FakeClock) -> App:
         simulate=True,
         sims={"psa": sim_on(clock), "psb": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
 

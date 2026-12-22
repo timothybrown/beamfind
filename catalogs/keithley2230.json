@@ -696,7 +696,7 @@
       "header": "[SOURce:]VOLTage[:LEVel][IMMediate][:AMPLitude]",
       "page": "2-32",
       "group": "Source",
-      "description": "Sets or reads the selected channel's voltage setpoint in volts. The family maximum is 60 V on CH1 in series (Prog p. 2-17, session A, 2026-12-17). The driver checks each output against its own limit. The manual prints [IMMediate] without its colon; the pattern restores it. The catalog takes plain volts only: no MIN, MAX, UP, DOWN, DEF or unit suffixes.",
+      "description": "Sets or reads the selected channel's voltage setpoint in volts. The family maximum is 60 V on CH1 in series (Prog p. 2-17; a bench run, 2026-12-17). The driver checks each output against its own limit. The manual prints [IMMediate] without its colon; the pattern restores it. The catalog takes plain volts only: no MIN, MAX, UP, DOWN, DEF or unit suffixes.",
       "pattern": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
       "set": {
         "wire": "VOLTAGE",

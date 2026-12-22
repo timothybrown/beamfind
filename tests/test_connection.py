@@ -155,6 +155,7 @@ def make_app(config, clock, **kwargs) -> App:
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         **kwargs,
     )
