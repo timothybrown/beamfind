@@ -402,9 +402,9 @@ class LoadDriver(LoadHooks, Driver):
         """Before a read that the cover depends on. Unless its answer puts the cover
         back, in this sequence, the cover has ended."""
         cover = self._cover_book().covers.get(INPUT)
-        kept = self._aside if self._aside and self._aside[0] is ctx else None
-        self._end_cover()
-        self._aside = kept if cover is None else (ctx, cover)
+        if cover is not None:
+            self._end_cover()
+            self._aside = ctx, cover
 
     def _put_cover_back(self, ctx: SequenceContext) -> None:
         aside, self._aside = self._aside, None

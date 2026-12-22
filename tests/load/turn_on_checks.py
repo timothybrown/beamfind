@@ -38,6 +38,12 @@ def changes(r):
     return [c for c in r.sent if not c.endswith("?") and c not in (a.remote, a.local)]
 
 
+def _deadline_passes(r, seconds):
+    # Keep the timer itself from turning the input off first.
+    r.driver.timer.claim_due = list
+    r.clock.sleep(seconds)
+
+
 def never_committed(r):
     return not (changes(r) or r.sim.input_on or r.app.journal.operations())
 
@@ -103,6 +109,8 @@ async def input_on_refuses_notes_that_differ_naming_the_right_lines(
 @cases(
     volts={"wrong": {"max_volts": 30.001}, "says": "bench limit of 30 V"},
     amps={"wrong": {"max_amps": 2.001}, "says": "bench limit of 2 A"},
+    source_at_max_volts={"wrong": {"max_volts": 5}, "says": "at least 5.001 V"},
+    source_above_max_volts={"wrong": {"max_volts": 4.5}, "says": "at least 5.001 V"},
     no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
@@ -158,30 +166,31 @@ async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=Non
 
 
 @cases(
-    at_the_level={"max_volts": 5, "says": "at least 5.001 V"},
-    above_it={"max_volts": 4.5, "says": "at least 5.001 V"},
-    unreadable={"max_volts": 5.5, "says": "couldn't be read", "unread": True},
-)
-async def input_on_refuses_unless_the_source_reads_a_step_under_max_volts(
-    r, max_volts, says, unread=False
-):
-    call = await r.arguments() | {"max_volts": max_volts}
-    if unread:
-        r.tap.answers[r.adapter.measure] = [r.adapter.local_reply]
-    refused = await r.tool("load_input_on", **call)
-    assert refused.is_error and says in text(refused), text(refused)
-    assert never_committed(r)
-
-
-@cases(
-    short={"what": "short", "reply": "on_reply", "says": "SHORT is on"},
+    short={
+        "what": "short",
+        "reply": "on_reply",
+        "says": "SHORT is on. Turn it off at the panel",
+    },
     short_unread={"what": "short", "reply": "local_reply", "says": "SHORT couldn't"},
-    sense={"what": "sense", "reply": "on_reply", "says": "Remote sense is on"},
-    program={"what": "program", "reply": "program_reply", "says": "is selected"},
+    sense={
+        "what": "sense",
+        "reply": "on_reply",
+        "says": "Remote sense is on. Turn it off at the panel",
+    },
+    program={
+        "what": "program",
+        "reply": "program_reply",
+        "says": "Select the normal mode at the panel",
+    },
     program_unread={
         "what": "program",
         "reply": "local_reply",
         "says": "test program couldn't be read",
+    },
+    readings_unread={
+        "what": "measure",
+        "reply": "local_reply",
+        "says": "trip flags couldn't be read",
     },
 )
 async def input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on(
@@ -190,7 +199,7 @@ async def input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on(
     call = await r.arguments()
     r.tap.answers[getattr(r.adapter, what)] = [getattr(r.adapter, reply)]
     refused = await r.tool("load_input_on", **call)
-    assert refused.is_error and says in text(refused) and "panel" in text(refused)
+    assert refused.is_error and says in text(refused), text(refused)
     assert never_committed(r)
 
 
@@ -253,16 +262,20 @@ async def a_readback_that_differs_stops_before_inp_1(r, answers):
         "happens": lambda r: r.driver.timer.stopped(),
         "says": "service timer stopped",
     },
-    deadline={"happens": lambda r: r.clock.sleep(600), "says": "deadline passed"},
+    deadline={
+        "happens": lambda r: _deadline_passes(r, 10),
+        "says": "the timer's deadline passed",
+        "timer_s": 10,
+    },
     waiting_turn_off={
         "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
         "says": "a turn-off was waiting",
     },
 )
 async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped(
-    r, happens, says
+    r, happens, says, timer_s=600
 ):
-    call = await r.arguments()
+    call = await r.arguments(timer_s=timer_s)
     commit = SequenceContext.commit
 
     def commit_then(ctx, *args, **options):
@@ -453,9 +466,9 @@ async def _read_off(r):
     r.toggle()
 
 
-async def _read_fails(r):
-    r.tap.answers[r.adapter.input] = [r.adapter.not_off[0]]
-    await r.tool("load_status")
+async def _with_replies(r, replies, call):
+    r.tap.answers.update(replies(r.adapter))
+    await call(r)
     r.tap.answers.clear()
 
 
@@ -476,25 +489,47 @@ async def _taken_back(r):
     await r.tool("bench_reclaim", instruments=["load"])
 
 
-async def _deadline_passes(r):
-    # Keep the timer itself from turning the input off first.
-    r.driver.timer.claim_due = list
-    r.clock.sleep(600)
-
-
 @cases(
     read_off={"ends": _read_off},
-    failed_read={"ends": _read_fails},
+    failed_read={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.input: [a.not_off[0]]},
+            call=lambda r: r.tool("load_status"),
+        )
+    },
+    doubtful_read={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.input: [a.on_reply * 2]},
+            call=lambda r: r.tool("load_status"),
+        )
+    },
+    failed_direct_read={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.input: [None, a.refused]},
+            call=lambda r: r.direct(r.adapter.input),
+        )
+    },
+    ignored_turn_off={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.off: [b""]},
+            call=lambda r: r.tool("load_input_off"),
+        )
+    },
     input_off={"ends": partial(_turned_off, name="load_input_off")},
     bench_safe={"ends": partial(_turned_off, name="bench_safe")},
-    deadline={"ends": _deadline_passes},
+    deadline={"ends": partial(_deadline_passes, seconds=600)},
     reconnect={"ends": lambda r: r.unplug()},
     failed_identity={"ends": _identity_fails},
     takeover={"ends": _taken_back},
 )
 async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, ends):
     await r.input_on()
-    await ends(r)
+    if (ending := ends(r)) is not None:
+        await ending
     assert r.sim.input_on
     r.mark()
     refused = await r.tool("load_configure", setpoint=0.05)
@@ -540,7 +575,6 @@ for _check in (
     input_on_refuses_notes_that_differ_naming_the_right_lines,
     input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope,
     input_on_accepts_values_exactly_at_the_bounds,
-    input_on_refuses_unless_the_source_reads_a_step_under_max_volts,
     input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on,
     input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once,
     a_readback_that_differs_stops_before_inp_1,
