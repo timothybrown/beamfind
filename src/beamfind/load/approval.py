@@ -330,7 +330,11 @@ def grant_notes(
             f"{name} {INPUT} up to {_exact(volts)} V and {_exact(amps)} A, so at most"
             f" {_exact(float(most))} W."
         ),
-        "It covers every mode and setpoint inside those volts and amps.",
+        (
+            "It covers every mode. In constant voltage (cv) and constant resistance"
+            " (cr) any setpoint is allowed, and only the load's own trips limit the"
+            " current."
+        ),
     ]
     if policy["watts"] != NONE and ceiling < most:
         limit = _exact(policy["watts"])
