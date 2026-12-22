@@ -114,7 +114,7 @@ claude
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
 
-**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Have Claude clear what the refusal names, then try again. Run `/mcp` to refresh the tools.
+**5. Let Claude restart the service.** Beamfind refuses if an output reads anything but off, or if its instrument has gone missing and the output last read on or was being turned on. It also refuses while a call is running, a timer is pending, or anything is reserved or under a grant (explained below). Read the refusal. If it names an output that's on or unknown, or a missing instrument, check at the instrument first. Then have Claude clear what's left, and try again. Run `/mcp` to refresh the tools.
 
 **6. Ask Claude:** "Show me the supply's status." It worked if Claude gives the supply's model and firmware and says every channel is off, as its display does. It may show REM for a moment. If they disagree, believe the display, approve nothing and [report it](#contributing).
 
@@ -132,7 +132,7 @@ claude
 
 **Read the tool name and every value in the prompt.** For a generator or a load, it also says what Claude may change later without asking.
 
-**A grant** is one approval for repeated work, for 1 to 60 minutes. It covers only turn-ons and changes to a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md). **Turning an output off doesn't end it:** Claude could turn it on again without asking.
+**A grant** is one approval for repeated work, for 1 to 60 minutes. It covers only turning on a supply, generator or load, and changing a live supply or generator, within the values you approve, with [some exceptions](guide/safety.md). **Turning an output off doesn't end it:** Claude could turn it on again without asking.
 
 **Check the bench.**
 
@@ -142,7 +142,7 @@ claude
 - A generator or load can stay on, even past its timer, if Beamfind stops, the lab machine sleeps or the USB link drops. Don't leave a battery on a load unattended.
 - Before you touch the wiring, run `bench_safe`, which ends every grant. Check that everything reads off, treat unknown as on, and isolate the circuit from its sources.
 
-**To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). For a load, disconnecting its source is surest. What can catch you out:
+**To stop an instrument,** switch its power off, or ask Claude to run `bench_safe` (`beamfind safe` in a shell on the lab machine). A supply with Output Recall on turns its outputs back on when its power returns. For a load, disconnecting its source is surest. What can catch you out:
 
 - **A meter:** `bench_safe` skips it, and its power switch may not open a current path, so isolate the circuit from its sources.
 - **A generator's Trigger Out** stays live after `bench_safe`, until you switch the generator off.
