@@ -1,0 +1,29 @@
+# One OWON OEL15, OEL30 or OEL60 electronic load with nothing connected. An OEL85
+# isn't supported yet, so don't add one.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.load]
+driver = "owon_oel"
+usb_port = "1-2"                # where it's plugged in: usb_path in bench_scan
+usb_vid = "1a86"
+usb_pid = "7523"
+instrument_serial = "1234567"   # the load's own
+baud = 115200                   # keep these five as they are
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+wiring_date = 2026-12-22        # the date you checked the wiring below
+
+# The most volts at the input, and the most amps and watts it may draw. All three are
+# required. More current can flow before the load shuts itself off, so limit the
+# source too.
+[units.load.limits]
+INPUT = { volts = 5.5, amps = 0.5, watts = 2.5 }
+
+[units.load.wiring]
+INPUT = "nothing"

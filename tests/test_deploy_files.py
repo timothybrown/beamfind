@@ -227,6 +227,27 @@ def bench_config(tmp_path):
     return config
 
 
+@pytest.mark.parametrize(
+    ("name", "driver"),
+    [
+        ("supply", "keithley2230"),
+        ("scope", "tek_mso2000"),
+        ("meter", "dmm4020"),
+        ("generator", "tek_afg"),
+        ("load", "owon_oel"),
+    ],
+)
+def test_each_small_example_bench_passes_the_check(tmp_path, name, driver):
+    """deploy/examples/ has one bench file for each kind of instrument, and each
+    passes ``beamfindd --check`` by itself."""
+    example = (DEPLOY / "examples" / f"{name}.toml").read_text(encoding="utf-8")
+    config = tmp_path / "bench.toml"
+    state_dir = json.dumps(str(tmp_path / "state"))
+    config.write_text(f"state_dir = {state_dir}\n{example}", encoding="utf-8")
+    bench = daemon.check_bench(config, drivers_dir=None)
+    assert [unit.driver for unit in bench.units.values()] == [driver]
+
+
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
     assert set(bench.units) == {"supply", "scope", "meter", "afg", "load"}

@@ -2892,19 +2892,19 @@ SETTLED_BY = {
 }
 
 
-def test_readme_counts_simulator_behaviors_and_mutations():
-    readme = (Path(__file__).resolve().parents[2] / "README.md").read_text()
+def test_guide_counts_simulator_behaviors_and_mutations():
+    page = (Path(__file__).resolve().parents[2] / "guide/simulator.md").read_text()
     total = len(SIM_ASSUMPTIONS)
     settled = sum("Settled on the bench" in a for a in SIM_ASSUMPTIONS)
-    assert f"lists {total} behaviors" in readme
-    assert f"settled {settled} and {total - settled} are still assumptions" in readme
+    assert f"lists {total} behaviors" in page
+    assert f"settled {settled} and {total - settled} are still assumptions" in page
     scope = tek_mso2000.SIM_ASSUMPTIONS
     checked = sum("Settled on the bench" in a for a in scope)
     assert (
         f"scope simulator lists {len(scope)} behaviors, {checked} settled"
         f" and {len(scope) - checked} still assumptions"
-    ) in readme
-    assert f"applies {len(MUTANTS)} mutations" in readme
+    ) in page
+    assert f"applies {len(MUTANTS)} mutations" in page
 
 
 def test_sim_assumptions_name_what_settles_them():

@@ -1,0 +1,21 @@
+# One Tektronix MSO/DPO2000 or 2000B scope. It has no output to switch, so it takes
+# no limits.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.scope]
+driver = "tek_mso2000"
+usb_serial = "C000000"          # the USB device's serial number, from bench_scan
+instrument_serial = "C000000"   # the scope's own, from its label or menus
+wiring_date = 2026-12-22        # the date you checked the wiring below
+
+# What each input is wired to, in your own words. Leave out CH3 and CH4 on a
+# two-channel model.
+[units.scope.wiring]
+CH1 = "nothing"
+CH2 = "nothing"
+CH3 = "nothing"
+CH4 = "nothing"
