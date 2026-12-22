@@ -109,6 +109,10 @@ STOPPED_SINGLE = (
 )
 # Bench, 2026-12-22.
 LONGER_NOTE = 'With "longer_than", the trigger is where the pattern ended.'
+SHORTER_FIRED = (
+    'This would be the first "shorter_than" trigger seen on this scope: check that the'
+    " record shows it."
+)
 TRIGGERING = (
     "the trigger source is already triggering, so a transient can't be caught this way"
 )
@@ -1744,7 +1748,7 @@ def _publish(
         notes.append(note)
     when = settings["trigger"].get("when") or ""
     if when.startswith("shorter_than"):
-        notes.append(SHORTER_NOTE)
+        notes.append(SHORTER_FIRED if label == "triggered" else SHORTER_NOTE)
     elif when.startswith("longer_than") and label == "triggered":
         notes.append(LONGER_NOTE)
     notes += _line_notes(plan, waves, reused=label == "reused")

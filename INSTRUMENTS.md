@@ -149,7 +149,7 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 
 **How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
 
-The probes add a little more. On the bench, D0 trailed the same signal on a channel by a steady 8 ns, put down to the logic probe's lead against a BNC cable. Beside that rounding, trust times between a line and a channel to about 10 ns.
+The probes add a little more. On the bench, D0 trailed the same signal on a channel by a steady 8 ns, put down to the logic probe's lead against a BNC cable. Beside that rounding and one sample interval of each record, allow about 10 ns between a line and a channel.
 
 **In `capture_window`:**
 
@@ -259,7 +259,7 @@ Beamfind can't trigger on a bus, or on setup-and-hold, pulse width or runts on a
 These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and Beamfind itself on 2026-12-22.
 
 - **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took 7.5 to 9 s to transfer.
-- **Pattern and state triggers fire.** `"true"` triggered 4 ns after the edge that started the pattern, and a state trigger 2 ns after its clock's edge. `"longer_than_s"` with 200 µs triggered 2 ns after the edge that ended the pattern, and never with a limit longer than the pattern lasted. `"shorter_than_s"` hasn't been seen to trigger.
+- **Pattern and state triggers fire.** `"true"` triggered 4 ns after the edge that started the pattern, and a state trigger 2 ns after its clock's edge. `"longer_than_s"` with 200 µs triggered 2 ns after the edge that ended the pattern, and didn't trigger with 1 ms, longer than the pattern lasted. `"shorter_than_s"` hasn't been seen to trigger.
 - **A setup with a state trigger restores exactly,** its clock included. The result warns if the clock line reads back different.
 - **A digital record can be half as long as the analog one.** 500,000 samples came beside a channel's 1,000,000. With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
 - **D0 and D8 are the only bits told apart.** The others follow the programmer manual (p. 2-131).
@@ -267,9 +267,9 @@ These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and
 - **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
 - **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). Limits of 11, 25 and 125 ns read back as asked. `holdoff_s` has 4 ns steps: 25 ns read back as 24, and 125 as 124.
 - **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
-- **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. A channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it.
-- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so that timing doesn't explain it. A power cycle loses the record on screen.
-- **Not tried yet:** decoding GPIB, and a Single cut short by the panel's Run/Stop.
+- **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample, Beamfind may not refuse it, and that hasn't been tried. Don't trust a channel read that way.
+- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
+- **Not tried yet:** decoding GPIB, a Single cut short by the panel's Run/Stop, and a channel of a cut Average after a change to Sample.
 
 ## Meters
 

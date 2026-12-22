@@ -1107,7 +1107,10 @@ async def test_average_progress_preserves_transfer_time_at_the_ceiling(bench):
 # The observer's oracle compares every published word, time and line with the
 # simulator's own record, so these tests check what the result says about them.
 
-SHORTER = 'a "shorter_than" trigger hasn\'t yet been seen to fire on this scope'
+SHORTER = (
+    'This would be the first "shorter_than" trigger seen on this scope: check that the'
+    " record shows it."
+)
 ENDED = 'With "longer_than", the trigger is where the pattern ended.'
 NOT_AVERAGED = "The digital lines aren't averaged"
 OWN_TIMES = "Match them by time, never by sample number"

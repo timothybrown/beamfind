@@ -1376,8 +1376,9 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("logic.when", {"when": _SET_CONDITION[change.condition]})
             if change.seconds is not None:
                 ctx.send("logic.deltatime", {"seconds": change.seconds})
-        # The clock goes last, after its own line's input. A command that writes
-        # that input later doesn't clear the clock. Only the panel does (User p. 68).
+        # The clock goes last, after its own line's input. A restore that writes X
+        # there later keeps the clock (bench, 2026-12-22). At the panel, setting it
+        # clears the clock (User p. 68).
         ctx.send("logic.clock_source", {"source": source})
         read = self._read_trigger(ctx, verify=change)
         self._verify_logic("type", read.type, "state" if change.clock else "pattern")
