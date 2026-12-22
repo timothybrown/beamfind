@@ -74,6 +74,7 @@ CHANNELS = st.sampled_from(
 ON_SCREEN = st.sampled_from([["CH4"], ["D0"], ["D8", "CH4"], ["digital"]])
 NO_LINE = "no digital line is on"
 FIRST_LINE = re.compile("every digital line was off until Beamfind turned on (D[0-9]+)")
+LINE_OFF = re.compile("(D[0-9]+) is off, so its samples can't be used")
 TIMEOUT = st.sampled_from([0, 1, 4])
 POLICY = st.sampled_from(["error", "force"])
 RUN = "ACQuire:STATE RUN"
@@ -914,7 +915,7 @@ class ScopeBench(RuleBasedStateMachine):
         return tuple(name for name, line in self.sim.lines.items() if line.on)
 
     def _check_lines(self, name, asked, on, mark, result):
-        """Judge the two refusals only a digital line gets, which the oracle doesn't.
+        """Judge the refusals only a digital line gets, which the oracle doesn't.
         ``on`` has the lines on before the call, and ``mark`` the log's length."""
         history = self.observer.history
         commands = set(history.sequences[self.observer.call].commands)
@@ -933,6 +934,8 @@ class ScopeBench(RuleBasedStateMachine):
             assert self.first_line is not None, refusal
             at, line = self.first_line
             assert found[1] == line and not self._saw_completion(at), refusal
+        if found := LINE_OFF.search(refusal):
+            assert found[1] not in (*on, *self._lines_on()), refusal
         if NO_LINE in refusal:
             assert "digital" in asked and not on, refusal
         elif "digital" in asked and not on:
