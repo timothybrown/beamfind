@@ -80,10 +80,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     for name in scope:
         mutant = safety_mutants.BY_NAME[name]
         assert len(mutant.edits) == 1
-        if name == "SCOPE_SAVE_FIRST":
-            assert mutant.machine == "ScopeNoTrouble"
-        else:
-            assert mutant.tests and mutant.expect, name
+        assert mutant.tests and mutant.expect, name
     kept |= {"C1", "C2", "C3", "C4", "C5"}
     kept |= scope
     assert kept <= set(names)
@@ -614,7 +611,9 @@ def _asserts_in(node: str) -> str:
     check = re.split(r"[][]", test)[1]
     texts = [p.read_text() for p in (safety_mutants.REPO / "tests").rglob("*.py")]
     [found] = [
-        t for t in texts if re.search(rf"^(async )?def {check}\(", t, re.MULTILINE)
+        t
+        for t in texts
+        if re.search(rf"^(async )?def (check_)?{check}\(", t, re.MULTILINE)
     ]
     return found
 

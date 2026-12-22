@@ -443,6 +443,7 @@ _DISCOVERY = "src/beamfind/transports/discovery.py"
 _JOURNAL = "src/beamfind/journal.py"
 _GUARDS = "tests/scope/test_safety_guards.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
+_SCOPE_FAMILY = "tests/instruments/test_tek_mso2000_hooks.py"
 _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
     "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
@@ -2487,8 +2488,10 @@ MUTANTS = (
     Mutant(
         "SCOPE_SAVE_FIRST",
         "skip saving the setup before the first change of a lease",
-        "ScopeNoTrouble",
+        None,
         ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+        (f"{_SCOPE_FAMILY}::test_conformance[writing_hooks_save_first]",),
+        "assert at is not None and at + len(reading) <= writes[0], (",
     ),
     Mutant(
         "SCOPE_REAUTHORIZE_IDENTITY",
@@ -2780,7 +2783,7 @@ MUTANTS = (
     Mutant(
         "METER_SEND_BEFORE_COMMIT",
         "meter_current_path sends its change before ctx.commit journals the intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _FLUKE45,
@@ -2793,6 +2796,13 @@ MUTANTS = (
                 ),
             ),
         ),
+        (
+            (
+                f"{_FLUKE45_TESTS}::test_conformance[the_current_path_tool_checks_its_"
+                "arguments_and_commits_before_sending]"
+            ),
+        ),
+        "assert rig.requested(rig.lines[count : committed[0]]) == []",
     ),
     Mutant(
         "METER_DIRECT_PATH",
@@ -2852,7 +2862,7 @@ MUTANTS = (
     Mutant(
         "METER_SERIAL_POISON",
         "a serial line's missing prompt leaves the transport usable before Ctrl-C",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 "src/beamfind/transports/serial.py",
@@ -2862,6 +2872,13 @@ MUTANTS = (
                 + "                raise error\n",
             ),
         ),
+        (
+            (
+                "tests/transports/test_serial.py"
+                "::test_missing_prompt_by_the_read_deadline_poisons_the_link[form]"
+            ),
+        ),
+        "assert t.poisoned",
     ),
     Mutant(
         "GEN_ON_BEFORE_COMMIT",
