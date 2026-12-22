@@ -29,6 +29,7 @@ from hypothesis.stateful import (
     rule,
     run_state_machine_as_test,
 )
+from load_check import LoadLog, assert_load_safe
 from meter_check import MeterLog, assert_meter_safe
 from scope.capture_observer import NOTES, Observer
 from scope.conformance import DeviceTap
@@ -60,6 +61,7 @@ from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
 from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimEvent, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
@@ -236,6 +238,45 @@ AFG_DIRECT = (
     "SOURce1:FREQuency 2000",
 )
 
+# The example bench's load, limited to 30 V, 2 A and 30 W, on a source of 5 V, and what
+# the load rule picks from (``ScopeBench.load``).
+LOAD_UNIT = load_bench(EXAMPLE).units["load"]
+LOAD_ACTIONS = (
+    "status",
+    "configure",
+    "on",
+    "steps",
+    "steps",
+    "armed_on",
+    "armed_on",
+    "off",
+    "safe",
+    "panel",
+    "panel",
+    "trip",
+    "deadline",
+    "deadline",
+    "lost_reply",
+)
+LOAD_ON = (
+    {"mode": "cc", "setpoint": 0.1},
+    {"mode": "cc", "setpoint": 0.1, "max_volts": 7, "max_amps": 0.15},
+    {"mode": "cv", "setpoint": 4},
+    {"mode": "cr", "setpoint": 47},
+    {"mode": "cp", "setpoint": 0.4},
+)
+# Inside a cover, outside it, or with the input off only.
+LOAD_CONFIGURE = (
+    {"setpoint": 0.05},
+    {"setpoint": 0.105},
+    {"setpoint": 0.5},
+    {"setpoint": 5.6},
+    {"mode": "cv", "setpoint": 4.5},
+    {"mode": "cc"},
+)
+LOAD_GRANTS = ({"volts": 6, "amps": 0.2}, {"volts": 30, "amps": 2})
+LOAD_LOSES = ("load_status", "load_configure", "load_input_off", "bench_safe")
+
 
 def meter_path(primary, secondary, op):
     """The current_path value a meter_current_path call's ``op`` has, on displays
@@ -312,6 +353,7 @@ class History(Observer):
         self.sim, self.clock, self.session = sim, clock, session
         self.meter = None  # the meter's observation log (``ScopeBench.meter_log``)
         self.afg = None  # the generator's (``ScopeBench.afg_log``)
+        self.load = None  # the load's (``ScopeBench.load_log``)
         self.order = itertools.count().__next__
         self.ports = set()
         self.syncs = []
@@ -371,10 +413,10 @@ class History(Observer):
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
 
-        def meter_or_load(ctx, text, transaction):
-            # The meter's and the load's branch: a session's set counts as its write
-            # once sent, unless it was refused or ran out of time first; framing and
-            # reads never do.
+        def meter(ctx, text, transaction):
+            # The meter's branch: a session's set counts as its write once sent,
+            # unless it was refused or ran out of time first; framing and reads
+            # never do.
             transport = ctx.transport
             counts = (
                 ctx.authority.session == session.token
@@ -382,7 +424,7 @@ class History(Observer):
                 and not (ctx._worker_io or ctx._framing)
                 and not (transport is not None and transport.poisoned)
             )
-            write = (clock.wall(), ctx.unit.name, session.public_id, ctx._item.label)
+            write = (clock.wall(), "meter", session.public_id, ctx._item.label)
             try:
                 reply = transact(ctx, text, **transaction)
             except InstrumentRefused, DeadlineExceeded:
@@ -395,10 +437,10 @@ class History(Observer):
                 self.history.other_writes.append(write)
             return reply
 
-        def generator(ctx, text, transaction):
-            # The generator's own branch, as the meter's, and its service timer's
-            # turn-off, which no session sent, counted as every session's: unless
-            # it never went out (as the timer's own stamp).
+        def timed(ctx, text, transaction):
+            # The generator's and the load's branch: as the meter's, and their service
+            # timer's turn-off, which no session sent, counted as every session's:
+            # unless it never went out (as the timer's own stamp).
             transport = ctx.transport
             timer = ctx.authority.session is None and ctx._item.label == TIMER_LABEL
             counts = (
@@ -407,7 +449,7 @@ class History(Observer):
                 and not (ctx._worker_io or ctx._framing)
                 and not (transport is not None and transport.poisoned)
             )
-            write = (clock.wall(), "afg", session.public_id, ctx._item.label)
+            write = (clock.wall(), ctx.unit.name, session.public_id, ctx._item.label)
             try:
                 reply = transact(ctx, text, **transaction)
             except InstrumentRefused, DeadlineExceeded:
@@ -422,12 +464,13 @@ class History(Observer):
 
         def observed(ctx, text, **transaction):
             # Only the scope's transactions belong to its command log. Other
-            # instruments can still supply a stimulus for a capture: the meter's and
-            # the load's through their own branch, which counts only what was accepted.
-            if ctx.unit.name in ("meter", "load"):
-                return meter_or_load(ctx, text, transaction)
-            if ctx.unit.name == "afg":
-                return generator(ctx, text, transaction)
+            # instruments can still supply a stimulus for a capture: the meter, the
+            # generator and the load through their own branches, which count only what
+            # was accepted.
+            if ctx.unit.name == "meter":
+                return meter(ctx, text, transaction)
+            if ctx.unit.name in ("afg", "load"):
+                return timed(ctx, text, transaction)
             if (
                 ctx.unit.name == "supply"
                 and ctx.authority.session == session.token
@@ -686,6 +729,8 @@ class History(Observer):
             )
         if self.afg is not None:
             assert_generator_safe(self.afg)
+        if self.load is not None:
+            assert_load_safe(self.load)
 
 
 class ScopeBench(RuleBasedStateMachine):
@@ -722,6 +767,18 @@ class ScopeBench(RuleBasedStateMachine):
             self.afg_sim, "afg", serial=AFG_UNIT.instrument_serial, wall=self.clock.wall
         )
         self.afg_grant = None  # the session's grant on the generator, as approved
+        self.load_sim = SimOwonOEL(
+            clock=self.clock.monotonic, serial=LOAD_UNIT.instrument_serial
+        )
+        self.load_sim.set_source(5, 0.2)
+        self.load_log = LoadLog(
+            self.load_sim,
+            "load",
+            serial=LOAD_UNIT.instrument_serial,
+            wall=self.clock.wall,
+        )
+        self.load_grant = None  # when the session's grant on the load ends
+        self.load_due = None  # when the timer last asked for is due, by this machine
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -744,6 +801,7 @@ class ScopeBench(RuleBasedStateMachine):
                 "supply": self.supply,
                 "meter": self.meter_sim,
                 "afg": self.afg_tap,
+                "load": self.load_sim,
             },
             monotonic=clock.monotonic,
             boot=clock.monotonic,
@@ -758,6 +816,7 @@ class ScopeBench(RuleBasedStateMachine):
         )
         self.observer.meter = self.meter_log
         self.observer.afg = self.afg_log
+        self.observer.load = self.load_log
         attach = app._attach_drivers
 
         def observe():
@@ -766,6 +825,7 @@ class ScopeBench(RuleBasedStateMachine):
             self._track_background(app.workers["scope"], patch)
             self.meter_log.watch(app.workers["meter"])
             self.afg_log.watch(app)
+            self.load_log.watch(app)
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -775,9 +835,11 @@ class ScopeBench(RuleBasedStateMachine):
         self.worker, self.driver = app.workers["scope"], app.drivers["scope"]
         # Where in the log this service last turned on a line with none on, and which.
         self.first_line = None
-        # The generator's timer is the service's own, which start-up gave it.
+        # The generator's and the load's timers are the service's own, which start-up
+        # gave them.
         self.afg_book = app.drivers["afg"].timer
-        assert self.afg_book is not None
+        self.load_book = app.drivers["load"].timer
+        assert self.afg_book is not None and self.load_book is not None
         self.portal.call(srv.settle, app)
         self._settle()
         self.client = self.service.enter_context(
@@ -817,8 +879,10 @@ class ScopeBench(RuleBasedStateMachine):
         # I/O on either worker can move the shared clock past the other's wake.
         while True:
             now = self.clock.monotonic()
+            self.load_log.chance()
             self._settle_scope()
             self._settle_afg()
+            self._settle_timed("load", self.load_book)
             if self.clock.monotonic() == now:
                 return
 
@@ -849,11 +913,14 @@ class ScopeBench(RuleBasedStateMachine):
             time.sleep(0.0005)
 
     def _settle_afg(self):
-        """Until the generator's worker is idle and its service timer has nothing
+        self._settle_timed("afg", self.afg_book)
+
+    def _settle_timed(self, name, book):
+        """Until the instrument's worker is idle and its service timer has nothing
         due or claimed. A fake clock jump doesn't end the timer's real wait, so a
         due turn-off wakes it. One the timer leaves unclaimed for a few real
-        seconds is left to the generator check, which judges it late."""
-        worker, book = self.app.workers["afg"], self.afg_book
+        seconds is left to the instrument's check, which judges it late."""
+        worker = self.app.workers[name]
         end = time.monotonic() + srv.WAIT_S
         unclaimed = time.monotonic() + AFG_UNCLAIMED_S
         while True:
@@ -878,7 +945,7 @@ class ScopeBench(RuleBasedStateMachine):
                 return
             if due and not claimed:
                 book._changed()
-            assert time.monotonic() < end, "the generator did not settle"
+            assert time.monotonic() < end, f"{name} did not settle"
             time.sleep(0.001)
 
     def teardown(self):
@@ -891,6 +958,8 @@ class ScopeBench(RuleBasedStateMachine):
             observer.mode = self.sim.trigger_mode
         if name == "bench_arm":
             self.afg_log.arming(self.session.token)
+            self.load_grant = None
+        self.load_log.asked(self.session.token, name, args)
         lines_on, mark = self._lines_on(), len(observer.history.sim_log)
         result = self.portal.call(_call_as, self.session, self.client, name, args)
         self._settle()
@@ -910,6 +979,7 @@ class ScopeBench(RuleBasedStateMachine):
                 self.afg_log.reported(args["tool"], (data or {}).get("result"))
             else:
                 self.afg_log.reported(name, data)
+            self.load_log.answered(self.session.token, name, data)
         return result
 
     def _lines_on(self):
@@ -1176,8 +1246,8 @@ class ScopeBench(RuleBasedStateMachine):
             self._advance(WATCH_INTERVAL_S)
 
     def _advance(self, seconds, *, poll_scope=False):
-        # Stop at the next watch poll or generator deadline, whichever comes
-        # first. Either worker can change the schedule while it settles.
+        # Stop at the next watch poll or service timer's deadline, whichever comes
+        # first. Any of the workers can change the schedule while it settles.
         end = self.clock.monotonic() + seconds
         while True:
             now = self.clock.monotonic()
@@ -1187,10 +1257,10 @@ class ScopeBench(RuleBasedStateMachine):
                     watch = self.worker._background.get("arm-watch:scope")
                     if watch is not None:
                         due = min(due, watch.next_due)
-            wake = self.afg_book.next_wake()
-            # An unclaimed deadline left to the generator check is already past.
-            if wake is not None and wake > now:
-                due = min(due, wake)
+            for wake in (self.afg_book.next_wake(), self.load_book.next_wake()):
+                # An unclaimed deadline left to its check is already past.
+                if wake is not None and wake > now:
+                    due = min(due, wake)
             self.clock.sleep(max(0, due - now))
             self._settle()
             if self.clock.monotonic() >= end:
@@ -1207,7 +1277,7 @@ class ScopeBench(RuleBasedStateMachine):
     def restart(self):
         self.service.close()
         self.afg_log.note("restart")
-        self.afg_grant = None
+        self.afg_grant = self.load_grant = None
         self.observer.check()
         self._start_service(self.observer.usb)
 
@@ -1537,6 +1607,164 @@ class ScopeBench(RuleBasedStateMachine):
     def _afg_direct(self, data):
         command = data.draw(st.sampled_from(AFG_DIRECT))
         self._afg_call("command_set", instrument="afg", command=command)
+
+    # The load: one rule too, a short episode of its actions picked at random, each
+    # call through the server as the generator's are, and between them the load's
+    # panel, its source, its cable, a lost reply and fake time, through its service
+    # timer's turn-offs. ``restart`` keeps the load as it was. The other instruments
+    # share its clock, so what an action finds can vary from one run of an example to
+    # the next: each makes all its draws first, whatever it then needs.
+
+    @rule(
+        actions=st.lists(st.sampled_from(LOAD_ACTIONS), min_size=1, max_size=5),
+        data=st.data(),
+        unplugged=st.booleans(),
+    )
+    def load(self, actions, data, unplugged):
+        for action in actions:
+            getattr(self, f"_load_{action}")(data)
+            self.load_log.note("tick")
+        if unplugged:
+            self._load_unplug()
+
+    def _load_call(self, name, **args):
+        # A step of fake time first, as for the meter: no two stimuli tie.
+        self._advance(0.01, poll_scope=True)
+        return self._call(name, **args)
+
+    def _load_status(self, data):
+        self._load_call(data.draw(st.sampled_from(["load_status", "bench_status"])))
+
+    def _load_configure(self, data):
+        self._load_call("load_configure", **data.draw(st.sampled_from(LOAD_CONFIGURE)))
+
+    def _load_asked(self, data):
+        timer_s = data.draw(st.sampled_from([20, 60, 300, "none"]))
+        return data.draw(st.sampled_from(LOAD_ON)) | {"timer_s": timer_s}
+
+    def _load_turn_on(self, asked, *, armed=False):
+        """Turn the input on as its preview proposes. If the panel has to be Beamfind's
+        again first, or the input off, each takes a call of its own."""
+        for _ in range(3):
+            preview = self._load_call("load_preview_input_on", **asked)
+            if preview.is_error:
+                return
+            found = preview.structured_content
+            why = " ".join(found["blocked"])
+            if "bench_reclaim" in why:
+                self._load_call("bench_reclaim", instruments=["load"])
+            elif "is on already" in why:
+                self._load_call("load_input_off")
+            else:
+                break
+        if (arguments := found["arguments"]) is None:
+            return
+        if armed:
+            call = {"tool": "load_input_on", "arguments": arguments}
+            result = self._load_call("bench_armed_call", **call)
+        else:
+            result = self._load_call("load_input_on", **arguments)
+        if not result.is_error:
+            timer_s = arguments["timer_s"]
+            due = None if timer_s == "none" else self.clock.wall() + timer_s
+            self.load_due = due
+
+    def _load_on(self, data):
+        self._load_turn_on(self._load_asked(data))
+
+    def _load_running(self, data):
+        asked = self._load_asked(data)
+        if not self.load_sim.input_on:
+            self._load_turn_on(asked)
+
+    def _load_steps(self, data):
+        # The everyday use: on, then its setpoint changed with no prompt. A change
+        # drawn on its own seldom finds the input still on.
+        self._load_running(data)
+        for _ in range(data.draw(st.integers(1, 3))):
+            self._load_configure(data)
+
+    def _load_armed_on(self, data):
+        grant = {"INPUT": data.draw(st.sampled_from(LOAD_GRANTS))}
+        minutes = data.draw(st.sampled_from([1, 10]))
+        asked = self._load_asked(data)
+        if self.load_grant is None or self.clock.wall() >= self.load_grant:
+            preview = self._load_call("load_preview_input_on", grant=grant)
+            if preview.is_error:
+                return
+            armed = self._load_call(
+                "bench_arm",
+                envelope={"load": grant},
+                minutes=minutes,
+                label="a load test",
+                notes=preview.structured_content["grant_notes"],
+            )
+            if armed.is_error:
+                return
+            self.afg_grant = None
+            self.load_grant = armed.structured_content["expires_at"]
+        self._load_turn_on(asked, armed=True)
+
+    def _load_off(self, data):
+        self._load_call("load_input_off")
+
+    def _load_safe(self, data):
+        self._load_call("bench_safe")
+        self.afg_grant = self.load_grant = None
+
+    def _load_panel(self, data):
+        # The user unlocks the panel if Beamfind has the load, then may use it.
+        key = data.draw(st.sampled_from(["unlock", "on_off", "on_off", "level"]))
+        change = data.draw(st.sampled_from([None, *LOAD_CONFIGURE]))
+        if self.load_sim.remote:
+            self.load_sim.panel_shift_on_off()
+        if key == "on_off":
+            self.load_sim.panel_on_off()
+        elif key == "level":
+            self.load_sim.panel_set_level("CURR", 1)
+        if change is not None:
+            # They give it back, and a change is asked for that nobody approved.
+            self._load_call("load_status")
+            self._load_call("bench_reclaim", instruments=["load"])
+            self._load_call("load_configure", **change)
+
+    def _load_trip(self, data):
+        # The source rises past what the load is most often allowed, then falls back.
+        self._load_running(data)
+        self.load_sim.set_source(8, 0.2)
+        self._advance(1, poll_scope=True)
+        self.load_sim.set_source(5, 0.2)
+
+    def _load_deadline(self, data):
+        # Past the timer that was asked for, whatever the service made of it, by a
+        # little or by more than its slack.
+        self._load_running(data)
+        past = data.draw(st.sampled_from([1, 50]))
+        due, self.load_due = self.load_due, None
+        wait = 20 if due is None else max(0.0, due - self.clock.wall())
+        self._advance(wait, poll_scope=True)
+        self._advance(past, poll_scope=True)
+
+    def _load_lost_reply(self, data):
+        name = data.draw(st.sampled_from(LOAD_LOSES))
+        recovers = data.draw(st.booleans())
+        self.load_sim.lose_next_reply()
+        try:
+            args = {"setpoint": 0.05} if name == "load_configure" else {}
+            self._load_call(name, **args)
+        finally:
+            self.load_sim._lose_reply = False
+        if recovers:
+            self._load_safe(data)  # which alone brings back a load set aside
+
+    def _load_unplug(self):
+        # The cable comes out, and the first call once it is back opens a new
+        # connection and doesn't read the input.
+        self.load_sim.gone = True
+        self._load_call("load_status")
+        self.load_sim.gone = False
+        self._load_call("command_query", instrument="load", command="*IDN?")
+        self._load_call("bench_status")
 
 
 class ScopeNoTrouble(ScopeBench):
