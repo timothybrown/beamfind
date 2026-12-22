@@ -1597,78 +1597,17 @@ class TekMSO2000Family(ScopeDriver):
         with ctx.busy(BUSY_FACTOR * estimate, f"{ch} waveform transfer"):
             self._still_on(ctx, ch, n, "the transfer")
             reply = ctx.query_bytes("waveform")
-        # 6. Split and check. A reply in the wrong form (no block, a block of
-        # another length than it declares, a preamble that isn't numbers or
-        # disagrees with its own block) is one the driver can't parse: ambiguous
-        # I/O (Global Constraints), so nothing more is sent, the error read
-        # included. A well-formed one that isn't what was asked for is refused.
-        try:
-            preamble, rest = split_preamble(reply)
-        except ValueError as e:
-            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
-        encoding = _upper(preamble["ENCDG"])
-        if encoding in _ASCII:
-            self._refuse_ascii(ctx, ch, preamble, rest)
-        try:
-            codes = read_block(rest)
-        except ValueError as e:
-            ctx.poison(f"{ch}'s transfer wasn't in WAVFrm?'s form: {e}")
-        bad = malformed_fields(preamble)
-        if bad:
-            ctx.poison(
-                f"{ch}'s transfer has a preamble field in no form it takes: "
-                + ", ".join(f"{name} {preamble[name]!r}" for name in bad)
-            )
-        byt_nr = _count(preamble["BYT_NR"])
-        nr_pt = _count(preamble["NR_PT"])
-        assert byt_nr is not None and nr_pt is not None  # malformed_fields
-        if nr_pt * byt_nr != len(codes):
-            ctx.poison(
-                f"{ch}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"
-                f" {len(codes)} bytes"
-            )
-        if byt_nr != width:
-            raise ToolError(
-                f"{ch}'s transfer has {byt_nr} bytes a point, not the {width} bytes a"
-                " point asked for",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # DATa:STARt 1 to DATa:STOP <record>: the whole record, or a write that
-        # didn't take left an older range standing.
-        if nr_pt != record:
-            raise ToolError(
-                f"{ch}'s transfer carries {nr_pt} of the record's {record} points,"
-                " not the whole record; nothing was kept",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # NR_PT also follows DATa:STOP. A short record-length reply can
-        # truncate both together. Check the record described by WAVFrm?
-        # itself (Prog 2-352, bench 2026-12-13).
-        if _count(preamble["RECORDLENGTH"]) != record:
-            raise ToolError(
-                f"{ch}'s transfer has RECORDLENGTH {preamble['RECORDLENGTH']!r}"
-                f" after the record length read {record}. Can't confirm a whole record.",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        if _upper(preamble["COMPOSITION"]) != composition:
-            raise ToolError(
-                f"{ch}'s transfer has COMPOSITION {preamble['COMPOSITION']!r}"
-                f" after the scope confirmed {composition}. Nothing was kept.",
-                unit=unit,
-                command="WAVFrm?",
-            )
-        # The first field of the description names the source (bench
-        # 2026-12-13). A complete block can still be another channel's.
-        wfid = _unquoted(preamble["WFID"])
-        if not wfid or _upper(wfid.partition(",")[0]) != ch:
-            raise ToolError(
-                f"{ch}'s transfer has WFID {preamble['WFID']!r}. Can't confirm the source.",
-                unit=unit,
-                command="WAVFrm?",
-            )
+        # 6. Split and check.
+        preamble, codes = self._whole_transfer(
+            ctx,
+            ch,
+            reply,
+            source=ch,
+            width=width,
+            record=record,
+            composition=composition,
+            encoding="RIBinary",
+        )
         # A full record spans ten divisions. Check the model's range, since
         # the panel scale may have changed since this record was acquired.
         # A sentinel has no numeric value. As for the other calibration
@@ -1697,24 +1636,118 @@ class TekMSO2000Family(ScopeDriver):
             filter_hz = None
         return RawWaveform(ch, preamble, codes, width, filter_hz, mode=mode)
 
+    def _whole_transfer(
+        self,
+        ctx: SequenceContext,
+        what: str,
+        reply: bytes,
+        *,
+        source: str,
+        width: int,
+        record: int,
+        composition: str,
+        encoding: str,
+    ) -> tuple[dict[str, str], bytes]:
+        """``WAVFrm?``'s reply as its preamble and its block's data, checked to be
+        ``source``'s whole record as asked for. Messages call it ``what``.
+
+        A reply in the wrong form (no block, a block of another length than it
+        declares, a preamble that isn't numbers or disagrees with its own block)
+        is one the driver can't parse: ambiguous I/O (Global Constraints), so
+        nothing more is sent, the error read included. A well-formed one that
+        isn't what was asked for is refused."""
+        unit = self.unit.name
+        try:
+            preamble, rest = split_preamble(reply)
+        except ValueError as e:
+            ctx.poison(f"{what}'s transfer wasn't in WAVFrm?'s form: {e}")
+        if _upper(preamble["ENCDG"]) in _ASCII:
+            self._refuse_ascii(ctx, what, preamble, rest, encoding)
+        try:
+            data = read_block(rest)
+        except ValueError as e:
+            ctx.poison(f"{what}'s transfer wasn't in WAVFrm?'s form: {e}")
+        bad = malformed_fields(preamble)
+        if bad:
+            ctx.poison(
+                f"{what}'s transfer has a preamble field in no form it takes: "
+                + ", ".join(f"{name} {preamble[name]!r}" for name in bad)
+            )
+        byt_nr = _count(preamble["BYT_NR"])
+        nr_pt = _count(preamble["NR_PT"])
+        assert byt_nr is not None and nr_pt is not None  # malformed_fields
+        if nr_pt * byt_nr != len(data):
+            ctx.poison(
+                f"{what}'s transfer says {nr_pt} points of {byt_nr} bytes but carries"
+                f" {len(data)} bytes"
+            )
+        if byt_nr != width:
+            raise ToolError(
+                f"{what}'s transfer has {byt_nr} bytes a point, not the {width} bytes a"
+                " point asked for",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # DATa:STARt 1 to DATa:STOP <record>: the whole record, or a write that
+        # didn't take left an older range standing.
+        if nr_pt != record:
+            raise ToolError(
+                f"{what}'s transfer carries {nr_pt} of the record's {record} points,"
+                " not the whole record; nothing was kept",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # NR_PT also follows DATa:STOP. A short record-length reply can
+        # truncate both together. Check the record described by WAVFrm?
+        # itself (Prog 2-352, bench 2026-12-13).
+        if _count(preamble["RECORDLENGTH"]) != record:
+            raise ToolError(
+                f"{what}'s transfer has RECORDLENGTH {preamble['RECORDLENGTH']!r}"
+                f" after the record length read {record}. Can't confirm a whole record.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        if _upper(preamble["COMPOSITION"]) != composition:
+            raise ToolError(
+                f"{what}'s transfer has COMPOSITION {preamble['COMPOSITION']!r}"
+                f" after the scope confirmed {composition}. Nothing was kept.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        # The first field of the description names the source (bench
+        # 2026-12-13). A complete block can still be another channel's.
+        wfid = _unquoted(preamble["WFID"])
+        if not wfid or _upper(wfid.partition(",")[0]) != source:
+            raise ToolError(
+                f"{what}'s transfer has WFID {preamble['WFID']!r}. Can't confirm the source.",
+                unit=unit,
+                command="WAVFrm?",
+            )
+        return preamble, data
+
     def _refuse_ascii(
-        self, ctx: SequenceContext, ch: str, preamble: Mapping[str, str], rest: bytes
+        self,
+        ctx: SequenceContext,
+        what: str,
+        preamble: Mapping[str, str],
+        rest: bytes,
+        asked: str,
     ) -> NoReturn:
-        """A transfer in ASCII: the DATa:ENCdg RIBinary write didn't take.
-        Capture checks the transfer itself without querying DATa:ENCdg?. A
+        """A transfer in ASCII: the DATa:ENCdg write of ``asked`` didn't take. A
+        channel's read shows it only here, without querying DATa:ENCdg?. A
         complete one, NR_PT whole numbers, is well formed, so it is refused with
         the scope in service; one that isn't is a reply the driver can't parse."""
         encoding = preamble["ENCDG"].strip(_REPLY_SPACE)
         points = _count(preamble["NR_PT"])
         if points is None or ascii_points(rest) != points:
             ctx.poison(
-                f"{ch}'s transfer says ENCDG {encoding} and NR_PT"
+                f"{what}'s transfer says ENCDG {encoding} and NR_PT"
                 f" {preamble['NR_PT'].strip(_REPLY_SPACE)}, but what follows isn't that many"
                 " ASCII numbers"
             )
         raise ToolError(
-            f"{ch}'s transfer came in ASCII (ENCDG {encoding}): the DATa:ENCdg"
-            " RIBinary write didn't take, so no binary data was given; nothing was"
+            f"{what}'s transfer came in ASCII (ENCDG {encoding}): the DATa:ENCdg"
+            f" {asked} write didn't take, so no binary data was given; nothing was"
             " kept",
             unit=self.unit.name,
             command="WAVFrm?",
