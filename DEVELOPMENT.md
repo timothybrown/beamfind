@@ -58,6 +58,10 @@ The mutation check passes a plugin to `pytest.main` to inspect exceptions in
 the same process. The automatic worker count is zero for those calls. Leave
 explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
+### On GitHub
+
+Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
+
 ### Checking a meter change
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
