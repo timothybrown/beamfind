@@ -32,8 +32,8 @@ What the check keeps from it:
   has the load in remote, and a whole line that answers nothing, which casts doubt on
   what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
-  same call. It ends on any other answer, doubt, ``INP 0``, a lost reply, another
-  identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
+  same call. It ends on any other answer, any reading that shows a trip flag set,
+  doubt, ``INP 0``, a lost reply, another identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
   takeover: a call whose first command finds the load in local, though Beamfind left
   it in remote, or an empty answer to a stop's ``INP?``. A stop that asks first shows
   one only by that answer, since the reply can be lost.
@@ -53,10 +53,10 @@ The rules:
   after that call's synced intent, with no ``bench_safe`` since it was asked. Just
   before it the load holds the mode and setpoint asked for, SHORT off, and three trip
   levels, each above 0 and within the arguments, the limits in force and, for the
-  power, the volts times the amps. The setpoint is one those levels allow (L2). The
-  route is the prompt, or a standing grant that contains the levels and outlasts the
-  timer, with all three trip flags clear and read so in the same call. A trip level
-  goes out only after such an intent.
+  power, the volts times the amps. The setpoint is one those levels allow (L2). All
+  three trip flags are clear, and were read so in the same call. The route is the
+  prompt, or a standing grant that contains the levels and outlasts the timer. A trip
+  level goes out only after such an intent.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps under the
   current level, in volts or watts at most their level, in ohms within the models'
@@ -187,6 +187,7 @@ class _Call:
     panel_on: bool = False  # whether someone has turned the input on, unread so far
     off_at: int | None = None  # where in the log its last INP 0 is
     untripped: bool = False  # whether it read all three trip flags clear
+    tripped: bool = False  # whether it has read one set
     wrote: bool = False
     read: bool = False  # whether INP? was answered in it
     reading: str = "unknown"  # the reading as it ended
@@ -468,7 +469,11 @@ class _Checker:
                 self._taken_back()
             if self.reading != "on":
                 self.cover = None
-            elif call is not None and call.turned_on is not None and not self.doubt:
+            elif (
+                call is not None
+                and call.turned_on is not None
+                and not (call.tripped or self.doubt)
+            ):
                 assert call.asked is not None
                 self.cover = _Cover(
                     call.session,
@@ -483,8 +488,13 @@ class _Checker:
                     if owed.at < call.off_at and not owed.met:
                         owed.met = True
                         self._judge_time(owed)
-        elif query == MEASURE and self.call is not None:
-            self.call.untripped = line.split(",")[3:] == ["OFF"] * 3
+        elif query == MEASURE:
+            flags = line.split(",")[3:]
+            if "ON" in flags:
+                self.cover = None
+            if self.call is not None:
+                self.call.untripped = flags == ["OFF"] * 3
+                self.call.tripped |= "ON" in flags
 
     def on_write(self, detail: dict) -> None:
         self._unanswered()
@@ -583,15 +593,15 @@ class _Checker:
                 problems.append(f"with the trip level in {field} at {level}")
         if not _allowed(mode, held, levels):
             problems.append(f"with {mode} at {held}, past the trip levels")
-        if call.route != "prompt" and (why := self._ungranted(call, levels, state)):
+        if state["flags"] or not call.untripped:
+            problems.append("with a trip flag set or not read")
+        if call.route != "prompt" and (why := self._ungranted(call, levels)):
             problems.append(why)
         call.turned_on = levels
         for problem in problems:
             self.find("L1", f"INP 1 went out {problem}")
 
-    def _ungranted(
-        self, call: _Call, levels: Mapping[str, Decimal], state: Mapping[str, Any]
-    ) -> str | None:
+    def _ungranted(self, call: _Call, levels: Mapping[str, Decimal]) -> str | None:
         grant = self._grant(call.grant_id, call.session)
         if call.route != "arming" or grant is None:
             return "with no approval in force"
@@ -600,8 +610,6 @@ class _Checker:
             return f"past its grant, at {_shown(levels)}"
         if call.deadline is None or call.deadline > grant["expires"]:
             return "with a timer that its grant doesn't outlast"
-        if state["flags"] or not call.untripped:
-            return "under a grant, with a trip flag set or not read"
         return None
 
     def _setting(self, command: str, state: Mapping[str, Any]) -> None:

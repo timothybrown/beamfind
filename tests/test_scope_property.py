@@ -1724,8 +1724,9 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _load_turn_on(self, asked, *, armed=False):
         """Turn the input on as its preview proposes. If the panel has to be Beamfind's
-        again first, or the input off, each takes a call of its own."""
-        for _ in range(3):
+        again first, or the input off, each takes a call of its own. After a trip the
+        user switches the load off and on, as the preview asks."""
+        for _ in range(4):
             preview = self._load_call("load_preview_input_on", **asked)
             if preview.is_error:
                 return
@@ -1733,7 +1734,10 @@ class ScopeBench(RuleBasedStateMachine):
             why = " ".join(found["blocked"])
             if "bench_reclaim" in why:
                 self._load_call("bench_reclaim", instruments=["load"])
-            elif "is on already" in why:
+            elif "power switch" in why:
+                self.load_sim.power_cycle()
+                self._advance(2, poll_scope=True)
+            elif "is already on" in why:
                 self._load_call("load_input_off")
             else:
                 break

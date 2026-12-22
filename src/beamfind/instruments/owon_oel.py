@@ -176,13 +176,16 @@ class OwonOELFamily(LoadDriver):
     checked_text = "an OEL1520 on firmware V1.5.0"
     # On the bench (2026-12-21, an OEL1520 on V1.5.0, one try each), current and
     # voltage tripped at their level, in up to half a second. Power held at its level
-    # for 5 s, tried in constant current only, so a constant power setpoint may sit
-    # at its cap.
+    # for 5 s in constant current, and in constant power the next day, so a constant
+    # power setpoint may sit at its cap.
     trip_time = "about half a second"
     trips_at_level = frozenset({"volts", "amps"})
-    # One step may prove too small: with 0.100 A set, one reading about 0.3 s after
-    # the input turned on was 0.101 A (OEL1520, V1.5.0, 2026-12-21). Change it here
-    # alone if the bench shows that a turn-on trips.
+    # On the bench (2026-12-22, an OEL1520 on V1.5.0) the current was 0 and the flag
+    # set within 0.3 s of a trip, but INP? went on answering ON for 0.5 to 1.2 s.
+    off_lag_s = 1.5
+    # A turn-on this close can trip: with 0.100 A set, a level of 0.101 A did as the
+    # current rose, and 0.110 A didn't in six tries (OEL1520, V1.5.0, 2026-12-22). The
+    # preview warns under a tenth, and refuses only under this.
     cc_margin_steps = 1
     untested_sentence = (
         "Know how to stop the load at its panel, and watch it the first time its input"
@@ -190,9 +193,9 @@ class OwonOELFamily(LoadDriver):
     )
     instructions_paragraph = (
         "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
-        " with input_off, bench_safe or the panel. It can also shut itself off. Beamfind"
-        " clears a shutoff warning only at the input_on prompt. Taking control returns the"
-        " panel to its home screen and cancels an edit."
+        " with input_off, bench_safe or the panel. If it shut itself off, the user"
+        " switches it off and on at its power switch before input_on. Taking control"
+        " returns the panel to its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
@@ -367,7 +370,8 @@ class OwonOELFamily(LoadDriver):
         ctx.send("input", {"state": 0})
 
     def send_on(self, ctx: SequenceContext) -> None:
-        """This also clears a latched trip (the bench)."""
+        """A load that shut itself off seldom takes this (the bench), so the class
+        refuses to send it then."""
         if ctx.op_id is None:
             raise Refused("The input is turned on only after the call's commit.")
         ctx.send("input", {"state": 1})
@@ -457,7 +461,7 @@ class OwonOELFamily(LoadDriver):
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
         reply's own digits. A whole line could be a reply, unless it is a refusal or
-        only a fault message."""
+        only a fault message, or came before the identity on this connection."""
         take = getattr(ctx.transport, "take_unsolicited", None)
         messages = []
         restarted = could_be_reply = refused = False

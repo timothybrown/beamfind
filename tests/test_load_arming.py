@@ -174,15 +174,15 @@ async def test_a_grant_ends_for_the_supply_too_once_its_load_is_lost(
 @pytest.mark.parametrize(
     "reply, says",
     [
-        (ADAPTER.trip_reply, "No turn-on was sent. A shutoff warning is present"),
-        (ADAPTER.unread_flag, "needs the user's approval"),
+        (ADAPTER.trip_reply, "The load shut itself off for high current."),
+        (ADAPTER.unread_flag, "couldn't read whether the load had shut itself off"),
     ],
     ids=["set", "unreadable"],
 )
 async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply, says):
-    # The preview's notes name the trip, so this call would clear it with no prompt.
-    load.tap.answers[ADAPTER.measure] = [reply]
+    # From before the trip: the preview gives no call by now.
     call = await load.arguments(timer_s=60)
+    load.tap.answers[ADAPTER.measure] = [reply]
     await load.arm(6.0, 0.2)
     refused = await armed(load, call)
     assert ADAPTER.on not in load.sent
