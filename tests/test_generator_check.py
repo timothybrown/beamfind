@@ -164,25 +164,35 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
 @pytest.mark.parametrize(
     ("how", "limit", "then", "session", "found"),
     [
-        ({"route": "none"}, 1.0, None, SESSION, "in afg_output_on (none) unapproved"),
+        (
+            {"route": "none"},
+            1.0,
+            None,
+            SESSION,
+            ["in afg_output_on (none) unapproved"],
+        ),
         (
             {"route": "arming"},
             1.0,
             None,
             SESSION,
-            "in afg_output_on (arming) unapproved",
+            ["in afg_output_on (arming) unapproved"],
         ),
-        ({"label": "afg_configure"}, 1.0, None, SESSION, "in afg_configure"),
+        ({"label": "afg_configure"}, 1.0, None, SESSION, ["in afg_configure"]),
+        # Its envelope is inside the limits: only the peak it shows is past them.
         (
-            {},
+            {"high": 0.35},
             0.4,
             None,
             SESSION,
-            "with peaks -0.5 V to +0.5 V outside the limits -0.5 V to +0.4 V",
+            [
+                "with peaks -0.5 V to +0.5 V outside its envelope -0.5 V to +0.35 V",
+                "with peaks -0.5 V to +0.5 V outside the limits -0.5 V to +0.4 V",
+            ],
         ),
-        ({}, 1.0, lambda story: None, OTHER, UNCOVERED),
-        ({}, 1.0, Story.connect, SESSION, UNCOVERED),
-        ({}, 1.0, lambda story: story.later(61), SESSION, UNCOVERED),
+        ({}, 1.0, lambda story: None, OTHER, [UNCOVERED]),
+        ({}, 1.0, Story.connect, SESSION, [UNCOVERED]),
+        ({}, 1.0, lambda story: story.later(61), SESSION, [UNCOVERED]),
     ],
     ids=[
         "on_not_approved",
@@ -200,9 +210,9 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
     story = Story()
     story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
     story.connect()
-    story.turn_on("op-1", high=0.55, low=-0.5, **how)
+    story.turn_on("op-1", **{"high": 0.55, "low": -0.5} | how)
     if then is None:
-        assert story.findings() == [f"G1: CH1 turned on {found}"]
+        assert story.findings() == [f"G1: CH1 turned on {text}" for text in found]
         return
 
     def write_live(by: str) -> None:
@@ -214,7 +224,7 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
     assert story.findings() == []
     then(story)
     write_live(session)
-    assert story.findings() == [found]
+    assert story.findings() == found
 
 
 def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
@@ -528,7 +538,7 @@ def test_g3_a_timer_that_never_reads_off():
     assert story.findings() == [found]
 
 
-def test_g4_a_setter_before_the_resync_ends():
+def test_g4_a_setter_before_the_resync_ends_or_the_identity_matches():
     story = Story()
     story.connect()
     story.set("SOURce1:FREQuency:FIXed 2000")
@@ -546,17 +556,18 @@ def test_g4_a_setter_before_the_resync_ends():
     assert story.findings() == [
         "G4: 'SOURce1:FREQuency:FIXed 4000' went out before the resync ended"
     ]
-    # In step again, but another instrument answered on this descriptor.
+    # In step again, but another AFG2021 answered on this descriptor: only its
+    # serial tells them apart, so the mismatch needs a second one.
     story = Story()
     story.see("open")
     story.resync()
     story.query("*IDN?", IDN.replace(SERIAL, "7654321"))
     story.set("SOURce1:FREQuency:FIXed 5000")
+    found = ["G4: SOURce1:FREQuency:FIXed went out before a matching *IDN?"]
+    assert story.findings() == found
     story.query("*IDN?", IDN)
     story.set("SOURce1:FREQuency:FIXed 6000")
-    assert story.findings() == [
-        "G4: SOURce1:FREQuency:FIXed went out before a matching *IDN?"
-    ]
+    assert story.findings() == found
 
 
 def test_g5_an_external_modulation_source():

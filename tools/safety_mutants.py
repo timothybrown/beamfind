@@ -1671,9 +1671,12 @@ MUTANTS = (
                 "        if False:\n            raise _CapEnableRefused(\n",
             ),
         ),
+        # A group each, so the lower and the reconnect must both catch it.
         tuple(
-            "tests/instruments/test_supply_cap_notices.py"
-            f"::test_a_cap_is_not_switched_on_once_its_channel_is_live[2230-{change}]"
+            (
+                "tests/instruments/test_supply_cap_notices.py::test_a_cap_is_not"
+                f"_switched_on_once_its_channel_is_live[2230-{change}]",
+            )
             for change in ("lower", "reconnect")
         ),
         'assert not sim.channels["CH1"].vlimit_on, change',
