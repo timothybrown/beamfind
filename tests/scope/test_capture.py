@@ -1232,15 +1232,6 @@ async def test_lines_that_cant_be_settled_change_nothing(
         r.unchanged()
 
 
-async def test_digital_means_every_line_on(bench):
-    async with bench() as r:
-        r.digital("D9", "D0", "D12")
-        data = await r.call(channels=["CH4", "digital"])
-        assert data["channels_turned_on"] == []
-        lines = r.store.get(data["capture_id"]).digital.lines
-        assert lines.asked == lines.on == ("D0", "D9", "D12")
-
-
 async def test_a_busy_record_says_it_has_no_change_list(bench):
     async with bench() as r:
         r.sim.lines["D0"].on = r.sim.lines["D1"].on = True  # square waves

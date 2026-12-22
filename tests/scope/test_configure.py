@@ -1529,6 +1529,7 @@ async def test_digital_label_and_enable(bench):
                 "enabled": {"requested": True, "accepted": True},
             }
             assert sim.lines["D0"].on and not sim.running
+        assert "SELect:D0 ON" in tap.received
         tap.received.clear()
         for bad in ['a"b', "x" * 32, "x;y", "µ", "\x7f", "\n"]:
             await refused(
