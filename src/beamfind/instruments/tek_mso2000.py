@@ -1178,9 +1178,10 @@ class TekMSO2000Family(ScopeDriver):
         if actual != expected:
             shown = reply if reply is not None else actual
             raise ToolError(
-                f"logic trigger {name} read-back was {shown or 'not read'}"
-                f" instead of {expected}",
+                f"couldn't confirm the logic trigger's {name} setting: the scope"
+                f" reported {shown or 'nothing readable'}, not {expected}",
                 unit=self.unit.name,
+                next_step=f"check the trigger with {self.unit.name}_status before arming",
             )
 
     def _verify_logic_time(
@@ -1195,10 +1196,12 @@ class TekMSO2000Family(ScopeDriver):
             margin = requested / 1000
             if low - margin <= requested <= high + margin:
                 return
-        shown = actual if actual is not None else reply.strip() or "not read"
+        shown = actual if actual is not None else reply.strip() or "nothing readable"
         raise ToolError(
-            f"logic trigger {name} read-back was {shown} instead of {expected} s",
+            f"couldn't confirm the logic trigger's {name} setting: the scope"
+            f" reported {shown}, not {expected} s",
             unit=self.unit.name,
+            next_step=f"check the trigger with {self.unit.name}_status before arming",
         )
 
     def _read_trigger(
@@ -2142,13 +2145,18 @@ class TekMSO2000Family(ScopeDriver):
                 return warnings
             if saved != actual:
                 warning = (
-                    f"Restore warning for logic clock source, saved as {saved}"
-                    f" and read back as {actual or 'not read'}."
+                    f"The saved trigger clock source was {saved}. After the restore it"
+                    f" reads {actual or 'not read'}."
                 )
                 if trigger.type is None:
                     warning += " The active trigger type wasn't read."
                 elif trigger.type not in ("logic", "pattern", "state"):
                     warning += f" The logic trigger is inactive. The active trigger is {trigger.type}."
+                elif trigger.type == "pattern":
+                    warning += " The scope now uses a pattern trigger instead of a state trigger."
+                warning += (
+                    f" Check the trigger with {self.unit.name}_status before arming."
+                )
                 warnings.append(warning)
         return warnings
 

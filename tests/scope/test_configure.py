@@ -1752,8 +1752,7 @@ async def test_logic_panel_change_refused_before_run(bench, field, value, settin
 
         tap.after = panel
         text = await refused(client, trigger=STATE, run=True)
-        assert "read-back" in text
-        assert f"{setting} read-back was {value}" in text
+        assert f"{setting} setting: the scope reported {value}" in text
         assert not sim.running and "ACQuire:STATE RUN" not in tap.received
 
 
@@ -1815,7 +1814,7 @@ async def test_logic_step_and_wrong_condition(bench):
         assert any("0.0002001" in n for n in out["notes"])
         assert any("0.0001999" in n for n in out["notes"])
         replies[LOGIC + "PATtern:WHEn?"] = b"LESST\n"
-        assert "condition read-back was LESST" in await refused(
+        assert "condition setting: the scope reported LESST" in await refused(
             client, trigger=trigger, run=True
         )
         del replies[LOGIC + "PATtern:WHEn?"]
