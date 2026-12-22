@@ -294,6 +294,16 @@ def test_limits_are_shown_on_one_line(load_unit):
     )
     assert not driver.limit_notices_for({"INPUT": policy | {"volts": 150}})
 
+    driver.replace_unit(load_unit(limits={"INPUT": policy | {"amps": 21}}))
+    with pytest.raises(ToolError) as refused:
+        driver._lower_policies({"INPUT": {"volts": 150}})
+    assert (
+        "A limit of 21 A is above the L1's rating of 20 A. Lower it in the same call."
+        in str(refused.value)
+    )
+    _, after = driver._lower_policies({"INPUT": {"volts": 150, "amps": 20}})
+    assert after == {"INPUT": {"volts": 150, "amps": 20, "watts": 300}}
+
 
 def test_a_value_is_formatted_as_a_plain_decimal_at_the_step():
     from beamfind.load import limits

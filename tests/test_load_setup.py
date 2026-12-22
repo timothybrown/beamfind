@@ -3,7 +3,6 @@
 import pytest
 
 from beamfind import setup_tools
-from tests.load.conformance import drain_in_real_time
 from tests.test_app_swap import write_bench
 from tests.test_server import settle, text
 from tests.test_setup_tools import REASON, edit, edited, served, table
@@ -56,7 +55,6 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
         )
     async with served(path) as (app, client):
         await settle(app)
-        drain_in_real_time(app.workers["load"], app)  # app.sleep is the fake clock's
         assert app.drivers["load"].unit.usb_port == "1-2"
         assert app.workers["load"].state.identity.row.idn_model == "OEL1520"
         whole = await table(client, "load")

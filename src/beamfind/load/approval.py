@@ -107,7 +107,7 @@ def _held(row: LoadModelRow, quantity: str, value: float | Decimal) -> float:
         raise ToolError(
             f"A {_LIMITED[quantity]} level of {_exact(float(value))} {symbol} is 0 at"
             f" the {row.idn_model}'s step of {_exact(step_of(row, quantity))} {symbol}."
-            " A protection level of 0 may mean no protection."
+            " A protection level of 0 may mean no protection, so give at least one step."
         )
     return level
 
