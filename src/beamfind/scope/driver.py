@@ -644,8 +644,9 @@ def unchanged(ctx: SequenceContext) -> str:
 #   (the stricter guess). The restore watch, from the count read after it if
 #   that read began a settle interval after the write, else from the first
 #   settled read: channels it turned on (or may have) and, if it found the
-#   scope running or couldn't read its run state, every channel. A Single it
-#   stopped is a stop record as above.
+#   scope running or couldn't read its run state, every channel. If every
+#   digital line read off before it and it turned one on (or may have), all the
+#   lines. A Single it stopped is a stop record as above.
 # - A digital line turned on by a tool while all of them read off (change_line).
 #   Establishes: the restore watch, for every line, from the count read just
 #   before the write if it has settled, else from the first settled read. That
@@ -2999,7 +3000,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         lines = before.digital.lines if before.digital is not None else {}
         first = next((line for line in lines if line in turned_on), None)
         if first is not None and all(read.enabled is False for read in lines.values()):
-            why = f"every digital line was off until {turned_on[first]},{unseen}"
+            why = (
+                f"every digital line was off until {turned_on[first]},{unseen}. The"
+                " record's channels can still be read, unless the restore affected them"
+                " too, and a new capture overwrites it"
+            )
             self._restored_channels.update(dict.fromkeys(lines, why))
         self._restore_since = _Since() if count is None else _Since((0, count))
 
