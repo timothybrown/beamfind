@@ -1664,6 +1664,7 @@ async def test_dpo_refuses_to_record_digital_lines(bench, tool, source):
 
 LOGIC = "TRIGger:A:LOGIc:"
 LOGIC_START = ["TRIGger:A:TYPe LOGIC", LOGIC + "CLAss LOGIC", LOGIC + "FUNCtion AND"]
+NO_CLOCK = LOGIC + "INPut:CLOCk:SOUrce NONE"
 UNVERIFIED = "this trigger type hasn't yet been seen to fire on this scope"
 
 
@@ -1677,10 +1678,13 @@ async def test_logic_pattern_then_state(bench):
     async with bench() as (client, sim, tap, *_):
         sim.trigger_source = "D8"
         result = await configure(client, trigger=PATTERN)
-        assert settings(tap.received) == LOGIC_START + logic_inputs({8, 11}) + [
+        assert settings(tap.received) == [
+            *LOGIC_START,
+            NO_CLOCK,
+            *logic_inputs({8, 11}),
             LOGIC + "PATtern:WHEn MORETHAN",
             LOGIC + "PATtern:DELTatime 2.000000E-04",
-            LOGIC + "INPut:CLOCk:SOUrce NONE",
+            NO_CLOCK,
         ]
         assert UNVERIFIED in result["notes"]
         assert result["trigger"] == {
@@ -1693,9 +1697,11 @@ async def test_logic_pattern_then_state(bench):
         }
         tap.received.clear()
         result = await configure(client, trigger=STATE)
-        assert settings(tap.received) == LOGIC_START + [
-            LOGIC + "PATtern:WHEn TRUE"
-        ] + logic_inputs({11}) + [
+        assert settings(tap.received) == [
+            *LOGIC_START,
+            LOGIC + "PATtern:WHEn TRUE",
+            NO_CLOCK,
+            *logic_inputs({11}),
             LOGIC + "INPut:CLOCk:EDGE FALL",
             LOGIC + "INPut:CLOCk:SOUrce D8",
         ]
@@ -1708,6 +1714,41 @@ async def test_logic_pattern_then_state(bench):
                 "clock": "D8 falling",
             }.items()
         }
+
+
+STATE_ON_D11 = {
+    "type": "state",
+    "pattern": {"D8": "low"},
+    "clock": {"line": "D11", "edge": "falling"},
+}
+
+
+@pytest.mark.parametrize(
+    "earlier,trigger",
+    [
+        pytest.param(STATE, PATTERN, id="state-pattern"),
+        pytest.param(PATTERN, STATE, id="pattern-state"),
+        pytest.param(STATE, STATE_ON_D11, id="D8-D11"),
+        pytest.param(STATE_ON_D11, STATE, id="D11-D8"),
+        pytest.param("panel", PATTERN, id="panel-pattern"),
+        pytest.param("setup", PATTERN, id="setup-pattern"),
+    ],
+)
+async def test_logic_trigger_replaces_one_with_another_clock(bench, earlier, trigger):
+    async with bench() as (client, sim, *_):
+        if earlier == "panel":  # the clock is set under an edge trigger
+            sim.turn(LOGIC + "INPut:D8", "HIGH")
+            sim.turn(LOGIC + "INPut:CLOCk:SOUrce", "D8")
+        elif earlier == "setup":
+            await configure(client, trigger=STATE)
+            saved = (await read(client, "scope_setup_snapshot"))["setup"]["id"]
+            await configure(client, trigger={"source": "CH1"})
+            out = await client.call_tool("scope_setup_restore", {"setup_id": saved})
+            assert not out.is_error, srv.text(out)
+        else:
+            await configure(client, trigger=earlier)
+        result = await configure(client, trigger=trigger)
+        assert all(v["accepted"] == v["requested"] for v in result["trigger"].values())
 
 
 @pytest.mark.parametrize(

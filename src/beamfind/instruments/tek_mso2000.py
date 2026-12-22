@@ -1345,6 +1345,9 @@ class TekMSO2000Family(ScopeDriver):
         ctx.send("logic.function", {"function": "AND"})
         if change.clock:
             ctx.send("logic.when", {"when": "TRUe"})
+        # The scope ignores a write of its clock line's own input (bench,
+        # 2026-12-22). So clear any clock before writing the inputs.
+        ctx.send("logic.clock_source", {"source": "NONe"})
         for n in range(row.digital_channels):
             value = change.pattern.get(f"D{n}", "X")
             ctx.send("logic.digital", {"x": n, "state": value.upper()})
