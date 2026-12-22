@@ -34,7 +34,7 @@ separate list of questions for the bench.
 
 Have a person at the bench check the wiring, identify the stop action and verify all switchable
 outputs off. Keep them off throughout the probe. The person stops the service and socket first so
-the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#trying-a-change-on-the-bench) for the service steps.
+the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#clocks-and-other-tools) for the service steps.
 
 Match the USB IDs and USB serial to the intended device. Check the maker, model, instrument serial
 and firmware in `*IDN?` before any settings change. Record the exact queries and replies,

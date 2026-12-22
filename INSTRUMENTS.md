@@ -4,8 +4,7 @@ Beamfind drives instruments by class, then by model family. Each family below ha
 
 - **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. It doesn't get the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
-- **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
-- **To add a family,** see [DRIVERS.md](DRIVERS.md).
+- **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers. Or have your own agent write the driver, with you doing the checks at the bench: [DRIVERS.md](DRIVERS.md) has the steps.
 
 ## Power supplies
 
@@ -28,7 +27,7 @@ Beamfind accepts any firmware version on a listed model. It sends only queries w
 
 Every other model and firmware combination gets the untested notice. For example, a 2230G-30-1 on firmware 1.16-1.04 gets a warning to watch the first outputs you turn on.
 
-If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#trying-a-change-on-the-bench) first, with the outputs off. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
+If your supply is running an untested combination, run the [bench probe](DEVELOPMENT.md#clocks-and-other-tools) first, with the outputs off. The supply has to be in your bench file, and the Beamfind service stopped. Use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Share the probe report with serials blanked and your home directory shown as `~`. The probe does both by default.
 
 The 2220's USB product ID is still unconfirmed on hardware. If Beamfind can't find your 2220, include its `idProduct` from `/sys/bus/usb/devices/` in your bug report.
 
@@ -346,6 +345,7 @@ The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) a
 
 ## Roadmap
 
-**Roadmap** (no dates):
+There are no dates.
+
 - **For 1.0:** drivers for widely used USB and serial supplies, meters, generators and scopes, a shared set of conformance tests and strict type checking.
 - **After 1.0:** network instruments, over VXI-11 and plain TCP sockets. VXI-11 also reaches GPIB instruments through a gateway; Beamfind has no GPIB support of its own.
