@@ -743,15 +743,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " the pattern line low. MOREThan fires when the pattern ends, if it lasted"
         " longer than the limit, not when the limit passes: with 200 us, D8 rose 2 ns"
         " before the trigger. With a limit longer than the pattern ever lasted, it"
-        " never fired."
+        " never fired. LESSThan fires there too, if it was shorter: a pattern of"
+        " 0.51 ms fired 16 ns after its end with 0.7 ms, and not with 0.3 ms. A"
+        " limit left behind doesn't stop a state trigger."
         " Settled on the bench (2026-12-22)."
     ),
     (
         "Logic triggering: never infer a match. Suppress roll and Auto."
         " Only script_logic_trigger supplies a logic event, once, as a match that"
-        " starts at the named sample from READY. With MOREThan the lines' own"
-        " signals say when it ends. LESSThan was accepted but hasn't been seen to"
-        " fire. Assume it fires at the named sample."
+        " starts at the named sample from READY. With MOREThan and LESSThan the"
+        " lines' own signals say when it ends. Assume a pattern exactly as long as the"
+        " limit doesn't fire."
         " Prog p. 2-294 describes force in READY for any"
         " trigger type and says it is ignored otherwise. The bench saw an edge"
         " force latch in ARMED on 2026-12-13. Assume remote and panel forces"
@@ -1666,8 +1668,8 @@ class SimMSO2000(SimDevice):
 
     def script_logic_trigger(self, sample: int) -> None:
         """Fire once for a match that starts at this digital sample after READY, even
-        if the lines don't match there. With "longer than" the scope triggers where
-        the lines then leave the pattern, if it lasted longer than the limit."""
+        if the lines don't match there. With "longer than" or "shorter than" it
+        triggers where the lines then leave the pattern, if the limit allows."""
         if not isinstance(sample, int) or sample < 0:
             raise ValueError("expected a nonnegative digital sample index")
         with self._mutex:
@@ -1847,7 +1849,7 @@ class SimMSO2000(SimDevice):
                 return None
             assert run.ready_t is not None
             sample = self._logic_sample
-            if self.logic_when == "MORET" and self.logic_clock == "NON":
+            if self.logic_when != "TRU" and self.logic_clock == "NON":
                 sample = self._pattern_end(sample)
             if sample is None:
                 return None
@@ -1886,7 +1888,7 @@ class SimMSO2000(SimDevice):
 
     def _pattern_end(self, start: int) -> int | None:
         """The sample where the lines leave the pattern that starts at ``start``, or
-        None if they never do or it lasted no longer than the limit."""
+        None if they never do or the limit rules it out."""
         ends = [
             self.digital_signals[name].edge(
                 start + 1, self.lines[name].threshold, rising=value == "LOW"
@@ -1895,9 +1897,10 @@ class SimMSO2000(SimDevice):
             if value != "X"
         ]
         end = min((e for e in ends if e is not None), default=None)
-        if end is None or (end - start) * self._digital_grid()[1] <= self.logic_time:
+        if end is None:
             return None
-        return end
+        over = (end - start) * self._digital_grid()[1] - self.logic_time
+        return end if (over > 0 if self.logic_when == "MORET" else over < 0) else None
 
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)

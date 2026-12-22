@@ -508,7 +508,7 @@
       "header": "TRIGger:A:LOGIc:PATtern:WHEn",
       "page": "2-323",
       "group": "Trigger",
-      "description": "When to trigger: TRUe as a match starts, MOREThan as one longer than DELTatime ends. LESSThan is for a shorter one, and hasn't yet been seen to fire.",
+      "description": "When to trigger: TRUe as a match starts, MOREThan or LESSThan as one longer or shorter than DELTatime ends.",
       "pattern": "TRIGger:A:LOGIc:PATtern:WHEn",
       "set": {
         "wire": "TRIGger:A:LOGIc:PATtern:WHEn",

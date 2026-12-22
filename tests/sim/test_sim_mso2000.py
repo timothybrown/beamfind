@@ -3001,19 +3001,24 @@ def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
     assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6, abs=1e-10)
     assert_d0_pulse_at_trigger(scope)
     assert not record.forced and not record.untriggered
-    # "longer than" fires as the pattern ends, 15 samples or 48 us after its start
-    # (bench, 2026-12-22), and never if it ends sooner than the limit.
-    scope.send("TRIGger:A:LOGIc:PATtern:WHEn MOREThan;DELTatime 40e-6")
-    sim.script_logic_trigger(12500)
-    assert row_at(scope, run(scope), 3) == ("0", "SAV", "1")
+    # "longer than" and "shorter than" fire as the pattern ends, 15 samples or 48 us
+    # after its start (bench, 2026-12-22), and never if it lasted the wrong time.
     late = 15 * 3.2e-6
-    record, before = sim.record, record
-    assert record.trigger_t - record.start_t == pytest.approx(
-        before.trigger_t - before.start_t + late, abs=1e-10
-    )
-    scope.send("TRIGger:A:LOGIc:PATtern:DELTatime 60e-6")
-    sim.script_logic_trigger(12500)
-    assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
+    for when, limit, fires in (
+        ("MOREThan", "40e-6", True),
+        ("LESSThan", "60e-6", True),
+        ("LESSThan", "40e-6", False),
+        ("MOREThan", "60e-6", False),
+    ):
+        scope.send("ACQ:STATE STOP")
+        scope.send(f"TRIGger:A:LOGIc:PATtern:WHEn {when};DELTatime {limit}")
+        sim.script_logic_trigger(12500)
+        end = ("0", "SAV", "1") if fires else ("1", "READY", "0")
+        assert row_at(scope, run(scope), 3) == end, (when, limit)
+        if fires:
+            assert sim.record.trigger_t - sim.record.start_t == pytest.approx(
+                record.trigger_t - record.start_t + late, abs=1e-10
+            )
     scope.send("ACQ:STOPA RUNST")
     assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
 
