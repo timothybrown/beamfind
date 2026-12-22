@@ -16,6 +16,8 @@ from beamfind.workers import SequenceContext
 class LoadHooks(ABC):
     # How long the load's own trips can take to turn its input off, in words.
     trip_time: ClassVar[str]
+    # The quantities that trip at their level. The others trip only above it.
+    trips_at_level: ClassVar[frozenset[str]]
     # How many steps a constant-current setpoint stays under the current trip level.
     cc_margin_steps: ClassVar[int]
     # What the class is sending that the family otherwise refuses: the trip levels, or

@@ -48,39 +48,106 @@ def never_committed(r):
     return not (changes(r) or r.sim.input_on or r.app.journal.operations())
 
 
+GRANT = {"INPUT": {"volts": 6.0, "amps": 0.2}}
+
+
+async def _trip_under_a_short_grant(r):
+    await r.arm(6.0, 0.05, minutes=1.0)
+    r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
+
+
 @cases(
-    cc={"mode": "cc", "setpoint": 0.1, "max_amps": 0.11},
-    cc_with_the_least_margin={"mode": "cc", "setpoint": 0.005, "max_amps": 0.015},
-    cv={"mode": "cv", "setpoint": 4, "max_amps": 2},
-    cr={"mode": "cr", "setpoint": 47, "max_amps": 0.117},
-    cp={"mode": "cp", "setpoint": 0.5, "max_amps": 0.11},
+    cc={"asked": {"mode": "cc", "setpoint": 0.1}, "max_amps": 0.11},
+    least_margin={"asked": {"mode": "cc", "setpoint": 0.005}, "max_amps": 0.015},
+    cv={"asked": {"mode": "cv", "setpoint": 4}, "max_amps": 2},
+    cr={"asked": {"mode": "cr", "setpoint": 47}, "max_amps": 0.117},
+    cp={"asked": {"mode": "cp", "setpoint": 0.5}, "max_amps": 0.11},
+    cp_of_nothing={"asked": {"mode": "cp", "setpoint": 0}, "max_amps": 0.01},
+    no_source={
+        "asked": {"mode": "cr", "setpoint": 50},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 2,
+        "explains": "No source voltage is present",
+    },
+    hardly_a_source={
+        "asked": {"mode": "cr", "setpoint": 50},
+        "source": 0.4,
+        "max_volts": 30,
+        "max_amps": 2,
+        "explains": "No source voltage is present",
+    },
+    held_by_a_grant={
+        "asked": {"mode": "cv", "setpoint": 4, "grant": GRANT},
+        "max_amps": 0.2,
+        "explains": "The grant holds max_amps to 0.2 A",
+    },
+    tripped_under_a_grant={
+        "asked": {"mode": "cc", "setpoint": 0.1, "timer_s": "none"},
+        "max_amps": 0.11,
+        "timer_s": "none",
+        "before": _trip_under_a_short_grant,
+        "explains": "so this call goes through Claude Code's prompt",
+    },
 )
 async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
-    r, mode, setpoint, max_amps
+    r,
+    asked,
+    max_amps,
+    *,
+    source=5,
+    max_volts=5.5,
+    timer_s=600,
+    before=None,
+    explains="",
 ):
     a = r.adapter
+    a.set_source(r.sim, source, 0.2)
+    if before is not None:
+        await before(r)
     r.mark()
-    preview = await r.preview(mode=mode, setpoint=setpoint)
+    preview = await r.preview(**asked)
+    assert preview["blocked"] == []
     proposed = preview["arguments"]
-    assert proposed.pop("notes") and preview["blocked"] == []
+    assert proposed.pop("notes")
     assert proposed == {
-        "mode": mode,
-        "setpoint": setpoint,
-        "max_volts": 5.5,
+        "mode": asked["mode"],
+        "setpoint": asked["setpoint"],
+        "max_volts": max_volts,
         "max_amps": max_amps,
-        "timer_s": 600,
+        "timer_s": timer_s,
     }
+    assert explains in " ".join(preview["notes"])
     assert changes(r) == [] and not a.is_remote(r.sim)
     assert r.sent[-2:] == [a.input, a.local]  # its own reading of the input is last
 
 
-@cases(none={"volts": 0}, nearly_none={"volts": 0.4})
-async def preview_proposes_the_bench_limit_when_no_source_voltage_reads(r, volts):
-    r.adapter.set_source(r.sim, volts, 0.2)
-    preview = await r.preview(mode="cr", setpoint=50)
-    proposed = preview["arguments"]
-    assert (proposed["max_volts"], proposed["max_amps"]) == (30, 2)
-    assert any("No source voltage is present" in note for note in preview["notes"])
+@cases(
+    its_envelope={
+        "asked": {"mode": "cv", "setpoint": 5.6},
+        "says": "The envelope of 5.5 V and 2 A allows at most 5.5 V. Give a higher"
+        " max_volts.",
+    },
+    a_grant={
+        "asked": {"mode": "cv", "setpoint": 7, "grant": GRANT},
+        "says": "The grant allows at most 6 V. Request a new grant with bench_arm",
+    },
+    the_bench_limits={
+        "asked": {"mode": "cc", "setpoint": 2},
+        "says": "load_limits_raise raises them",
+    },
+    an_input_already_on={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "says": "nothing was changed. load_configure changes its setpoint",
+        "on": True,
+    },
+)
+async def preview_names_what_stops_a_call_and_the_way_past_it(r, asked, says, on=False):
+    if on:
+        r.turn_on()
+    preview = await r.preview(**asked)
+    assert preview["arguments"] is None
+    assert says in " ".join(preview["blocked"]), preview["blocked"]
 
 
 @cases(
@@ -114,11 +181,18 @@ async def input_on_refuses_notes_that_differ_naming_the_right_lines(
     no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
-        "says": "{highest} A is the highest setpoint that works",
+        "says": "allows at most {highest} A. A load may trip at its current level, so"
+        " cc stays under it.\nnext step: give a higher max_amps",
     },
-    cv={"wrong": {"mode": "cv", "setpoint": 5.501}, "says": "0 to 5.5 V"},
-    cp={"wrong": {"mode": "cp", "setpoint": 0.606}, "says": "0 to 0.605 W"},
-    cr={"wrong": {"mode": "cr", "setpoint": 0.04}, "says": "from 0.05"},
+    cv={
+        "wrong": {"mode": "cv", "setpoint": 5.501},
+        "says": "step: give a higher max_volts",
+    },
+    cp={"wrong": {"mode": "cp", "setpoint": 0.606}, "says": "allows at most 0.605 W"},
+    cr={
+        "wrong": {"mode": "cr", "setpoint": 0.04},
+        "says": "allows a plain decimal from 0.05",
+    },
 )
 async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope(
     r, wrong, says
@@ -151,8 +225,13 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
         "held": (5.5, 0.11, 0.605),
     },
     the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, 0.605)},
+    an_unread_trip_flag={"asked": {}, "held": (5.5, 0.11, 0.605), "unread": True},
 )
-async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=None):
+async def input_on_accepts_values_exactly_at_the_bounds(
+    r, asked, held, sent=None, unread=False
+):
+    if unread:
+        r.tap.answers[r.adapter.measure] = [r.adapter.unread_flag]
     if asked.get("setpoint", 0) is None:
         asked = {"setpoint": under(r, 0.11), "max_amps": 0.11}
     call = await r.arguments(**asked) | (sent or {})
@@ -190,7 +269,7 @@ async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=Non
     readings_unread={
         "what": "measure",
         "reply": "local_reply",
-        "says": "trip flags couldn't be read",
+        "says": "The source's voltage couldn't be read",
     },
 )
 async def input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on(
@@ -442,6 +521,10 @@ async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense
     on_at_the_panel={"says": "no approval in force", "at_the_panel": True},
     another_session={"says": "belongs to another session", "other": True},
     another_mode={"says": "mode can't change", "change": {"mode": "cv"}},
+    past_the_envelope={
+        "says": "The approved envelope allows at most {highest} A",
+        "change": {"setpoint": 0.11},
+    },
 )
 async def a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way(
     r, says, change=None, at_the_panel=False, other=False
@@ -455,7 +538,8 @@ async def a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the
     session = r.other if other else r.session
     arguments = change or {"setpoint": 0.05}
     refused = await r.tool("load_configure", session, **arguments)
-    assert refused.is_error and says in text(refused), text(refused)
+    assert refused.is_error, text(refused)
+    assert says.format(highest=under(r, 0.11)) in text(refused), text(refused)
     assert "load_input_off" in text(refused) and "load_input_on" in text(refused)
     assert changes(r) == [] and r.sim.input_on
 
@@ -571,7 +655,7 @@ async def status_shows_the_timer_and_only_the_callers_cover(r):
 CHECKS = {}
 for _check in (
     preview_proposes_every_argument_at_the_loads_step_and_writes_nothing,
-    preview_proposes_the_bench_limit_when_no_source_voltage_reads,
+    preview_names_what_stops_a_call_and_the_way_past_it,
     input_on_refuses_notes_that_differ_naming_the_right_lines,
     input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope,
     input_on_accepts_values_exactly_at_the_bounds,

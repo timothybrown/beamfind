@@ -66,6 +66,7 @@ class Adapter:
     switch_short: Callable
     trip_reply: bytes
     clear_reply: bytes
+    unread_flag: bytes  # the same, with one trip flag that is neither on nor off
     zero_level: bytes
     low_level: bytes
     on_reply: bytes
