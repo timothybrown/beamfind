@@ -395,8 +395,8 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
         ]
         for before, after, refusal in cases:
             result = await edit(client, "supply", before=before, after=after)
-            assert result.is_error
-            assert text(result) == refusal
+            assert result.is_error, after
+            assert text(result) == refusal, after
         assert bench_edits(app) == []
     assert path.read_bytes() == original
 
@@ -468,6 +468,7 @@ async def test_edit_needs_the_prompt_route(tmp_path):
             )
             with pytest.raises(ToolError, match="an arming grant never covers it"):
                 await spec.handler(call, EditArgs.model_validate(arguments))
+                pytest.fail(f"it ran by the {route!r} route")
         armed = await client.call_tool(
             "bench_armed_call", {"tool": "bench_file_edit", "arguments": arguments}
         )
@@ -1083,10 +1084,12 @@ async def test_a_serial_instrument_is_added_changed_and_removed(tmp_path):
                 )
             )
         # Its cable changes only as serials do. Its line settings change in place.
-        refused = await edit(
-            client, "meter", before={"usb_pid": "6001"}, after={"usb_pid": "6015"}
-        )
-        assert refused.is_error and text(refused) == CABLE_REFUSAL
+        for key, was, now in (
+            ("usb_vid", "0403", "10c4"),
+            ("usb_pid", "6001", "6015"),
+        ):
+            refused = await edit(client, "meter", before={key: was}, after={key: now})
+            assert refused.is_error and text(refused) == CABLE_REFUSAL, key
         changed = edited(
             await edit(client, "meter", before={"baud": 9600}, after={"baud": 19200})
         )

@@ -14,6 +14,7 @@ from tests.instruments.test_base import (
 from tests.test_app_swap import from_file, write_bench
 from tests.test_server import running, settle, text
 from tests.test_setup_tools import (
+    METER,
     bench_edits,
     edit,
     edited,
@@ -77,6 +78,9 @@ def test_any_other_driver_needs_the_serial_number(tmp_path, driver):
     both = f'{entry}usb_serial = "1234567"\n{BY_PORT}\n'
     with pytest.raises(ConfigError, match=rf"{driver}.*usb_serial.*usb_port"):
         daemon.check_bench(write_bench(tmp_path, both), drivers_dir=None)
+    blank = f'{entry}usb_serial = " "\n'
+    with pytest.raises(ConfigError, match=r"usb_serial.*can't be blank"):
+        daemon.check_bench(write_bench(tmp_path, blank), drivers_dir=None)
 
 
 def test_a_driver_that_clears_on_open_cannot_opt_in_to_a_port(tmp_path):
@@ -113,22 +117,30 @@ async def test_an_edit_moves_an_instrument_to_another_port(tmp_path):
             await edit(client, "meter", before={"usb_port": "1-6.5"}, after=after)
         )
         assert changed["changes"] == ['usb_port: "1-6.5" → "1-6.6"']
-        taken = await edit(client, "spare", before={"usb_port": "1-6.4"}, after=after)
-        assert taken.is_error
-        assert "meter already uses USB port 1-6.6" in text(taken)
+        new = {k: v for k, v in METER.items() if k != "usb_serial"} | after
+        for name, before, entry in (
+            ("spare", {"usb_port": "1-6.4"}, after),
+            ("added", None, new),
+        ):
+            taken = await edit(client, name, before=before, after=entry)
+            assert taken.is_error, name
+            assert "meter already uses USB port 1-6.6" in text(taken), name
         [op] = bench_edits(app)
         assert (op["route"], op["status"]) == ("prompt", "done")
         assert app.drivers["meter"].unit.usb_port == "1-6.5"  # until the restart
 
     right, wrong = from_file(path), from_file(path)
     wrong.sims["meter"].emulation_switch()
-    for app, expected in ((right, Health.OK), (wrong, Health.ABSENT)):
+    for name, app, expected in (
+        ("right", right, Health.OK),
+        ("wrong", wrong, Health.ABSENT),
+    ):
         assert app.drivers["meter"].unit.usb_port == PORT
         async with running(app):
             await settle(app)
-            assert app.workers["meter"].state.health is expected
+            assert app.workers["meter"].state.health is expected, name
             assert [
                 event.detail.get("text", event.kind)
                 for event in app.sims["meter"].log
                 if event.kind in ("line", "clear")
-            ] == ["*IDN?"]
+            ] == ["*IDN?"], name
