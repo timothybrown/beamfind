@@ -458,7 +458,7 @@
       "header": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "page": "2-321",
       "group": "Trigger",
-      "description": "Sets or reads the clock: NONe for a pattern trigger, D<x> for a state trigger. Changing that line's input later can clear the clock (user manual p. 68).",
+      "description": "Sets or reads the clock: NONe for a pattern trigger, D<x> for a state trigger. A command that sets that line's input later doesn't clear the clock. Only the panel does (user manual p. 68).",
       "pattern": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "set": {
         "wire": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",

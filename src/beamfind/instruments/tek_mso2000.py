@@ -1357,8 +1357,9 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
         ctx.send("logic.class", {"class": "LOGIC"})
         ctx.send("logic.function", {"function": "AND"})
-        # The scope ignores a write of its clock line's own input (bench,
-        # 2026-12-22). So clear any clock before the condition and the inputs.
+        # An input written to the clock's own line doesn't last: it read X once the
+        # clock was cleared (bench, 2026-12-22). So clear any clock before the
+        # condition and the inputs.
         ctx.send("logic.clock_source", {"source": "NONe"})
         if change.clock:
             ctx.send("logic.when", {"when": "TRUe"})
@@ -1375,7 +1376,8 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("logic.when", {"when": _SET_CONDITION[change.condition]})
             if change.seconds is not None:
                 ctx.send("logic.deltatime", {"seconds": change.seconds})
-        # Changing the clock input after this can disable clocking (User p. 68).
+        # The clock goes last, after its own line's input. A command that writes
+        # that input later doesn't clear the clock. Only the panel does (User p. 68).
         ctx.send("logic.clock_source", {"source": source})
         read = self._read_trigger(ctx, verify=change)
         self._verify_logic("type", read.type, "state" if change.clock else "pattern")
@@ -2148,8 +2150,9 @@ class TekMSO2000Family(ScopeDriver):
                         self._q(ctx, "trigger.level", self._channel(ctx, ch))
                     )
                 compare(path, f"{ch} trigger level", level, bounds, " V")
-        # A saved state can lose its clock when the setup later sets the
-        # clock line's input (User p. 68, SET? order on 2026-12-21).
+        # A restore keeps a state trigger's clock (bench, 2026-12-22), though the
+        # setup sets the clock line's input after it. Warn only if the clock reads
+        # back different: the panel can clear it (User p. 68).
         saved = check.clock_source
         if saved is not None and after.digital is not None:
             trigger = after.trigger
