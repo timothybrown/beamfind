@@ -313,25 +313,49 @@ async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_on
     assert r.sim.input_on and r.live == "on"
 
 
+MODE = "mode cc"
+SETPOINT = f"{MODE}, setpoint 0.1 A"
+LEVELS = f"{SETPOINT}, protection 5.5 V, protection 0.11 A, protection 0.605 W"
+
+
+def _use_the_panel(r):
+    r.adapter.take_panel(r.sim)
+    r.adapter.on_off(r.sim)
+
+
 @cases(
-    mode={"answers": lambda a: {a.mode: a.other_mode}},
-    setpoint={"answers": lambda a: {a.setpoints["cc"]: a.low_level}},
-    volts={"answers": lambda a: {a.levels["volts"]: a.low_level}},
-    amps={"answers": lambda a: {a.levels["amps"]: a.low_level}},
-    watts={"answers": lambda a: {a.levels["watts"]: a.low_level}},
-    zero={"answers": lambda a: {a.levels["amps"]: a.zero_level}},
-    unread={"answers": lambda a: {a.levels["amps"]: a.local_reply}},
-    refused={"answers": lambda a: {a.set_number["cc"].format("0.1"): a.refused}},
+    mode={"answers": lambda a: {a.mode: a.other_mode}, "sent": MODE},
+    setpoint={"answers": lambda a: {a.setpoints["cc"]: a.low_level}, "sent": SETPOINT},
+    volts={"answers": lambda a: {a.levels["volts"]: a.low_level}, "sent": LEVELS},
+    amps={"answers": lambda a: {a.levels["amps"]: a.low_level}, "sent": LEVELS},
+    watts={"answers": lambda a: {a.levels["watts"]: a.low_level}, "sent": LEVELS},
+    zero={"answers": lambda a: {a.levels["amps"]: a.zero_level}, "sent": LEVELS},
+    unread={"answers": lambda a: {a.levels["amps"]: a.local_reply}, "sent": LEVELS},
+    refused={
+        "answers": lambda a: {a.set_number["cc"].format("0.1"): a.refused},
+        "sent": SETPOINT,
+    },
+    turned_on_at_the_panel={
+        "answers": lambda a: {},
+        "sent": LEVELS,
+        "live": "unknown",
+        "then": _use_the_panel,
+    },
 )
-async def a_readback_that_differs_stops_before_inp_1(r, answers):
+async def a_readback_that_differs_stops_before_inp_1(
+    r, answers, sent, live="off", then=None
+):
     call = await r.arguments()
     for command, reply in answers(r.adapter).items():
         r.tap.answers[command] = [reply]
+    if then is not None:
+        r.tap.after[r.adapter.setpoints["cc"]] = lambda sim: then(r)
     refused = await r.tool("load_input_on", **call)
-    assert refused.is_error and "wasn't turned on" in text(refused), text(refused)
-    assert r.adapter.on not in r.sent
+    assert refused.is_error and f"Sent before that: {sent}." in text(refused)
+    assert r.adapter.on not in r.sent and r.live == live
     # Journaled as failed too: as unknown, a restart would bring its timer back.
-    assert r.app.journal.operations()[-1]["status"] == "failed"
+    op = r.app.journal.operations()[-1]
+    assert op["status"] == "failed" and op["outcome_detail"]["sent"] == sent.split(", ")
     assert r.driver.timer.pending_op("INPUT") is None
 
 
@@ -348,11 +372,20 @@ async def a_readback_that_differs_stops_before_inp_1(r, answers):
     },
     waiting_turn_off={
         "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
-        "says": "a turn-off was waiting",
+        "says": "a turn-off was waiting. Sent before that: nothing",
+    },
+    between_levels={
+        "happens": lambda r: setattr(
+            r.worker,
+            "_turn_off_waiting",
+            lambda: r.adapter.set_number["volts"].format("5.5") in r.sent,
+        ),
+        "says": "Sent before that: mode cc, setpoint 0.1 A, protection 5.5 V.",
+        "live": "unknown",
     },
 )
 async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped(
-    r, happens, says, timer_s=600
+    r, happens, says, timer_s=600, live="off"
 ):
     call = await r.arguments(timer_s=timer_s)
     commit = SequenceContext.commit
@@ -366,7 +399,7 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
         refused = await r.tool("load_input_on", **call)
     vars(r.worker).pop("_turn_off_waiting", None)
     assert refused.is_error and says in text(refused), text(refused)
-    assert r.adapter.on not in r.sent
+    assert r.adapter.on not in r.sent and r.live == live
     assert r.app.journal.operations()[-1]["status"] == "failed"
 
 
@@ -385,18 +418,30 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
         "live": "unknown",
         "status": "unknown",
         "pending": True,
+        "replies": lambda a: {a.input: [a.not_off[0]]},
+    },
+    tripped_at_once={
+        "timer_s": 60,
+        "live": "off",
+        "status": "unknown",
+        "pending": True,
+        "replies": lambda a: {
+            a.input: [a.on_reply, a.off_reply],
+            a.measure: [a.trip_reply],
+        },
+        "says": "tripped on over-current",
     },
 )
 async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
-    r, timer_s, live, status, pending, older=False
+    r, timer_s, live, status, pending, *, older=False, replies=None, says=""
 ):
     a = r.adapter
     if older:
         await r.input_on()
         r.toggle()  # off at the panel, so its timer still stands
     call = await r.arguments(timer_s=timer_s)
-    if live == "unknown":
-        r.tap.after[a.on] = lambda sim: r.tap.answers.update({a.input: [a.not_off[0]]})
+    if replies is not None:
+        r.tap.after[a.on] = lambda sim: r.tap.answers.update(replies(a))
     data = (await r.tool("load_input_on", **call)).structured_content
     r.tap.answers.clear()
     op = r.app.journal.operations()[-1]
@@ -404,7 +449,8 @@ async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
     assert op["detail"]["service_timer"]["timer_s"] == timer_s
     expected = data["op_id"] if pending else None
     assert r.driver.timer.pending_op("INPUT") == expected
-    assert r.state.turned_on_by == {"INPUT": data["op_id"]}
+    by = {} if live == "off" else {"INPUT": data["op_id"]}
+    assert r.state.turned_on_by == by and says in " ".join(data["notes"])
     assert not any("was found on" in notice for notice in r.state.notices)
 
 
@@ -462,6 +508,12 @@ async def nothing_energizing_goes_out_before_a_commit(r, sends):
     assert changes(r) == []
 
 
+async def _trips(r):
+    r.adapter.set_source(r.sim, 6, 0.2)  # past the approved 5.5 V
+    r.clock.sleep(2)
+    return await r.tool("bench_status")  # which doesn't read the load
+
+
 @cases(
     at_once={},
     after_a_status={"between": lambda r: r.tool("load_status")},
@@ -475,9 +527,10 @@ async def nothing_energizing_goes_out_before_a_commit(r, sends):
         "between": lambda r: r.tool("load_configure", setpoint=2, info=r.session),
         "refused": True,
     },
+    after_a_trip={"between": _trips, "live": "off"},
 )
 async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
-    r, between=None, refused=False
+    r, between=None, refused=False, live="on"
 ):
     await r.input_on()
     if between is not None:
@@ -485,9 +538,19 @@ async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
     r.mark()
     result = await r.tool("load_configure", setpoint=0.05)
     assert not result.is_error, text(result)
-    assert result.structured_content == {"mode": "cc", "setpoint": 0.05, "notes": []}
+    data = result.structured_content
+    assert (data["mode"], data["setpoint"], data["input"]) == ("cc", 0.05, live)
+    assert ("changed with the input off" in " ".join(data["notes"])) == (live == "off")
     assert changes(r) == [r.adapter.set_number["cc"].format("0.05")]
-    assert r.sim.input_on
+    assert r.sim.input_on == (live == "on")
+
+
+async def _lower_the_limits(r):
+    # The protection is lower at the panel for just long enough to lower the limits.
+    r.tap.answers[r.adapter.levels["amps"]] = [r.adapter.low_level]
+    lowered = await r.tool("load_limits_lower", limits={"INPUT": {"amps": 1}})
+    assert not lowered.is_error, text(lowered)
+    r.tap.answers.clear()
 
 
 @cases(
@@ -501,11 +564,14 @@ async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
     sense={"answers": lambda a: {a.sense: [a.on_reply]}},
     program={"answers": lambda a: {a.program: [a.program_reply]}},
     input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
+    limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
 )
 async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved(
-    r, answers
+    r, answers, before=None
 ):
-    await r.input_on()
+    await r.input_on(max_amps=1.5)
+    if before is not None:
+        await before(r)
     r.mark()
     r.tap.answers.update(answers(r.adapter))
     refused = await r.tool("load_configure", setpoint=0.05)

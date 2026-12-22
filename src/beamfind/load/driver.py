@@ -56,6 +56,7 @@ from beamfind.load.approval import (
     source_problem,
     step_of,
     trip_levels,
+    tripped_on,
 )
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
@@ -225,6 +226,10 @@ class LoadDriver(LoadHooks, Driver):
     # A cover whose input is being read again, and the sequence reading it. Only a
     # reading of on in that sequence puts it back (``_record``).
     _aside: tuple[SequenceContext, Cover[Approved]] | None = None
+    # Each setting that went out since the sequence began, in words.
+    _sent: list[str]
+    # The session that turned the input on last, until it turns it off itself.
+    _on_for: str | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -745,6 +750,7 @@ class LoadDriver(LoadHooks, Driver):
         else:
             purpose = "query" if turning_off else "write"
         self._framing, self._purpose = ctx, purpose
+        self._sent = []
         self._entered = False
         self._checked = None
         self._direct_query = False
@@ -977,6 +983,8 @@ class LoadDriver(LoadHooks, Driver):
         """Every Beamfind turn-off (``_switch_off``). Unless it ends with a reading of
         off that can be trusted, a notice then gives the panel's own stop."""
         self._end_cover()  # whatever comes of this, the approval is over
+        if ctx.authority.session == self._on_for:
+            self._on_for = None
         live: OutputState = "unknown"
         try:
             report = self._switch_off(ctx, emergency=emergency, sending=sending)
@@ -1312,6 +1320,7 @@ class LoadDriver(LoadHooks, Driver):
     def _write_mode(self, ctx: SequenceContext, mode: Mode) -> None:
         ctx.check_cancelled()
         self.set_mode(ctx, mode)
+        self._sent.append(f"mode {mode}")
         actual = self.read_mode(ctx)
         self.check_set(ctx, "mode")
         if actual != mode:
@@ -1326,6 +1335,7 @@ class LoadDriver(LoadHooks, Driver):
         """Send a checked setpoint for the active mode, and return its read-back."""
         ctx.check_cancelled()
         self.set_setpoint(ctx, mode, value)
+        self._sent.append(f"setpoint {with_symbol(mode, value)}")
         readback = self.read_setpoint(ctx, mode)
         self.check_set(ctx, "setpoint")
         if readback is None or not matches(value, readback, step):
@@ -1344,7 +1354,9 @@ class LoadDriver(LoadHooks, Driver):
         back. One that reads 0 or nothing never matches."""
         with self._energizing(ctx, "levels"):
             for quantity in QUANTITIES:
-                self.set_level(ctx, quantity, getattr(levels, quantity))
+                level = getattr(levels, quantity)
+                self.set_level(ctx, quantity, level)
+                self._sent.append(f"protection {with_symbol(quantity, level)}")
         found = self.read_levels(ctx)
         self.check_set(ctx, "protection level")
         for quantity, level in found.items():
@@ -1501,8 +1513,12 @@ class LoadDriver(LoadHooks, Driver):
             )
         if problem := self._panel_problem(ctx):
             return problem
-        if wrong := self._level_problem(self.read_levels(ctx), approved.levels):
+        levels = self.read_levels(ctx)
+        if wrong := self._level_problem(levels, approved.levels):
             return f"{wrong}."
+        # The bench limits can have been lowered since the approval.
+        if problems := level_problems(levels, self.policy(INPUT), self._rated()):
+            return " ".join(problems)
         if sample := self.read_measurements(ctx):
             self._record_trips(ctx, sample.trip_flags)
         return None
@@ -1563,7 +1579,7 @@ class LoadDriver(LoadHooks, Driver):
             self._end_cover()
             error.add_note(f"The approval has ended: {self._way_back_on()}.")
             raise
-        return ConfigureResult(mode=approved.mode, setpoint=readback)
+        return ConfigureResult(mode=approved.mode, setpoint=readback, input="on")
 
     def _configure(
         self, ctx: SequenceContext, args: ConfigureArgs, arming: object | None
@@ -1605,7 +1621,13 @@ class LoadDriver(LoadHooks, Driver):
                         next_step=f"{check} and {AFTER_STOP}",
                     )
                 readback = self._write_setpoint(ctx, mode, *setting)
-            return ConfigureResult(mode=mode, setpoint=readback)
+            if self._on_for is not None and self._on_for == ctx.authority.session:
+                ctx.note(
+                    f"{INPUT} is off, though this session turned it on: its timer, a"
+                    " trip or someone at the panel can have turned it off. The setting"
+                    " was changed with the input off."
+                )
+            return ConfigureResult(mode=mode, setpoint=readback, input="off")
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
     async def configure(
@@ -1664,7 +1686,6 @@ class LoadDriver(LoadHooks, Driver):
         """The one way to turn the input on, once. ``ctx.send`` doesn't itself refuse
         an energizing command that was never committed, so ``_energizing`` does."""
         with self._energizing(ctx, "input"):
-            self._record(ctx, "unknown")  # until it is read again
             self.send_on(ctx)
 
     def _notes_for(
@@ -1777,17 +1798,13 @@ class LoadDriver(LoadHooks, Driver):
         another mode, then the setpoint, the trip levels and the turn-on. A waiting
         turn-off goes before each of them. Return the levels as read back, or the
         failure if the turn-on never went out."""
-        done: list[str] = []
         sending = False
         next_step = f"{self.unit.name}_preview_input_on proposes a new call"
         try:
             with ctx.optional_io([]):
                 self._write_mode(ctx, on.mode)
-                done.append(f"mode {on.mode}")
                 self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
-                done.append(f"setpoint {_exact(on.setpoint)}")
                 levels = self._write_levels(ctx, on.levels)
-                done.append(f"trip levels {levels}")
                 why = self._why_not_now(ctx, on.plan, epoch)
                 if not why:
                     sending = True
@@ -1805,15 +1822,27 @@ class LoadDriver(LoadHooks, Driver):
                 raise self._lost_after_on(error) from error
             error.add_note("The turn-on was never sent.")
             raise
-        ctx.set_outcome("failed", {"reason": why, "set": done})
-        return FailedRaise(
-            ToolError(
-                f"The input wasn't turned on: {why.rstrip('.')}."
-                f" Set before that: {', '.join(done) or 'nothing'}.",
-                unit=self.unit.name,
-                next_step=next_step,
-            )
+        sent = list(self._sent)
+        what = (
+            f"The input wasn't turned on: {why.rstrip('.')}."
+            f" Sent before that: {', '.join(sent) or 'nothing'}."
         )
+        if not ctx.turn_off_waiting:
+            what += self._read_after_failure(ctx, what)
+        ctx.set_outcome("failed", {"reason": why, "sent": sent})
+        return FailedRaise(ToolError(what, unit=self.unit.name, next_step=next_step))
+
+    def _read_after_failure(self, ctx: SequenceContext, what: str) -> str:
+        """The input has been unknown since the commit. Read it once, so that an
+        ordinary failure doesn't leave it so, and say if it isn't off."""
+        try:
+            live, local = self._ask(ctx)
+        except TransportError as error:
+            error.add_note(what)
+            raise
+        if local:
+            self._report_local(ctx)
+        return "" if live == "off" else f" {INPUT} now reads {live}."
 
     def _lost_after_on(self, error: TransportError) -> Unconfirmed:
         return Unconfirmed(
@@ -1833,9 +1862,13 @@ class LoadDriver(LoadHooks, Driver):
         """Read what the turn-on did. Only a reading of on leaves a cover."""
         unit = self.unit.name
         ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
+        self._on_for = ctx.authority.session
         try:
             live, local = self._ask(ctx)
             sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
+            tripped, _ = _latched(sample.trip_flags) if sample is not None else ([], [])
+            if tripped:  # after that reading, so only a new one counts
+                live, local = self._ask(ctx)
         except TransportError as error:
             raise self._lost_after_on(error) from error
         if local:
@@ -1855,6 +1888,8 @@ class LoadDriver(LoadHooks, Driver):
         if sample is not None:
             result.readings = sample.values()
             self._record_trips(ctx, sample.trip_flags)
+        if tripped:
+            ctx.note(f"The load tripped on {tripped_on(tripped)} as it turned on.")
         if live == "on":
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
@@ -1867,11 +1902,13 @@ class LoadDriver(LoadHooks, Driver):
                 envelope=Approved(on.mode, levels),
                 grant_id=grant,
             )
-        elif live == "off":
+        elif live == "off" and not tripped:
             ctx.note(
                 f"{INPUT} reads off after the turn-on. It may have tripped at once:"
                 f" check {unit}_status."
             )
+        elif live == "off":
+            ctx.note(f"{INPUT} reads off after the turn-on.")
         else:
             ctx.note(
                 f"{INPUT} is unknown after the turn-on and may be on. Turn it off with"
@@ -1919,6 +1956,7 @@ class LoadDriver(LoadHooks, Driver):
                     Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s
                 )
                 self.timer.begin(op_id, on.plan)
+                self._record(ctx, "unknown")  # until it is read again
                 levels = self._set_up_and_send(ctx, on, epoch)
                 if isinstance(levels, FailedRaise):
                     status, result = "failed", levels
