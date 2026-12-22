@@ -71,6 +71,7 @@ def write_bench(tmp_path: Path, text: str) -> Path:
         (METER.replace('"1234567"', '"1234,567"'), "units.meter.instrument_serial"),
         (METER.replace('"1234567"', '""'), "units.meter.instrument_serial"),
         (METER.replace('"0403"', '"0403A"'), "units.meter.usb_vid"),
+        (METER.replace('serial = "A1B2C3D4"', 'port = "../1"'), "units.meter.usb_port"),
         (METER.replace("300", "9601"), "units.meter.baud"),
         (METER.replace("stop_bits = 2", "stop_bits = true"), "units.meter.stop_bits"),
         (METER.replace('"even"', '"mark"'), "units.meter.parity"),
