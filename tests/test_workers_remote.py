@@ -387,7 +387,7 @@ async def test_report_takeover(make_worker):
     assert notice.startswith(TAKEN_BACK)
     for part in ("Local", "Alice", "0123456789ab", "bench_reclaim"):
         assert part in notice, part
-    assert "Stop requests still work" in notice
+    assert "still work through bench_safe and supply_output_off. Check" in notice
     seen = worker.takeovers()
     assert seen == 1
     assert worker.reclaimed(seen) is True
@@ -410,7 +410,7 @@ async def test_a_takeover_marked_for_an_unusable_lease_file_says_why(make_worker
     assert notice.startswith(TREATED_AS_TAKEN_BACK)
     assert UNUSABLE_FILE in notice
     assert "Menu" not in notice and "power switch" not in notice
-    assert "Stop requests still work" in notice
+    assert "still work through bench_safe and supply_output_off. Check" in notice
     assert worker.takeovers() == seen + 1
     assert await run(rig, lambda ctx: ctx.taken_back, writes=False) is True
     await run(rig, held)  # (rig.hold says "held": the reclaim isn't modelled)
