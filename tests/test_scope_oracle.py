@@ -326,6 +326,13 @@ OUTPUT_ON, OUTPUT_OFF = ("afg", "A", "afg_output_on"), ("afg", "A", "afg_output_
             (1.2, *OUTPUT_ON),
             "reported a stimulus other than its newest observed write",
         ),
+        (
+            1.4,
+            [(1.2, *OUTPUT_ON), (2.0, *TIMER)],
+            (1.2, *OUTPUT_ON),
+            "reported a stimulus other than its newest observed write",
+        ),
+        (2.4, [(2.2, *TIMER)], None, "omitted the note for a straddling trigger"),
         (2.4, [(2.4, *TIMER)], None, "omitted the note for a straddling trigger"),
     ],
     ids=[
@@ -333,6 +340,8 @@ OUTPUT_ON, OUTPUT_OFF = ("afg", "A", "afg_output_on"), ("afg", "A", "afg_output_
         "timer_after_trigger_and_stimulus",
         "own_write_after_trigger",
         "timer_before_trigger",
+        "timer_at_the_trigger",
+        "timer_before_the_fetch",
         "timer_as_the_fetch_begins",
     ],
 )
