@@ -2482,9 +2482,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         (default 10 s) from this call for its trigger. With no trigger,
         fail unless if_no_trigger is force. If the stimulus call is still
         running or the fetch needs over 120 s, Beamfind refuses the fetch
-        before any I/O and keeps the arm pending. Otherwise, the fetch stops
-        the scope, restores its trigger mode and ends the arm even on failure.
-        Returns summaries and previews, as <instrument>_capture does."""
+        before any I/O and keeps the arm pending. If the lab machine's disk
+        has no room for the recording, the fetch leaves the scope waiting and
+        the arm pending too. Otherwise, it stops the scope, restores its
+        trigger mode and ends the arm even on failure. Returns summaries and
+        previews, as <instrument>_capture does."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
         arrived = call.app.monotonic()
@@ -2536,6 +2538,25 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # writes are this call's new lease's first, so the setup is kept
             # before them as for any other (Design 8).
             lost = self._arm_lost(ctx, arm)
+            stage = None
+            if lost is None:
+                # Before anything changes the scope: the trigger may come only once.
+                plan = arm.plan
+                lines = plan.line_points
+                try:
+                    plan.check_space(
+                        store, len(plan.asked.channels), digital_points=lines
+                    )
+                    stage = store.stage()
+                except (OSError, StoreRefused) as error:
+                    raise ToolError(
+                        f"the lab machine's disk can't take the recording ({error})."
+                        " The arm is still pending and the scope wasn't stopped: it"
+                        " still waits for its trigger, or holds the record",
+                        unit=unit,
+                        next_step=f"free some space there and call {unit}_fetch again, or"
+                        f' end the arm with {unit}_configure and {{"run": false}} alone',
+                    ) from error
             try:
                 return fetch_new(
                     self,
@@ -2543,13 +2564,16 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     arm,
                     args,
                     store,
+                    stage,
                     refusal=lost,
                     arrived=arrived,
                     stimulus=stimulus[-1],
                 )
             except (OSError, StoreRefused) as error:
                 raise ToolError(
-                    f"capture store failure ({error})", unit=unit
+                    f"capture store failure ({error}); the scope was stopped and the"
+                    " arm ended",
+                    unit=unit,
                 ) from error
             finally:
                 self.end_arm(lost or "fetched")
@@ -2560,7 +2584,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         " Normal trigger mode."
                     )
 
-        await self._prune(call, store)
+        try:
+            await self._prune(call, store)
+        except ToolError as error:
+            log.warning("%s: %s", unit, error)  # the check in take decides
         return await self.sequence_call(
             call,
             take,

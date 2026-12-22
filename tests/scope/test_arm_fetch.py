@@ -2,6 +2,7 @@
 takes its record, and every other write is refused in between."""
 
 import dataclasses
+import errno
 
 import pytest
 import test_server as srv
@@ -11,6 +12,7 @@ from scope_oracle import kept_words
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext
+from beamfind.scope.captures import CaptureStaging
 from beamfind.sim.tek_mso2000 import LINE, Signal
 from beamfind.workers import Authority
 
@@ -561,9 +563,16 @@ async def test_turn_offs_go_through_while_armed(bench):
         assert r.sim.running and r.driver.pending_arm is not None
 
 
-async def test_fetch_after_the_lease_ended_disarms(bench):
+@pytest.mark.parametrize("full", [None, "prune", "check_space", "stage"])
+async def test_fetch_after_the_lease_ended_disarms(bench, monkeypatch, full):
+    # Even with no room on the disk: that clean-up stores nothing.
+    def refuse(*args):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
     async with bench() as r:
         await arm(r)
+        if full:
+            monkeypatch.setattr(r.store, full, refuse)
         # Task 23's watch would clean up at the lease's end: held still here.
         r.worker.cancel_background("arm-watch:scope")
         r.clock.sleep(200)
@@ -574,6 +583,38 @@ async def test_fetch_after_the_lease_ended_disarms(bench):
         disarmed(r)
         # The clean-up's writes are the new lease's first: its setup is kept.
         assert r.sent.index("SET?") < r.sent.index(STOP)
+
+
+@pytest.mark.parametrize(
+    ("refuses", "kept"),
+    [("check_space", True), ("stage", True), ("transfer", False)],
+)
+async def test_a_full_disk_costs_the_arm_only_once_the_scope_was_stopped(
+    bench, monkeypatch, refuses, kept
+):
+    def full(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    async with bench() as r:
+        await arm(r)
+        if not kept:
+            r.sim.signals["CH4"] = LINE
+        with monkeypatch.context() as patch:
+            if kept:
+                patch.setattr(r.store, refuses, full)
+            else:
+                patch.setattr(CaptureStaging, "add_channel", full)
+            text = await tool(r, "scope_fetch", refusal="No space left on device")
+        if not kept:
+            assert "the scope was stopped and the arm ended" in text
+            assert r.driver.pending_arm is None and not r.sim.running
+            return
+        assert "The arm is still pending" in text and '{"run": false}' in text
+        assert [c for c in r.sent if "?" not in c] == ["HEADer OFF"]
+        assert r.driver.pending_arm is not None
+        assert r.sim.running and r.sim.trigger_mode == "NORM"
+        r.sim.signals["CH4"] = LINE
+        assert (await tool(r, "scope_fetch"))["trigger"] == "triggered"
 
 
 async def test_fetch_over_the_limit_refused_before_any_write(bench):
