@@ -146,7 +146,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 - **`afg_output_off` requests a stop without a prompt** and checks the output switch. If another session holds the generator, use `bench_safe`. Neither call stops Trigger Out. Check `cannot_switch` even when `all_off` is true.
 - **`load_input_off` never asks.** It works while you have the panel, and while the service is shutting down. It reads the input back and reports off, on or unknown. If another session holds the load, or Beamfind has set the load aside after a fault, use `bench_safe`.
 - **On a supply, off is verified** by state and settled voltage (below 0.1 V). If a channel can't be selected, Beamfind needs the master to read off and the voltage to be below that threshold. In series or parallel, or when the combine mode can't be read, it reads voltages together because CH2 doesn't answer separately on the bench-tested 2230, and then CH1 and CH2 read off only when the master does. Current isn't used to decide: a channel with nothing connected draws none even while it's on.
-- **Unknown is never reported as off.** Every switchable output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown.
+- **Unknown is never reported as off.** Every switchable output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown. If an instrument reads off and then stops answering before `bench_safe` finishes, `bench_safe` reports its outputs as unknown and `all_off` is false, unless recovery read them off again.
 
 ### Sharing the bench: leases and the front panel
 

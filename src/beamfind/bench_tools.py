@@ -41,7 +41,8 @@ offers, beside each unit's own tools.
   away doesn't stop it, and each unit's outcome is caught on its own: one unit's
   failure never hides another's report, and an unreachable unit is reported with
   every switchable output unknown and the fault's report (Design 13).
-  Nothing is reported off without a reading.
+  Nothing is reported off without a reading, nor once the instrument has stopped
+  answering after it (``_stopped_answering``).
 - **bench_arm** (ENERGIZE, so the user approves it in Claude Code's prompt): any
   call ends the session's earlier grant first, refused or not (ruling R41), one the
   server's argument validation refuses included (its ``on_invalid``); then it reads
@@ -126,6 +127,7 @@ from beamfind.workers import (
     Refused,
     SequenceContext,
     TransportFault,
+    UnitState,
     UnitUnavailable,
     _reported,
 )
@@ -736,14 +738,16 @@ def _copied(snapshot: object) -> dict | None:
     return None
 
 
-def _outputs(app: App, unit: str, snapshot: dict | None) -> dict[str, OutputState]:
+def _live(snapshot: dict | None, name: str) -> OutputState:
     channels = snapshot.get("channels") if snapshot is not None else None
-    outputs: dict[str, OutputState] = {}
-    for name in output_names(app, unit, snapshot):
-        entry = channels.get(name) if isinstance(channels, dict) else None
-        live = entry.get("live") if isinstance(entry, dict) else None
-        outputs[name] = live if live in ("on", "off") else "unknown"
-    return outputs
+    entry = channels.get(name) if isinstance(channels, dict) else None
+    live = entry.get("live") if isinstance(entry, dict) else None
+    return live if live in ("on", "off") else "unknown"
+
+
+def _outputs(app: App, unit: str, snapshot: dict | None) -> dict[str, OutputState]:
+    names = output_names(app, unit, snapshot)
+    return {name: _live(snapshot, name) for name in names}
 
 
 def _remote(
@@ -1192,14 +1196,41 @@ async def _bench_reclaim(call: CallContext, args: ReclaimArgs) -> ReclaimResult:
 def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
     """bench_safe's sequence on one unit: emergency_off where the worker delegated
     identity (a quarantined or wedged unit: clear, identify, then off), else
-    make_safe (ruling R1)."""
+    make_safe (ruling R1). If the link fails after it, its report says so."""
 
     def turn_off(ctx: SequenceContext) -> SafeReport:
         if ctx.identity_delegated:
-            return driver.emergency_off(ctx)
-        return driver.make_safe(ctx)
+            report = driver.emergency_off(ctx)
+        else:
+            report = driver.make_safe(ctx)
+        ctx.if_link_fails(lambda: _stopped_answering(report, ctx.unit))
+        return report
 
     return turn_off
+
+
+def _stopped_answering(report: SafeReport, unit: UnitState) -> None:
+    """The instrument stopped answering after its outputs were read: report each one
+    that read off as unknown, unless recovery went well and read it again. One that
+    read on stays on. Once any has changed, the details of every output that wasn't
+    read again say that its reading is from before."""
+    # After a failed recovery the snapshot can still be the one from before.
+    now = unit.snapshot if unit.health is Health.OK else None
+    lost = "read off, then stopped answering before the check finished"
+    changed = []
+    old = {}
+    for name, state in report.outputs.items():
+        live = _live(now, name)
+        reading = report.details.get(name, state)
+        if state == "off" and live != "off":
+            changed.append(name)
+            report.outputs[name] = live
+            old[name] = f"{live}: {lost}. The reading was: {reading}"
+        elif live == "unknown":
+            old[name] = f"{state}, read before it stopped answering: {reading}"
+    if changed:
+        report.details.update(old)
+        report.notes.append(f"{_listed(changed)} {lost}")
 
 
 def _completed(app: App, name: str, report: SafeReport) -> SafeReport:
