@@ -168,6 +168,85 @@ The suite exercises real workers, including stops on a stuck link, waveform guar
 grants and live changes. Keep tests of literal replies and transport recovery in the
 family's own suite.
 
+### Load families
+
+Subclass `LoadDriver` from `src/beamfind/load/driver.py`. The class owns all seven tools, the
+approval's checks and notes, the order of writes, the cover, every turn-off, the timer, the limits
+and the panel rules. It holds no command, reply or fact of any one family. Each load has one input,
+`INPUT`. `LoadDriver.check_class` rejects overrides of the class's own methods and requires
+`output_bearing=True`, `quarantine_exit="safe"`, `LOAD_LIMITS` and a `local_key`.
+
+Follow `OwonOELFamily` in `src/beamfind/instruments/owon_oel.py`. Give each model a `LoadModelRow`
+with its ratings, setting steps, resistance range and catalog profile. Leave a step or range `None`
+if you don't know it. The class then refuses the settings that need it. Set three facts from the
+bench:
+
+- `trip_time`: how long the load's own trips can take, in words. People see it in the prompt.
+- `trips_at_level`: which of `volts`, `amps` and `watts` trip at the level itself. The notes say the
+  others trip only above it.
+- `cc_margin_steps`: how many steps a constant current setpoint stays under the current level, at
+  least 1.
+
+Implement the synchronous hooks in `src/beamfind/load/hooks.py`.
+
+| What the class needs | What the family supplies |
+|---|---|
+| Identity | `read_identity` returns the `*IDN?` reply. `read_problem` says why a model it can identify can't be driven. `unit_problem` refuses a bench file entry it can't use, such as other line settings. |
+| The input | `read_input` asks once and returns the reply, or `None` if no reply counts. `input_state` reads that reply as on, off or unknown. `reads_input` names its catalog entry. `send_off` and `send_on` each send one command. `send_on` refuses without a commit. |
+| Remote and panel | `enter_remote` and `leave_remote` each send one command. `found_local` recognizes the reply that a load gives while its panel has control. `panel_stop` gives the physical stop, even before the model is known. |
+| Settings | `read_mode` and `set_mode`, `read_setpoint` and `set_setpoint`, `read_levels` and `set_level`. `check_set` runs after each read-back and raises if the load refused the setting. |
+| What blocks a turn-on | `read_short`, `read_remote_sense` and `read_test_program`. |
+| Measurements and trips | `read_measurements` returns volts, amps, watts and the three trip flags together. `observe_protection` records flags and levels seen in other replies. |
+| Unasked messages | `read_messages` puts them in words and says whether any of them could be a reply. `restarted` says whether the load restarted on this connection. |
+| Direct commands | `check_parsed` and `check_wire` refuse unsupported values. `check_wire` lets the trip levels and the turn-on through only while the class sets `energizing`. `check_query_reply` refuses a reply that only means the panel has control. |
+
+An unread value is `None` or unknown, never a default. Keep a trip level that reads 0 as 0, since
+it may mean no protection. A setter only sends. The class reads back every setting.
+
+**Limits.** The bench file gives `volts`, `amps` and `watts` for `INPUT`, each above 0 or `"none"`
+for the model's rating. The rating is known only once the load is identified, so `resolve` raises
+until then. A turn-off never reads the limits. The class writes trip levels only after a turn-on's
+commit, with the input off, and never above the limits. A lower with the input on needs all three
+levels to read inside the new limits.
+
+**Conformance.** Follow `tests/instruments/test_owon_oel.py`. Build an `Adapter` from
+`tests/load/conformance.py` with the family, its simulator, its bench file entry, the wire text of
+each command, sample replies and the panel and fault actions. Parametrize over `CHECKS` and await
+`run_conformance(ADAPTER, tmp_path=tmp_path, only=check)`. The entry must be named `load`, with
+limits of 30 V, 2 A and `"none"` for watts. The simulated load starts in local with its input off.
+The turn-on checks connect a 5 V, 0.2 A source.
+
+The checks run through a real worker and the family's transport. They cover:
+
+- identity before any write, takeovers, and a load that restarts, is switched off or stops answering;
+- every turn-off, including during another session's lease, a quarantine and a takeover;
+- the preview, each refusal before a turn-on, the order of writes, the read-backs, the timer and
+  every way the cover ends;
+- limits: a lower that tightens and ends the load's grants, one refused with the input on and a
+  level too high or unread, a raise that needs its prompt and exact `change` line and sends the
+  load no setting, and a waiting turn-off that goes before any disk work.
+
+Keep tests of literal replies, the transport and the model rows in the family's own suite.
+
+### Share what the output classes share
+
+The generator and load classes use three shared modules. Use them for a new class whose outputs
+need a timer, live changes or limits.
+
+- **`src/beamfind/service_timer.py`** turns an output off at a deadline, retries until it reads off
+  and restores pending timers after a restart. Return `TimerHooks` from `service_timer()`, with
+  `new_book` and `turn_off`. Plan the timer before the commit, put `plan.detail()` in the intent,
+  call `begin` right after the commit and `settle` with the outcome whatever happens. Add
+  `clean_stop` if the output mustn't outlast the service. It runs on the worker as the service
+  stops, turns off every channel with a timer pending and returns whether there was one. The
+  load has one. The generator doesn't, so its output stays on.
+- **`src/beamfind/cover.py`** holds a session's approval for live changes. The class defines the
+  envelope, records a cover when an approved turn-on reads on, and ends it on any reading that
+  isn't on, a failed read or the start of a turn-off. The book judges reconnects, `bench_safe`, the
+  deadline and the grant.
+- **`src/beamfind/limit_changes.py`** reads a lower or a raise, prepares the bench file change and
+  publishes it. The class supplies its wording, its checks of the instrument and its gate.
+
 ### Fill the model table
 
 Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `KEITHLEY_ROWS` and
@@ -199,6 +278,15 @@ and read/write access when it can check them. Only the instrument can supply its
 Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport`. Provide a
 `SimLineDevice` for the same serial path in simulation (section 6).
 
+**A cable with no USB serial number** can be found by the USB port it's plugged in to. Set
+`allow_usb_port = True`, and the bench file then takes `usb_port`, such as `1-2`, in place of
+`usb_serial`. Exactly one of the two is allowed. Pass it to `discovery.find_serial` as `usb_port=`.
+It looks at that port alone, and needs the configured USB IDs and exactly one serial node there.
+Anything else counts as not plugged in. The port says nothing about what is behind it, so set
+`clear_byte=None` in `line_framing` and send only `*IDN?` until the identity matches. If the
+family also has limits, set `serial_preview_settings` to cable IDs and line settings that it
+accepts, so setup can show proposed limits.
+
 ### Implement the hooks
 
 Write synchronous hooks. An equipment class can own some hooks as its policy: a scope family
@@ -226,11 +314,23 @@ waits. Follow `Keithley2230._submit` or `ScopeDriver.sequence_call`.
    `ctx.unit.snapshot["channels"][name]["live"]`.
 4. After ambiguous I/O, send no more commands on that descriptor until cleared or reopened. The
    base `recover(ctx, error)` quarantines without I/O. Keep it until the bench establishes a safe
-   recovery procedure.
+   recovery procedure. An override runs once the failed sequence is over, and returns the
+   instrument's health. Raise `DeviceGone` for an instrument that has stopped answering, so it
+   counts as absent and the next call opens a new connection. The load's `recover` does this. It
+   clears the link and asks `*IDN?` once. Silence means absent, since the USB port of a load that
+   is switched off stays up. An answer still means quarantine. It asks nothing while a turn-off
+   waits.
 
 For an instrument with outputs, implement `outputs_not_off(ctx)` so `bench_file_edit` can
 remove it. Read each switchable output afresh and report any that are on or unknown.
 See [how setup checks removals](DEVELOPMENT.md#bench-file-edits).
+
+If someone can turn an output on at the panel between calls, implement `idle_read()`. It returns
+the sequence that reads the outputs afresh before a restart. That sequence returns the stored
+snapshot, or `None` if it didn't read, for instance because a turn-off is waiting. A driver with
+`idle_read` must also take `trust_off` in `busy_reasons(state, *, trust_off=True)`. When it's
+false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
+as off as unknown.
 
 ### Decide what turn-off must do
 
@@ -253,6 +353,11 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 - Output-bearing drivers must also implement both write hooks, `snapshot`, `busy_reasons` and
   `collect_errors`. Keep the base `before_write` so it cannot block a stop. Keep
   `quarantine_exit="safe"`.
+- Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
+  uses it to name the tool in a refusal. The server recognizes those two names alone as an
+  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`.
+- Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
+  can't reach the instrument.
 
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.
 Keep the meter's current path checks in `src/beamfind/meter/effects.py`. Resistance,
@@ -401,6 +506,10 @@ signature and passes `clock=` when accepted. The worker's `_sim_opener` keeps on
 meter and builds a fresh `SimSerialPort` and `SerialTransport` on each open. Both get the
 bench file's line settings. The transport uses the family's `stream_line` test to separate
 unsolicited readings from replies. Exercise the real framing, echoes and prompts this way.
+A family whose replies need different handling sets `sim_transport` to its own transport, as
+the load does with `OwonOELTransport`. A device can also define `port_opened(now)`, which each new
+port calls once as it opens. Use it for what an open changes, such as dropping bytes sent while
+no port was open.
 
 Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the
 stricter way. For example, the simulated supply can stop answering until cleared. List each
