@@ -299,8 +299,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " RIB and RPB, LSB first for SRI and SRP), State, multiplier 1,"
         " zero offsets and filter, and an integer length (125000 or 1250000)."
         " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
-        " enabled also worked. Edge Singles completed on D0 and D8. "
-        "Settled on the bench (2026-12-21)."
+        " enabled also worked. Edge Singles completed on D0 and D8. Every"
+        " acquisition records all sixteen lines, on or off. With D0 turned on"
+        " only after the record, the transfer gave that record's D0 and"
+        " interval, and the signals of D7, D8 and D15, which were still off. "
+        "Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
     (
         "Digital safety: with no line on, assume the off-channel hang and events"
@@ -330,7 +333,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " completion when the force triggers. The bench on 2026-12-21 did"
         " not check digital alignment under force."
         " Centre the digital span using its own interval and the same delay or"
-        " trigger position. Use the last displayed collection, also in Average,"
+        " trigger position. Use the last displayed acquisition, also in Average,"
         " zeros if absent or interrupted, and the usual slicing and byte pacing. "
         "Not yet settled on the bench."
     ),
@@ -988,8 +991,8 @@ class Acquisition:
     (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
     end (``complete``; one cut short by a stop holds only -128 codes); what started
     its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
-    the analog channels that were on. The optional digital collection holds
-    all sixteen inputs when any was enabled.
+    the analog channels that were on. On an MSO, ``digital`` holds all sixteen
+    lines, on or off.
 
     The rest is what its preamble describes, as acquired: the mode, time/div, the
     actual record length, the delay, and each channel's settings and signal.
@@ -2021,7 +2024,7 @@ class SimMSO2000(SimDevice):
             signals=dict(self.signals),
             **facts,
         )
-        if any(line.on for line in self.lines.values()):
+        if self.lines:
             length, dt = self._digital_grid()
             xzero = self._digital_zero(length, dt)
             first = 0
@@ -2379,16 +2382,16 @@ class SimMSO2000(SimDevice):
             raise self._not_modelled(f"{call.header} on {self.data_source} with RPB")
 
     def _source_record(self, ch: str) -> Acquisition | None:
-        """The last record ``ch`` was in since the last power cycle: the one its
-        data comes from (bench 13:41Z)."""
-
-        def includes(record: Acquisition) -> bool:
-            return record.digital is not None if ch == "DIG" else ch in record.channels
-
-        if self._record is not None and includes(self._record):
-            return self._record
+        """The record ``ch``'s data comes from: the one on screen for the digital
+        lines, and for a channel the last it was in since the last power cycle
+        (bench 13:41Z)."""
+        record = self._record
+        if ch == "DIG" or (record is not None and ch in record.channels):
+            return record
         live = self._acquisitions[self._live_from :]
-        return next((r for r in reversed(live) if r.displayed and includes(r)), None)
+        return next(
+            (r for r in reversed(live) if r.displayed and ch in r.channels), None
+        )
 
     def _codes(self, ch: str) -> bytes:
         """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its

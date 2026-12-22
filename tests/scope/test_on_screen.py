@@ -835,7 +835,7 @@ async def test_restore_reenabled_channel_refused_before_transfer(bench):
         read_only(r)
 
 
-@pytest.mark.parametrize("completion", ["panel", "capture", "then_first_line"])
+@pytest.mark.parametrize("completion", ["panel", "capture"])
 async def test_restored_channel_waits_for_observed_acquisition(bench, completion):
     async with bench() as r:
         r.sim.turn("SELect:CH1", "ON")
@@ -859,8 +859,6 @@ async def test_restored_channel_waits_for_observed_acquisition(bench, completion
         else:
             panel_single(r)
             assert r.sim.numacq == 1
-        if completion == "then_first_line":  # which starts the lines' own watch
-            await turn_on_d0(r)
         assert r.sim.record.complete and "CH1" in r.sim.record.channels
         await screen(r, "CH1", "CH4")
 
@@ -1148,8 +1146,10 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
 ):
     async with bench(keep_ready_record=False) as r:
         r.sim.turn("SELect:CH1", "ON")
+        r.sim.turn("SELect:D0", "ON")
         panel_single(r)
         snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:D0", "OFF")  # the restore turns it on
         if running == "single":
             r.quiet()
             r.sim.turn("TRIGger:A:MODe", "NORMal")
@@ -1171,7 +1171,7 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
         elif running == "single":
             assert "CH1" not in r.sim.record.channels
             assert r.sim._source_record("CH1").id != r.sim.record.id
-        for ch in ("CH4", "CH1"):
+        for ch in ("CH4", "CH1", "D0"):
             refusal = restore_refusal(ch, read=running != "unread")
             assert "take a new capture" in await screen(r, ch, refusal=refusal)
             read_only(r)
@@ -1187,7 +1187,7 @@ async def test_restore_that_finds_the_scope_running_refuses_every_channel(
             await r.call(channels=["CH4", "CH1"])
         assert {"CH1", "CH4"} <= set(r.sim.record.channels)
         warnings = [] if running == "single" else [ZERO]
-        assert (await screen(r, "CH4", "CH1"))["warnings"] == warnings
+        assert (await screen(r, "CH4", "CH1", "D0"))["warnings"] == warnings
 
 
 @pytest.mark.parametrize("change", [{"averages": 2}, {"mode": "sample"}, {}])
@@ -1239,7 +1239,7 @@ async def test_completed_panel_average_cannot_be_judged_by_a_later_target(bench)
 # --- The digital lines ----------------------------------------------------------------
 
 
-async def test_on_screen_lines_say_their_data_may_be_older(bench):
+async def test_on_screen_lines_say_their_settings_were_read_now(bench):
     async with bench() as r:
         r.digital("D0", "D9")
         record = panel_single(r)
@@ -1272,103 +1272,39 @@ async def test_on_screen_refuses_a_line_that_doesnt_read_on(
         assert not r.sim.lines["D9"].on
 
 
-FIRST_LINE = "every digital line was off until Beamfind turned on D0"
-
-
-async def turn_on_d0(r, **options):
-    lines = {"D0": {"enabled": True}}
-    await tool(r, "scope_configure", digital={"lines": lines}, **options)
-
-
-RESTORED = "every digital line was off until a setup restore turned on D0"
-MAYBE_RESTORED = RESTORED.replace("turned", "may have turned")
-
-
 @pytest.mark.parametrize(
-    ("path", "names", "why"),
-    [
-        ("configure", ["D0"], FIRST_LINE),
-        ("capture", ["D0"], FIRST_LINE),
-        ("arm", ["D0"], FIRST_LINE),
-        ("restore", ["D0"], RESTORED),
-        # One transfer sends every line, so one turned on after the restore is no newer.
-        ("restore", ["CH4", "D8"], RESTORED),
-        ("restore_unread", ["CH4", "D8"], MAYBE_RESTORED),
-    ],
+    "by", ["panel", "direct", "configure", "restore", "capture", "arm", "run"]
 )
-async def test_lines_beamfind_turned_on_after_the_record_are_refused(
-    bench, path, names, why
-):
-    restored = path.startswith("restore")
+async def test_lines_turned_on_after_the_record_are_read(bench, by):
+    # The scope records every line, on or off. The record on screen has D0's edge. The
+    # one before it, taken with D0 on, has none.
     async with bench() as r:
-        r.sim.lines["D0"].on = restored
-        snap = await tool(r, "scope_setup_snapshot")
-        r.sim.lines["D0"].on = False
+        r.sim.lines["D0"].on = True
         panel_single(r)
-        if path == "configure":
-            await turn_on_d0(r)
-        elif restored:
-            if path == "restore_unread":
-                sent = r.tap.received
-                r.reply("SELect:D0?", b"?", when=lambda: "*RST;" in "".join(sent))
+        snap = await tool(r, "scope_setup_snapshot")
+        r.digital()
+        r.sim.time_scale = 0.001
+        record = panel_single(r)
+        d0 = {"lines": {"D0": {"enabled": True}}}
+        if by == "panel":
+            r.sim.turn("SELect:D0", "ON")
+        elif by == "direct":
+            await tool(r, "command_set", instrument="scope", command="SELect:D0 ON")
+        elif by == "configure":
+            await tool(r, "scope_configure", digital=d0)
+        elif by == "restore":
             await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
-            r.tap.rewrite = None
-            if "D8" in names:
-                lines = {"D8": {"enabled": True}}
-                await tool(r, "scope_configure", digital={"lines": lines})
-        elif path == "capture":
-            r.quiet()
-            await r.call(channels=["D0"], timeout_s=0, refusal="no trigger")
-        else:
+        elif by == "arm":
             r.quiet()
             await tool(r, "scope_arm", channels=["D0"])
             await tool(r, "scope_configure", run=False)
-        assert r.sim.lines["D0"].on
-        message = await screen(r, *names, refusal=why)
-        assert "take a new capture" in message
-        assert "channels can still be read" in message
-        read_only(r)
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        "completed",
-        "another_on",
-        "restored",
-        "one_unread",
-        "running",
-        "run_too",
-        "single",
-    ],
-)
-async def test_lines_that_may_be_in_the_record_are_read(bench, case):
-    async with bench() as r:
-        r.sim.time_scale = 0.001  # no rolling, which leaves the count at 1
-        r.sim.lines["D1"].on = case in ("another_on", "restored")
-        if case == "restored":
-            r.sim.lines["D0"].on = True
-            snap = await tool(r, "scope_setup_snapshot")
-            r.sim.lines["D0"].on = False
-        if case != "single":  # one after a count of 0
-            panel_single(r)
-        if case == "one_unread":
-            r.reply("SELect:D5?", b"?")
-        elif case == "running":
-            r.sim.press_run()
-        if case == "restored":
-            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
-            await screen(r, "D0", refusal="a setup restore turned on D0")
         else:
-            await turn_on_d0(r, **({"run": True} if case == "run_too" else {}))
-        r.tap.rewrite = None
-        if case == "completed":
-            await screen(r, "D0", refusal=FIRST_LINE)
-            await r.call()
-        elif case == "single":
-            panel_single(r)
-        elif r.sim.running:
-            r.clock.sleep(4)
-            r.sim.press_stop()
-        line = "D1" if case == "restored" else "D0"
-        assert LINES_REUSED in (await screen(r, line))["notes"]
+            if by == "run":  # still running as the capture turns D0 on
+                r.sim.press_run()
+                r.clock.sleep(4)
+                record = None
+            r.quiet()
+            await r.call(channels=["D0"], timeout_s=0, refusal="no trigger")
+        data = await screen(r, "D0", "CH4")
+        assert record in (None, r.sim.record)
+        assert data["digital"]["summary"]["lines"][0]["transitions"] == 1
