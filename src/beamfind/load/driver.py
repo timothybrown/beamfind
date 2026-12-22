@@ -1637,6 +1637,8 @@ class LoadDriver(LoadHooks, Driver):
                 if sample := self.read_measurements(ctx):
                     self._record_trips(ctx, sample.trip_flags)
                     tripped = trips_in(sample.trip_flags)
+                if tripped:  # said first, since the link can fail after this
+                    ctx.note(f"The load reported {high(tripped)}.")
                 live, local = self._ask(ctx)
                 if tripped:
                     live, local = self._wait_for_off(ctx, live, local)
@@ -1651,8 +1653,6 @@ class LoadDriver(LoadHooks, Driver):
         if live == "on" and not tripped:
             return live
         self._end_cover()
-        if tripped:
-            ctx.note(f"The load reported {high(tripped)}.")
         if waiting:
             ctx.note(
                 "A turn-off is waiting, so the input wasn't read after the change."
@@ -1952,7 +1952,10 @@ class LoadDriver(LoadHooks, Driver):
             live, local = self._ask(ctx)
             sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
             tripped = trips_in(sample.trip_flags) if sample is not None else []
-            if tripped:
+            if sample is not None:
+                self._record_trips(ctx, sample.trip_flags)
+            if tripped:  # said first, since the link can fail during the wait
+                ctx.note(f"The load reported {high(tripped)} at turn-on.")
                 live, local = self._wait_for_off(ctx, live, local)
         except TransportError as error:
             raise self._lost_after_on(error) from error
@@ -1972,11 +1975,8 @@ class LoadDriver(LoadHooks, Driver):
         )
         if sample is not None:
             result.readings = sample.values()
-            self._record_trips(ctx, sample.trip_flags)
-        if tripped:
-            ctx.note(f"The load reported {high(tripped)} at turn-on.")
-            if live == "on":
-                ctx.note(f"{INPUT} still reads on.")
+        if tripped and live == "on":
+            ctx.note(f"{INPUT} still reads on.")
         if live == "on" and not tripped:
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(

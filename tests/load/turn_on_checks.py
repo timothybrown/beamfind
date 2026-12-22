@@ -627,9 +627,13 @@ async def _shuts_off(r, change, reads, third_read=None):
 
     r.tap.after[a.set_number["cc"].format("0.05") if change else a.on] = shut_off
     r.mark()
-    data = (await r.tool(name, **call)).structured_content
+    result = await r.tool(name, **call)
     r.tap.answers.clear()
-    return data["input"] if change else data["outputs"]["INPUT"], data["notes"]
+    if result.is_error:
+        return "lost", text(result)
+    data = result.structured_content
+    live = data["input"] if change else data["outputs"]["INPUT"]
+    return live, " ".join(data["notes"])
 
 
 @cases(
@@ -654,6 +658,15 @@ async def _shuts_off(r, change, reads, third_read=None):
         "says": "The load reported high current. The approval has ended: turn it off with"
         " load_input_off",
     },
+    turn_on_link_lost={
+        "live": "lost",
+        "says": "The load reported high current at turn-on.",
+    },
+    change_link_lost={
+        "live": "lost",
+        "change": True,
+        "says": "The load reported high current.",
+    },
     turn_on_simulated={"real": True, "says": "INPUT reads off after the turn-on."},
     change_simulated={
         "real": True,
@@ -665,11 +678,15 @@ async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
     r, says, live="off", change=False, real=False
 ):
     a = r.adapter
-    reads = None if real else [a.on_reply] * 5 + [a.off_reply] * (live == "off")
-    found, notes = await _shuts_off(r, change, reads)
-    assert found == r.live == live and says in " ".join(notes), notes
+    last = {"off": [a.off_reply], "on": [], "lost": [b""]}[live]
+    reads = None if real else [a.on_reply] * 3 + last
+    found, said = await _shuts_off(r, change, reads)
+    assert found == live and says in said, said
+    if live == "lost":
+        return
+    assert r.live == live
     if real:
-        assert "The load reported high voltage" in " ".join(notes)
+        assert "The load reported high voltage" in said
         return
     warned = max(i for i, sent in enumerate(r.sent) if sent == a.measure)
     waited = r.tap.times[-1] - r.tap.times[warned]
@@ -693,9 +710,9 @@ async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(r, change):
         while not r.worker._turn_off_waiting() and time.monotonic() < until:
             time.sleep(0.001)
 
-    found, notes = await _shuts_off(r, change, [a.on_reply], third_read=stop)
+    found, said = await _shuts_off(r, change, [a.on_reply], third_read=stop)
     stopped = await asyncio.wrap_future(stops[0])
-    assert found == "on" and "The load reported high current" in " ".join(notes)
+    assert found == "on" and "The load reported high current" in said
     assert stopped.structured_content["outputs"] == {"INPUT": "off"}
     assert r.sent[-5:] == [a.input, a.input, a.off, a.input, a.measure]
     assert r.tap.times[-3] - r.tap.times[-5] < 0.1 and not r.sim.input_on
