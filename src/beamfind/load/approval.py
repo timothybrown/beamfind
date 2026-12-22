@@ -337,7 +337,11 @@ def grant_notes(
         first.append(f"The bench limit of {limit} W is lower and applies.")
     return [
         " ".join([*first, *_ratings_that_apply(row, policy, levels)]),
-        f"{name}: each armed input-on's timer is due by the grant's end.",
+        (
+            f"{name}: each armed input-on's timer is due by the grant's end. It can act"
+            " only while Beamfind is running, the computer is awake and the USB link is"
+            " up."
+        ),
         (
             f"{name}: its input can keep drawing if Beamfind stops or the USB link"
             f" drops. Its own trips act within {trip_time}, and more can flow until"

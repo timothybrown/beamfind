@@ -128,6 +128,10 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
         "load INPUT up to 6 V and 0.2 A, so at most 1.2 W. It covers every mode and"
         f" setpoint inside those volts and amps.{watts}"
     )
+    assert notes[1] == (
+        "load: each armed input-on's timer is due by the grant's end. It can act only"
+        " while Beamfind is running, the computer is awake and the USB link is up."
+    )
     refused = await arm(load, notes[1:])
     assert refused.is_error and notes[0] in text(refused)
     granted = await arm(load, notes)
