@@ -98,6 +98,7 @@ class LoadDriver(LoadHooks, Driver):
     _purpose: Purpose = "query"
     _entered = False
     _checked: OutputState | None = None
+    _direct_query = False
     # The stop under way (``_turn_off``): whether Beamfind had left the load in remote,
     # and whether the stop found a takeover that it hasn't reported yet.
     _was_held = False
@@ -274,6 +275,8 @@ class LoadDriver(LoadHooks, Driver):
         return self.input_state(reply), self.found_local(reply)
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
+        # From here the next reply belongs to the direct query, not the takeover check.
+        self._direct_query = True
         # A direct reading replaces the input's, even if it fails.
         if self.reads_input(parsed.entry.id):
             self._record(ctx, "unknown")
@@ -284,6 +287,8 @@ class LoadDriver(LoadHooks, Driver):
             self._record(ctx, self.input_state(reply))
         elif self._framing is ctx and self._purpose in ("query", "stop"):
             self.observe_protection(ctx, entry_id, reply)
+        if self._framing is ctx and self._direct_query:
+            self.check_query_reply(entry_id, reply, self._checked)
 
     def identify(self, ctx: SequenceContext) -> Identity:
         # Until this identity is accepted, nothing known before it stands.
@@ -404,6 +409,7 @@ class LoadDriver(LoadHooks, Driver):
         self._framing, self._purpose = ctx, purpose
         self._entered = False
         self._checked = None
+        self._direct_query = False
         if purpose == "stop":
             if ctx.unit.remote != "held":
                 self._enter(ctx)
@@ -496,8 +502,8 @@ class LoadDriver(LoadHooks, Driver):
             " was changed",
             unit=unit,
             next_step=(
-                "writes are refused until the user approves bench_reclaim; turning"
-                f" off still works ({unit}_input_off, bench_safe)"
+                "writes are refused until the user approves bench_reclaim."
+                f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
             ),
         )
 

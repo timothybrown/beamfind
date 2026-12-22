@@ -67,3 +67,41 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
         )
         edited(await client.call_tool("load_input_off"))
         edited(await edit(client, "load", before=whole))
+
+
+@pytest.mark.anyio
+async def test_command_query_in_local_is_refused_naming_load_status(tmp_path):
+    from tests.instruments.test_owon_oel import ADAPTER
+    from tests.load.conformance import load_rig
+
+    async with load_rig(ADAPTER, tmp_path) as r:
+
+        async def query(command):
+            return await r.tool("command_query", instrument="load", command=command)
+
+        for command in ("FUNC?", "INP?"):
+            r.mark()
+            refused = await query(command)
+            assert refused.is_error and "load_status" in text(refused)
+            assert r.sent == [command] and r.worker.takeovers() == 0
+        r.sim.gone = True
+        assert (await query("FUNC?")).is_error
+        r.sim.gone = False
+        r.mark()
+        assert (await query("FUNC?")).is_error
+        assert r.sent == ["*IDN?", "FUNC?"]
+        identity = await query("*IDN?")
+        assert not identity.is_error and "OEL1520" in text(identity)
+        await r.hold()
+        r.mark()
+        # A verified query can answer with no data even in remote.
+        r.tap.answers["FUNC?"] = [b"\n"]
+        result = await query("FUNC?")
+        assert not result.is_error and result.structured_content["reply"] == ""
+        assert r.sent == ["INP?", "FUNC?"] and r.worker.takeovers() == 0
+        assert r.sim.remote and r.live == "off"
+        r.sim.panel_shift_on_off()
+        r.mark()
+        refused = await query("FUNC?")
+        assert refused.is_error and "load_status" in text(refused)
+        assert r.sent == ["INP?"] and r.worker.takeovers() == 1

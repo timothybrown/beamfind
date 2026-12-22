@@ -38,6 +38,12 @@ class LoadHooks(ABC):
     def input_state(self, reply: str) -> OutputState:
         """That reply as on or off, else unknown."""
 
+    def check_query_reply(
+        self, entry_id: str, reply: str, checked: OutputState | None
+    ) -> None:
+        """Check a direct reply. None means no takeover check was due, unknown
+        means the check didn't establish the input state. No I/O."""
+
     @abstractmethod
     def found_local(self, reply: str) -> bool:
         """Whether that reply is the one the load gives while its panel has control."""

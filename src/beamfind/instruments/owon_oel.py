@@ -299,6 +299,17 @@ class OwonOELFamily(LoadDriver):
         unlocked, used and locked again between two reads goes unseen."""
         return reply == ""
 
+    def check_query_reply(
+        self, entry_id: str, reply: str, checked: OutputState | None
+    ) -> None:
+        """An empty reply can be genuine in remote. None or unknown from the
+        takeover check gives no such assurance. Only INP? can show a takeover."""
+        if reply == "" and (self.reads_input(entry_id) or checked not in ("on", "off")):
+            raise ToolError(
+                "The load answered as it does in local. A direct query doesn't take control.",
+                next_step=f"use {self.unit.name}_status to read the load",
+            )
+
     def enter_remote(self, ctx: SequenceContext) -> None:
         ctx.send("system.remote")
 
