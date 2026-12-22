@@ -1945,7 +1945,10 @@ class LoadDriver(LoadHooks, Driver):
     ) -> PreviewInputOnResult:
         result = PreviewInputOnResult(arguments=None, blocked=[])
         blocked = result.blocked
-        if why := self.read_problem():
+        why = self.read_problem()
+        if ctx.remote_hold() == "taken_back":  # before anything takes remote
+            why = PANEL_HAS_CONTROL
+        if why is not None:
             blocked.append(why)
             return result
         with self._sequence(ctx, "read"):
