@@ -82,8 +82,9 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lowering a level below the reading trips the input off and latches the"
-        " flag. Restoring the level and INP 0 leave the latch set. INP 1 clears it"
-        " and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP." + _SETTLED
+        " flag. Restoring the level leaves the flag set, as does INP 0. INP 1"
+        " clears it and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP."
+        + _SETTLED
     ),
     (
         "CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP)"
@@ -98,8 +99,12 @@ SIM_ASSUMPTIONS: list[str] = [
         + _SETTLED
     ),
     (
-        "In local, On/Off can also turn the input on (compact user manual V1.0.5,"
-        " p. 17). Assume it can draw current while leaving a trip latched." + _OPEN
+        "In local, On/Off turns the input on and clears a latched OCP trip."
+        " The bench showed this once at CC 0.000 A." + _SETTLED
+    ),
+    (
+        "Assume turning on with the panel's On/Off also clears OVP and OPP."
+        + _OPEN
     ),
     (
         "The Short key toggles short without turning the input on. INP:SHOR? reads"
@@ -114,8 +119,7 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
-        " menus and edits. Panel levels work like serial levels. A second trip"
-        " adds its flag without erasing the first." + _OPEN
+        " menus and edits. Panel levels work like serial levels." + _OPEN
     ),
     (
         "Panel mode changes and committed setpoints affect the draw just like"
@@ -666,7 +670,6 @@ class SimOwonOEL:
     def _input(self, on: bool, now: float, origin: str) -> None:
         if on:
             self._restore = None
-        if on and origin == "server":
             self._trip = None
             self._flags.clear()
         if self._input_on != on:

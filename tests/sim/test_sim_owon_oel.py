@@ -496,7 +496,7 @@ def test_ocp_below_the_draw_at_turn_on():
     assert not load.sim.input_on
 
 
-def test_a_trip_latches_and_only_inp_1_clears_it():
+def test_a_trip_survives_inp_0_and_clears_on_panel_or_remote_turn_on():
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
     load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 0")
@@ -532,10 +532,14 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.send("SYST:LOC")
     load.sim.panel_on_off()
     assert load.sim.input_on
+    assert load.sim.trip is None
+    load.sim.panel_shift_on_off()
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    load.sim.panel_shift_on_off()
     load.sim.panel_on_off()
     load.sim.panel_shift_on_off()
     assert load.exchange("INP?") == b"OFF\n"
-    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
     load.send("INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("INP?") == b"ON\n"
@@ -550,7 +554,7 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
 
-    # A second trip after a local turn-on must not erase the first.
+    # A fresh trip after local turn-on shows only the new flag.
     assert load.read(1) == b"CH1 Output_Fault_Code 2"
     load.send("SYST:LOC")
     load.sim.panel_set_level("VOLT", 6)
@@ -558,7 +562,7 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.sim.panel_on_off()
     load.clock.sleep(0.500)
     load.sim.panel_shift_on_off()
-    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,ON,OFF\n")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
     assert load.read(1) == b"CH1 Output_Fault_Code 8"
     load.send("CURR:PROT 1", "INP 1")
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
@@ -641,7 +645,8 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
 def test_local_on_off_distinguishes_bench_and_manual():
     rows = [row for row in SIM_ASSUMPTIONS if "On/Off" in row]
     assert any("turns the input off" in row and "Settled on" in row for row in rows)
-    assert any("p. 17" in row and "Not yet settled" in row for row in rows)
+    assert any("turns the input on" in row and "Settled on" in row for row in rows)
+    assert any("p. 21" in row and "Not yet settled" in row for row in SIM_ASSUMPTIONS)
 
 
 def test_panel_actions_are_logged_apart_from_server_writes():
