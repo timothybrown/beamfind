@@ -3857,6 +3857,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     seen.amps = None
                     seen.possible_amps = None
 
+    def idle_read(self) -> Callable[[SequenceContext], dict | None]:
+        return self.idle_snapshot
+
     def idle_snapshot(self, ctx: SequenceContext) -> dict | None:
         """Refresh outputs like status, without the measurements, but for a paired
         CH2's: with no state bits it is judged by the master and MEASURE:VOLTAGE?

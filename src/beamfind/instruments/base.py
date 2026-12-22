@@ -1222,6 +1222,18 @@ class Driver:
             return []
         return [f"{self.model}'s driver can't read its outputs off"]
 
+    def idle_read(self) -> Callable[[SequenceContext], dict | None] | None:
+        """The sequence that reads the outputs afresh for the check before a restart,
+        so that one turned on at the panel since the last read is seen. The service
+        runs it on a unit in good health that nobody holds. It returns the unit's
+        stored snapshot, or None if it didn't read, such as with a turn-off waiting.
+
+        A driver with one takes ``trust_off`` in ``busy_reasons``: False means that
+        neither such a read nor a continuous hold vouches for the snapshot, so an
+        output it has as off counts as unknown. The base has none: the check goes by
+        the snapshot as it is."""
+        return None
+
     def service_timer(self) -> TimerHooks | None:
         """The service timer's hooks (``beamfind.service_timer.TimerHooks``) for a
         driver whose outputs Beamfind turns off at a deadline: the App asks every
@@ -1916,6 +1928,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
     "outputs_not_off": (("ctx",), ()),
+    "idle_read": ((), ()),
     "line_settings_for": (("unit",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no
