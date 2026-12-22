@@ -317,11 +317,11 @@ class Verdict:
     note: str | None
 
 
-# A service timer can turn an output off while the fetch waits, and that can set off
-# the trigger.
+# A service timer can turn an output, or a load's input, off while the fetch waits,
+# and that can set off the trigger.
 LATER = (
-    "A timer turning an output off while this fetch waited could also be the cause."
-    " Beamfind didn't check."
+    "A timer turning an output or a load's input off while this fetch waited could also"
+    " be the cause. Beamfind didn't check."
 )
 
 
@@ -335,8 +335,9 @@ def verdict(
     last stimulus elsewhere from the arm to the fetch's start (``stimulus_snapshot``'s
     ``last``, one look before the wait, so a timer's later turn-off isn't in it):
     forced whenever Beamfind forced it; refused when the bracket ends before
-    the stimulus; triggered otherwise, with a note giving the times. A trigger that
-    may have come after ``began``, the fetch's start, gets ``LATER`` too."""
+    the stimulus; triggered otherwise, with a note giving the times. The note with no
+    stimulus, and the one that puts the trigger after it, add ``LATER`` if the trigger
+    may have come after ``began``, the fetch's start."""
     bracket = arm.watch.bracket
     later = f" {LATER}" if bracket is None or bracket[1] > began else ""
     if forced:
