@@ -2896,9 +2896,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 warnings.insert(
                     0,
                     f"The saved offset of {', '.join(resent)} was sent again after the"
-                    " setup, with the gain and scale in place. Beamfind assumes this"
-                    " doesn't change the record on screen. The acquisition count may"
-                    " read 0 after it.",
+                    " setup, with the gain and scale in place. The record on screen"
+                    " stays, but the acquisition count may read 0 after it.",
                 )
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)
