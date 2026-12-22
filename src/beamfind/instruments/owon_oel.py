@@ -173,11 +173,12 @@ class OwonOELFamily(LoadDriver):
     catalog_file = "owon_oel.json"
     family_label = "OWON OEL"
     checked_text = "an OEL1520 on firmware V1.5.0"
-    # Current and voltage trip at their level, not only above it, and it takes up to
-    # half a second (OEL1520, V1.5.0, 2026-12-21, one try each). Power held at its
-    # level for 5 s, though only in constant current was that tried, so a constant
-    # power setpoint may sit at its cap.
+    # On the bench (2026-12-21, an OEL1520 on V1.5.0, one try each), current and
+    # voltage tripped at their level, in up to half a second. Power held at its level
+    # for 5 s, tried in constant current only, so a constant power setpoint may sit
+    # at its cap.
     trip_time = "about half a second"
+    trips_at_level = frozenset({"volts", "amps"})
     # One step may prove too small: with 0.100 A set, one reading about 0.3 s after
     # the input turned on was 0.101 A (OEL1520, V1.5.0, 2026-12-21). Change it here
     # alone if the bench shows that a turn-on trips.

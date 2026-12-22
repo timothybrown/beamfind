@@ -98,7 +98,7 @@ async def test_an_armed_input_on_beyond_its_grant_is_refused(load, asked, before
     "reply, says",
     [
         (ADAPTER.trip_reply, "A grant doesn't cover it"),
-        (b"5.000,0.000,0.000,OFF,?,OFF\n", "trip flags couldn't be read"),
+        (ADAPTER.unread_flag, "A grant doesn't cover it"),
     ],
     ids=["set", "unreadable"],
 )
@@ -114,8 +114,8 @@ async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply,
 @pytest.mark.parametrize(
     "limit, watts",
     [
-        (None, "No power limit is set, so the OEL1520's 300 W rating applies."),
-        (1, "The bench limit of 1 W is lower and applies."),
+        (None, ""),
+        (1, " The bench limit of 1 W is lower and applies."),
     ],
 )
 async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_the_watts(
@@ -124,7 +124,10 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
     if limit is not None:
         await load.tool("load_limits_lower", limits={"INPUT": {"watts": limit}})
     notes = (await load.preview(grant=GRANT))["grant_notes"]
-    assert notes[0] == f"load INPUT up to 6 V and 0.2 A, so at most 1.2 W. {watts}"
+    assert notes[0] == (
+        "load INPUT up to 6 V and 0.2 A, so at most 1.2 W. It covers every mode and"
+        f" setpoint inside those volts and amps.{watts}"
+    )
     refused = await arm(load, notes[1:])
     assert refused.is_error and notes[0] in text(refused)
     granted = await arm(load, notes)

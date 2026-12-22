@@ -62,32 +62,52 @@ _SETTINGS = {
 }
 
 
+def setpoint_range(
+    row: LoadModelRow, policy: ChannelPolicy, mode: str, highest: float | None = None
+) -> tuple[float, float]:
+    """The lowest and the highest setpoint that the model and the bench limits allow,
+    and ``highest`` where an approval allows less."""
+    field, _ = _SETTINGS[mode]
+    if getattr(row, f"{field}_step") is None or (
+        mode == "cr" and row.ohms_range is None
+    ):
+        raise ToolError(f"The {row.idn_model}'s {mode} range or step is unknown.")
+    if mode == "cr":
+        return row.ohms_range
+    high = min(bound(policy, field, row), getattr(row, field))
+    return 0, high if highest is None else min(high, highest)
+
+
+def with_symbol(quantity: str, value: float) -> str:
+    """The value as people read it, by mode or by quantity: "0.1 A"."""
+    symbol = (
+        _SETTINGS[quantity][1] if quantity in _SETTINGS else dict(_FIELDS)[quantity]
+    )
+    return f"{_exact(value)} {symbol}"
+
+
 def checked_setpoint(
     row: LoadModelRow,
     policy: ChannelPolicy,
     mode: str,
     value: float | str,
     *,
-    highest: float | None = None,
-    why: str = "",
+    raise_tool: str = "limits_raise",
 ) -> tuple[float, float]:
     """Validate before changing mode. Return the setting and the step for read-back.
-    An approval can allow less than the bench limits: ``highest``, and ``why``."""
-    field, symbol = _SETTINGS[mode]
+    Only a setpoint past the bench limits has a way out: raising them."""
+    low, high = setpoint_range(row, policy, mode)
+    field, _ = _SETTINGS[mode]
     step = getattr(row, f"{field}_step")
-    if step is None or (mode == "cr" and row.ohms_range is None):
-        raise ToolError(f"The {row.idn_model}'s {mode} range or step is unknown.")
-    if mode == "cr":
-        low, high = row.ohms_range
-    else:
-        low, high = 0, min(bound(policy, field, row), getattr(row, field))
-        high = high if highest is None else min(high, highest)
+    rated = mode == "cr" or high == getattr(row, field)
 
-    def refused() -> ToolError:
+    def refused(way: str | None = None) -> ToolError:
+        who = f"The {row.idn_model} allows" if rated else "The bench limits allow"
         return ToolError(
-            f"Refused {mode} setpoint {value!r}. The bench limits and {row.idn_model}"
-            f" allow a plain decimal from {_exact(low)} to {_exact(high)} {symbol}"
-            f" in steps of {_exact(step)} {symbol}.{why}"
+            f"Refused {mode} setpoint {value!r}. {who} a plain decimal from"
+            f" {_exact(low)} to {with_symbol(mode, high)} in steps of"
+            f" {with_symbol(mode, step)}.",
+            next_step=way,
         )
 
     if isinstance(value, str) and not re.fullmatch(
@@ -95,8 +115,10 @@ def checked_setpoint(
     ):
         raise refused()
     number = Decimal(str(value))
-    if not number.is_finite() or not Decimal(str(low)) <= number <= Decimal(str(high)):
+    if not number.is_finite() or number < Decimal(str(low)):
         raise refused()
+    if number > Decimal(str(high)):
+        raise refused(None if rated else f"{raise_tool} raises them")
     try:
         return float(format_value(number, step)), step
     except ValueError:

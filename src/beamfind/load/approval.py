@@ -29,8 +29,9 @@ from beamfind.load.limits import (
     _exact,
     bound,
     rating_problems,
+    with_symbol,
 )
-from beamfind.load.types import Mode
+from beamfind.load.types import QUANTITIES, Mode
 
 # The timer a preview proposes when none is asked for.
 DEFAULT_TIMER_S: Final = 600
@@ -39,6 +40,7 @@ DEFAULT_TIMER_S: Final = 600
 GRANT_SLACK_S: Final = 30
 # A source below this reads as no source: a level near zero would trip as it comes up.
 SOURCE_V: Final = Decimal("0.5")
+NO_VOLTAGE: Final = "The source's voltage couldn't be read."
 # The preview's margins: a tenth, and at least this much.
 _MARGIN: Final = Decimal("0.1")
 _MIN_MARGIN: Final = {"volts": Decimal("0.5"), "amps": Decimal("0.01")}
@@ -85,11 +87,6 @@ class Levels:
     volts: float
     amps: float
     watts: float
-
-    def __str__(self) -> str:
-        return (
-            f"{_exact(self.volts)} V, {_exact(self.amps)} A or {_exact(self.watts)} W"
-        )
 
 
 @dataclass(frozen=True)
@@ -157,7 +154,7 @@ def source_problem(
     """Why this reading of the source's voltage doesn't allow a turn-on, or None. A
     reading at the level could trip the input at once."""
     if volts is None:
-        return "The source's voltage couldn't be read."
+        return NO_VOLTAGE
     lowest = _decimal(volts) + _decimal(step_of(row, "volts"))
     if lowest <= _decimal(levels.volts):
         return None
@@ -185,9 +182,9 @@ def proposed_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
     """The most amps to propose, from the current the mode implies at this voltage.
     None where nothing implies one: the bench limit then."""
     value, read = _decimal(setpoint), _decimal(volts)
-    if mode == "cc":
+    if mode == "cc" or (mode == "cp" and not value):  # no power is no current
         return _with_margin(value, "amps")
-    if mode == "cv" or read < SOURCE_V or not value:
+    if mode == "cv" or read < SOURCE_V:
         return None
     return _with_margin(read / value if mode == "cr" else value / read, "amps")
 
@@ -201,18 +198,57 @@ def clipped(row: LoadModelRow, quantity: str, *bounds: float | Decimal | None) -
 # The text people approve
 
 
-def _listed(words: Collection[str]) -> str:
+def _listed(words: Collection[str], join: str = "and") -> str:
     *first, last = words
-    return f"{', '.join(first)} and {last}" if first else last
+    return f"{', '.join(first)} {join} {last}" if first else last
 
 
-def _ratings_that_apply(row: LoadModelRow, policy: ChannelPolicy) -> list[str]:
+def _once_it_sees(levels: Levels, at_level: Collection[str]) -> str:
+    """What makes the load trip: reaching a level, or only passing it."""
+    reached, passed = [], []
+    for quantity in QUANTITIES:
+        shown = with_symbol(quantity, getattr(levels, quantity))
+        (reached if quantity in at_level else passed).append(shown)
+    parts = [_listed(reached, "or")] if reached else []
+    if passed:
+        parts.append(f"more than {_listed(passed, 'or')}")
+    return ", or ".join(parts)
+
+
+def _ratings_that_apply(
+    row: LoadModelRow, policy: ChannelPolicy, levels: Levels
+) -> list[str]:
+    """The model's ratings that set these levels, with no bench limit to do it."""
     return [
         f"No {_LIMITED[quantity]} limit is set, so the {row.idn_model}'s"
         f" {_exact(getattr(row, quantity))} {symbol} rating applies."
         for quantity, symbol in _FIELDS
         if policy[quantity] == NONE
+        and getattr(levels, quantity)
+        == round_down(getattr(row, quantity), step_of(row, quantity))
     ]
+
+
+# What a session may change while the input is on, by mode, and whether the approved
+# levels bound the setpoint itself. Where they don't, only the trips limit the current.
+_FREELY: Final = {
+    "cc": ("current", True),
+    "cv": ("voltage", False),
+    "cr": ("resistance", False),
+    "cp": ("power", True),
+}
+
+
+def _may_change(mode: Mode, allowed: tuple[float, float]) -> str:
+    what, bounded = _FREELY[mode]
+    low, high = allowed
+    start = f"While the input is on, this session may change the {what} without asking"
+    if bounded:
+        return f"{start}, up to {with_symbol(mode, high)}."
+    return (
+        f"{start}, to anything from {_exact(low)} to {with_symbol(mode, high)}. In this"
+        " mode only the trips above limit the current."
+    )
 
 
 def input_on_notes(
@@ -222,30 +258,33 @@ def input_on_notes(
     setpoint: float,
     levels: Levels,
     timer_s: float | str,
+    *,
+    allowed: tuple[float, float],
     tripped: Collection[str],
+    unread: Collection[str],
     trip_time: str,
+    at_level: Collection[str],
 ) -> list[str]:
-    """The lines a turn-on is approved with, in the prompt's order."""
-    shown = _exact(setpoint)
+    """The lines a turn-on is approved with, in the prompt's order. ``allowed`` is
+    what a live change is checked against."""
+    shown = with_symbol(mode, setpoint)
     does = {
-        "cc": f"The load draws {shown} A.",
+        "cc": f"The load draws {shown}.",
         "cv": (
-            f"The load pulls the source down toward {shown} V and draws whatever"
+            f"The load pulls the source down toward {shown} and draws whatever"
             " current that takes."
         ),
-        "cr": f"The load acts as a {shown} Ω resistor.",
-        "cp": f"The load draws {shown} W, so its current rises as the voltage falls.",
+        "cr": f"The load acts as a {shown} resistor.",
+        "cp": f"The load draws {shown}, so its current rises as the voltage falls.",
     }
     notes = [
         does[mode],
         (
-            f"The load turns its own input off within {trip_time} of seeing more than"
-            f" {levels}. More can flow until then, so limit the source too."
+            f"The load turns its own input off within {trip_time} once it sees"
+            f" {_once_it_sees(levels, at_level)}. More can flow until then, so limit"
+            " the source too."
         ),
-        (
-            "While the input is on, this session may change the setpoint without"
-            " asking, inside those limits."
-        ),
+        _may_change(mode, allowed),
         "Beamfind won't turn the input off by itself."
         if timer_s == "none"
         else (
@@ -257,10 +296,20 @@ def input_on_notes(
     if tripped:
         those = "that trip" if len(tripped) == 1 else "those trips"
         notes.append(
-            f"The load tripped on {_listed([_TRIPPED[flag] for flag in tripped])}"
-            f" earlier. Turning the input on clears {those}."
+            f"The load tripped on {tripped_on(tripped)} earlier. Turning the input on"
+            f" clears {those}."
         )
-    return [*notes, *_ratings_that_apply(row, policy)]
+    if unread:
+        flags = "flag" if len(unread) == 1 else "flags"
+        notes.append(
+            f"The load's {tripped_on(unread)} trip {flags} couldn't be read. If it has"
+            " tripped, turning the input on clears that."
+        )
+    return [*notes, *_ratings_that_apply(row, policy, levels)]
+
+
+def tripped_on(flags: Collection[str]) -> str:
+    return _listed([_TRIPPED[flag] for flag in flags])
 
 
 def grant_notes(
@@ -274,21 +323,25 @@ def grant_notes(
     watts are the volts times the amps, which a later raise of the limits can't move."""
     volts, amps = _held(row, "volts", grant.volts), _held(row, "amps", grant.amps)
     most = _decimal(volts) * _decimal(amps)
+    ceiling = _decimal(bound(policy, "watts", row))
+    levels = Levels(volts, amps, _held(row, "watts", min(most, ceiling)))
     first = [
         (
             f"{name} {INPUT} up to {_exact(volts)} V and {_exact(amps)} A, so at most"
             f" {_exact(float(most))} W."
-        )
+        ),
+        "It covers every mode and setpoint inside those volts and amps.",
     ]
-    if policy["watts"] != NONE and _decimal(policy["watts"]) < most:
+    if policy["watts"] != NONE and ceiling < most:
         limit = _exact(policy["watts"])
         first.append(f"The bench limit of {limit} W is lower and applies.")
     return [
-        " ".join([*first, *_ratings_that_apply(row, policy)]),
+        " ".join([*first, *_ratings_that_apply(row, policy, levels)]),
         f"{name}: each armed input-on's timer is due by the grant's end.",
         (
             f"{name}: its input can keep drawing if Beamfind stops or the USB link"
-            f" drops. Its own trips act within {trip_time}, so limit the source too."
+            f" drops. Its own trips act within {trip_time}, and more can flow until"
+            " then, so limit the source too."
         ),
     ]
 
