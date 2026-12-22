@@ -13,7 +13,8 @@ tests too. The copy is removed afterwards.
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
 of them at the assertion the mutant names (``expect``; ruling R79). One that survives
-is a gap in the tests. A run that never reached its tests (an import
+is a gap in the tests, or, for one a machine judges, in the machine or its oracle, or
+its steps missed it by chance. A run that never reached its tests (an import
 error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
@@ -257,6 +258,9 @@ _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "        if False:\n",
 )
 _PROPERTY = "tests/test_safety_property.py"
+_OUTSIDE_THE_GRANT = (
+    "test_an_armed_turn_on_outside_the_grant_meets_the_grants_own_refusal"
+)
 # A lower's steps (Task 7's mutants): the policies it journals, its cap installs,
 # its intent, its rename and publication, and the grants it ends; a cap left
 # because its channel is on; and the frozen service's refusal of writes.
@@ -691,6 +695,17 @@ MUTANTS = (
             f"{_ENERGIZE}::test_every_energizing_tool_journals_an_intent[{{layout}}]"
         ),
         'assert [op["op_id"] for op in journal] == [on.op_id, live.op_id, saved.op_id]',
+    ),
+    Mutant(
+        "M2_AIMED",
+        "M2, judged by the machine's own rule for an armed turn-on outside the grant",
+        None,
+        ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        tuple(
+            (f"{_PROPERTY}::{_OUTSIDE_THE_GRANT}[{case}]",)
+            for case in ("a-blocked-channel-asked-for", "an-enabled-channel")
+        ),
+        'assert result.is_error, "an armed supply_output_on ran outside the grant"',
     ),
     Mutant(
         "M3",
@@ -3584,6 +3599,8 @@ MUTANTS = (
 # more, with the same edits, and a machine judges it: the machine and the rules it is
 # judged by must still catch it. They were chosen because their machine found them 12
 # times of 12, most within seconds. Don't turn them into exact ones: those are above.
+# They show that something is noticed, not which rule noticed it: each rule has tests
+# of its own, in the oracles' and the checks' test files.
 BY_MACHINE = {
     "A": "WithGrant",
     "M2": "WithRaise",
@@ -3597,6 +3614,7 @@ BY_MACHINE = {
     "SCOPE_QUARANTINE": "ScopeWithHangs",
     "METER_SEND_BEFORE_COMMIT": "ScopeNoTrouble",
     "GEN_NO_RESYNC": "ScopeNoTrouble",
+    "GEN_ON_BEFORE_COMMIT": "ScopeNoTrouble",  # the machine reaches a turn-on
     "LOAD_TIMER_UNRECORDED": "ScopeNoTrouble",
 }
 MUTANTS += tuple(
