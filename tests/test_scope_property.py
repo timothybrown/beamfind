@@ -2963,21 +2963,24 @@ class Published(Exception):
 
 
 def first_published(wanted):
-    """Run the machine until a new capture of the sources ``wanted`` accepts is
-    published and passes the oracle. Return those sources, the lines and words
-    published, and the simulator's own record. The seed is fixed."""
+    """Run the machine until a new capture, or a fetch, of the sources ``wanted``
+    accepts is published and passes the oracle. Return those sources, the lines and
+    words published, and the simulator's own record. The seed is fixed."""
 
     class Looking(ScopeNoTrouble):
         published = None
 
         def _call(self, name, **args):
             result = super()._call(name, **args)
-            if name == "scope_capture" and not result.is_error:
+            if name in ("scope_capture", "scope_fetch") and not result.is_error:
                 data = result.structured_content
-                if data["trigger"] != "reused" and wanted(args["channels"]):
+                calls = self.observer.history.sequences
+                call = calls[self.observer.call]
+                asked = calls.get(call.arm, call).arguments["channels"]
+                if data["trigger"] != "reused" and wanted(asked):
                     store, key = self.app.capture_store, data["capture_id"]
                     self.published = (
-                        args["channels"],
+                        asked,
                         store.get(key).digital.lines.asked,
                         store.load(key, "digital").tobytes(),
                         self.sim.record,
