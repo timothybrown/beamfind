@@ -161,9 +161,9 @@ class CaptureWindowResult(ToolResult):
     channel: str
     points: int
     mode: Literal["raw", "buckets", "digital"]
-    times_s: list[float] | None | MISSING = MISSING
-    volts: list[float | None] | None | MISSING = MISSING
-    buckets: WindowBuckets | None | MISSING = MISSING
+    times_s: list[float] | None | MISSING = None
+    volts: list[float | None] | None | MISSING = None
+    buckets: WindowBuckets | None | MISSING = None
     digital: DigitalWindow | MISSING = MISSING
 
     def summary(self) -> str:
@@ -301,6 +301,9 @@ def _digital_window(
         channel="digital",
         mode="digital",
         points=max(0, last - first + 1),
+        times_s=MISSING,
+        volts=MISSING,
+        buckets=MISSING,
         digital=window,
     )
     if held < 0 or stop_first >= len(words):
@@ -388,7 +391,6 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             channel=args.channel,
             points=points,
             mode="raw",
-            buckets=None,
             times_s=[sample_time(i) for i in range(start, stop)],
             volts=[
                 _round_volts(value) if good else None
@@ -407,8 +409,6 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
         channel=args.channel,
         points=points,
         mode="buckets",
-        times_s=None,
-        volts=None,
         buckets=WindowBuckets(
             min=[_round_volts(value) for value in extrema.min],
             max=[_round_volts(value) for value in extrema.max],

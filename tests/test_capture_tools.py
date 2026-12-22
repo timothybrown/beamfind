@@ -968,3 +968,13 @@ async def test_digital_window_refuses_an_unsaved_line(bench):
     assert result.is_error
     assert "D11 was not saved" in text(result)
     assert "D15, D3" in text(result) and 'channel="digital"' in text(result)
+
+
+async def test_analog_window_schema_keeps_null_defaults(bench):
+    _, _, client = bench
+    tools = {item.name: item for item in (await client.list_tools()).tools}
+    fields = tools["capture_window"].output_schema["properties"]
+    for field in ("times_s", "volts", "buckets"):
+        assert fields[field]["default"] is None
+    record = save_digital(bench, [0, 8])
+    await digital_window(client, record, -0.2, -0.1)
