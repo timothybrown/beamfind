@@ -612,7 +612,8 @@ async def _shuts_off(r, change, reads, third_read=None):
 @cases(
     turn_on={
         "says": "The load reported high current at turn-on. INPUT reads off after the"
-        " turn-on. Switch the load off and on at its power switch",
+        " turn-on. Switch the load off and on at its power switch before you turn its"
+        " input on again. The approval has ended.",
     },
     change={
         "change": True,
@@ -621,8 +622,8 @@ async def _shuts_off(r, change, reads, third_read=None):
     },
     turn_on_never_off={
         "live": "on",
-        "says": "The load reported high current at turn-on. INPUT still reads on. Turn it"
-        " off with load_input_off.",
+        "says": "The load reported high current at turn-on. INPUT still reads on. The"
+        " approval has ended: turn it off with load_input_off",
     },
     change_never_off={
         "live": "on",
@@ -641,6 +642,11 @@ async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
     warned = max(i for i, sent in enumerate(r.sent) if sent == a.measure)
     waited = r.tap.times[-1] - r.tap.times[warned]
     assert live == "off" or 0 <= waited - r.driver.off_lag_s < 0.2, waited
+    # The simulated input stayed on, so only the want of an approval refuses this.
+    r.mark()
+    again = await r.tool("load_configure", setpoint=0.04)
+    assert again.is_error and "no approval in force" in text(again), text(again)
+    assert changes(r) == []
 
 
 @cases(turn_on={"change": False}, change={"change": True})

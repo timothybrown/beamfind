@@ -786,6 +786,7 @@ For example, `load_configure(setpoint=0.05)` halves the target above. The result
 - Beamfind starts to turn the input off, or runs `bench_safe`;
 - the timer's deadline passes, or the grant behind the approval ends;
 - the panel is taken back, the load reconnects, an identity check fails or the service restarts;
+- a flag shows that a turn-on or a change made the load shut itself off, even if the input still reads on;
 - a change can't be confirmed, or finds something you didn't approve, such as another mode, another shutoff setting or SHORT.
 
 A request past the approved range is refused, and the approval stays. **The input can still be on after the approval ends.** Use `load_input_off`, then preview a new turn-on. If someone turns the input off and on again at the panel between two reads, Beamfind doesn't notice and the approval stays.

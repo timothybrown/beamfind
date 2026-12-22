@@ -1653,12 +1653,16 @@ class LoadDriver(LoadHooks, Driver):
             )
         else:
             self._note_unless_on(ctx, live, "change", tripped=bool(tripped))
+        self._note_cover_ended(ctx, live)
+        return live
+
+    def _note_cover_ended(self, ctx: SequenceContext, live: OutputState) -> None:
+        """Say that live changes need a new approval, and the way to one."""
         way = {
             "on": f": {self._way_back_on()}",
             "off": f". To turn it on again, start with {self.unit.name}_preview_input_on",
         }
         ctx.note(f"The approval has ended{way.get(live, '')}.")
-        return live
 
     def _configure(
         self, ctx: SequenceContext, args: ConfigureArgs, arming: object | None
@@ -1934,7 +1938,8 @@ class LoadDriver(LoadHooks, Driver):
         op_id: str,
         epoch: int,
     ) -> InputOnResult:
-        """Read what the turn-on did. Only a reading of on leaves a cover."""
+        """Read what the turn-on did. Only a reading of on leaves a cover, and not
+        beside a trip flag: a change to a tripped load has crashed one (the bench)."""
         ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
         self._on_for = ctx.authority.session
         try:
@@ -1965,9 +1970,8 @@ class LoadDriver(LoadHooks, Driver):
         if tripped:
             ctx.note(f"The load reported {high(tripped)} at turn-on.")
             if live == "on":
-                off = f"{self.unit.name}_input_off"
-                ctx.note(f"{INPUT} still reads on. Turn it off with {off}.")
-        if live == "on":
+                ctx.note(f"{INPUT} still reads on.")
+        if live == "on" and not tripped:
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
                 channel=INPUT,
@@ -1980,6 +1984,8 @@ class LoadDriver(LoadHooks, Driver):
                 grant_id=grant,
             )
         self._note_unless_on(ctx, live, "turn-on", tripped=bool(tripped))
+        if tripped:
+            self._note_cover_ended(ctx, live)
         return result
 
     def _wait_for_off(
