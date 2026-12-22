@@ -132,6 +132,32 @@ git push lab main                        # or HEAD:main from a branch
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
 - **Builds work offline** once uv's cache holds everything `uv.lock` names.
 
+## Releasing
+
+A release is a version tag on `main` that passed all four checks at full.
+
+**What you do:**
+
+1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and the README's introduction, then run `uv lock`.
+2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
+3. Merge to `main`, push it, and wait for its checks to pass.
+4. Tag that commit and push the tag:
+
+   ```sh
+   git tag -a v0.2.0 -m "Beamfind 0.2.0"
+   git push origin v0.2.0
+   ```
+
+**What GitHub does** (`.github/workflows/release.yml`): it checks that the tag matches `version` in `pyproject.toml` and is on `main`, runs all four checks with `BEAMFIND_PROPERTY=full`, and publishes the release only if everything passed and the tag hasn't moved. A failure publishes nothing.
+
+**When a check fails,** open the failed job from the **Actions** tab.
+
+- **The tag is wrong,** or the code needs a fix: delete the tag with `git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`. Put the fix on `main`, then tag again. The version can stay the same, because nothing was released.
+- **GitHub had a problem,** such as a failed download or a lost runner: use **Re-run failed jobs**.
+- **A test failed that passes elsewhere:** find out why before running it again. The property machines draw new examples on each run, so a failure there can be a real bug that earlier runs missed. Copy the falsifying example from the log.
+
+Never move or reuse a tag once its release is published. Fix the problem in a new version.
+
 ## Bench file edits
 
 `bench_file_read` uses `unit_tables` in `src/beamfind/benchfile.py` to show the settings Beamfind last loaded or wrote. Each instrument's name is its table key. `bench_file_edit` uses the same writer as the limits tools. `add_unit` appends the instrument, its limits and its wiring. `set_unit_field` changes a single value and `set_wiring` updates one channel. `remove_unit` leaves an empty `[units]` table when the last instrument goes. The writer checks the proposed file before replacing the original.
