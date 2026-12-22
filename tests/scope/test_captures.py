@@ -822,3 +822,23 @@ def test_digital_write_failure_discards_the_whole_stage(tmp_path, monkeypatch, n
         publish(stage, clock)
     assert list(store.root.glob("c-*")) == []
     assert list((store.root / ".staging").iterdir()) == []
+
+
+def test_digital_space_counts_one_collection_and_the_largest_list(
+    tmp_path, monkeypatch
+):
+    from beamfind.scope.capture import _Transfer
+
+    store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
+    sizes = []
+    monkeypatch.setattr(store, "check_space", sizes.append)
+    transfer = _Transfer(points=125_000, width=2, expected=16)
+    transfer.check_space(store, 3)
+    transfer.check_space(store, 3, digital_points=62_500)
+    transfer.check_space(store, 0, digital_points=1_250_000)
+    analog = (125_000 * 2 + 64 * 1024) * 3
+    assert sizes == [
+        analog,
+        analog + 62_500 * 2 + 12_000_000,
+        1_250_000 * 2 + 12_000_000,
+    ]

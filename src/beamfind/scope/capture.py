@@ -623,8 +623,17 @@ class _Transfer:
         # Per-channel rates measured on the bench, 2026-12-13.
         return self.points * self.width / (454000 if self.width == 1 else 505000)
 
-    def check_space(self, store: CaptureStore, channels: int) -> None:
-        store.check_space((self.points * self.width + 64 * 1024) * channels)
+    def check_space(
+        self, store: CaptureStore, channels: int, *, digital_points: int = 0
+    ) -> None:
+        """Count analog channels and, if present, one digital collection."""
+        from beamfind.scope.captures import MAX_CHANGE_ROWS
+
+        expected = (self.points * self.width + 64 * 1024) * channels
+        if digital_points:
+            # Two bytes per stored word and up to 48 bytes per change row.
+            expected += digital_points * 2 + MAX_CHANGE_ROWS * 48
+        store.check_space(expected)
 
 
 @dataclass(frozen=True)
