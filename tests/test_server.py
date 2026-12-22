@@ -888,8 +888,8 @@ def test_instructions_cover_the_working_rules():
 async def test_reservation_distinguishes_a_lease_from_remote_control(app):
     description = app.registry.get("bench_reserve").description
     assert "first write" in description and "remote" in description
-    readme = (ROOT / "README.md").read_text()
-    remote = readme.split("**Remote while held.**")[1].splitlines()[0]
+    page = (ROOT / "guide/safety.md").read_text()
+    remote = page.split("**Remote while held.**")[1].splitlines()[0]
     for cue in ("bench_reserve", "supply_status", "first write", "local key", "Menu"):
         assert cue in remote
 
@@ -977,9 +977,9 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
-    readme = (ROOT / "README.md").read_text()
+    page = (ROOT / "guide/safety.md").read_text()
     marks = sum(spec.marked for spec in specs.values())
-    assert f"example bench has {len(specs)} tools and {marks} marks" in readme
+    assert f"example bench has {len(specs)} tools and {marks} marks" in page
 
 
 # Calls
@@ -2626,20 +2626,17 @@ class AllowingInput(ToolInput):
         (AllowingInput, "AllowingInput"),
     ],
 )
-def test_registry_refuses_a_builtin_input_that_accepts_unknown_keys(loose, named):
+def test_a_builtin_input_that_accepts_unknown_keys_is_refused(loose, named):
     """Review round 1: a built-in tool's input refuses unknown keys, nested models
     included, as a driver's must (Design 9.2): the arguments the user approves are
     the ones the server acts on. Here an ENERGIZE bench_arm."""
-    spec = dataclasses.replace(
-        spec_named("bench_arm"),
-        input_model=loose,
-        effect=Effect.ENERGIZE,
-        read_only=False,
-    )
-    registry = Registry()
-    with pytest.raises(ConfigError, match=named):
-        registry.add(spec)
-    assert registry.get("bench_arm") is None
+    with pytest.raises(TypeError, match=named):
+        dataclasses.replace(
+            spec_named("bench_arm"),
+            input_model=loose,
+            effect=Effect.ENERGIZE,
+            read_only=False,
+        )
 
 
 def test_registry_lists_tools_sorted_with_their_marks():

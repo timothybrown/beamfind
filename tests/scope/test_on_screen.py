@@ -843,6 +843,30 @@ async def test_restore_reenabled_channel_refused_before_transfer(bench):
         read_only(r)
 
 
+@pytest.mark.parametrize("zeroed", [True, False])
+async def test_an_offset_sent_after_a_restore_leaves_true_evidence(bench, zeroed):
+    # That write may zero the count or leave it: the bench hasn't shown which. CH1
+    # waits for a later acquisition either way, and only a zero shows the next one.
+    async with bench(zero_lag_s=1.0 if zeroed else 1e6) as r:
+        for setting, value in (
+            ("SELect:CH1", "ON"),
+            ("CH1:SCA", "1"),
+            ("CH1:OFFS", "2"),
+        ):
+            r.sim.turn(setting, value)
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.turn("SELect:CH1", "OFF")
+        panel_single(r)
+        await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        assert r.sim.channels["CH1"].offset == 2
+        assert r.sim.numacq == (0 if zeroed else 1)
+        if zeroed:
+            panel_single(r)
+        assert r.sim.numacq == 1
+        refusal = None if zeroed else "a setup restore turned on CH1"
+        await screen(r, "CH1", "CH4", refusal=refusal)
+
+
 @pytest.mark.parametrize("completion", ["panel", "capture"])
 async def test_restored_channel_waits_for_observed_acquisition(bench, completion):
     async with bench() as r:

@@ -1,0 +1,28 @@
+# One Keithley 2230 supply with nothing connected.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.supply]
+driver = "keithley2230"         # for a 2220 too: take CH3 out of both tables below
+usb_serial = "1234567"          # the USB device's serial number, from bench_scan
+instrument_serial = "1234567"   # the supply's own, from its label or menus
+timer_default_s = 600           # the timer the preview proposes, in seconds
+wiring_date = 2026-12-22        # the date you checked the wiring below
+
+# The most Claude may set on each channel. "none" allows the channel's full rating.
+# The last two rows are for CH1 and CH2 combined, and are required.
+[units.supply.limits]
+CH1 = { volts = 5.5, amps = 0.5 }
+CH2 = { volts = 5.5, amps = 0.5 }
+CH3 = { volts = 5.5, amps = 0.5 }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
+
+# What each channel is wired to, in your own words.
+[units.supply.wiring]
+CH1 = "nothing"
+CH2 = "nothing"
+CH3 = "nothing"

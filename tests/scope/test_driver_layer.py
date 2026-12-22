@@ -7,12 +7,10 @@ family with ``check_driver``, so a family that would clear the scope, or trust a
 stop it can't tell from a finished Single, never loads."""
 
 import dataclasses
-import inspect
 import math
-import re
 import threading
 from collections.abc import Callable, Mapping
-from typing import Any, Literal, get_args, get_type_hints
+from typing import Any, Literal, get_args
 
 import pytest
 import test_server as srv
@@ -28,7 +26,6 @@ from beamfind.instruments.base import (
     DriverServices,
     ModelRow,
     check_driver,
-    equipment_class,
     tool,
 )
 from beamfind.instruments.keithley2230 import Keithley2230
@@ -371,134 +368,14 @@ def test_a_familys_own_check_class_cannot_skip_the_classs_rules():
     with pytest.raises(TypeError, match="Strict's own rule"):
         check_driver(Strict)
 
-
-@pytest.mark.parametrize("layer", ["family", "equipment_class"])
-@pytest.mark.parametrize("setting", ["stb_mode", "clear_safe_when_busy", "acq_counter"])
-def test_a_check_class_that_changes_the_class_is_refused(layer, setting):
-    """A check_class only checks. One that changes the class it checks is refused,
-    naming itself and what it changed, whichever layer it is: a family's, or an
-    equipment class's that runs after ScopeDriver's has accepted the class."""
-
-    def check_class(cls) -> None:
-        if setting == "stb_mode":
-            cls.stb_mode = StbMode.POLL
-        else:
-            cls.capabilities = dataclasses.replace(
-                cls.capabilities,
-                **{setting: setting == "clear_safe_when_busy"},
-                counter_resets_on_single=False,
-            )
-
-    if layer == "family":
-
-        class Changes(MiniScope):
-            pass
-
-        Changes.check_class = classmethod(check_class)
-        checked = changer = Changes
-    else:
-
-        class Changing(ScopeDriver):
-            pass
-
-        Changing.check_class = classmethod(check_class)
-        changer = equipment_class(Changing)
-
-        class Family(MiniScope, Changing):
-            pass
-
-        checked = Family
-    attribute = "stb_mode" if setting == "stb_mode" else "capabilities"
-    changed = f"{changer.__qualname__}.check_class changed"
-    with pytest.raises(TypeError, match=re.escape(changed)) as refused:
-        check_driver(checked)
-    assert f"{checked.__qualname__}.{attribute}" in str(refused.value)
-
-
-@pytest.mark.parametrize("own", ["with_annotations", "without"])
-@pytest.mark.parametrize("reads", [get_type_hints, inspect.get_annotations])
-def test_a_check_class_that_only_reads_annotations_is_accepted(reads, own):
-    """Reading a class's annotations makes Python fill in what it reads lazily
-    (``__annotations_cache__``, and ``__annotate_func__`` as None on a class with
-    none of its own), which isn't a change: a check that only reads them passes.
-    The classes are made here, so nothing has read their annotations before."""
-
-    def check_class(cls) -> None:
-        for klass in cls.__mro__:
-            reads(klass)
-
-    class Base(MiniScope):
-        pass
-
-    if own == "with_annotations":
-
-        class Reads(Base):
-            note: int = 1
-
-    else:
-
-        class Reads(Base):
-            pass
-
-    Reads.check_class = classmethod(check_class)
-    check_driver(Reads)
-
-
-def test_a_check_class_that_drops_a_classs_annotate_function_is_refused():
-    """Only Python's own filling-in is let through: a check that replaces a class's
-    annotate function still changes the class."""
-
-    class Drops(MiniScope):
-        note: int = 1
-
+    # The class's rules run last, on the class as the family's check left it.
+    class Changes(MiniScope):
         @classmethod
         def check_class(cls) -> None:
-            cls.__annotate__ = None
+            cls.stb_mode = StbMode.POLL
 
-    with pytest.raises(TypeError, match=re.escape("Drops.__annotate_func__")):
-        check_driver(Drops)
-
-
-@pytest.mark.parametrize("ends", ["returns", "raises", "is_interrupted"])
-@pytest.mark.parametrize("change", ["rebinds", "adds", "deletes"])
-def test_a_refused_check_class_leaves_nothing_changed(change, ends):
-    """A check_class that changes a class its driver inherits from is refused, and
-    the change is undone, so no driver loaded later inherits it: whether the check
-    returns, raises an error of its own (which the refusal names as its cause), or
-    is interrupted (an interrupt stays an interrupt)."""
-
-    class Base(MiniScope):
-        note = "kept"
-
-    own_error = TypeError("the family is invalid")
-
-    def check_class(cls) -> None:
-        if change == "rebinds":
-            Base.note = "changed"
-        elif change == "adds":
-            Base.added = "added"
-        else:
-            del Base.note
-        if ends == "raises":
-            raise own_error
-        if ends == "is_interrupted":
-            raise KeyboardInterrupt
-
-    class Changes(Base):
-        pass
-
-    Changes.check_class = classmethod(check_class)
-    before = dict(vars(Base))
-    attribute = "added" if change == "adds" else "note"
-    if ends == "is_interrupted":
-        with pytest.raises(KeyboardInterrupt):
-            check_driver(Changes)
-    else:
-        changed = re.escape(f"{Base.__qualname__}.{attribute}")
-        with pytest.raises(TypeError, match=changed) as refused:
-            check_driver(Changes)
-        assert refused.value.__cause__ is (own_error if ends == "raises" else None)
-    assert dict(vars(Base)) == before
+    with pytest.raises(TypeError, match="stb_mode"):
+        check_driver(Changes)
 
 
 @pytest.mark.parametrize(

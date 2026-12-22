@@ -66,6 +66,12 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
 
     with pytest.raises(TypeError, match="check_wire"):
         check_driver(Unchecked)
+    for hook, wanted in (
+        (GeneratorDriver.send_off, "must implement send_off"),
+        (lambda self, ctx: None, "send_off must take"),
+    ):
+        with pytest.raises(TypeError, match=wanted):
+            check_driver(type("Changed", (ExampleFamily,), {"send_off": hook}))
     monkeypatch.setattr(GeneratorDriver, "model", "concrete", raising=False)
     with pytest.raises(TypeError, match="model"):
         check_driver(ExampleFamily)
