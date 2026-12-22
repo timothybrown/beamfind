@@ -47,11 +47,14 @@ def _deadline_passes(r, seconds):
 
 
 def _deadline_in_the_links_gap(r):
-    """A change begun now passes its last check before the deadline, and the link's gap
-    before its command ends after it."""
-    timer = r.driver.timer
-    cover = r.driver._cover_book().covers["INPUT"]
-    _deadline_passes(r, cover.deadline - timer.clock() - 0.29)
+    """The next change reads the input, its last check, before the deadline, and the
+    link's gap before its command ends after it."""
+    clock = r.driver.timer.clock
+    deadline = r.driver._cover_book().covers["INPUT"].deadline
+    _deadline_passes(r, deadline - clock() - 0.5)
+    r.tap.after[r.adapter.measure] = lambda sim: r.clock.sleep(
+        deadline - clock() - 0.045
+    )
 
 
 def _deadline_in_the_gap_before_on(r):
