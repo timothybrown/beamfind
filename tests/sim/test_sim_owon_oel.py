@@ -476,7 +476,7 @@ def test_protection_at_the_displayed_level(setting, protection, flags):
     load.clock.sleep(0.100)
     assert load.sim.input_on == protection.startswith(("CURR", "POW"))
     if flags is None:
-        # Only CC was tried on the bench. CP keeps the same assumption.
+        # The bench held power at its level for 5 s in CC, and then in CP.
         load.clock.sleep(4.900)
         assert load.exchange("INP?") == b"ON\n"
         assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")

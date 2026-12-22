@@ -232,8 +232,8 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Assume that every turn-on but one in CV trips at a level under a tenth above"
-        " its current. Round the tenth down to a milliamp. Count it for 0.5 s, from"
-        " when current first shows." + _OPEN_LATER
+        " its current, which is read to the milliamp. Count that from when current first"
+        " shows until 0.5 s after the turn-on." + _OPEN_LATER
     ),
     (
         "Assume a zero level gives no protection. Outside short, check only"
@@ -312,7 +312,7 @@ _FIRST_POLL = {
 # came back tripped, in seconds.
 _ON_AFTER_TRIP_S = 1.2
 _ON_AFTER_RETRY_S = 0.8
-# How long after a turn-on its rising current counts as a tenth higher.
+# How long after a turn-on its current, once there is any, counts as a tenth higher.
 _SURGE_S = 0.5
 
 _INPUT = {"INP 0": False, "INP 1": True}
@@ -825,8 +825,7 @@ class SimOwonOEL:
             or not self._reading[1]
         ):
             return False
-        tenth_above = math.floor(round(self._target[1], 3) * 1100 + 1e-6) / 1000
-        return level < tenth_above
+        return level < round(round(self._target[1], 3) * 1.1, 6)
 
     def _sample(self, at: float) -> None:
         reading = self._transient(at)
