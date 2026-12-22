@@ -811,6 +811,7 @@ async def test_busy_digital_default_window_fits_with_long_times_and_indices(benc
     )
     assert not result.is_error, text(result)
     window = result.structured_content["digital"]
+    assert window["lines"] == [f"D{i}" for i in range(16)]
     assert window["change_count"] == 249_999
     assert window["index"] == list(range(1_000_000, 1_000_558))
     assert window["changed"] == ["0x0000"] + ["0xffff"] * 557
@@ -939,3 +940,31 @@ async def test_digital_window_reports_the_record_range(bench, start, stop):
         assert "-0.2 s to 0.2 s" in " ".join(notes)
     else:
         assert notes == []
+
+
+async def test_digital_window_names_saved_lines_in_request_order(bench):
+    _, _, client = bench
+    record = save_digital(bench, [0xFFFF, 0])
+    for start, stop in [(-0.2, -0.1), (1, 2)]:
+        window = await digital_window(client, record, start, stop)
+        assert window["lines"] == ["D15", "D3"]
+
+
+async def test_digital_window_explains_bit_positions(bench):
+    _, _, client = bench
+    tools = {item.name: item for item in (await client.list_tools()).tools}
+    description = tools["capture_window"].description
+    assert "Bit n is Dn" in description
+    assert "unlisted line always reads 0" in description
+
+
+async def test_digital_window_refuses_an_unsaved_line(bench):
+    _, _, client = bench
+    record = save_digital(bench, [0xFFFF, 0])
+    result = await client.call_tool(
+        "capture_window",
+        {"capture_id": record.id, "channel": "D11", "start_s": -1, "stop_s": 1},
+    )
+    assert result.is_error
+    assert "D11 was not saved" in text(result)
+    assert "D15, D3" in text(result) and 'channel="digital"' in text(result)

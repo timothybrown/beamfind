@@ -147,6 +147,7 @@ class WindowBuckets(BaseModel):
 class DigitalWindow(BaseModel):
     """The starting sample, then changes. A nonzero starting mask counts once."""
 
+    lines: tuple[str, ...]
     index: list[int] = []
     time_s: list[float] = []
     word: list[str] = []
@@ -294,7 +295,7 @@ def _digital_window(
     # Either endpoint can name a listed sample that rounds past the other end.
     first = max(0, min(start_first, stop_first))
     last = min(len(words) - 1, max(held, stop_last))
-    window = DigitalWindow()
+    window = DigitalWindow(lines=digital.lines.asked)
     result = CaptureWindowResult(
         capture_id=args.capture_id,
         channel="digital",
@@ -346,9 +347,11 @@ def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
             if args.channel == "digital":
                 return _digital_window(store, args, record.digital)
             if re.fullmatch(r"D(?:[0-9]|1[0-5])", args.channel):
-                raise CaptureRefused(
-                    'Read the saved lines together with channel="digital".'
-                )
+                lines = record.digital.lines.asked
+                message = f'Use channel="digital" to read the saved lines ({", ".join(lines)}).'
+                if args.channel not in lines:
+                    message = f"{args.channel} was not saved. {message}"
+                raise CaptureRefused(message)
         wf = _load_waveform(store, record, args.channel)
     preamble = {
         key.upper(): value
@@ -510,6 +513,7 @@ def capture_tool_specs() -> list[ToolSpec]:
                     " Invalid readings are null."
                     ' Use channel="digital" for the starting word and up to max_points changes'
                     " on the requested lines. A change at the start counts toward the limit."
+                    " Bit n is Dn. An unlisted line always reads 0."
                 ),
                 WindowArgs,
                 CaptureWindowResult,
