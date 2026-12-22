@@ -1,0 +1,141 @@
+# Safety
+
+> [!WARNING]
+> **Beamfind is safe to use only with Claude Code.** Its approval prompts depend on Claude Code honoring the `_meta["anthropic/requiresUserInteraction"]` mark on tools that can energize something or loosen protection. Another MCP client may ignore that mark and run those tools with no prompt at all, because the server takes a marked call as one the user approved. Don't connect any other client.
+
+## Read this first
+
+- **This software can turn on power outputs.** An approved call can drive whatever you have connected to a supply or generator.
+- **Use hardware protection.** Choose current limits and fuses for the circuit. Check that the load can take the instrument's full output if something goes wrong.
+- **You are responsible for what's connected,** for the limits in your bench file, and for every approval you give.
+- **Check meter leads before any call.** Never connect both current jacks. Resistance, continuity and diode tests pass current. A current function can open or close the circuit. `bench_safe` skips the meter, which has no output-off tool.
+- **No warranty.** Beamfind is provided "as is", under the Apache-2.0 license (sections 7 and 8), with no warranty of any kind and no liability for damage to equipment or anything else.
+
+## The safety model
+
+Beamfind is built to prevent accidents: an output that turns on, or changes, without the person at the bench agreeing to it. This section is the core of the project.
+
+### Effect classes
+
+Every tool, and every form of every instrument command, has one effect class. It is declared in the code and never changes at run time.
+
+| Class | Meaning | What happens |
+|---|---|---|
+| PASSIVE | Reads data. [Connection setup](#protections-the-instrument-enforces-itself) may run first and install requested caps. | Always allowed |
+| CONFIGURE | Changes settings or turns outputs off. Includes [generator changes inside an approved envelope](generator.md#using-the-generator), meter tests that pass current and the [10 A exceptions](meter.md#using-the-meter) | Unmarked |
+| ENERGIZE | Changes a meter's current path outside the exceptions, turns an output on, changes a live supply output, sets a new generator envelope or allows a later change by loosening protection or reclaiming an instrument | You approve the call or an [arming grant](#arming-one-approval-for-a-bounded-envelope) in a prompt. Armed calls within the grant run without another prompt. `meter_current_path` always prompts. |
+| DESTRUCTIVE | Overwrites or resets something, such as a saved setup slot | Only through a marked tool: you approve every call |
+| FORBIDDEN | Calibration, firmware, remote key presses, front-panel lockout and similar | Never sent |
+
+**For an electronic load**, turning its input on and raising its limits are ENERGIZE. Turning it off is CONFIGURE. So is changing its setting while it's on, but only [inside what you approved](load.md#what-a-loads-approval-allows) when you turned it on.
+
+### The trust boundary: Claude Code's approval prompt
+
+Tools whose effect is ENERGIZE or DESTRUCTIVE carry `_meta["anthropic/requiresUserInteraction"]: true`. No other tool does. Eight of the 28 tools are marked with the supply alone. They are `bench_arm`, `bench_file_edit`, `bench_reclaim`, `command_live`, `supply_limits_raise`, `supply_output_on`, `supply_set_live` and `supply_setup_save`. The example bench has 60 tools and 15 marks. The additional marked tools are `meter_current_path`, `afg_output_on`, `afg_set_live`, `afg_limits_raise`, `afg_arb_save`, `load_input_on` and `load_limits_raise`.
+
+For a marked tool, Claude Code's documentation says it:
+- shows the permission prompt on every call, even in the `acceptEdits`, `auto` and `bypassPermissions` modes;
+- offers no "don't ask again", and allow rules that match the tool don't skip the prompt;
+- denies the call in `dontAsk` mode, or in a `-p` run with nobody to answer.
+
+So **the human approval prompt is the trust boundary.** Check the wiring yourself. The prompt shows what Beamfind intends to send. It cannot verify where a lead is connected.
+
+- **Approval never comes from the chat.** Typing "yes" in the conversation approves nothing, and Claude is told not to ask you to.
+- **Read the tool name and arguments in the prompt.** For a supply, check the channels, volts, amps and timer. For a generator, check the waveform, voltage range, load, timer and Trigger Out wiring. For a raise, compare the old and new limits, including the generator load or any supply cap. Inputs refuse unknown keys, so what you see is what the server acts on.
+- **For a load,** check the mode, `setpoint`, `max_volts`, `max_amps` and timer, and read every line of `notes`. They say what the session may change later without asking you.
+- **Before turning on a supply, the server checks again** under the instrument's lock. In the same sequence it checks the instrument's identity, every channel's real setpoints and enables, the combine mode and the limits. If anything differs from what you approved, the call is refused with the values that hold now. You are never shown 5 V and given 25 V.
+- **Before turning on a load,** the server reads the input, test program, SHORT, remote sense, earlier shutoffs and source voltage in the same sequence, and refuses the call if any of them rules it out. Once your approval is journaled, it sets the load up and reads each setting back. If one differs, Beamfind doesn't send the turn-on.
+- **An intent is journaled before the write.** Every energizing or destructive call writes and syncs an intent record before the command goes out, and its outcome after.
+
+**Other clients.** An MCP client that ignores the mark would run every marked tool without asking. Applications built on the Claude Agent SDK receive these calls in their `canUseTool` callback and can approve them in code; Beamfind relies on such an application showing each one to a person. Use Claude Code.
+
+### Arming: one approval for a bounded envelope
+
+For work that needs many energizing calls, `bench_arm` asks you once for a grant. Choose the instruments, channels and bounds for 1 to 60 minutes. Give maximum volts and amps for a supply or a signed [voltage range at the declared load](generator.md#using-the-generator) for a generator. Stay within the bench limits. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. At commit, `timer_s` must be at most the number of seconds left on the grant. A grant never covers turning a timer off (`timer_s` `"none"`).
+
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when an instrument it covers reconnects, when a call or a timer finds that one can't be reached or was set aside after a fault, when the session ends, when the service restarts, and when the same session calls `bench_arm` again (unless that call names a load Beamfind hasn't identified yet). Nothing checks an instrument between calls, so if one drops out while something is armed, run `bench_safe`. Lowering supply limits ends any grant that exceeds the new bounds. Tightening generator limits or changing the declared load ends every grant covering that generator. Time asleep counts against every grant. A grant can never authorize `meter_current_path`, `bench_file_edit`, `supply_limits_raise`, `afg_limits_raise`, `afg_arb_save` or a supply turn-on or live change above an output's [high-voltage line](supply.md#the-high-voltage-line).
+
+**Turning an output or a load's input off doesn't end a grant.** That's true of the turn-off tools, a timer and a panel key that Beamfind hasn't locked. The session can turn it on again without asking. **Before you touch the wiring, run `bench_safe`,** which ends every grant, check that everything reads off and isolate the circuit from its sources. Taking back a panel that Beamfind had locked also ends any grant on that instrument, once Beamfind notices at its next call.
+
+**A grant on a load** lets the session turn its input on again and again, in any of the four modes. It bounds the shutoff settings, not the current that can flow before the load reacts. In `cv` and `cr`, only the load's own shutoff holds the current down. [Grant repeated turn-ons](load.md#grant-repeated-turn-ons) has the steps. A grant never covers `load_limits_raise`. After [the load shuts itself off](load.md#if-the-load-shuts-itself-off), no grant or prompt turns it on until you switch it off and on. Lowering the load's bench limits ends the grant. Raising its `watts` limit doesn't, and can increase the power that the grant allows.
+
+### Protections the instrument enforces itself
+
+- **Voltage caps are opt-in.** Only `supply_volts_cap = true` asks Beamfind to manage the supply's own maximum programmable voltage (`VOLTage:LIMit`, Keithley *Series 2200 Programming Technical Reference*, p. 2-35). Beamfind writes a cap only on a channel it reads as off. Only an [approved raise](bench-file.md#changing-limits-through-beamfind) can loosen a managed cap.
+  - **Supply connection setup tries to install requested caps.** Turn-offs skip cap setup. A later call, even a read such as `supply_status`, can run it and install a cap that lowers an off channel's voltage setpoint. A panel takeover, combined mode, a live or unreadable channel or a failed cap write can leave a requested cap uninstalled.
+  - **Before relying on a cap**, check that channel in `supply_status`. Confirm that `vlimit_on` is `true` and `vlimit` is at or below your chosen maximum voltage. An unknown reading confirms nothing.
+  - **Before switching the master on**, `supply_output_on` checks every requested cap, installs any it needs and keeps tighter active caps. If it can't verify the requested protection, it refuses to turn on.
+- **The supply has a built-in timer.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The direct turn-on prompt shows it. At commit, Beamfind refuses an armed turn-on if `timer_s` exceeds the time left on the grant. The countdown starts when the master turns on, so the timer can run past the grant's expiry. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
+- **A generator relies on the [service timer](generator.md#the-generator-timer).** A crash or dropped connection can leave CH1 on past its deadline. Neither instrument turns off just because Beamfind lost contact.
+- **A load enforces its own [shutoff settings](load.md#if-the-load-shuts-itself-off),** which Beamfind sets before each turn-on. The timer is [Beamfind's](load.md#the-loads-timer), and it can miss its deadline.
+
+### Turning off is never blocked
+
+- **`bench_safe` sends turn-off requests to all instruments with controllable outputs at once, without a prompt.** It skips the meter. There is no meter output-off tool, so it cannot break a current path or stop a resistance test. It jumps those instruments' queues, goes past leases, tries to clear stuck instruments and ends arming grants. At its commit check, each worker refuses instrument writes from calls received before the stop. On the lab machine, `beamfind safe` does the same. Check the result for any output still on or unknown. `all_off` is true only when Beamfind has at least one switchable output to check and confirms every switchable output off.
+- **`supply_output_off` never asks** and jumps the queue. Naming `V1+V2` or `I1+I2` reaches both members even during a drain or while another session holds the supply. The stop leaves that session's lease in place. On a quarantined supply, Beamfind clears the connection and turns off the whole supply only after verifying its identity. Without a combined name, another session's lease still blocks the call. Both lease and identity refusals point to `bench_safe`. It also checks identity before writing, so check its result.
+- **In series or parallel, naming CH1 or CH2 turns off the whole supply**, including CH3 on a 2230. On the bench-tested 2230, sending `CHANNEL:OUTPUT OFF` then `OUTPUT:ENABLE 0` on CH1 stopped a live series pair and took the supply out of series mode. With the outputs already off, only the second command dropped series mode. The supply ignored CH2 selection. Beamfind uses the master switch, whose remote `OUTPUT OFF` kept series mode in the outputs-off test. It does the same when the supply's combine mode can't be read, since the pair may be joined. Naming only CH3 still stops just CH3.
+- **`afg_output_off` requests a stop without a prompt** and checks the output switch. If another session holds the generator, use `bench_safe`. Neither call stops Trigger Out. Check `cannot_switch` even when `all_off` is true.
+- **`load_input_off` never asks.** It works while you have the panel, and while the service is shutting down. It reads the input back and reports off, on or unknown. If another session holds the load, or Beamfind has set the load aside after a fault, use `bench_safe`.
+- **On a supply, off is verified** by state and settled voltage (below 0.1 V). If a channel can't be selected, Beamfind needs the master to read off and the voltage to be below that threshold. In series or parallel, or when the combine mode can't be read, it reads voltages together because CH2 doesn't answer separately on the bench-tested 2230, and then CH1 and CH2 read off only when the master does. Current isn't used to decide: a channel with nothing connected draws none even while it's on.
+- **Unknown is never reported as off.** Every switchable output is reported as off, on or unknown, with the readings behind it. A state that wasn't confirmed is unknown. If an instrument reads off and then stops answering before `bench_safe` finishes, `bench_safe` reports its outputs as unknown and `all_off` is false, unless recovery read them off again.
+
+### Sharing the bench: leases and the front panel
+
+- **One sequence at a time per instrument.** Each instrument has its own worker thread and queue, so commands from different calls never interleave.
+- **Leases.** A session that writes to an instrument holds it for 3 minutes after its last write. `bench_reserve` holds instruments for 1 to 240 minutes, all or none. While another session holds an instrument, reads, `bench_safe` and stops naming a combined output stay open to everyone. Other writes are refused with who holds the instrument and why. Leases survive a service restart, and end 5 minutes after a session's last connection closes.
+- **Remote while held.** If the 2230 starts in local mode, `bench_reserve` and `supply_status` leave it there until the session's first write. Once in remote under a hold, it stays there across reads. The display shows REM and only Menu, the 2230's local key, works. When the last hold ends, the service hands the panel back.
+- **Taking the panel back.** On the 2230, pressing Menu while REM is displayed takes the panel back. On the bench-tested 2230, you can reach the combine modes only through Menu, so changing mode at the panel always ends the remote hold. Beamfind notices at the next call. The lease ends, writes are refused, and nothing takes remote mode back until you approve `bench_reclaim`, a marked tool. Turning outputs off still works. The panel may have changed the caps. Neither `bench_reclaim` itself nor a turn-off afterwards verifies them. [Check the cap readings](#protections-the-instrument-enforces-itself) before relying on them.
+- **On a load,** even a read [interrupts the panel](load.md#the-loads-panel) and cancels an edit there.
+
+### Identity, journal and crashes
+
+- **Identity before settings.** On a Fluke 45-family meter the only write before the identity query is a single audited Ctrl-C to request a fresh prompt (Fluke 45 *Users Manual*, p. 5-20). On each new connection, `*IDN?` must give a listed maker and model, the bench file's instrument serial, and a firmware version. The model's layout must match the configured channels. A supply replug or detected power cycle invalidates the supply's cached state and arming grants. See [meter power cycles](meter.md#using-the-meter) for the meter's behavior. A call that needs no approval can reopen a dead connection once and try again if none of its sends completed. `bench_safe` can also reopen after a send. A call approved by a prompt or an arming grant never reopens.
+- **After a lost supply reply,** Beamfind can clear the USB connection if it verified all outputs off in the failed sequence and still had control of the panel. With outputs possibly on, it needs an accepted identity on that connection and an independent-mode reading confirmed in remote mode in that sequence, with no sign of a panel takeover. If it found CH1 and CH2 combined in series or parallel and outputs may be on, it sets the instrument aside. In series or parallel it sets the instrument aside even when every output was verified off, since the supply ignores the off check's CH2 selection there, which Beamfind counts as a possible panel takeover. `bench_safe` can still clear it and turn the outputs off. A clear left live outputs on during the bench checks. Another model or firmware might turn them off, so Beamfind reads the outputs again after an automatic clear.
+- **The intent journal and audit log** live in the state directory (`~/.local/state/beamfind/`). `intents.jsonl` records intents and outcomes for limit changes through Beamfind as well as energizing and destructive calls. `audit.jsonl` records commands sent to instruments with their sessions, replies and errors. Session tokens are never written.
+- **After a restart** the service reads the journal and the instruments, reports outputs it finds on that it didn't turn on, and reports any intent left without an outcome. Beamfind never repeats a turn-on. It restores pending timers for a [generator](generator.md#the-generator-timer) or a [load](load.md#the-loads-timer).
+
+### Direct commands
+
+`command_search` finds a command in the instrument's catalog. `command_query`, `command_set` and `command_live` send one. The catalog decides what can be sent:
+- each command form has its effect class, and each tool sends only its own class;
+- forms the server manages itself (outputs, caps, the timer) are internal: refused, with the typed tool to use instead;
+- one command per call, no `;`, printable ASCII only;
+- arguments that bear on safety take only plain decimal numbers in base units, so `MAX`, `UP` or `5kV` can't slip past a limit check;
+- a query needs bench verification of its exact text. Meter verification also depends on the identified profile, except for the identity query itself.
+- what goes to the instrument is the catalog's own text with the arguments rendered, never the text as typed.
+
+On the AFG2021, direct settings require CH1 to read off. Use `afg_configure` for live changes within the approved range. On the 2230 today, every form that could energize is either refused or sent only by a typed tool, so `command_live` has nothing to send.
+
+### What it doesn't protect against
+
+- **An agent with a shell on the lab machine,** or control of your computer. It could open the device nodes itself, edit the bench file or answer the prompt. Beamfind prevents accidents through its own tools; it isn't a security boundary against a determined agent. Keep Claude Code's shell permissions for the lab machine tight, and answer approval prompts yourself.
+- **Drivers and the bench file are trusted code and configuration.** A drop-in driver runs with full access to the instruments.
+- **Faults in the instrument, the wiring or the load.** That's what fuses, current limits and the stop action are for.
+- **Known narrow gaps.** Review found a few timing races and double faults that need a coincidence to matter, such as a lost reply, or a Menu press inside a window of milliseconds to seconds. They're deferred. Use hardware protection, request caps where appropriate and set a timer.
+
+## Bench safety rules
+
+These are the rules the project is developed under. Adapt them to your bench.
+
+- **Know the stop action before you turn anything on.** On a Keithley supply, if the display shows REM, press Menu first to return the panel to local. Then press Output once, but only if some channel's display shows readings rather than OFF; with the outputs off, every channel's display shows OFF. The key toggles, so pressed with the outputs off it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once. With Output Recall on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut. Keep Output Recall off and check the outputs after power-up (Keithley Series 2200 user manual, pp. 7, 16 and 20).
+- **On the AFG2021**, follow the [panel stop instructions](generator.md#read-this-first). Treat Trigger Out as live even with CH1 off.
+- **Limit the source as well as the load.** More current can flow before [the load shuts itself off](load.md#if-the-load-shuts-itself-off).
+- **Keep the load's cable in its USB port.** That port reports no serial number, so Beamfind finds the load by where it's plugged in. It opens whatever has the same USB IDs there and asks who it is. If you move the cable, [change `usb_port`](bench-file.md#load-limits-and-usb-port).
+- **Don't leave a battery on the load unattended.** Beamfind doesn't stop a discharge at a low voltage, and [the load's timer](load.md#the-loads-timer) can miss its deadline.
+- **Let only Beamfind talk to an instrument while the service holds it.** On the AFG2021, another client's pipelined queries or small read requests can leave the USB link in a state Beamfind's resync can't clear.
+- **Leave the panel alone during configuration.** On the AFG2021, as on the 2230, switching a channel on between Beamfind's last off reading and a configure write can let that write change a live output's level.
+- **Approve turn-ons yourself, at the bench or within reach of it.** Check the channels, levels and timer in the turn-on prompt. For a generator, check the entire envelope at the declared load. If you approve an arming grant instead, check its channels, limits and duration. Armed calls within those bounds run without another prompt. A grant never covers `meter_current_path`, which always prompts.
+- **Never let an agent answer its own approval prompts.** Don't give an agent control of the terminal or desktop where Claude Code runs while it can reach the bench.
+- **Choose limits for the wiring and load.** A disconnected supply channel can have a 0 V limit. Use `"none"` only if the channel's full rating is safe for that quantity.
+- **Use the [limits tools](bench-file.md#changing-limits-through-beamfind) for changes through Claude.** For a generator, use `afg_limits_lower` or `afg_limits_raise`. For a supply, tighten limits with `supply_limits_lower`. Check the load and the proposed changes before approving `supply_limits_raise`, including any cap it would loosen or remove. Never ask Claude to edit the file or restart the service to change limits.
+- **When you rewire,** run `bench_safe` and verify that every output is off. A turn-off alone [doesn't end a grant](#arming-one-approval-for-a-bounded-envelope). Update the wiring, limits, `fixture_revision` and `wiring_date` before using the new setup. [Review the changes with Claude](bench-file.md#changing-the-bench-with-claude) or [edit the file yourself](bench-file.md#editing-the-file-by-hand).
+- **Check what's connected before you approve.** Something left on a channel from an earlier job gets powered too. The supply's master switch turns on every enabled channel, and the prompt lists them all.
+- **Choose a timer for the job.** To stop CH1 or a load on time, Beamfind's timer needs the service running, the computer awake and USB connected. Approve `"none"` only when you'll be there to turn the output off.
+- **Start a stimulus, confirm it's running, then capture or measure.** Never launch them in parallel: a capture can land before the stimulus starts and suggest a fault that isn't there.
+- **When something looks wrong, stop first.** Use `bench_safe` from Claude, `beamfind safe` on the lab machine or the stop action at the panel. Both software stops skip the meter and leave Trigger Out live. Check the summary and isolate the circuit from its sources yourself.
+- **On the 2230, REM means software has control.** Press Menu to take the panel back; Beamfind then refuses writes until you approve `bench_reclaim`.
+
+## Limitations
+
+- **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
+- **A supply's dead-man timer runs 1 to 60,000 s** (about 16.7 hours). An output that must stay on longer needs `timer_s` `"none"`, approved in the prompt, and then no timer turns it off: you have to. A channel turned on at the panel runs with whatever timer settings the 2230 already holds, which may be left from an earlier Beamfind call; Beamfind sets none for it until an approved `supply_set_live` does.

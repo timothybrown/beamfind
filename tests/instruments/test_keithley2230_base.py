@@ -396,13 +396,14 @@ def strings(value) -> list[str]:
 def test_no_text_promises_power_up_off(unit_config):
     """The supply powers up with its outputs off only while its Output Recall setting
     is off, and Beamfind can't read that setting (Instruments, 2026-12-13). Scan
-    the README, catalog, driver, simulator and tool descriptions and schemas
-    for unconditional promises about power-up."""
+    the README, the guide pages, catalog, driver, simulator and tool descriptions
+    and schemas for unconditional promises about power-up."""
     promise = re.compile(r"always powers? up", re.IGNORECASE)
     texts = strings(json.loads(Keithley2230.catalog_path().read_text()))
     texts += [inspect.getsource(k2230), inspect.getsource(sim_k2230)]
-    readme = Path(__file__).resolve().parents[2] / "README.md"
-    texts += readme.read_text(encoding="utf-8").splitlines()
+    root = Path(__file__).resolve().parents[2]
+    for page in [root / "README.md", *sorted((root / "guide").glob("*.md"))]:
+        texts += page.read_text(encoding="utf-8").splitlines()
     for spec in Keithley2230(unit_config()).tool_specs("supply"):
         texts += [spec.title, spec.description]
         texts += strings(spec.input_model.model_json_schema())
@@ -411,12 +412,16 @@ def test_no_text_promises_power_up_off(unit_config):
     assert found == []
 
 
-def readme_passages() -> list[str]:
-    """The README's paragraphs and list items, each joined into one string."""
-    readme = Path(__file__).resolve().parents[2] / "README.md"
+def guide_passages() -> list[str]:
+    """The paragraphs and list items of the supply's and the safety page, each joined
+    into one string."""
+    guide = Path(__file__).resolve().parents[2] / "guide"
+    lines: list[str] = []
+    for page in ("supply.md", "safety.md"):
+        lines += [*(guide / page).read_text(encoding="utf-8").splitlines(), ""]
     passages: list[str] = []
     current: list[str] = []
-    for line in readme.read_text(encoding="utf-8").splitlines():
+    for line in lines:
         if not line.strip() or re.match(r"\s*(?:[-*]|\d+\.)\s", line):
             if current:
                 passages.append(" ".join(current))
@@ -428,14 +433,14 @@ def readme_passages() -> list[str]:
     return passages
 
 
-def test_the_readme_stop_action_is_menu_then_output_while_a_display_shows_readings():
+def test_the_guide_stop_action_is_menu_then_output_while_a_display_shows_readings():
     """The stop action at the panel, in the order the owner set. In REM the panel
     ignores every key but Menu, so Menu comes first. The Output key turns every
     enabled channel on or off together (Keithley Series 2200 user manual, p. 7):
     it toggles, so pressing it with the outputs off, as after a timer's expiry or
     a Beamfind turn-off, which leave the enables set, turns them on. With the
     outputs off, every channel's display shows OFF (p. 16), so that is the check
-    before pressing it. Every README passage that tells the reader to press Output
+    before pressing it. Every guide passage that tells the reader to press Output
     names the REM and Menu step before it, says that the key toggles, and gives
     the OFF display check, never a light on the key, which neither the manual
     nor the bench has shown."""
@@ -444,8 +449,8 @@ def test_the_readme_stop_action_is_menu_then_output_while_a_display_shows_readin
     )
     menu_first = re.compile(r"\bREM\b[^.]*\bMenu\b")
     off_display = re.compile(r"\bdisplay shows\b[^.:;]*\bOFF\b")
-    told = [p for p in readme_passages() if press_output.search(p)]
-    assert len(told) >= 2  # the stop action, in "Read this first" and the rules
+    told = [p for p in guide_passages() if press_output.search(p)]
+    assert len(told) >= 2  # the stop action, on the supply's page and the safety page
     for passage in told:
         press = press_output.search(passage)
         menu = menu_first.search(passage)
@@ -494,7 +499,7 @@ def runtime_texts() -> list[tuple[str, str]]:
 
 
 def test_no_runtime_text_offers_the_output_key_without_its_caveats():
-    """What the service tells the person at the bench follows the README's stop
+    """What the service tells the person at the bench follows the guide's stop
     action. Any run-time text that offers the panel's Output key as a way to turn
     outputs off says that the key toggles and gives the OFF display check, since
     pressed with the outputs off it turns every enabled channel on (Opus's

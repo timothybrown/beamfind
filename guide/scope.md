@@ -1,0 +1,27 @@
+# Using the scope
+
+For a steady signal, start it and confirm it's running before calling `scope_capture(channels=["CH1"])`. The result includes a capture ID, voltage statistics and a preview. Use `capture_window` for a closer look at the saved samples.
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `scope_status` | PASSIVE | Read the channels, digital lines, timebase, trigger, acquisition and any pending arm |
+| `scope_configure` | CONFIGURE | Set channels, digital lines, timebase, trigger or acquisition, and run or stop the scope |
+| `scope_capture` | CONFIGURE | Take a Single in Sample or Average, enabling requested channels and digital lines as needed, and leave the scope stopped |
+| `scope_arm` | CONFIGURE | Start a Sample Single and wait until the scope is ready for a transient |
+| `scope_fetch` | CONFIGURE | Retrieve this session's armed record and report the trigger timing |
+| `scope_setup_snapshot` | PASSIVE | Save the current setup on the lab machine |
+| `scope_setup_list` | PASSIVE | List the saved setups for this scope |
+| `scope_setup_restore` | CONFIGURE | Save the current setup, restore one from the same model and firmware, and leave the scope stopped |
+| `scope_screenshot` | CONFIGURE | Return the screen as a PNG, restoring any image settings it changed |
+
+For a transient, call `scope_arm` first, then cause the event, then call `scope_fetch`. [Leave the scope's panel alone](../INSTRUMENTS.md#while-the-scope-is-armed) until the fetch finishes, because Beamfind doesn't notice every change made there. Beamfind refuses a record if it saw the trigger before the stimulus. With no trigger, a new capture or fetch fails by default. Request `if_no_trigger="force"` to allow a forced trigger, labelled `forced`. To inspect an existing trace, use `scope_capture(channels=["CH1"], record="on_screen")` with the scope stopped and CH1 already enabled. That record is labelled `reused`.
+
+Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divides both by `probe_ratio` (10 for a 10× probe) to check the scope input (Tektronix programmer manual, p. 2-105). Even after applying a new ratio or scale, `scope_configure` refuses a vertical offset if it can't read either setting or if the requested or rounded offset exceeds the input limit of ±1 V at 2–200 mV/div or ±25 V above 200 mV/div through 5 V/div (pp. 2-102, 2-109). Beamfind doesn't read or set a channel's vertical position, so `offset_v` isn't the voltage at the screen's center if someone has moved the position at the panel.
+
+The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a lease and restores it only on request.
+
+| Tool | Effect | What it does |
+|---|---|---|
+| `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
+| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |

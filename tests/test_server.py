@@ -888,8 +888,8 @@ def test_instructions_cover_the_working_rules():
 async def test_reservation_distinguishes_a_lease_from_remote_control(app):
     description = app.registry.get("bench_reserve").description
     assert "first write" in description and "remote" in description
-    readme = (ROOT / "README.md").read_text()
-    remote = readme.split("**Remote while held.**")[1].splitlines()[0]
+    page = (ROOT / "guide/safety.md").read_text()
+    remote = page.split("**Remote while held.**")[1].splitlines()[0]
     for cue in ("bench_reserve", "supply_status", "first write", "local key", "Menu"):
         assert cue in remote
 
@@ -977,9 +977,9 @@ def test_unmarked_tools_list_is_complete_and_never_marked(tmp_path):
     assert unmarked <= listed, sorted(unmarked - listed)
     marked_now = {name for name in listed if name in specs and specs[name].marked}
     assert not marked_now
-    readme = (ROOT / "README.md").read_text()
+    page = (ROOT / "guide/safety.md").read_text()
     marks = sum(spec.marked for spec in specs.values())
-    assert f"example bench has {len(specs)} tools and {marks} marks" in readme
+    assert f"example bench has {len(specs)} tools and {marks} marks" in page
 
 
 # Calls

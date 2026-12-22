@@ -1,7 +1,7 @@
 # Writing a Beamfind driver
 
-Open an issue before starting a new family. Read the [safety model](README.md#the-safety-model)
-and [bench safety rules](README.md#bench-safety-rules). A person at the bench checks the hardware.
+Open an issue before starting a new family. Read the [safety model](guide/safety.md#the-safety-model)
+and [bench safety rules](guide/safety.md#bench-safety-rules). A person at the bench checks the hardware.
 An agent works from the reports and simulator. Use uv. Write each test first and see it fail
 before changing the code.
 
@@ -106,7 +106,7 @@ The configured channels select the first matching row even before identification
 The class checks the identified row against that selection.
 Specialize `load_problem`, `minimum_amplitude`, `displayed_levels`
 and `readback_errors` for the model's display and rounding. Verify that the settled peaks of
-every supported mode fit the class's [peak calculation](README.md#using-the-generator).
+every supported mode fit the class's [peak calculation](guide/generator.md#using-the-generator).
 
 Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
 reply formats and recovery procedures in the family and its transport. For example,
@@ -396,7 +396,7 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.
 Keep the meter's current path checks in `src/beamfind/meter/effects.py`. Resistance,
 continuity and diode measuring current is CONFIGURE. Use the marked current path tool for
-entering or leaving current except where the [10 A rules](README.md#using-the-meter) apply.
+entering or leaving current except where the [10 A rules](guide/meter.md#using-the-meter) apply.
 
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
@@ -751,7 +751,7 @@ examples and tests.
 
 ## 13. Submit the pull request
 
-- Link the issue you opened first (see [Contributing](README.md#contributing)).
+- Link the issue you opened first (see [Contributing](CONTRIBUTING.md#contributing)).
 - Include the output of all four checks and the probe report with serials blanked.
 - List the catalog forms verified, the model and firmware and what remains refused.
 - Include the `SIM_ASSUMPTIONS` entries and identify what still needs a bench check.
