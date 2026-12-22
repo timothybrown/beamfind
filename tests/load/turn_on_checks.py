@@ -714,12 +714,35 @@ async def _shut_off_by_a_change(r):
     await r.tool("load_input_off")
     await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
     await r.input_on(setpoint=0.05, max_amps=0.11)
-    await _changed(r, 0.1, "off", "The load reported high power.")
+    says = (
+        "The load reported high power. INPUT reads off after the change. The approval has"
+        " ended. To turn it on again, start with load_preview_input_on."
+    )
+    await _changed(r, 0.1, "off", says)
     r.toggle()
+
+
+async def _overtaken_by_a_turn_off(r):
+    change = r.adapter.set_number["cc"].format("0.05")
+    r.worker._turn_off_waiting = lambda: change in r.sent
+    says = "A turn-off is waiting, so the input wasn't read after the change."
+    await _changed(r, 0.05, "unknown", says)
+    assert r.sent[-1] == r.adapter.setpoints["cc"]
 
 
 async def _status_reads_off(r):
     assert (await r.tool("load_status")).structured_content["input"] == "off"
+
+
+async def _taken_back_during_a_status(r):
+    r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
+    r.tap.after[r.adapter.measure] = r.adapter.take_panel
+    data = (await r.tool("load_status")).structured_content
+    r.tap.answers.clear()
+    assert data["input"] == "unknown"
+    assert "The panel has control" in data["input_reason"]
+    assert r.worker.takeovers() == 1
+    await r.tool("bench_reclaim", instruments=["load"])
 
 
 @cases(
@@ -772,6 +795,20 @@ async def _status_reads_off(r):
             ),
         )
     },
+    warning_with_the_input_still_on={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.measure: [a.clear_reply, a.trip_reply]},
+            call=partial(
+                _changed,
+                amps=0.05,
+                live="on",
+                says="The load reported high current. The approval has ended: turn it off"
+                " with load_input_off",
+            ),
+        )
+    },
+    turn_off_waiting_after_a_change={"ends": _overtaken_by_a_turn_off},
     shut_off_during_a_status={
         "ends": partial(
             _with_replies,
@@ -782,6 +819,7 @@ async def _status_reads_off(r):
             call=_status_reads_off,
         )
     },
+    taken_back_during_a_status={"ends": _taken_back_during_a_status},
 )
 async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, ends):
     await r.input_on()

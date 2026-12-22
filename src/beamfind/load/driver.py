@@ -1301,8 +1301,11 @@ class LoadDriver(LoadHooks, Driver):
             result.trip_flags = sample.trip_flags
         if result.input == "on" and _latched(result.trip_flags)[0]:
             # It can have shut off since its first reading.
-            result.input = self._ask(ctx)[0]
-            if result.input == "unknown":
+            result.input, local = self._ask(ctx)
+            if local:
+                self._report_local(ctx)
+                result.input_reason = PANEL_HAS_CONTROL
+            elif result.input == "unknown":
                 result.input_reason = "The input didn't read on or off."
 
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
@@ -1597,7 +1600,7 @@ class LoadDriver(LoadHooks, Driver):
         """Read what a live change did. The cover stands only if the input reads on and
         no shutoff warning is set. A waiting turn-off comes before these reads."""
         live: OutputState = "unknown"
-        local, tripped = False, []
+        local, waiting, tripped = False, False, []
         try:
             with ctx.optional_io([]):
                 if sample := self.read_measurements(ctx):
@@ -1605,6 +1608,7 @@ class LoadDriver(LoadHooks, Driver):
                     tripped, _ = _latched(sample.trip_flags)
                 live, local = self._ask(ctx)
         except TurnOffFirst:
+            waiting = True
             self._record(ctx, live)
         if local:
             self._report_local(ctx)
@@ -1616,9 +1620,17 @@ class LoadDriver(LoadHooks, Driver):
         self._end_cover()
         if tripped:
             ctx.note(f"The load reported {high(tripped)}.")
-        self._note_unless_on(ctx, live, "change", tripped=bool(tripped))
-        way = f": {self._way_back_on()}" if live == "on" else ""
-        ctx.note(f"The approval has ended{way}.")
+        if waiting:
+            ctx.note(
+                "A turn-off is waiting, so the input wasn't read after the change."
+            )
+        else:
+            self._note_unless_on(ctx, live, "change", tripped=bool(tripped))
+        way = {
+            "on": f": {self._way_back_on()}",
+            "off": f". To turn it on again, start with {self.unit.name}_preview_input_on",
+        }
+        ctx.note(f"The approval has ended{way.get(live, '')}.")
         return live
 
     def _configure(
