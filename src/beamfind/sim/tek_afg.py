@@ -1,8 +1,9 @@
 """The Tektronix AFG2021 generator, simulated.
 
 ``SimTekAFG`` is the generator every later AFG test runs against. It follows the
-bench where the bench has spoken (runs 1 to 4 of 2026-12-13, and the exploration of
-2026-12-09; docs/Instruments.md, the AFG2021 section) and the programmer manual
+bench where the bench has spoken (runs 1 to 4 of 2026-12-13, the exploration of
+2026-12-09, and Beamfind driving one on firmware 1.1.9 on 2026-12-21;
+docs/Instruments.md, the AFG2021 section) and the programmer manual
 (077-0587-01) and Quick Start manual (071-2926-00) only where it must. Its
 assumptions are in ``SIM_ASSUMPTIONS``, each saying whether the bench has settled
 it. Where it has to guess, it guesses the stricter way: it never answers what the
@@ -82,6 +83,7 @@ SIM_ASSUMPTIONS: list[str] = [
         "Identity: *IDN? reads TEKTRONIX,AFG2021,<serial>,SCPI:99.0 FV:<firmware>"
         " with no space before its LF; at power-up *ESR? reads 128 and the error"
         ' queue holds -500,"Power on". Settled on the bench (2026-12-13).'
+        " Firmware 1.1.9 gave the same identity on 2026-12-21."
     ),
     (
         "Other models: only the AFG2021 is modelled. The AFG3000 family, whose"
@@ -91,6 +93,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Transients: switching and live changes aren't modelled between settled"
         " levels. Run 2b (2026-12-13) saw a 0.54 V peak on a 0.5 V DC turn-on."
+        " On 2026-12-21 (firmware 1.1.9) a 0.5 Vpp sine at High Z came on partway"
+        " through its cycle, about 24 mV past a 0.17 V step, and settled in about"
+        " 0.3 us. No turn-off was captured."
         " Transients remain unbounded. Not yet settled on the bench."
     ),
     (
@@ -120,6 +125,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " the bench."
     ),
     (
+        "Levels at 10 Vpp: at High Z, 10.005 Vpp reads 10.01 Vpp, +5.005 V and"
+        " -5.005 V, the same as 10.01 Vpp. Settled on the bench"
+        " (2026-12-21, firmware 1.1.9)."
+    ),
+    (
         "Hidden digits: Vpp and offset are kept as sent, finer than the four"
         " digits the AFG shows, and an endpoint write keeps the other end as"
         " held, not as shown. A peak is judged as the AFG displays it: a"
@@ -127,8 +137,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " counts as at the bound. With the readings' own rounding, the true peak"
         " can lie about 1 mV past below 10 Vpp, and about 8 mV past at 10 Vpp"
         " and above, where the amplitude shows in 10 mV steps. Requested values"
-        " and predicted level changes get no allowance. Not yet settled on the"
-        " bench."
+        " and predicted level changes get no allowance. On 2026-12-21 (firmware"
+        " 1.1.9) 1.0004 Vpp read 1.000 Vpp and +/-500 mV, also after high was set"
+        " to 0.5 V, and 10.005 Vpp read as 10.01 Vpp does. The readings are too"
+        " coarse to show what is kept. Not yet settled on the bench."
     ),
     (
         "Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and"
@@ -174,6 +186,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " decimal input. Not yet settled on the bench."
     ),
     (
+        "Sweep to 20 MHz: a sweep from 100 kHz to 20 MHz reads 10.05 MHz centre"
+        " and 19.9 MHz span. Writing the readings back gives no error and changes"
+        " nothing. Settled on the bench (2026-12-21, firmware 1.1.9)."
+    ),
+    (
         "Run modes: AM, FM, PM, FSK, PWM, sweep and burst exclude each other, so"
         " turning one on turns the others off; a shape change drops a mode the"
         " shape can't take (manual p. 2-55); turning a mode on with such a shape"
@@ -201,9 +218,15 @@ SIM_ASSUMPTIONS: list[str] = [
         "Output state: only OUTPut1 ON or 1 and the panel's Channel On/Off turn"
         " it on. OFF and 0 turn it off. Runs 2 and 3 saw ON, OFF, a panel stop,"
         " and *RST, Default Setup and both power-up modes leaving the output off."
-        " Run 1 saw *RST keep Default. Numeric spellings (only 1 and 0, other"
+        " Run 1 saw *RST keep Default. On 2026-12-21 the output was found on when"
+        " Beamfind first connected, for a reason nobody established. Numeric spellings (only 1 and 0, other"
         " numbers refused with -222) and *RST keeping Last are assumptions."
         " Not yet settled on the bench."
+    ),
+    (
+        "Output switching: OUTPut1 ON and OUTPut1 OFF switch the output, and"
+        " OUTPut1? then reads 1 or 0. Settled on the bench"
+        " (2026-12-21, firmware 1.1.9)."
     ),
     (
         "Panel lock: SYSTem:KLOCk ON locks every key, Channel On/Off included, and"
@@ -239,11 +262,22 @@ SIM_ASSUMPTIONS: list[str] = [
         " Not yet settled on the bench."
     ),
     (
+        "Triggered burst: TRIGger[:SEQuence][:IMMediate] fires one burst at"
+        " about the set amplitude. With an external trigger source and nothing"
+        " connected there, a 5-cycle burst of a 1 kHz, 0.5 Vpp sine gave 5 cycles,"
+        " 0.52 Vpp on the scope, with about 0 V before and after. The sim gives"
+        " only the bounds. Settled on the bench (2026-12-21, firmware 1.1.9) for"
+        " that burst."
+    ),
+    (
         "Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges."
         " In runs 2 and 2b the period followed the frequency and the FM and PWM"
         " deviations changed without writes to them. The cause was not isolated."
         " Run 2c did not reproduce the changes."
         " Run 4's 10 kHz pulse left 100 us, 50 us and 50% with DUTY held."
+        " On 2026-12-21 (firmware 1.1.9) a duty reading 33.333% read 33.332% once"
+        " the frequency went from 10 to 25 kHz, as if worked out again from the"
+        " rounded width. The sim still reads 33.333%."
         " Assume entering pulse and changing frequency use the reciprocal"
         " period. A period write sets the reciprocal frequency only in pulse"
         " mode. Other shapes leave the pulse settings stored separately. Hold"
@@ -251,11 +285,25 @@ SIM_ASSUMPTIONS: list[str] = [
         " period (manual pp. 2-61 to 2-65). Not yet settled on the bench."
     ),
     (
+        "Pulse period and width: on the pulse shape, with DUTY held, both follow"
+        " the frequency. At"
+        " 33.333% a 10 kHz pulse reads 100 us and 33.333 us, and a 25 kHz one"
+        " 40 us and 13.333 us. Settled on the bench (2026-12-21, firmware 1.1.9)."
+    ),
+    (
+        "Pulse duty: 33.33335% is accepted at 1 MHz and reads 33.333%, with a"
+        " width of 333.33 ns. Settled on the bench (2026-12-21, firmware 1.1.9)."
+    ),
+    (
         "Pulse bounds: assume -222 without adjustment if width, duty or either"
         " transition cannot fit. Require a direct period write to accommodate"
         " the previous width too. Use inward-rounded width bounds for both"
         " width and duty so a maximum reads back as a feasible width"
         " (manual pp. 2-61 to 2-65)."
+        " The bench differed on 2026-12-21 (firmware 1.1.9). Back on sine after a"
+        " 25 kHz pulse, with duty set to 50%, the AFG accepted a 1 us period and"
+        " then read a 13.333 us width and 50% duty. The sim makes that width 20 us"
+        " and refuses the period."
         " Not yet settled on the bench."
     ),
     (
@@ -273,7 +321,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Trigger Out: runs at the output frequency, output on or off, divided by 3"
         " above 4.9 MHz and by 5 above 14.7 MHz (Quick Start p. 58), and stops in"
-        " DC. Settled on the bench (2026-12-13) for sine and DC."
+        " DC. Settled on the bench (2026-12-13) for sine and DC. On 2026-12-21"
+        " (firmware 1.1.9), with a 1 kHz sine on, it was a 1 kHz square wave from"
+        " about 0 to 3.3 V, with 3.52 V peaks."
     ),
     (
         "Wedge: a read request the AFG can't answer is held, and the next reply"
@@ -294,6 +344,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " With nothing available the raw read times out after zero bytes"
         " (afg-raw-drain.json, drain 1 and raw read 2). The device returns None"
         " to the waiting kernel. Settled on the bench (2026-12-13)."
+    ),
+    (
+        "Dropped reply: a raw read collects nothing from a query sent without a"
+        " read request, and the next message drops that reply and queues one"
+        ' -410,"Query INTERRUPTED". Beamfind does this each time it connects.'
+        " Settled on the bench (2026-12-21, firmware 1.1.9), twice."
     ),
     (
         "Raw requests: the AFG held the request tagged 0x55 behind a previous"
@@ -327,6 +383,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " points. Runs 2 and 2b saw up to 120 ms after ON, 58 ms after OFF,"
         " 450 ms after reset and 392 ms after recall. Output readback took"
         " 598 ms after PWM setup in run 4 and 977 ms after AM then FM in run 1."
+        " On 2026-12-21 (firmware 1.1.9) *OPC? answered about 21 ms after a"
+        " 1024-point upload."
         " Assume line replies wait from each successful write for 150 ms on"
         " any definition, 120/60 ms on ON/OFF, 450/400 ms on reset/recall,"
         " 1 s on run modes, 350 ms on shapes and 170 ms on limits. Overlapping"
@@ -348,7 +406,10 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Arbitrary waveforms: define, upload 14-bit big-endian codes, copy and"
         " play worked with 1000 points. Run 4 played alternating 0 and 16382."
-        " Settled on the bench (2026-12-09 and 2026-12-13)."
+        " Settled on the bench (2026-12-09 and 2026-12-13). On 2026-12-21"
+        " (firmware 1.1.9) 1024 points holding 0, 16382 and the bytes of LF, a"
+        " semicolon and a question mark uploaded and copied to a user slot without"
+        " an error."
     ),
     (
         "Blocks cut short: assume a block that ends before its declared length"

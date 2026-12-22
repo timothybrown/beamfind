@@ -463,6 +463,7 @@ class FakeDriver:
     # A unit with outputs, whose quarantine ends with bench_safe (the Driver base's
     # exit).
     output_bearing = True
+    turn_off_suffix = "output_off"
     quarantine_exit = "safe"
     reauthorize_on_quarantine = False
     quarantine_next_step: str | None = None

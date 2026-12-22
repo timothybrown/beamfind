@@ -144,6 +144,7 @@ PANEL_HAS_CONTROL = (
 )
 NOT_SENT = "Beamfind didn't send the turn-on."
 AFTER_STOP = "try again once the turn-off has finished"
+CHECK_IT = "Check it at the panel."
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -1334,13 +1335,29 @@ class LoadDriver(LoadHooks, Driver):
     def _check(self) -> str:
         return f"check what the load holds with {self.unit.name}_status"
 
+    def _at_the_panel(self, ctx: SequenceContext, free: str, held: str) -> str:
+        """What the user does at the panel: ``free`` as it is if nobody holds the load.
+        While a session holds it the panel is locked, and unlocking it there would
+        count as taking it back. So ``held`` comes after a release by that session,
+        which can be another one than the caller's. Unless the input reads off, a
+        turn-off comes before that, since a release leaves the input as it is."""
+        if ctx.remote_hold() != "held":
+            return free
+        first = "release it with bench_release"
+        if self._checked != "off":
+            first = f"turn the input off with {self.unit.name}_input_off and {first}"
+        return (
+            f"Have the session that holds the load {first}, then {held} at the panel."
+        )
+
     def _short_advice(self, ctx: SequenceContext) -> str:
         """Report SHORT alongside a different read-back without assuming the cause."""
         if ctx.turn_off_waiting or self.read_short(ctx) != "on":
             return ""
-        return (
-            " The change was not applied. SHORT is on. Turn it off at the panel first."
+        way = self._at_the_panel(
+            ctx, "Turn it off at the panel first.", "turn SHORT off"
         )
+        return f" The change was not applied. SHORT is on. {way}"
 
     def _write_mode(self, ctx: SequenceContext, mode: Mode) -> None:
         ctx.check_cancelled()
@@ -1411,19 +1428,27 @@ class LoadDriver(LoadHooks, Driver):
         program = self.read_test_program(ctx)
         if program != "normal":
             if program is None:
-                return "The test program couldn't be read. Check it at the panel."
+                way = self._at_the_panel(ctx, CHECK_IT, "check the test program")
+                return f"The test program couldn't be read. {way}"
+            way = self._at_the_panel(
+                ctx, "Select the normal mode at the panel.", "select the normal mode"
+            )
             return (
                 f"The {program} test program is selected, and turning the input on"
-                " would start it. Select the normal mode at the panel."
+                f" would start it. {way}"
             )
-        for what, state in (
-            ("SHORT", self.read_short(ctx)),
-            ("Remote sense", self.read_remote_sense(ctx)),
+        for what, name, state in (
+            ("SHORT", "SHORT", self.read_short(ctx)),
+            ("Remote sense", "remote sense", self.read_remote_sense(ctx)),
         ):
             if state == "on":
-                return f"{what} is on. Turn it off at the panel."
+                way = self._at_the_panel(
+                    ctx, "Turn it off at the panel.", f"turn {name} off"
+                )
+                return f"{what} is on. {way}"
             if state != "off":
-                return f"{what} couldn't be read. Check it at the panel."
+                way = self._at_the_panel(ctx, CHECK_IT, f"check {name}")
+                return f"{what} couldn't be read. {way}"
         return None
 
     def _allowed(self, mode: Mode, levels: Levels) -> tuple[float, float]:

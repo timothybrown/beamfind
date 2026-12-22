@@ -1171,7 +1171,10 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     assert r.sent == [a.input, a.mode, a.set_value["cr"], a.setpoints["cr"]]
 
     # A different read-back is never success, even if the load stayed silent.
-    advice = "The change was not applied. SHORT is on. Turn it off at the panel first."
+    advice = (
+        "The change was not applied. SHORT is on. Have the session that holds the load"
+        " release it with bench_release, then turn SHORT off at the panel."
+    )
     r.tap.answers[a.set_value["cr"]] = [b""]
     r.tap.answers[a.short] = [a.on_reply]
     assert not (await r.tool("load_configure", setpoint=7500)).is_error

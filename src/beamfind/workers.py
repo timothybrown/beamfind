@@ -2288,8 +2288,8 @@ class InstrumentWorker:
             when = "an unknown time"
         # A unit with outputs: turning them off still works (the turn-off rule).
         turning_off = (
-            ". Stop requests still work through bench_safe and the instrument's own"
-            " output-off tool. Check the readings."
+            ". Stop requests still work through bench_safe and"
+            f" {self.unit.name}_{self._driver.turn_off_suffix}. Check the readings."
             if self._output_bearing
             else "."
         )

@@ -114,3 +114,4 @@ async def test_command_query_in_local_is_refused_naming_load_status(tmp_path):
             and "use bench_reclaim, which the user approves" in text(refused)
         )
         assert r.sent == ["INP?"] and r.worker.takeovers() == 1
+        assert any("bench_safe and load_input_off" in n for n in r.state.notices)
