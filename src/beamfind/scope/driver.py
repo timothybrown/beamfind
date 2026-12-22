@@ -142,7 +142,7 @@ from beamfind.scope.capture import (
 )
 from beamfind.scope.captures import CaptureStore
 from beamfind.scope.configure import (
-    LOGIC_NOTE,
+    SHORTER_NOTE,
     ConfigureIn,
     ConfigureOut,
     Setting,
@@ -2885,11 +2885,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 e.add_note(undo)
             raise
         self._remember_restored_channels(before, after, at_stop, count)
-        if (
-            after.trigger.type in ("pattern", "state", "logic")
-            and after.digital is not None
-        ):
-            warnings.append(LOGIC_NOTE)
+        if (getattr(after.trigger, "when", None) or "").startswith("shorter_than"):
+            warnings.append(SHORTER_NOTE)
         result = SetupRestoreOut(
             restored=SetupInfo.of(record),
             replaced=SetupInfo.of(replaced),

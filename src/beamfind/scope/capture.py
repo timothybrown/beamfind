@@ -16,7 +16,7 @@ from beamfind.scope.captures import (
     DigitalChanges,
     DigitalPaths,
 )
-from beamfind.scope.configure import LOGIC_NOTE, PODS, Number
+from beamfind.scope.configure import PODS, SHORTER_NOTE, Number
 from beamfind.scope.summary import (
     ChannelSummary,
     DigitalSummary,
@@ -107,6 +107,8 @@ STOPPED_SINGLE = (
     "Beamfind stopped an unfinished Single at {time}, and nothing has completed "
     "since, so the data on screen may be partial or not a record at all."
 )
+# Bench, 2026-12-22.
+LONGER_NOTE = 'With "longer_than", the trigger is where the pattern ended.'
 TRIGGERING = (
     "the trigger source is already triggering, so a transient can't be caught this way"
 )
@@ -1649,9 +1651,7 @@ def capture_on_screen(
         )
 
 
-def _line_notes(
-    plan: _Transfer, waves: _Waves, trigger: dict, *, reused: bool
-) -> list[str]:
+def _line_notes(plan: _Transfer, waves: _Waves, *, reused: bool) -> list[str]:
     """What a reader of the lines' record needs to know, each once."""
     digital = waves.digital
     if digital is None:
@@ -1669,8 +1669,6 @@ def _line_notes(
                 " apart. Match them by time, never by sample number."
             )
             break
-    if trigger["type"] in ("pattern", "state", "logic"):
-        notes.append(LOGIC_NOTE)
     if waves.unread:
         notes.append(
             f"Couldn't read {', '.join(waves.unread)}, so the capture leaves that out."
@@ -1736,7 +1734,12 @@ def _publish(
         notes.insert(0, REUSED_NOTE)
     if note is not None:
         notes.append(note)
-    notes += _line_notes(plan, waves, settings["trigger"], reused=label == "reused")
+    when = settings["trigger"].get("when") or ""
+    if when.startswith("shorter_than"):
+        notes.append(SHORTER_NOTE)
+    elif when.startswith("longer_than") and label == "triggered":
+        notes.append(LONGER_NOTE)
+    notes += _line_notes(plan, waves, reused=label == "reused")
     warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
         if stats.clipped:

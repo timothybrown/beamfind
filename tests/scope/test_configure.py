@@ -1665,7 +1665,7 @@ async def test_dpo_refuses_to_record_digital_lines(bench, tool, source):
 LOGIC = "TRIGger:A:LOGIc:"
 LOGIC_START = ["TRIGger:A:TYPe LOGIC", LOGIC + "CLAss LOGIC", LOGIC + "FUNCtion AND"]
 NO_CLOCK = LOGIC + "INPut:CLOCk:SOUrce NONE"
-UNVERIFIED = "this trigger type hasn't yet been seen to fire on this scope"
+UNVERIFIED = 'a "shorter_than" trigger hasn\'t yet been seen to fire on this scope'
 
 
 def logic_inputs(low):
@@ -1686,7 +1686,7 @@ async def test_logic_pattern_then_state(bench):
             LOGIC + "PATtern:DELTatime 2.000000E-04",
             NO_CLOCK,
         ]
-        assert UNVERIFIED in result["notes"]
+        assert result.get("notes", []) == []
         assert result["trigger"] == {
             key: {"requested": val, "accepted": val}
             for key, val in {
@@ -1705,7 +1705,7 @@ async def test_logic_pattern_then_state(bench):
             LOGIC + "INPut:CLOCk:EDGE FALL",
             LOGIC + "INPut:CLOCk:SOUrce D8",
         ]
-        assert UNVERIFIED in result["notes"]
+        assert result.get("notes", []) == []
         assert result["trigger"] == {
             key: {"requested": val, "accepted": val}
             for key, val in {
@@ -1836,6 +1836,7 @@ async def test_rounded_logic_time_is_accepted_with_a_note(
             }
         out = await configure(client, trigger=trigger | change, run=True)
         assert sim.running
+        assert (UNVERIFIED in out["notes"]) == (kind == "shorter_than")
         assert out["trigger"][setting] == pair
         notes = [n for n in out["notes"] if "read back as" in n]
         assert len(notes) == (accepted != seconds)

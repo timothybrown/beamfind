@@ -1107,21 +1107,50 @@ async def test_average_progress_preserves_transfer_time_at_the_ceiling(bench):
 # The observer's oracle compares every published word, time and line with the
 # simulator's own record, so these tests check what the result says about them.
 
-LOGIC_NOTE = "this trigger type hasn't yet been seen to fire on this scope"
+SHORTER = 'a "shorter_than" trigger hasn\'t yet been seen to fire on this scope'
+ENDED = 'With "longer_than", the trigger is where the pattern ended.'
 NOT_AVERAGED = "The digital lines aren't averaged"
 OWN_TIMES = "Match them by time, never by sample number"
 
 
 @pytest.mark.parametrize(
-    ("trigger", "read"),
+    ("trigger", "read", "said"),
     [
         (
             {"source": "D9", "slope": "rising"},
             {"type": "edge", "source": "D9", "slope": "rising"},
+            [],
         ),
         (
             {"type": "pattern", "pattern": {"D9": "low", "D0": "high"}},
             {"type": "pattern", "pattern": "D0=high D9=low", "when": "true"},
+            [],
+        ),
+        (
+            {
+                "type": "pattern",
+                "pattern": {"D9": "low", "D0": "high"},
+                "when": {"longer_than_s": 0.001},
+            },
+            {
+                "type": "pattern",
+                "pattern": "D0=high D9=low",
+                "when": "longer_than 0.001",
+            },
+            [ENDED],
+        ),
+        (
+            {
+                "type": "pattern",
+                "pattern": {"D9": "low", "D0": "high"},
+                "when": {"shorter_than_s": 0.002},
+            },
+            {
+                "type": "pattern",
+                "pattern": "D0=high D9=low",
+                "when": "shorter_than 0.002",
+            },
+            [SHORTER],
         ),
         (
             {
@@ -1130,11 +1159,12 @@ OWN_TIMES = "Match them by time, never by sample number"
                 "clock": {"line": "D0", "edge": "rising"},
             },
             {"type": "state", "pattern": "D9=low", "clock": "D0 rising"},
+            [],
         ),
     ],
-    ids=["edge", "pattern", "state"],
+    ids=["edge", "pattern", "longer", "shorter", "state"],
 )
-async def test_capture_lines_alone_under_each_trigger(bench, trigger, read):
+async def test_capture_lines_alone_under_each_trigger(bench, trigger, read, said):
     async with bench() as r:
         r.digital("D9", "D0")
         r.sim.channels["CH4"].on = False
@@ -1148,7 +1178,7 @@ async def test_capture_lines_alone_under_each_trigger(bench, trigger, read):
         digital = r.store.get(data["capture_id"]).digital
         assert digital.trigger == read
         assert digital.lines.asked == ("D9", "D0") and digital.lines.on == ("D0", "D9")
-        assert data["notes"].count(LOGIC_NOTE) == ("type" in trigger)
+        assert [n for n in data["notes"] if n in (SHORTER, ENDED)] == said
         assert r.sent.count(WAVE) == 1 and "DATa:SOUrce DIGITAL" in r.sent
         r.stopped()
 
@@ -1375,5 +1405,4 @@ async def test_a_logic_trigger_leaves_time_for_every_transfer(bench):
         r.tap.before = lambda command: r.clock.sleep(0.02)
         data = await r.call(channels=ALL)
         assert data["channels_turned_on"] == [*ALL[:3], *LINES]
-        assert LOGIC_NOTE in data["notes"]
         assert r.sent.count("TRIGger:A:LOGIc:INPut:D0?") == 4
