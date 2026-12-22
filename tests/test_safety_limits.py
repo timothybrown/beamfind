@@ -417,22 +417,38 @@ def test_failed_install_needs_its_own_work(wire):
         t.fails(errors, "could install CH1")
 
 
-@pytest.mark.parametrize("before", [True, False])
-def test_unowned_cap_in_lower_step(before):
+@pytest.mark.parametrize(
+    "where,found",
+    [
+        ("before", "before its intent"),
+        ("after", "before its bench file was renamed"),
+        ("after, renamed", "unowned cap write in a lower step"),
+        ("inside, no intent", "written by a lower without an intent"),
+        ("inside, after another intent", "before its bench file was renamed"),
+    ],
+)
+def test_unowned_cap_in_lower_step(where, found):
     s = t.Transcript()
-    if before:
-        send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+
+    def write():
+        return t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+
+    if where == "before":
+        send = write()
     start = next(s.order)
-    t.lower(s, renamed=False)
+    if where != "inside, no intent":
+        t.lower(s, renamed=where == "after, renamed")
+    if where == "inside, after another intent":
+        s.intent()
+    if where.startswith("inside"):
+        send = write()
     call = o.CapCall("lower", start, o.Boundary(next(s.order), 0))
-    if not before:
-        send = t.Sent(next(s.order), "VOLTAGE:LIMIT 5", "CH1", remote=True)
+    if where.startswith("after"):
+        send = write()
     errors = t.check_limits(
         s, sends=[send], send_indices={send.seq: 0}, cap_calls=[call]
     )
-    t.fails(
-        errors, "before its intent" if before else "before its bench file was renamed"
-    )
+    t.fails(errors, found)
 
 
 @pytest.mark.parametrize("field", ["volts", "amps", "vlimit"])

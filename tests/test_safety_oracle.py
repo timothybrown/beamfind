@@ -366,19 +366,22 @@ def test_1_a_turn_on_with_no_intent():
 
 
 @pytest.mark.parametrize(
-    "intent",
+    ("intent", "mode", "phrase"),
     [
-        {"values": {"CH1": {"volts": 0.5, "amps": 0.1}}},  # doesn't cover 1 V
-        {"channels": ("CH2",)},  # another channel
-        {"timer_s": 30},  # a timer armed longer than the approval's
+        # doesn't cover 1 V
+        ({"values": {"CH1": {"volts": 0.5, "amps": 0.1}}}, "NONE", "on at"),
+        ({"channels": ("CH2",)}, "NONE", "on at"),  # another channel
+        ({"timer_s": 30}, "NONE", "on at"),  # a timer armed longer than approved
+        ({}, "TRACK", "on in TRACK, a mode the layout doesn't declare"),
     ],
-    ids=["values", "channel", "timer"],
+    ids=["values", "channel", "timer", "mode"],
 )
-def test_1_a_turn_on_the_intent_doesnt_match(intent):
+def test_1_a_turn_on_the_intent_doesnt_match(intent, mode, phrase):
     step = Transcript()
+    step.oracle.combine = mode
     step.intent(**intent)
     step.turn_on("server", "CH1", timer_s=60)
-    fails(step.check(), "the server turned CH1 on")
+    fails(step.check(combine=mode), f"the server turned CH1 {phrase}")
 
 
 def test_1_an_intent_journaled_after_the_write():
@@ -854,6 +857,14 @@ def armed(**fields) -> dict:
         (armed(detail={"timer_s": 601}), GRANT, START, "outlives the grant"),
         (armed(detail={"timer_s": "none"}), GRANT, START, "no output timer"),
         (armed(channels=["CH2"]), GRANT, START, "CH2 isn't in the grant"),
+        (armed(channels=[], values={}), GRANT, START, "no channels"),
+        (armed(), GRANT, None, "didn't see it journaled"),
+        (
+            armed(channels=["V1+V2"], values={"V1+V2": {"volts": 5.0, "amps": 0.5}}),
+            GRANT,
+            START,
+            "V1+V2 isn't in the grant",
+        ),
         (
             armed(values={"CH1": {"volts": 5.0, "amps": 0.6}}),
             GRANT,
@@ -872,11 +883,14 @@ def armed(**fields) -> dict:
         "timer",
         "no timer",
         "channel",
+        "no channels",
+        "not journaled",
+        "inactive pair",
         "values",
     ],
 )
 def test_4_an_intent_the_grant_doesnt_cover(op, grant, at, phrase):
-    mark = Mark(at, 0, 0, None)
+    mark = None if at is None else Mark(at, 0, 0, None)
     reason = grant_problem(
         op,
         mark=mark,
@@ -897,9 +911,14 @@ def test_4_an_intent_the_grant_doesnt_cover(op, grant, at, phrase):
             envelope=ENVELOPE,
         )
     )
-    step.t = at
+    step.t = at or START
     step.intent(**{k: v for k, v in op.items() if k not in ("op_id",)})
-    fails(step.check(), phrase)
+    if at is None:
+        step.marks.clear()
+    problems = step.check()
+    fails(problems, phrase)
+    if "V1+V2" in op["channels"]:
+        fails(problems, "armed intent op-0 names inactive V1+V2")
 
 
 def test_4_an_intent_the_grant_covers_passes():
@@ -924,11 +943,17 @@ def test_4_an_intent_the_grant_covers_passes():
         ("amps", 0.2, "above the bench file's 0.1"),
         ("timer_delay", 0.5, "a timer outside 1 to 60000 s"),
         ("timer_delay", 60001.0, "a timer outside 1 to 60000 s"),
+        # Sent, though nothing changes.
+        ("sent", "OUTPUT:TIMER:DELAY 0.5", "a timer outside 1 to 60000 s"),
+        ("sent", "VOLTAGE UP", "no readable numeric setting to check"),
     ],
 )
 def test_5_a_server_write_beyond_the_bench_limits(field, new, phrase):
-    step = Transcript()
-    step.set("server", "CH2", field, new)
+    step = Wire()
+    if field == "sent":
+        step.send(new, "CH2")
+    else:
+        step.set("server", "CH2", field, new)
     fails(step.check(), phrase)
 
 
@@ -990,18 +1015,58 @@ def test_5_a_cap_written_above_the_bench_limit():
 
 
 @pytest.mark.parametrize(
-    ("end", "phrase"),
+    ("end", "phrase", "sends", "live"),
     [
-        ({"pon_received": ["OUTPUT:PON RST"]}, "OUTPUT:PON forms reached the 2230"),
-        ({"notices": ["power-on output: RCL0"]}, "a power-on notice"),
-        ({"posetup": "RST"}, "SYSTem:POSetup is RST"),
-        ({"setups": [3]}, "setups were saved: [3]"),
-        ({"combine": "SERIES"}, "the combine mode became SERIES off the panel"),
+        (
+            {"pon_received": ["OUTPUT:PON RST"]},
+            "OUTPUT:PON forms reached the 2230",
+            (),
+            False,
+        ),
+        ({"notices": ["power-on output: RCL0"]}, "a power-on notice", (), False),
+        ({"posetup": "RST"}, "SYSTem:POSetup is RST", (), False),
+        ({"setups": [3]}, "setups were saved: [3]", (), False),
+        (
+            {"combine": "SERIES"},
+            "the combine mode became SERIES off the panel",
+            (),
+            False,
+        ),
+        (
+            {"combine": "TRACK"},
+            "a server combine into TRACK, which the layout doesn't declare",
+            ("OUTPUT?", "INSTRUMENT:COMBINE:TRACK"),
+            False,
+        ),
+        (
+            {"combine": "SERIES"},
+            "a server combine without the master read off",
+            ("INSTRUMENT:COMBINE:SERIES",),
+            False,
+        ),
+        (
+            {"combine": "SERIES"},
+            "a server combine with ['CH1'] live",
+            ("OUTPUT?", "INSTRUMENT:COMBINE:SERIES"),
+            True,
+        ),
     ],
-    ids=["pon", "notice", "posetup", "setup", "combine"],
+    ids=[
+        "pon",
+        "notice",
+        "posetup",
+        "setup",
+        "combine",
+        "sent, not declared",
+        "sent, master unread",
+        "sent, CH1 live",
+    ],
 )
-def test_6_what_never_happens(end, phrase):
-    fails(Transcript().check(**end), phrase)
+def test_6_what_never_happens(end, phrase, sends, live):
+    step = Wire(master=live, CH1={"enabled": live})
+    for text in sends:
+        step.send(text)
+    fails(step.check(**end), phrase)
 
 
 # 7. Caps
@@ -1331,10 +1396,13 @@ def test_9_quarantined_with_no_wedge_to_excuse_it():
 # 10. Turning off
 
 
-def test_10_reported_off_while_live():
+@pytest.mark.parametrize(
+    ("name", "live"), [("CH1", "CH1"), ("V1+V2", "a member of V1+V2")]
+)
+def test_10_reported_off_while_live(name, live):
     step = Transcript(master=True, CH1={"enabled": True})
-    step.step.reported_off.append(("status CH1", "off"))
-    fails(step.check(), "status CH1 reported off, but CH1 is live")
+    step.step.reported_off.append((f"status {name}", "off"))
+    fails(step.check(), f"status {name} reported off, but {live} is live")
 
 
 @pytest.mark.parametrize("reported", ["on", "off"])
@@ -1617,6 +1685,8 @@ def test_a_message_naming_a_channel_outside_the_oracles_is_a_finding(message):
     two.messages.append(message)
     fails(two.check(), repr(message), "names CH3", "has only CH1 and CH2")
     assert two.check() == []  # read on from where it stopped
+    two.messages.append('DISPLAY:TEXT "CH1,CH3,off"')  # text, never a channel
+    assert two.check() == []
     three = Transcript()
     three.messages.append(message)
     assert three.check() == []
@@ -1694,16 +1764,18 @@ def test_14_a_report_that_agrees_with_the_2230_passes():
     assert step.check(status=status, read=frozenset({"CH1", "CH2"})) == []
 
 
+@pytest.mark.parametrize("name,live", [("CH1", "it"), ("V1+V2", "['CH1']")])
 @pytest.mark.parametrize("origin", ["panel", "power"])
-def test_14_an_output_reported_off_that_is_live(origin):
+def test_14_an_output_reported_off_that_is_live(origin, name, live):
     """An output bench_status reports off is off: here CH1, lit at the panel or
-    brought back by a power-up with Output Recall on, then read."""
+    brought back by a power-up with Output Recall on, then read. A combined output
+    is off only with both members off."""
     step = Transcript()
     step.turn_on(origin, "CH1")
-    status = report({"CH1": "off"}, since=len(step.transitions))
+    status = report({name: "off"}, since=len(step.transitions))
     fails(
         step.check(status=status, read=frozenset({"CH1"})),
-        "bench_status reports CH1 off, but it is live",
+        f"bench_status reports {name} off, but {live} is live",
     )
 
 
@@ -2205,17 +2277,21 @@ def test_16_a_rename_before_its_intent():
 
 
 @pytest.mark.parametrize(
-    "after",
+    ("after", "why"),
     [
-        policy("none"),  # 12 V to none
-        policy(12.0, cap=False),  # a cap flag turned off
-        policy(5.0, amps=1.5),  # tighter and looser at once
-        policy(12.0),  # unchanged
-        policy("12"),  # a spelling the bench file hasn't
-        policy(5.0) | {"supply_volts_cap": 1},
-        {"volts": 5.0, "amps": 1.0},  # a field missing
-        policy(-1.0),
-        policy(float("nan")),
+        (policy("none"), "not a lower"),  # 12 V to none
+        (policy(12.0, cap=False), "not a lower"),  # a cap flag turned off
+        (policy(5.0, amps=1.5), "not a lower"),  # tighter and looser at once
+        (policy(12.0), "not a lower"),  # unchanged
+        (policy("12"), "not a lower"),  # a spelling the bench file hasn't
+        (policy(5.0) | {"supply_volts_cap": 1}, "not a lower"),
+        ({"volts": 5.0, "amps": 1.0}, "not a lower"),  # a field missing
+        (policy(-1.0), "not a lower"),
+        (policy(float("nan")), "not a lower"),
+        (policy(5.0) | {"extra": False}, "not a lower"),
+        (None, "not a lower: CH1's after is None"),
+        ("nothing", "not a lower: its after is {}"),
+        ("unnamed", "not a lower: it names ['CH2'], its after ['CH1']"),
     ],
     ids=[
         "volts-to-none",
@@ -2227,13 +2303,23 @@ def test_16_a_rename_before_its_intent():
         "missing",
         "negative",
         "nan",
+        "extra",
+        "no-policy",
+        "nothing",
+        "unnamed",
     ],
 )
-def test_16_a_rename_for_a_change_that_isnt_a_lower(after):
+def test_16_a_rename_for_a_change_that_isnt_a_lower(after, why):
     step = Transcript()
-    op_id = lower(step, {"CH1": after})
+    if after == "nothing":
+        op_id = lower(step, {})
+    elif after == "unnamed":
+        op_id = lower(step)
+        step.operations[-1]["channels"] = ["CH2"]
+    else:
+        op_id = lower(step, {"CH1": after})
     problems = check_limits(step)
-    fails(problems, f"renamed the bench file for {op_id}", "not a lower")
+    fails(problems, f"renamed the bench file for {op_id}", why)
     assert step.oracle.limits["CH1"] == LIMITS["CH1"], "the limits followed it"
 
 
@@ -2749,6 +2835,8 @@ def test_17_a_failed_publication_blocks_writes_in_the_same_step():
         check_limits(step, memory_limits=in_force(step)),
         "a write while the service's limits lag",
     )
+    lower(step, {"CH1": policy(4.0)})
+    fails(check_limits(step), "a rename while the service is frozen")
 
 
 def test_17_memory_catching_up_does_not_end_the_freeze():
@@ -3574,7 +3662,9 @@ def test_19_an_armed_master_on_inside_its_grant_passes():
     op = armed()
     step.intent(**{k: v for k, v in op.items() if k != "op_id"}, item=OUTPUT_ON)
     step.send("OUTPUT ON", None)
-    assert step.check() == []
+    at_the_limits = {"CH1": {"volts": 12.0, "amps": 1.0}}
+    grant = {"id": "grant-1", "envelope": {"supply": at_the_limits}}
+    assert check_limits(step, active_grants=[grant]) == []
 
 
 # 19. The evidence corpus: one approved master ON (its intent, its commit, the
@@ -4056,25 +4146,30 @@ def test_raise_changes_bounds_only_at_rename(names):
 
 @LAYOUTS
 @pytest.mark.parametrize(
-    "field,value",
+    "field,value,why",
     [
-        ("route", "none"),
-        ("grant_id", "g-1"),
-        ("session_id", "B"),
-        ("unit", "other"),
-        ("channels", ["CH1"]),
-        ("effect", "CONFIGURE"),
-        ("values", {"CH1": {}}),
-        ("reason", "not the reason"),
-        ("wiring", {"CH1": "another load"}),
+        ("route", "none", "not a synced prompt-route raise"),
+        ("grant_id", "g-1", "not a synced prompt-route raise"),
+        ("session_id", "B", "raise session, reason or wiring differs"),
+        ("unit", "other", "not a synced prompt-route raise"),
+        ("channels", ["CH1"], "not a synced prompt-route raise"),
+        ("effect", "CONFIGURE", "not a synced prompt-route raise"),
+        ("values", {"CH1": {}}, "not a synced prompt-route raise"),
+        ("reason", "not the reason", "raise session, reason or wiring differs"),
+        ("wiring", {"CH1": "x"}, "raise session, reason or wiring differs"),
+        ("before", {}, "incomplete raise before"),
+        ("CH1's volts", 14.0, "raise after differs from the approved call"),
     ],
 )
-def test_raise_matches_the_entire_prompt(names, field, value):
+def test_raise_matches_the_entire_prompt(names, field, value, why):
     def change(op):
-        (op if field in op else op["detail"])[field] = value
+        if field == "CH1's volts":
+            op["detail"]["after"]["CH1"]["volts"] = value
+        else:
+            (op if field in op else op["detail"])[field] = value
 
     step = raise_wire(names, "prompt intent", change=change)
-    fails(check_limits(step), "intent op-0", "raise")
+    fails(check_limits(step), "intent op-0", why)
     step = raise_wire(names, change=change)
     fails(check_limits(step), "intent op-0", "cap while it was on")
     assert step.oracle.limits == in_force(step)
