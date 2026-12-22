@@ -1,7 +1,6 @@
 """The load class: its tools, its limits, remote control and everything that turns
 its input off. Families translate commands and replies (``hooks``)."""
 
-import inspect
 import json
 import time
 from collections.abc import Callable, Iterator, Mapping
@@ -26,7 +25,10 @@ from beamfind.instruments.base import (
     OutputState,
     SafeReport,
     ToolError,
+    check_hooks,
+    check_kept,
     equipment_class,
+    own_methods,
     tool,
     tool_effects,
 )
@@ -266,29 +268,13 @@ class LoadDriver(LoadHooks, Driver):
                 " cc_margin_steps to 1 or more, since a load may trip at its current"
                 " level"
             )
-        for name in LoadHooks.__abstractmethods__:
-            method = inspect.getattr_static(cls, name)
-            if (
-                not inspect.isfunction(method)
-                or getattr(method, "__isabstractmethod__", False)
-                or inspect.iscoroutinefunction(method)
-                or inspect.isgeneratorfunction(method)
-                or inspect.isasyncgenfunction(method)
-            ):
-                raise TypeError(
-                    f"{cls.__name__} must implement {name} as a synchronous method"
-                )
-            count = len(inspect.signature(getattr(LoadHooks, name)).parameters)
-            try:
-                inspect.signature(method).bind(*([None] * count))
-            except TypeError as e:
-                raise TypeError(f"{cls.__name__}.{name} has the wrong signature") from e
-        for name, method in vars(LoadDriver).items():
-            if (
-                inspect.isfunction(method)
-                and inspect.getattr_static(cls, name) is not method
-            ):
-                raise TypeError(f"{name} belongs to the load class")
+        check_hooks(cls, LoadHooks, LoadHooks.__abstractmethods__)
+        check_kept(
+            cls,
+            LoadDriver,
+            own_methods(LoadDriver),
+            "which belongs to the load class: a family doesn't change it",
+        )
         if tool_effects(cls) != tool_effects(LoadDriver):
             raise TypeError("the load class declares all load tools")
 

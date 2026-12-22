@@ -38,8 +38,7 @@ implements the hooks.
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
 - **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
-  equipment class, so ``check_driver`` runs them after a family's own; and since a
-  check that changes a class is refused, no layer can undo what they accepted.
+  equipment class, so ``check_driver`` runs them after a family's own.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
   with ``HEADer OFF`` (Design 9), inside ``ctx.framing()`` so it is no write and
@@ -87,7 +86,6 @@ implements the hooks.
 """
 
 import dataclasses
-import inspect
 import itertools
 import logging
 import math
@@ -95,11 +93,10 @@ import re
 import threading
 import time
 from abc import ABCMeta, abstractmethod
-from annotationlib import Format
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from fractions import Fraction
-from types import FunctionType, MappingProxyType
+from types import MappingProxyType
 from typing import ClassVar, Literal, get_args
 
 import anyio
@@ -117,7 +114,10 @@ from beamfind.instruments.base import (
     ToolError,
     ToolInput,
     ToolResult,
+    check_hooks,
+    check_kept,
     equipment_class,
+    inherits,
     tool,
 )
 from beamfind.journal import public_id
@@ -497,42 +497,6 @@ _NEEDED: dict[str, str] = {
     "setup_send": "",
     "screen_image": "",
 }
-# Each hook, with the parameters after self its signature must take: positional,
-# then keyword.
-_SCOPE_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "read_errors": (("ctx",), ()),
-    "panel_lock_state": (("ctx",), ()),
-    "panel_release": (("ctx",), ()),
-    "channel_get": (("ctx", "ch"), ()),
-    "channel_set": (("ctx", "ch", "change"), ()),
-    "scale_for_offset": (("rendered",), ()),
-    "probe_ratio_settable": (("ctx", "ch"), ()),
-    "require_probe_ratio": (("ctx", "ch"), ()),
-    "level_channel": (("ctx",), ()),
-    "timebase_get": (("ctx",), ()),
-    "timebase_set": (("ctx", "change"), ()),
-    "trigger_get": (("ctx",), ()),
-    "trigger_set": (("ctx", "change"), ()),
-    "trigger_state": (("ctx",), ()),
-    "force_trigger": (("ctx",), ()),
-    "acquisition_get": (("ctx",), ()),
-    "acquisition_set": (("ctx", "change"), ()),
-    "run": (("ctx",), ()),
-    "stop": (("ctx",), ()),
-    "arm_single": (("ctx",), ()),
-    "running": (("ctx",), ()),
-    "stop_after": (("ctx",), ()),
-    "acquisition_counter": (("ctx",), ()),
-    "record_triggered": (("ctx",), ()),
-    "channel_on": (("ctx", "ch"), ()),
-    "waveform_read": (("ctx", "ch"), ("width",)),
-    "to_waveform": (("raw",), ()),
-    "setup_text": (("ctx",), ()),
-    "learn_check": (("text",), ()),
-    "setup_send": (("ctx", "body"), ()),
-    "screen_image": (("ctx",), ()),
-    "outputs_inventory": ((), ()),
-}
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = (
     "attach",
@@ -786,8 +750,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """The class's rules for a family (``Driver.check_class``): no outputs;
         capabilities given; never a clear, nor a status-byte poll; a done check a
         stop at the panel can't pass for; no counter reset without a counter; a hook
-        behind each flag that says so; scope rows; every required hook, each a plain
-        sync method with its signature; and the class's own methods left alone."""
+        behind each flag that says so; scope rows; each hook as the class declares
+        it; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
             raise TypeError(
@@ -825,7 +789,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         for hook, why in _NEEDED.items():
             flag, present = _OPTIONAL[hook]
-            if present(capabilities) and _is_default(cls, hook):
+            if present(capabilities) and inherits(cls, ScopeDriver, hook):
                 raise TypeError(
                     f"{name}'s capabilities say it has {hook} ({flag}),"
                     f" so it must implement it: the class's own only raises"
@@ -836,17 +800,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise TypeError(
                 f"{name}.models must hold ScopeModelRow rows, not {rows[0]!r}"
             )
-        if inspect.isabstract(cls):
-            missing = ", ".join(sorted(cls.__abstractmethods__))
-            raise TypeError(f"{name} must implement the scope hooks {missing}")
-        for method in _CLASS_LAYER:
-            if inspect.getattr_static(cls, method) is not vars(ScopeDriver)[method]:
-                raise TypeError(
-                    f"{name} overrides {method}, the scope class's own policy, which"
-                    " a family doesn't change"
-                )
-        for hook, (positional, keywords) in _SCOPE_HOOKS.items():
-            _check_hook(cls, name, hook, positional, keywords)
+        check_kept(
+            cls,
+            ScopeDriver,
+            _CLASS_LAYER,
+            "the scope class's own policy, which a family doesn't change",
+        )
+        check_hooks(cls, ScopeDriver, _SCOPE_HOOKS)
 
     # The class's own methods
 
@@ -3006,6 +2966,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
 
 
+# The hooks a family gives or may override, each declared in the class.
+_SCOPE_HOOKS = frozenset(
+    {
+        *ScopeDriver.__abstractmethods__,
+        *_OPTIONAL,
+        "level_channel",
+        "require_probe_ratio",
+        "scale_for_offset",
+    }
+)
+
+
 def _record_note(
     unit: str, before: ScopeStatus, at_stop: _StopObservation, after: ScopeStatus
 ) -> str:
@@ -3245,39 +3217,3 @@ class SetupRestoreOut(ToolResult):
     changed: list[SettingChange]
     running: bool | None
     trigger_state: TriggerState
-
-
-def _is_default(cls: type, hook: str) -> bool:
-    return inspect.getattr_static(cls, hook) is vars(ScopeDriver)[hook]
-
-
-def _check_hook(
-    cls: type,
-    name: str,
-    hook: str,
-    positional: tuple[str, ...],
-    keywords: tuple[str, ...],
-) -> None:
-    """A scope hook is a plain, sync method that takes ``positional`` after self,
-    then ``keywords``."""
-    value = inspect.getattr_static(cls, hook)
-    where = f"{name}.{hook}"
-    if not isinstance(value, FunctionType):
-        raise TypeError(f"{where} must be a plain method, not {value!r}")
-    if (
-        inspect.iscoroutinefunction(value)
-        or inspect.isasyncgenfunction(value)
-        or inspect.isgeneratorfunction(value)
-    ):
-        raise TypeError(
-            f"{where} runs on the worker's thread and returns a plain value: it"
-            " can't be async or a generator"
-        )
-    signature = inspect.signature(value, annotation_format=Format.FORWARDREF)
-    try:
-        signature.bind(None, *[None] * len(positional), **dict.fromkeys(keywords))
-    except TypeError:
-        shape = ", ".join(
-            ("self", *positional, *(["*"] if keywords else []), *keywords)
-        )
-        raise TypeError(f"{where} must take ({shape}), not {signature}") from None

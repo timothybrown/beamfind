@@ -29,7 +29,7 @@ declares its tools with ``@tool``.
 - **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
   and its tools, with the tools' models resolved, and each layer's own rules
   (``check_class``: a family's, then those of its equipment class, such as the
-  scope's; each only checks, and one that changes a class is refused).
+  scope's).
   The loader runs it on every driver before any is used, and every driver's
   construction runs it again.
 - **Services.** ``attach`` hands a driver what the App lends it beyond its
@@ -383,6 +383,9 @@ class ToolSpec:
     (the handler never runs), with the caller's session, and returns a sentence the
     error ends with: bench_arm's ends the session's earlier grant, since the user
     approved the call in Claude Code's prompt before the server saw it (ruling R41).
+
+    Every tool is one of these, a driver's or built in, so what holds for all of
+    them is checked here and nowhere else, its models' schemas included.
     """
 
     name: str
@@ -424,16 +427,21 @@ class ToolSpec:
         for field in ("title", "description"):
             value = getattr(self, field)
             if not isinstance(value, str) or not value.strip():
-                raise ValueError(f"{name}: {field} must be text, not {value!r}")
+                raise ValueError(
+                    f"{name}: {field} must be text, not {value!r} (a driver's tool is"
+                    " described by its docstring)"
+                )
         if not _is_subclass(self.input_model, BaseModel):
             raise TypeError(
-                f"{name}: input_model must be a pydantic BaseModel, not"
-                f" {self.input_model!r}"
+                f"{name}: input_model, the args annotation of a driver's tool, must be a"
+                f" pydantic BaseModel, not {self.input_model!r}"
             )
         if not _is_subclass(self.output_model, ToolResult):
             raise TypeError(
-                f"{name}: output_model must be a ToolResult, not {self.output_model!r}"
+                f"{name}: output_model, the return annotation of a driver's tool, must"
+                f" be a ToolResult subclass, not {self.output_model!r}"
             )
+        _check_schemas(name, self.input_model, self.output_model)
         if not isinstance(self.effect, Effect):
             raise TypeError(f"{name}: effect must be an Effect, not {self.effect!r}")
         if self.effect is Effect.FORBIDDEN:
@@ -479,12 +487,11 @@ class _Declaration:
 
     name: str
     title: str
-    description: str
     effect: Effect
     always_load: bool
     fn: FunctionType
     read_only: bool | None = None
-    # None: armable if it energizes (``tool_specs``); False: an ENERGIZE tool that
+    # None: armable if it energizes (``_spec``); False: an ENERGIZE tool that
     # opts out. Nothing else passes ``check_driver``.
     armable: bool | None = None
     on_invalid: Callable[[Driver, SessionInfo], str] | None = None
@@ -492,8 +499,9 @@ class _Declaration:
 
 @dataclass(frozen=True)
 class _Tool:
-    """A declared tool with its models resolved."""
+    """A declared tool with its models resolved, and ``where``, its class and method."""
 
+    where: str
     declaration: _Declaration
     input_model: type[BaseModel]
     output_model: type[ToolResult]
@@ -533,6 +541,9 @@ def tool[F: Callable[..., Awaitable[Any]]](
     ``on_invalid`` adds guidance to an argument refusal, as for ``ToolSpec``. It
     is called with the unit's driver and the caller's session, so its sentence
     can use the unit's own settings.
+
+    Only what the declaration alone shows is checked here. ``check_driver`` checks
+    the rest, by making the tool's ``ToolSpec``.
     """
     if (
         not isinstance(name, str)
@@ -543,30 +554,14 @@ def tool[F: Callable[..., Awaitable[Any]]](
             f"the tool name {name!r} must be lower-case words joined by single"
             f" underscores, at most {MAX_TOOL_PART} characters"
         )
-    if not isinstance(title, str) or not title.strip():
-        raise ValueError(f"tool {name}: the title must be text, not {title!r}")
-    if not isinstance(effect, Effect):
-        raise TypeError(f"tool {name}: effect must be an Effect, not {effect!r}")
-    if effect is Effect.FORBIDDEN:
-        raise ValueError(f"tool {name}: a FORBIDDEN tool is never offered")
-    if type(always_load) is not bool:
-        raise TypeError(
-            f"tool {name}: always_load must be True or False, not {always_load!r}"
-        )
     if read_only is not None and (
         read_only is not False or effect is not Effect.PASSIVE
     ):
         raise ValueError(
             f"tool {name}: read_only may only be False, and only on a PASSIVE tool"
-            f" that writes Beamfind's own store, not {read_only!r} on a"
-            f" {effect.name} tool; otherwise it follows from the effect"
+            f" that writes Beamfind's own store, not {read_only!r} on a tool whose"
+            f" effect is {effect!r}; otherwise it follows from the effect"
         )
-    if armable is not None and type(armable) is not bool:
-        raise TypeError(
-            f"tool {name}: armable must be None, True or False, not {armable!r}"
-        )
-    if on_invalid is not None and not callable(on_invalid):
-        raise TypeError(f"tool {name}: on_invalid must be callable or None")
 
     def declare(fn: F) -> F:
         where = f"tool {name} ({getattr(fn, '__qualname__', repr(fn))})"
@@ -574,33 +569,15 @@ def tool[F: Callable[..., Awaitable[Any]]](
             raise TypeError(f"{where}: @tool goes on an async def method")
         if _MARK in vars(fn):
             raise TypeError(f"{where}: declared twice")
-        parameters = inspect.signature(
-            fn, annotation_format=Format.FORWARDREF
-        ).parameters.values()
+        parameters = _signature(fn).parameters.values()
         if len(parameters) != 3 or any(
             p.kind not in _POSITIONAL or p.default is not p.empty for p in parameters
         ):
             raise TypeError(f"{where}: a tool method takes (self, call, args)")
-        description = inspect.cleandoc(fn.__doc__ or "")
-        if not description:
-            raise ValueError(
-                f"{where}: needs a docstring: it is the tool's description"
-            )
-        setattr(
-            fn,
-            _MARK,
-            _Declaration(
-                name,
-                title,
-                description,
-                effect,
-                always_load,
-                fn,
-                read_only,
-                armable,
-                on_invalid,
-            ),
+        declaration = _Declaration(
+            name, title, effect, always_load, fn, read_only, armable, on_invalid
         )
+        setattr(fn, _MARK, declaration)
         return fn
 
     return declare
@@ -705,9 +682,6 @@ class Driver:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for method in _FRAMEWORK:
-            if method in vars(cls):
-                raise TypeError(_framework_override(cls.__qualname__, method))
         simulator = vars(cls).get("simulator")
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
@@ -821,9 +795,7 @@ class Driver:
         calls the one each class in the driver's ancestry defines itself, so a
         subclass that defines its own can't skip a layer's rules: the families'
         first, then each equipment class's (``_check_layers``). A check only
-        checks: one that rebinds, adds or deletes a class attribute anywhere in
-        the driver's ancestry is refused, and its change undone, whether it
-        returns or raises. The base has none."""
+        checks: it leaves the class as it is. The base has none."""
 
     # Hooks: they run on the worker's thread and return plain values.
 
@@ -1288,33 +1260,7 @@ class Driver:
                 f"the {self.model} driver for {self.unit.name} can't give tools for"
                 f" {unit_name}"
             )
-        specs = []
-        for found in _tools(type(self)):
-            declared = found.declaration
-            passive = declared.effect is Effect.PASSIVE
-            armable = declared.armable
-            if armable is None:
-                armable = declared.effect is Effect.ENERGIZE
-            specs.append(
-                ToolSpec(
-                    name=f"{unit_name}_{declared.name}",
-                    title=declared.title,
-                    description=declared.description,
-                    input_model=found.input_model,
-                    output_model=found.output_model,
-                    effect=declared.effect,
-                    read_only=passive and declared.read_only is not False,
-                    always_load=declared.always_load,
-                    handler=_bind(self, f"{unit_name}_{declared.name}", found),
-                    unit=unit_name,
-                    targets=_writes_nothing if passive else _writes(unit_name),
-                    armable=armable,
-                    on_invalid=None
-                    if declared.on_invalid is None
-                    else partial(declared.on_invalid, self),
-                )
-            )
-        return specs
+        return [_spec(found, unit_name, self) for found in _tools(type(self))]
 
 
 def _end_write_in_cleanup(driver: Driver, ctx: SequenceContext) -> None:
@@ -1335,7 +1281,11 @@ def check_driver(cls: type) -> None:
         raise TypeError(f"{cls!r} isn't a Driver subclass")
     _check_framework(cls)
     _check_layers(cls)
-    _tools(cls)
+    for found in _tools(cls):
+        try:
+            _spec(found, "instrument", None)
+        except (TypeError, ValueError) as e:
+            raise TypeError(f"{found.where}: {e}") from e
 
 
 def _check_framework(cls: type[Driver]) -> None:
@@ -1343,46 +1293,38 @@ def _check_framework(cls: type[Driver]) -> None:
     require."""
     name = cls.__qualname__
     _check_attributes(cls, name)
-    for method in _FRAMEWORK:
-        if inspect.getattr_static(cls, method) is not vars(Driver)[method]:
-            raise TypeError(_framework_override(name, method))
-    _check_hooks(cls, name)
+    check_kept(
+        cls,
+        Driver,
+        _FRAMEWORK,
+        "which drivers don't: tools are declared with @tool, and writes are framed by"
+        " begin_write and end_write",
+    )
+    if missing := sorted(getattr(cls, "__abstractmethods__", ())):
+        raise TypeError(f"{name} must implement {', '.join(missing)}")
+    check_hooks(cls, Driver, _HOOKS)
     _check_transport(cls, name)
-    if (
-        cls.local_key is not None
-        and inspect.getattr_static(cls, "hand_back") is vars(Driver)["hand_back"]
-    ):
+    if cls.local_key is not None and inherits(cls, Driver, "hand_back"):
         raise TypeError(
             f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
             " leave: it must implement hand_back"
         )
     if cls.output_bearing:
-        missing = [
-            hook
-            for hook in _OUTPUT_HOOKS
-            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
-        ]
+        missing = [hook for hook in _OUTPUT_HOOKS if inherits(cls, Driver, hook)]
         if missing:
             raise TypeError(
                 f"{name} is output-bearing, so it must implement {', '.join(missing)}:"
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
-        if (
-            inspect.getattr_static(cls, "before_write")
-            is not vars(Driver)["before_write"]
-        ):
+        if not inherits(cls, Driver, "before_write"):
             raise TypeError(
                 f"{name} is output-bearing, so it keeps the base before_write: the"
                 " hook runs before every write, a turn-off's included, and must"
                 " never refuse one or do I/O"
             )
     if cls.limits_model is not None:
-        missing = [
-            hook
-            for hook in _LIMITS_HOOKS
-            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
-        ]
+        missing = [hook for hook in _LIMITS_HOOKS if inherits(cls, Driver, hook)]
         if missing:
             raise TypeError(
                 f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
@@ -1405,7 +1347,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         return
     problems = []
     opener = inspect.getattr_static(cls, "open_transport")
-    if opener is vars(Driver)["open_transport"]:
+    if inherits(cls, Driver, "open_transport"):
         problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
@@ -1439,19 +1381,10 @@ def _check_transport(cls: type[Driver], name: str) -> None:
 def _opens_a_unit(opener: object) -> bool:
     """Whether ``opener`` is ``open_transport`` as the worker calls it: a classmethod
     whose plain function takes ``(cls, unit)`` and returns plainly."""
-    if not isinstance(opener, classmethod):
-        return False
-    function = opener.__func__
-    if not isinstance(function, FunctionType) or (
-        inspect.iscoroutinefunction(function)
-        or inspect.isasyncgenfunction(function)
-        or inspect.isgeneratorfunction(function)
-    ):
+    if not isinstance(opener, classmethod) or not _returns_plainly(opener.__func__):
         return False
     try:
-        inspect.signature(function, annotation_format=Format.FORWARDREF).bind(
-            None, None
-        )
+        _signature(opener.__func__).bind(None, None)
     except TypeError:
         return False
     return True
@@ -1546,24 +1479,14 @@ def _check_layers(cls: type[Driver]) -> None:
     whose function returns plainly, since an async or generator one would never run
     its body. The families' run first, the base-most family first; then the
     framework's layers (Driver's and each equipment class's), so an equipment
-    class's rules have the last word. Each only checks (``_run_check``): one that
-    rebinds, adds or deletes an attribute of any class in the driver's ancestry is
-    refused, naming itself and what it changed, and the change is undone however
-    the check ends, so no layer can undo what another accepted by accident, nor
-    leave a change behind for a driver loaded later. Driver code is trusted: the
-    snapshot catches an accidental rebinding, not a check that sets out to change a
-    class some other way, such as through ``__bases__`` or inside a value."""
+    class's rules have the last word."""
     layers = []
     for klass in reversed(cls.__mro__):
         own = vars(klass).get("check_class")
         if own is None:
             continue
         function = own.__func__ if isinstance(own, classmethod) else None
-        if not inspect.isfunction(function) or (
-            inspect.iscoroutinefunction(function)
-            or inspect.isasyncgenfunction(function)
-            or inspect.isgeneratorfunction(function)
-        ):
+        if not _returns_plainly(function):
             raise TypeError(
                 f"{klass.__qualname__}.check_class must be a classmethod that"
                 f" returns plainly (not async, not a generator), not {own!r}"
@@ -1572,90 +1495,12 @@ def _check_layers(cls: type[Driver]) -> None:
     for framework in (False, True):
         for is_framework, layer, function in layers:
             if is_framework is framework:
-                _run_check(cls, layer, function)
-
-
-# Filled in by Python itself the first time a class's annotations are read, so a
-# check that reads them hasn't changed the class. Reading them also sets
-# ``__annotate_func__`` to None on a class that declares none in its own body
-# (``_lazily_filled``); any other change to it still counts.
-_LAZY_ATTRIBUTES = frozenset({"__annotations_cache__"})
-
-
-def _lazily_filled(name: str, was: object, now: object) -> bool:
-    """Whether ``name`` went from ``was`` to ``now`` only because Python filled it
-    in as a class's annotations were read."""
-    return name in _LAZY_ATTRIBUTES or (
-        name == "__annotate_func__" and was is _MISSING and now is None
-    )
-
-
-def _attributes(cls: type) -> dict[type, dict[str, object]]:
-    """The attributes each class in ``cls``'s ancestry defines itself, as they are
-    now: each attribute's own object, so a rebinding shows."""
-    return {klass: dict(vars(klass)) for klass in cls.__mro__}
-
-
-def _run_check(cls: type, layer: type, function: Callable[[type], None]) -> None:
-    """Run ``layer``'s check_class on ``cls`` and leave every class in ``cls``'s
-    ancestry as it was before, however the check ends. One that rebound, added or
-    deleted an attribute of one is refused with a TypeError naming each change: if
-    the check raised an error of its own, that error is the refusal's cause. An
-    interrupt stays an interrupt."""
-    before = _attributes(cls)
-    try:
-        function(cls)
-    except Exception as error:
-        _refuse_changes(layer, _undo_changes(before), cause=error)
-        raise
-    except BaseException:
-        _undo_changes(before)
-        raise
-    _refuse_changes(layer, _undo_changes(before))
-
-
-def _undo_changes(before: dict[type, dict[str, object]]) -> list[tuple[type, str]]:
-    """Put back each attribute rebound, added or deleted since ``before``
-    (``_attributes``) in the classes it holds, and return each, in order."""
-    changed = [
-        (klass, name)
-        for klass, was in before.items()
-        for name in sorted(was.keys() | vars(klass).keys())
-        if was.get(name, _MISSING) is not vars(klass).get(name, _MISSING)
-        and not _lazily_filled(
-            name, was.get(name, _MISSING), vars(klass).get(name, _MISSING)
-        )
-    ]
-    for klass, name in changed:
-        if name in before[klass]:
-            setattr(klass, name, before[klass][name])
-        else:
-            delattr(klass, name)
-    return changed
-
-
-def _refuse_changes(
-    layer: type, changed: list[tuple[type, str]], cause: Exception | None = None
-) -> None:
-    if not changed:
-        return
-    names = ", ".join(f"{klass.__qualname__}.{name}" for klass, name in changed)
-    raise TypeError(
-        f"{layer.__qualname__}.check_class changed {names}: a check_class only checks"
-        " the class, so that no layer can undo what another accepted"
-    ) from cause
+                function(cls)
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
 # declarations, and every write sequence is framed the one way.
 _FRAMEWORK = ("tool_specs", "write_sequence")
-
-
-def _framework_override(name: str, method: str) -> str:
-    return (
-        f"{name} overrides {method}, which drivers don't: tools are declared with"
-        " @tool, and writes are framed by begin_write and end_write"
-    )
 
 
 # What check_driver wants of each class attribute.
@@ -1884,56 +1729,27 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
         )
 
 
-# Each hook, with the parameters after self (or cls) its signature must take:
-# positional, then keyword.
-_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "check_class": ((), ()),
-    "attach": (("services",), ()),
-    "validate_unit": (("unit",), ()),
-    "replace_unit": (("unit",), ()),
-    "policy": (("channel",), ()),
-    "resolve": (("channel", "policy"), ()),
-    "ceilings": (("channel",), ()),
-    "check_policy": (("channel", "policy"), ()),
-    "limit_notices": ((), ()),
-    "fixed_outputs": ((), ()),
-    "panel_stop": ((), ()),
-    "limit_lines": ((), ("policies", "ranges")),
-    "grant_notes": (("ranges",), ()),
-    "begin_write": (("ctx",), ("turning_off",)),
-    "end_write": (("ctx",), ()),
-    "hand_back": (("ctx",), ()),
-    "identify": (("ctx",), ()),
-    "check_identity": (("reply",), ()),
-    "parse_firmware": (("field",), ()),
-    "row_problem": (("row",), ()),
-    "untested": (("identity",), ()),
-    "connection_notes": (("identity",), ()),
-    "observe_reply": (("ctx", "entry_id", "reply"), ()),
-    "on_connect": (("ctx",), ()),
-    "recover": (("ctx", "error"), ()),
-    "make_safe": (("ctx",), ()),
-    "emergency_off": (("ctx",), ()),
-    "live_predicates": (("ctx", "parsed"), ()),
-    "check_limits": (("ctx", "parsed"), ()),
-    "check_parsed": (("parsed",), ()),
-    "check_wire": (("form", "args"), ()),
-    "before_query": (("ctx", "parsed"), ()),
-    "before_direct": (("ctx", "parsed"), ()),
-    "before_write": (("ctx", "form"), ()),
-    "snapshot": (("ctx",), ()),
-    "direct_snapshot": (("ctx", "parsed"), ()),
-    "collect_errors": (("ctx",), ()),
-    "busy_reasons": (("state",), ()),
-    "outputs_not_off": (("ctx",), ()),
-    "idle_read": ((), ()),
-    "line_settings_for": (("unit",), ()),
-}
-# The hooks that are classmethods, so they can run on the driver class with no
-# instance (the setup assistant builds the untested notice for a device that isn't a
-# unit yet; check_driver checks a class). Every other hook is a plain method.
-_CLASS_HOOKS = frozenset(
-    {"parse_firmware", "untested", "check_class", "line_settings_for"}
+# Driver's own methods that aren't hooks: what a driver calls or, for the transport,
+# what ``_check_transport`` checks.
+_NOT_HOOKS = frozenset(
+    {
+        "catalog_path",
+        "index_path",
+        "row_for",
+        "rows_for_pid",
+        "pids",
+        "open_transport",
+        "limit_notices_for",
+        *_FRAMEWORK,
+    }
+)
+# Every other public method Driver declares is a hook.
+_HOOKS = frozenset(
+    name
+    for name, value in vars(Driver).items()
+    if isinstance(value, (FunctionType, classmethod))
+    and not name.startswith("_")
+    and name not in _NOT_HOOKS
 )
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
@@ -1951,43 +1767,74 @@ _OUTPUT_HOOKS = (
 _LIMITS_HOOKS = ("resolve", "check_policy")
 
 
-def _check_hooks(cls: type[Driver], name: str) -> None:
-    for hook, (positional, keywords) in _HOOKS.items():
+def inherits(cls: type, owner: type, name: str) -> bool:
+    """Whether ``cls`` has ``owner``'s own ``name``, not one of its own."""
+    return inspect.getattr_static(cls, name) is vars(owner)[name]
+
+
+def own_methods(owner: type) -> list[str]:
+    """The plain methods ``owner`` defines itself."""
+    return [name for name, value in vars(owner).items() if inspect.isfunction(value)]
+
+
+def check_kept(cls: type, owner: type, names: Iterable[str], why: str) -> None:
+    """Refuse a class that overrides one of ``owner``'s ``names``, saying ``why``."""
+    for name in names:
+        if not inherits(cls, owner, name):
+            raise TypeError(f"{cls.__qualname__} overrides {name}, {why}")
+
+
+def check_hooks(cls: type, owner: type, hooks: Iterable[str]) -> None:
+    """Check each of a driver class's ``hooks`` against its declaration in ``owner``,
+    the one place its shape is written: a classmethod if the declaration is one, else
+    a plain method; not async, nor a generator; and callable as declared, both with
+    every parameter and with only those that have no default."""
+    for hook in sorted(hooks):
+        declared = inspect.getattr_static(owner, hook)
         value = inspect.getattr_static(cls, hook)
-        where = f"{name}.{hook}"
-        if hook in _CLASS_HOOKS:
+        where = f"{cls.__qualname__}.{hook}"
+        if getattr(value, "__isabstractmethod__", False):
+            # Not in __abstractmethods__ if it comes from an ordinary class.
+            raise TypeError(f"{cls.__qualname__} must implement {hook}")
+        if isinstance(declared, classmethod):
             if not isinstance(value, classmethod):
                 raise TypeError(
                     f"{where} must be a classmethod, so it runs on the driver class"
                     f" with no instance, not {value!r}"
                 )
-            value = value.__func__
-            first = "cls"
-        else:
-            first = "self"
-        if not isinstance(value, FunctionType):
-            raise TypeError(f"{where} must be a plain method, not {value!r}")
-        if (
-            inspect.iscoroutinefunction(value)
-            or inspect.isasyncgenfunction(value)
-            or inspect.isgeneratorfunction(value)
-        ):
+            declared, value = declared.__func__, value.__func__
+        if not _returns_plainly(value):
             raise TypeError(
-                f"{where} runs on the worker's thread and returns a plain value: it"
-                " can't be async or a generator"
+                f"{where} must be a plain method, not async or a generator, since it"
+                f" runs on the worker's thread and returns a plain value, not {value!r}"
             )
-        signature = inspect.signature(value, annotation_format=Format.FORWARDREF)
-        arguments = [None] * len(positional)
+        wanted, given = _signature(declared), _signature(value)
+        parameters = wanted.parameters.values()
         try:
-            # Callable with the positionals alone, so every keyword is optional, and
-            # with the keywords too.
-            signature.bind(None, *arguments)
-            signature.bind(None, *arguments, **dict.fromkeys(keywords))
+            for call in (parameters, [p for p in parameters if p.default is p.empty]):
+                given.bind(
+                    *(p for p in call if p.kind in _POSITIONAL),
+                    **{p.name: p for p in call if p.kind is p.KEYWORD_ONLY},
+                )
         except TypeError:
-            shape = ", ".join(
-                (first, *positional, *(["*"] if keywords else []), *keywords)
-            )
-            raise TypeError(f"{where} must take ({shape}), not {signature}") from None
+            raise TypeError(
+                f"{where} must take {wanted.format(quote_annotation_strings=False)},"
+                f" not {given.format(quote_annotation_strings=False)}"
+            ) from None
+
+
+def _returns_plainly(function: object) -> bool:
+    """Whether it's a function that is neither async nor a generator."""
+    return isinstance(function, FunctionType) and not (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    )
+
+
+def _signature(function: Callable[..., Any]) -> inspect.Signature:
+    """Its signature, with the annotations as text, so none has to resolve."""
+    return inspect.signature(function, annotation_format=Format.STRING)
 
 
 def _declaration(value: object) -> _Declaration | None:
@@ -2027,7 +1874,7 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
             if _declaration(value) is not None
         }
     )
-    found: dict[str, tuple[str, _Tool]] = {}
+    found: dict[str, _Tool] = {}
     for attribute in attributes:
         value = inspect.getattr_static(cls, attribute)
         where = f"{cls.__qualname__}.{attribute}"
@@ -2043,7 +1890,7 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
             raise TypeError(f"{where} wraps its @tool declaration: put @tool outermost")
         if declaration.name in found:
             raise TypeError(
-                f"{found[declaration.name][0]} and {where} both declare the tool"
+                f"{found[declaration.name].where} and {where} both declare the tool"
                 f" {declaration.name!r}"
             )
         armable = declaration.armable
@@ -2051,12 +1898,12 @@ def _tools(cls: type[Driver]) -> list[_Tool]:
             armable is False and declaration.effect is Effect.ENERGIZE
         ):
             raise TypeError(
-                f"{where}: armable={armable!r} on a {declaration.effect.name} tool;"
-                " an ENERGIZE tool is armable unless it declares armable=False, and"
-                " no other tool is"
+                f"{where}: armable={armable!r} on a tool whose effect is"
+                f" {declaration.effect!r}; an ENERGIZE tool is armable unless it"
+                " declares armable=False, and no other tool is"
             )
-        found[declaration.name] = (where, _resolve(where, declaration))
-    return [found[name][1] for name in sorted(found)]
+        found[declaration.name] = _resolve(where, declaration)
+    return [found[name] for name in sorted(found)]
 
 
 def _resolve(where: str, declaration: _Declaration) -> _Tool:
@@ -2068,48 +1915,65 @@ def _resolve(where: str, declaration: _Declaration) -> _Tool:
         raise TypeError(
             f"{where}: its annotations don't resolve: {type(e).__name__}: {e}"
         ) from e
-    names = list(inspect.signature(fn, annotation_format=Format.FORWARDREF).parameters)
-    if len(names) != 3:
-        raise TypeError(f"{where}: a tool method takes (self, call, args)")
-    _, call, args = names
+    _, call, args = _signature(fn).parameters
     if hints.get(call) is not CallContext:
         raise TypeError(
             f"{where}: {call} must be annotated CallContext, not {hints.get(call)!r}"
         )
-    input_model = hints.get(args)
-    if not _is_subclass(input_model, BaseModel):
-        raise TypeError(
-            f"{where}: {args} must be annotated with a pydantic BaseModel, not"
-            f" {input_model!r}"
-        )
-    output_model = hints.get("return")
-    if not _is_subclass(output_model, ToolResult):
-        raise TypeError(
-            f"{where} must return a ToolResult subclass, not {output_model!r}"
-        )
+    return _Tool(where, declaration, hints.get(args), hints.get("return"))
+
+
+def _spec(found: _Tool, unit_name: str, driver: Driver | None) -> ToolSpec:
+    """The tool as ``unit_name``'s, bound to ``driver``, or to none to check it."""
+    declared = found.declaration
+    name = f"{unit_name}_{declared.name}"
+    passive = declared.effect is Effect.PASSIVE
+    armable = declared.armable
+    if armable is None:
+        armable = declared.effect is Effect.ENERGIZE
+    on_invalid = declared.on_invalid
+    return ToolSpec(
+        name=name,
+        title=declared.title,
+        description=inspect.cleandoc(declared.fn.__doc__ or ""),
+        input_model=found.input_model,
+        output_model=found.output_model,
+        effect=declared.effect,
+        read_only=passive and declared.read_only is not False,
+        always_load=declared.always_load,
+        handler=_bind(driver, name, found),
+        unit=unit_name,
+        targets=_writes_nothing if passive else _writes(unit_name),
+        armable=armable,
+        on_invalid=partial(on_invalid, driver) if callable(on_invalid) else on_invalid,
+    )
+
+
+def _check_schemas(
+    name: str, input_model: type[BaseModel], output_model: type[ToolResult]
+) -> None:
+    """A tool's models each have an object at their schema's root, and its input
+    refuses unknown keys."""
     for kind, model in (("input", input_model), ("output", output_model)):
         try:
             schema = model.model_json_schema()
         except Exception as e:  # such as a forward reference left over
             raise TypeError(
-                f"{where}: its {kind} model {model.__name__} has no JSON schema:"
+                f"{name}: its {kind} model {model.__name__} has no JSON schema:"
                 f" {type(e).__name__}: {e}"
             ) from e
         if schema.get("type") != "object":
             raise TypeError(
-                f"{where}: its {kind} model {model.__name__} must have an object at"
+                f"{name}: its {kind} model {model.__name__} must have an object at"
                 f" its schema's root, not {schema.get('type')!r}"
             )
-        if kind == "input":
-            loose = _accepts_unknown_keys(model, schema)
-            if loose:
-                raise TypeError(
-                    f"{where}: its input accepts unknown keys in {', '.join(loose)}:"
-                    " the arguments the user approves must be the ones the server"
-                    " acts on, so tool inputs subclass ToolInput (extra='forbid'),"
-                    " nested models included"
-                )
-    return _Tool(declaration, input_model, output_model)
+        if kind == "input" and (loose := _accepts_unknown_keys(model, schema)):
+            raise TypeError(
+                f"{name}: its input accepts unknown keys in {', '.join(loose)}: the"
+                " arguments the user approves must be the ones the server acts on, so"
+                " tool inputs subclass ToolInput (extra='forbid'), nested models"
+                " included"
+            )
 
 
 def _accepts_unknown_keys(model: type[BaseModel], schema: dict) -> list[str]:
@@ -2136,7 +2000,7 @@ def _is_subclass(value: object, cls: type) -> bool:
 
 
 def _bind(
-    driver: Driver, name: str, found: _Tool
+    driver: Driver | None, name: str, found: _Tool
 ) -> Callable[[CallContext, BaseModel], Awaitable[ToolResult]]:
     """The declared function bound to ``driver``, checking what goes in and out."""
     method = found.declaration.fn.__get__(driver, type(driver))
