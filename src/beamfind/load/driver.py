@@ -257,14 +257,21 @@ class LoadDriver(LoadHooks, Driver):
             )
         self._notice(ctx, f"{self.unit.name} protection in {field}", detail)
 
-    def _record(self, ctx: SequenceContext, live: OutputState) -> None:
+    def _record(
+        self, ctx: SequenceContext, live: OutputState, *, reason: str | None = None
+    ) -> None:
         """Store the input's latest reading, or "unknown" before each new one. The
         snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
         another thread never sees half a change."""
         observed = time.time()
+        channel = {"live": live, "timer_on": None}
+        if reason:
+            channel["input_reason"] = reason
+            if self._purpose == "write":
+                ctx.note(reason)
         ctx.unit.snapshot = {
             "observed_at": observed,
-            "channels": {INPUT: {"live": live, "timer_on": None}},
+            "channels": {INPUT: channel},
         }
         ctx.unit.snapshot_at = observed
         if live == "off":
@@ -866,6 +873,9 @@ class LoadDriver(LoadHooks, Driver):
         if result.input == "unknown":
             result.input_reason = "The input didn't read on or off."
         result.mode = self.read_mode(ctx)
+        if reason := ctx.unit.snapshot["channels"][INPUT].get("input_reason"):
+            result.input = "unknown"
+            result.input_reason = reason
         result.setpoints = {mode: self.read_setpoint(ctx, mode) for mode in MODES}
         result.levels = self.read_levels(ctx)
         result.remote_sense = self.read_remote_sense(ctx)

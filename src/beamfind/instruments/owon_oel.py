@@ -353,8 +353,15 @@ class OwonOELFamily(LoadDriver):
         ctx.send("input", {"state": 0})
 
     def read_mode(self, ctx: SequenceContext) -> Mode | None:
-        """None for a missing reply or anything but a constant mode (P p. 15)."""
+        """None for a missing reply or anything but a constant mode (P p. 15).
+        FUNC? never answers empty in remote. Only INP? decides a takeover."""
         reply = self._ask_for(ctx, "function")
+        if reply == "":
+            self._record(
+                ctx,
+                "unknown",
+                reason="The mode reply was empty. The panel has control, so the input is unknown.",
+            )
         return next((mode for mode, word in _FUNCTIONS.items() if word == reply), None)
 
     def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:

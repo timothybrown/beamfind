@@ -976,6 +976,15 @@ async def status_reports_unknown_for_what_it_could_not_read(r):
     assert all(value is None for value in data["readings"].values())
     assert all(value is None for value in data["trip_flags"].values())
     r.tap.answers.clear()
+    # The input read off just before the user unlocked the panel.
+    r.tap.after[a.input] = a.take_panel
+    r.mark()
+    data = (await r.tool("load_status")).structured_content
+    snapshot = (await r.status())["snapshot"]["channels"]["INPUT"]
+    assert data["input"] == snapshot["live"] == "unknown"
+    assert data["input_reason"] == snapshot["input_reason"]
+    assert "panel" in data["input_reason"] and r.worker.takeovers() == 0
+    assert r.sent.count(a.input) == r.sent.count(a.mode) == 1
     r.tap.answers[a.input] = [a.off_reply + a.on_reply]
     assert (
         (await r.tool("load_status")).structured_content["input"] == r.live == "unknown"
@@ -1092,12 +1101,19 @@ async def configure_refuses_a_setpoint_past_the_bench_limits(r):
         r.mark()
         assert (await r.tool("load_configure", **args)).is_error
         assert r.sent == []
+    await r.reserve()  # No hand-back read after a refusal.
     r.tap.answers[a.mode] = [a.local_reply]
-    refused = await r.tool("load_configure", setpoint=1)
-    assert (
-        refused.is_error and "mode" in text(refused) and "load_status" in text(refused)
-    )
-    assert set(r.sent) <= {a.remote, a.local, a.input, a.mode}
+    for args, expected in (
+        ({"setpoint": 1}, [a.remote, a.input, a.mode]),
+        ({"mode": "cv", "setpoint": 1}, [a.input, a.select["cv"], a.mode]),
+    ):
+        r.mark()
+        refused = await r.tool("load_configure", **args)
+        assert refused.is_error and r.sent == expected
+        assert "mode" in text(refused) and "load_status" in text(refused)
+        assert r.live == "unknown" and r.worker.takeovers() == 0
+        reason = r.state.snapshot["channels"]["INPUT"]["input_reason"]
+        assert "panel" in reason and reason in text(refused)
     for reply, way in ((a.on_reply, "load_input_off"), (a.not_off[0], "load_status")):
         r.tap.answers[a.input] = [reply]
         r.mark()
