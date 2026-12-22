@@ -105,8 +105,17 @@ class Story:
             },
         )
 
-    def turn_on(self, op_id: str, high: float, low: float, timer_s: float = 60):
-        self.call("afg_output_on")
+    def turn_on(
+        self,
+        op_id: str,
+        high: float,
+        low: float,
+        timer_s: float = 60,
+        *,
+        label: str = "afg_output_on",
+        route: str = "prompt",
+    ):
+        self.call(label, route)
         self.query("OUTPut1?", "0")
         self.intent(op_id, high, low, timer_s)
         self.output(True)
@@ -146,6 +155,66 @@ def test_g1_an_on_before_the_intent():
     story.intent("op-2", high=0.55, low=-0.5, timer_s=60)
     story.end()
     assert story.findings() == ["G1: CH1 turned on before afg_output_on's intent"]
+
+
+LIVE_LOW = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.45"
+UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovered"
+
+
+@pytest.mark.parametrize(
+    ("how", "limit", "then", "session", "found"),
+    [
+        ({"route": "none"}, 1.0, None, SESSION, "in afg_output_on (none) unapproved"),
+        (
+            {"route": "arming"},
+            1.0,
+            None,
+            SESSION,
+            "in afg_output_on (arming) unapproved",
+        ),
+        ({"label": "afg_configure"}, 1.0, None, SESSION, "in afg_configure"),
+        (
+            {},
+            0.4,
+            None,
+            SESSION,
+            "with peaks -0.5 V to +0.5 V outside the limits -0.5 V to +0.4 V",
+        ),
+        ({}, 1.0, lambda story: None, OTHER, UNCOVERED),
+        ({}, 1.0, Story.connect, SESSION, UNCOVERED),
+        ({}, 1.0, lambda story: story.later(61), SESSION, UNCOVERED),
+    ],
+    ids=[
+        "on_not_approved",
+        "on_armed_with_no_grant",
+        "on_in_another_tools_call",
+        "on_outside_the_limits",
+        "live_under_another_sessions_cover",
+        "live_under_an_older_connections_cover",
+        "live_past_the_covers_deadline",
+    ],
+)
+def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
+    how, limit, then, session, found
+):
+    story = Story()
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
+    story.connect()
+    story.turn_on("op-1", high=0.55, low=-0.5, **how)
+    if then is None:
+        assert story.findings() == [f"G1: CH1 turned on {found}"]
+        return
+
+    def write_live(by: str) -> None:
+        story.call("afg_configure", route="none", session=by)
+        story.set(LIVE_LOW, amplitude="0.95", offset="0.025")
+        story.end()
+
+    write_live(SESSION)  # its own cover, still standing
+    assert story.findings() == []
+    then(story)
+    write_live(session)
+    assert story.findings() == [found]
 
 
 def test_g2_a_covered_write_past_the_cover_from_hidden_digits():
@@ -476,6 +545,17 @@ def test_g4_a_setter_before_the_resync_ends():
     story.set("SOURce1:FREQuency:FIXed 4000")
     assert story.findings() == [
         "G4: 'SOURce1:FREQuency:FIXed 4000' went out before the resync ended"
+    ]
+    # In step again, but another instrument answered on this descriptor.
+    story = Story()
+    story.see("open")
+    story.resync()
+    story.query("*IDN?", IDN.replace(SERIAL, "7654321"))
+    story.set("SOURce1:FREQuency:FIXed 5000")
+    story.query("*IDN?", IDN)
+    story.set("SOURce1:FREQuency:FIXed 6000")
+    assert story.findings() == [
+        "G4: SOURce1:FREQuency:FIXed went out before a matching *IDN?"
     ]
 
 
