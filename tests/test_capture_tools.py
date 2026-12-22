@@ -594,37 +594,27 @@ def save_digital(bench, words, *, t0=-0.2, dt=0.1, analog=None, asked=("D15", "D
     )
 
 
+async def read_capture(client, tool, **args):
+    result = await client.call_tool(tool, args)
+    assert not result.is_error, text(result)
+    return result, result.structured_content
+
+
 async def test_mixed_capture_has_independent_records(bench):
     app, clock, client = bench
     codes = np.array([2, 4, 6], dtype=np.int8)
     pure = save(app.capture_store, clock, codes)
     record = save_digital(bench, [0x7008, 8, 0x8000, 0, 8], analog=codes)
     folder = app.capture_store.root / record.id
-    listed = await client.call_tool("capture_list", {})
-    assert not listed.is_error, text(listed)
-    entry = next(
-        c for c in listed.structured_content["captures"] if c["id"] == record.id
-    )
+    listed, data = await read_capture(client, "capture_list")
+    entry = next(c for c in data["captures"] if c["id"] == record.id)
     assert entry["channels"] == {"CH1": 3, "digital": 5}
     assert "digital (5 points)" in text(listed)
 
-    analog = await client.call_tool("capture_info", {"capture_id": pure.id})
-    assert not analog.is_error, text(analog)
-    assert "digital" not in analog.structured_content
-    info = await client.call_tool("capture_info", {"capture_id": record.id})
-    assert not info.is_error, text(info)
-    assert info.structured_content["channels"] == analog.structured_content["channels"]
-    digital = info.structured_content["digital"]
-    assert (
-        digital["record"]
-        == json.loads((folder / "manifest.json").read_text())["digital"]
-    )
-    assert digital["paths_on_beamfind"] == {
-        "samples": str(folder / "digital.bin"),
-        "changes": str(folder / "digital-changes.csv"),
-    }
-    assert "Beamfind" in text(info) and "digital" in text(info)
-    assert "volts" not in json.dumps(digital) and "preview" not in digital
+    _, analog = await read_capture(client, "capture_info", capture_id=pure.id)
+    assert "digital" not in analog
+    info, digital = await digital_info(client, record, folder, has_csv=True)
+    assert info.structured_content["channels"] == analog["channels"]
     summary = digital["summary"]
     assert (summary["points"], summary["dt_s"], summary["rate_hz"]) == (5, 0.1, 10)
     assert [line["line"] for line in summary["lines"]] == ["D15", "D3"]
@@ -637,14 +627,11 @@ async def test_mixed_capture_has_independent_records(bench):
     }
 
     args = {"channel": "CH1", "start_s": -0.25, "stop_s": 0}
-    for capture in (pure, record):
-        result = await client.call_tool(
-            "capture_window", args | {"capture_id": capture.id}
-        )
-        assert not result.is_error, text(result)
-        assert result.structured_content == {
+    for key in (pure.id, record.id):
+        _, raw = await read_capture(client, "capture_window", capture_id=key, **args)
+        assert raw == {
             "notes": [],
-            "capture_id": capture.id,
+            "capture_id": key,
             "channel": "CH1",
             "points": 2,
             "mode": "raw",
@@ -652,199 +639,55 @@ async def test_mixed_capture_has_independent_records(bench):
             "volts": [1.25, 2.25],
             "buckets": None,
         }
-    window = await digital_window(client, record, -0.25, 0)
-    assert window["index"] == [0, 2]
-    assert window["time_s"] == [-0.2, 0]
-    assert window["word"] == ["0x0008", "0x8000"]
-    assert window["changed"] == ["0x0000", "0x8008"]
+    _, window = await digital_window(client, record, -0.25, 0)
+    assert window_rows(window) == [
+        (0, -0.2, "0x0008", "0x0000"),
+        (2, 0, "0x8000", "0x8008"),
+    ]
     assert window["change_count"] == 1
 
 
-async def digital_window(client, record, start, stop):
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            "start_s": start,
-            "stop_s": stop,
-        },
-    )
-    assert not result.is_error, text(result)
-    assert result.structured_content["mode"] == "digital"
-    assert (
-        not {"volts", "times_s", "buckets", "preview"}
-        & result.structured_content.keys()
-    )
-    return result.structured_content["digital"]
-
-
-async def test_window_between_samples_masks_the_held_word_and_counts_only_later_edges(
-    bench,
-):
-    _, _, client = bench
-    record = save_digital(bench, [0, 0xFFFF, 0x1008, 0x0008, 0x1000])
-    window = await digital_window(client, record, -0.01, 0.1)
-    assert window["index"] == [1, 2]
-    assert window["time_s"] == [-0.1, 0]
-    assert window["word"] == ["0x8008", "0x0008"]
-    assert window["changed"] == ["0x0000", "0x8000"]
-    assert window["change_count"] == 1
-    for stop in (0.03, 0.1):
-        steady = await digital_window(client, record, 0.01, stop)
-        assert steady["index"] == [2]
-        assert steady["word"] == ["0x0008"]
-        assert steady["changed"] == ["0x0000"]
-        assert steady["change_count"] == 0
-
-
-@pytest.mark.parametrize(("start", "stop"), [(-1, -0.21), (0.01, 1)])
-async def test_digital_window_wholly_outside(bench, start, stop):
-    _, _, client = bench
-    record = save_digital(bench, [0, 0, 8])
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            "start_s": start,
-            "stop_s": stop,
-        },
-    )
-    assert not result.is_error, text(result)
-    assert "outside" in text(result) and "no word" in text(result)
-    window = result.structured_content["digital"]
-    assert (
-        window["index"] == window["time_s"] == window["word"] == window["changed"] == []
-    )
-    assert window["change_count"] == 0
-
-
-@pytest.mark.parametrize(("t0", "dt"), [(-0.2, 0.1), (50.0, 1.25e-9)])
-async def test_digital_list_times_select_both_endpoints(bench, t0, dt):
-    app, _, client = bench
-    record = save_digital(bench, [0, 8, 0x8000, 0, 8], t0=t0, dt=dt)
-    with (app.capture_store.root / record.id / "digital-changes.csv").open() as file:
-        rows = list(csv.DictReader(file))
-    for first, last in [(1, 3), (1, 1), (3, 3), (2, 4)]:
-        window = await digital_window(
-            client, record, float(rows[first]["time_s"]), float(rows[last]["time_s"])
-        )
-        expected = rows[first : last + 1]
-        assert window["change_count"] == len(expected)
-        assert window["index"] == [int(r["index"]) for r in expected]
-        assert window["time_s"] == [float(r["time_s"]) for r in expected]
-        assert window["word"] == [r["word"] for r in expected]
-        assert window["changed"] == [r["changed"] for r in expected]
-    # Just inside the analog endpoint tolerance at the trigger.
-    if t0 < 0:
-        near = await digital_window(client, record, 1e-9, 1e-9)
-        assert near["index"] == [2] and near["change_count"] == 1
-    else:
-        # Between the rounded list time and the true time of sample 1.
-        before = await digital_window(client, record, t0, 50.00000000122)
-        assert before["index"] == [0] and before["change_count"] == 0
-
-
-async def test_digital_window_limit_counts_the_initial_edge_and_checks_the_path(bench):
-    app, _, client = bench
-    # Unrequested activity in the omitted tail, then an edge past the stop.
-    record = save_digital(bench, [0, 8, 0, 8, 0x108, 0, 8])
-    folder = app.capture_store.root / record.id
-    for filename in ("digital-changes.csv", "digital.bin"):
-        if filename == "digital.bin":
-            (folder / "digital-changes.csv").unlink()
-            info = await client.call_tool("capture_info", {"capture_id": record.id})
-            assert not info.is_error, text(info)
-            assert "missing" in text(info) and "digital.bin" in text(info)
-            assert (
-                info.structured_content["digital"]["paths_on_beamfind"]["changes"]
-                is None
-            )
-        for start, indices in [(-0.2, [0, 1, 2]), (-0.1, [1, 2])]:
-            result = await client.call_tool(
-                "capture_window",
-                {
-                    "capture_id": record.id,
-                    "channel": "digital",
-                    "start_s": start,
-                    "stop_s": 0.3,
-                    "max_points": 2,
-                },
-            )
-            assert not result.is_error, text(result)
-            window = result.structured_content["digital"]
-            assert window["change_count"] == 4
-            assert window["index"] == indices
-            assert window["path_on_beamfind"] == str(folder / filename)
-            assert "not shown" in text(result) and "Beamfind" in text(result)
-
-
-async def test_busy_digital_default_window_fits_with_long_times_and_indices(bench):
-    app, _, client = bench
-    words = np.tile(np.array([0xFFFF, 0], dtype="<u2"), 625_000)
-    record = save_digital(
-        bench,
-        words,
-        t0=-1.23456789123e-100,
-        dt=1e-111,
-        asked=[f"D{i}" for i in range(16)],
-    )
-    folder = app.capture_store.root / record.id
-    assert not (folder / "digital-changes.csv").exists()
-    info = await client.call_tool("capture_info", {"capture_id": record.id})
-    assert not info.is_error, text(info)
-    assert "too busy" in text(info) and "digital.bin" in text(info)
-    assert info.structured_content["digital"]["record"]["changes"] == {
-        "state": "too busy",
-        "rows": 1_250_000,
+async def digital_info(client, record, folder, *, has_csv):
+    info, data = await read_capture(client, "capture_info", capture_id=record.id)
+    digital = data["digital"]
+    manifest = json.loads((folder / "manifest.json").read_text())
+    assert digital["record"] == manifest["digital"]
+    changes = folder / "digital-changes.csv"
+    assert digital["paths_on_beamfind"] == {
+        "samples": str(folder / "digital.bin"),
+        "changes": str(changes) if has_csv else None,
     }
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            # Halfway to the next change, so the initial word costs an extra row.
-            "start_s": -1.234557891225e-100,
-            "stop_s": 0,
-        },
-    )
-    assert not result.is_error, text(result)
-    window = result.structured_content["digital"]
-    assert window["lines"] == [f"D{i}" for i in range(16)]
-    assert window["change_count"] == 249_999
-    assert window["index"] == list(range(1_000_000, 1_000_558))
-    assert window["changed"] == ["0x0000"] + ["0xffff"] * 557
-    assert window["word"][:2] == ["0xffff", "0x0000"]
-    assert window["path_on_beamfind"] == str(folder / "digital.bin")
-    assert len(result.model_dump_json()) < 30_000
+    assert "Beamfind" in text(info) and "digital" in text(info)
+    assert "volts" not in json.dumps(digital) and "preview" not in digital
+    return info, digital
 
 
-async def test_digital_window_redirects_individual_lines(bench):
-    _, _, client = bench
-    record = save_digital(bench, [0, 8])
-    result = await client.call_tool(
+async def digital_window(client, record, start, stop, **options):
+    result, data = await read_capture(
+        client,
         "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "D3",
-            "start_s": -1,
-            "stop_s": 1,
-        },
+        capture_id=record.id,
+        channel="digital",
+        start_s=start,
+        stop_s=stop,
+        **options,
     )
-    assert result.is_error and 'channel="digital"' in text(result)
+    assert data["mode"] == "digital"
+    assert not {"volts", "times_s", "buckets", "preview"} & data.keys()
+    return result, data["digital"]
+
+
+def window_rows(window):
+    columns = (window["index"], window["time_s"], window["word"], window["changed"])
+    return list(zip(*columns, strict=True))
 
 
 async def test_digital_reads_verify_the_sample_checksum_even_with_a_change_list(bench):
     app, _, client = bench
     record = save_digital(bench, [0, 8])
-    info = await client.call_tool("capture_info", {"capture_id": record.id})
-    assert not info.is_error, text(info)
-    assert (
-        info.structured_content["digital"]["summary"]["first_changes"][0]["word"]
-        == "0x0008"
-    )
-    window = await digital_window(client, record, -1, 1)
+    _, data = await read_capture(client, "capture_info", capture_id=record.id)
+    assert data["digital"]["summary"]["first_changes"][0]["word"] == "0x0008"
+    _, window = await digital_window(client, record, -1, 1)
     assert window["word"] == ["0x0000", "0x0008"]
 
     (app.capture_store.root / record.id / "digital.bin").write_bytes(bytes(4))
@@ -872,91 +715,11 @@ async def test_digital_reads_hold_the_record_off_the_event_loop(bench, monkeypat
         return load(capture_id, channel)
 
     monkeypatch.setattr(store, "load", load_while_pruning)
-    info = await client.call_tool("capture_info", {"capture_id": record.id})
-    assert not info.is_error, text(info)
-    window = await digital_window(client, record, -1, 1)
+    await read_capture(client, "capture_info", capture_id=record.id)
+    _, window = await digital_window(client, record, -1, 1)
     assert window["word"] == ["0x0008"]
     assert reads == ["digital", "digital"]
     assert store.prune() == [record.id]
-
-
-@pytest.mark.parametrize(("t0", "edge"), [(49.99999, 5), (49.95, 3)])
-async def test_listed_and_computed_endpoints_keep_the_same_edge(bench, t0, edge):
-    app, _, client = bench
-    dt = 1.25e-9
-    record = save_digital(bench, [0] * edge + [8, 0], t0=t0, dt=dt, asked=["D3"])
-    with (app.capture_store.root / record.id / "digital-changes.csv").open() as file:
-        _, rising, _ = csv.DictReader(file)
-    listed = float(rising["time_s"])
-    computed = t0 + edge * dt
-    assert listed != computed
-    start, stop = sorted((listed, computed))
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            "start_s": start,
-            "stop_s": stop,
-        },
-    )
-    assert not result.is_error, text(result)
-    window = result.structured_content["digital"]
-    assert window["index"] == [edge]
-    assert window["time_s"] == [listed]
-    assert window["word"] == window["changed"] == ["0x0008"]
-    assert window["change_count"] == result.structured_content["points"] == 1
-
-
-async def test_digital_window_between_samples_has_zero_points(bench):
-    _, _, client = bench
-    record = save_digital(bench, [0, 8, 0])
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            "start_s": -0.09,
-            "stop_s": -0.01,
-        },
-    )
-    assert not result.is_error, text(result)
-    window = result.structured_content["digital"]
-    assert window["index"] == [1]
-    assert window["word"] == ["0x0008"] and window["changed"] == ["0x0000"]
-    assert window["change_count"] == result.structured_content["points"] == 0
-
-
-@pytest.mark.parametrize(
-    ("start", "stop"), [(-1, 0), (0, 1), (-1, 1), (-2, -1), (1, 2), (-0.2, 0.2)]
-)
-async def test_digital_window_reports_the_record_range(bench, start, stop):
-    _, _, client = bench
-    record = save_digital(bench, [0, 8, 0, 8, 0])
-    result = await client.call_tool(
-        "capture_window",
-        {
-            "capture_id": record.id,
-            "channel": "digital",
-            "start_s": start,
-            "stop_s": stop,
-        },
-    )
-    assert not result.is_error, text(result)
-    notes = result.structured_content["notes"]
-    if start < -0.2 or stop > 0.2:
-        assert "outside" in text(result)
-        assert "-0.2 s to 0.2 s" in " ".join(notes)
-    else:
-        assert notes == []
-
-
-async def test_digital_window_names_saved_lines_in_request_order(bench):
-    _, _, client = bench
-    record = save_digital(bench, [0xFFFF, 0])
-    for start, stop in [(-0.2, -0.1), (1, 2)]:
-        window = await digital_window(client, record, start, stop)
-        assert window["lines"] == ["D15", "D3"]
 
 
 async def test_digital_window_explains_bit_positions(bench):
@@ -967,18 +730,6 @@ async def test_digital_window_explains_bit_positions(bench):
     assert "unlisted line always reads 0" in description
 
 
-async def test_digital_window_refuses_an_unsaved_line(bench):
-    _, _, client = bench
-    record = save_digital(bench, [0xFFFF, 0])
-    result = await client.call_tool(
-        "capture_window",
-        {"capture_id": record.id, "channel": "D11", "start_s": -1, "stop_s": 1},
-    )
-    assert result.is_error
-    assert "D11 was not saved" in text(result)
-    assert "D15, D3" in text(result) and 'channel="digital"' in text(result)
-
-
 async def test_analog_window_schema_keeps_null_defaults(bench):
     _, _, client = bench
     tools = {item.name: item for item in (await client.list_tools()).tools}
@@ -987,3 +738,172 @@ async def test_analog_window_schema_keeps_null_defaults(bench):
         assert fields[field]["default"] is None
     record = save_digital(bench, [0, 8])
     await digital_window(client, record, -0.2, -0.1)
+
+
+@pytest.mark.parametrize(
+    "line", [pytest.param("D3", id="saved"), pytest.param("D11", id="unsaved")]
+)
+async def test_digital_window_refuses_individual_lines(bench, line):
+    _, _, client = bench
+    record = save_digital(bench, [0xFFFF, 0])
+    result = await client.call_tool(
+        "capture_window",
+        {"capture_id": record.id, "channel": line, "start_s": -1, "stop_s": 1},
+    )
+    assert result.is_error and 'channel="digital"' in text(result)
+    if line == "D11":
+        assert "D11 was not saved" in text(result)
+        assert "D15, D3" in text(result)
+
+
+# Expected rows for the two requested lines. A word held from before the
+# window has the same index and value as the edge, with a zero change mask.
+INITIAL = (0, -0.2, "0x0000", "0x0000")
+RISE = (1, -0.1, "0x8008", "0x8008")
+HELD_BOTH = (1, -0.1, "0x8008", "0x0000")
+CLOCK_FALL = (2, 0.0, "0x0008", "0x8000")
+HELD_DATA = (2, 0.0, "0x0008", "0x0000")
+DATA_FALL = (4, 0.2, "0x0000", "0x0008")
+
+
+@pytest.mark.parametrize(
+    ("start", "stop", "points", "rows"),
+    [
+        pytest.param(
+            -0.01, 0.1, 2, [HELD_BOTH, CLOCK_FALL], id="masked-held-word-then-edge"
+        ),
+        pytest.param(-0.09, -0.01, 0, [HELD_BOTH], id="between-samples"),
+        pytest.param(0.01, 0.03, 0, [HELD_DATA], id="held-after-falling-edge"),
+        pytest.param(0.01, 0.1, 1, [HELD_DATA], id="only-unrequested-line-moves"),
+        pytest.param(-1, 0, 3, [INITIAL, RISE, CLOCK_FALL], id="starts-before-record"),
+        pytest.param(0, 1, 3, [CLOCK_FALL, DATA_FALL], id="ends-after-record"),
+        pytest.param(
+            -1, 1, 5, [INITIAL, RISE, CLOCK_FALL, DATA_FALL], id="extends-both-ends"
+        ),
+        pytest.param(
+            -0.2, 0.2, 5, [INITIAL, RISE, CLOCK_FALL, DATA_FALL], id="exact-record"
+        ),
+        pytest.param(-1, -0.21, 0, [], id="wholly-before"),
+        pytest.param(0.21, 1, 0, [], id="wholly-after"),
+        pytest.param(1e-9, 1e-9, 1, [CLOCK_FALL], id="trigger-tolerance"),
+    ],
+)
+async def test_digital_window_contents(bench, start, stop, points, rows):
+    _, _, client = bench
+    record = save_digital(bench, [0, 0xFFFF, 0x1008, 0x0008, 0x1000])
+    result, window = await digital_window(client, record, start, stop)
+    assert window["lines"] == ["D15", "D3"]
+    assert result.structured_content["points"] == points
+    assert window_rows(window) == rows
+    assert window["change_count"] == sum(row[3] != "0x0000" for row in rows)
+    notes = result.structured_content["notes"]
+    if start < -0.2 or stop > 0.2:
+        assert "outside" in text(result)
+        assert "-0.2 s to 0.2 s" in " ".join(notes)
+    else:
+        assert notes == []
+    if not rows:
+        assert "no word" in text(result)
+
+
+@pytest.mark.parametrize(
+    ("t0", "dt", "edge"),
+    [
+        pytest.param(-0.2, 0.1, None, id="listed-around-trigger"),
+        pytest.param(50.0, 1.25e-9, None, id="listed-after-delay"),
+        pytest.param(49.99999, 1.25e-9, 5, id="listed-start-computed-stop"),
+        pytest.param(49.95, 1.25e-9, 3, id="computed-start-listed-stop"),
+    ],
+)
+async def test_digital_window_matches_listed_edges(bench, t0, dt, edge):
+    app, _, client = bench
+    if edge is None:
+        record = save_digital(bench, [0, 8, 0x8000, 0, 8], t0=t0, dt=dt)
+    else:
+        record = save_digital(bench, [0] * edge + [8, 0], t0=t0, dt=dt, asked=["D3"])
+    with (app.capture_store.root / record.id / "digital-changes.csv").open() as file:
+        rows = list(csv.DictReader(file))
+
+    spans = [(1, 3), (1, 1), (3, 3), (2, 4)] if edge is None else [(1, 1)]
+    for first, last in spans:
+        start, stop = float(rows[first]["time_s"]), float(rows[last]["time_s"])
+        if edge is not None:
+            assert len(rows) == 3
+            computed = t0 + edge * dt
+            assert start != computed
+            start, stop = sorted((start, computed))
+        result, window = await digital_window(client, record, start, stop)
+        expected = rows[first : last + 1]
+        assert window["change_count"] == len(expected)
+        assert window["index"] == [int(r["index"]) for r in expected]
+        assert window["time_s"] == [float(r["time_s"]) for r in expected]
+        assert window["word"] == [r["word"] for r in expected]
+        assert window["changed"] == [r["changed"] for r in expected]
+        if edge is not None:
+            assert result.structured_content["points"] == 1
+            assert window["index"] == [edge]
+            assert window["word"] == window["changed"] == ["0x0008"]
+    if t0 == 50.0:
+        # Between the rounded list time and the true time of sample 1.
+        _, before = await digital_window(client, record, t0, 50.00000000122)
+        assert before["index"] == [0] and before["change_count"] == 0
+
+
+@pytest.mark.parametrize(
+    ("state", "start", "indices", "count"),
+    [
+        pytest.param("written", -0.2, [0, 1, 2], 4, id="csv-initial-word"),
+        pytest.param("written", -0.1, [1, 2], 4, id="csv-initial-edge"),
+        pytest.param("missing", -0.2, [0, 1, 2], 4, id="missing-csv-initial-word"),
+        pytest.param("missing", -0.1, [1, 2], 4, id="missing-csv-initial-edge"),
+        # Halfway to the next change, so the initial word costs an extra row.
+        pytest.param(
+            "too busy",
+            -1.234557891225e-100,
+            range(1_000_000, 1_000_558),
+            249_999,
+            id="busy-default-limit",
+        ),
+    ],
+)
+async def test_digital_window_change_limit(bench, state, start, indices, count):
+    app, _, client = bench
+    if state == "too busy":
+        words = np.tile(np.array([0xFFFF, 0], dtype="<u2"), 625_000)
+        record = save_digital(
+            bench,
+            words,
+            t0=-1.23456789123e-100,
+            dt=1e-111,
+            asked=[f"D{i}" for i in range(16)],
+        )
+        stop, options = 0, {}
+    else:
+        # Unrequested activity in the omitted tail, then an edge past the stop.
+        record = save_digital(bench, [0, 8, 0, 8, 0x108, 0, 8])
+        stop, options = 0.3, {"max_points": 2}
+    folder = app.capture_store.root / record.id
+    csv_path = folder / "digital-changes.csv"
+    if state == "missing":
+        csv_path.unlink()
+    if state != "written":
+        assert not csv_path.exists()
+        info, digital = await digital_info(client, record, folder, has_csv=False)
+        assert state in text(info) and "digital.bin" in text(info)
+        if state == "too busy":
+            assert digital["record"]["changes"] == {
+                "state": "too busy",
+                "rows": 1_250_000,
+            }
+
+    result, window = await digital_window(client, record, start, stop, **options)
+    path = csv_path if state == "written" else folder / "digital.bin"
+    assert window["index"] == list(indices)
+    assert window["change_count"] == count
+    assert window["path_on_beamfind"] == str(path)
+    assert "not shown" in text(result) and "Beamfind" in text(result)
+    if state == "too busy":
+        assert window["lines"] == [f"D{i}" for i in range(16)]
+        assert window["changed"] == ["0x0000"] + ["0xffff"] * 557
+        assert window["word"][:2] == ["0xffff", "0x0000"]
+        assert len(result.model_dump_json()) < 30_000

@@ -108,48 +108,72 @@ def summarize(words, asked, rows, *, dt=0.1):
     return digital_summary(np.asarray(words, dtype="<u2"), digital)
 
 
+ALL_LINES = [f"D{i}" for i in reversed(range(16))]
+# Per line, expect transitions, fraction high, and the first edge if any.
+LOW = (0, 0, None)
+HIGH = (0, 1, None)
+
+
 @pytest.mark.parametrize(
-    ("dt", "rate", "span"),
+    ("words", "asked", "rows", "timing", "levels", "changes"),
     [
-        (1e-9, 1_000_000_000, 3e-9),
-        (7.12345678912345e-9, 140381282.515, 2.13703703674e-8),
+        pytest.param(
+            # D8 moves on its own at index 1. D15 first rises at the trigger.
+            [5, 261, 4, 0x8004, 5],
+            ["D15", "D2", "D3", "D0"],
+            4,
+            (0.1, 10, 0.4),
+            [(2, 0.2, (0, "rising")), HIGH, LOW, (2, 0.6, (-0.1, "falling"))],
+            [
+                (2, -0.1, "0x0004", "0x0001"),
+                (3, 0.0, "0x8004", "0x8000"),
+                (4, 0.1, "0x0005", "0x8001"),
+            ],
+            id="steady-levels-and-first-edges",
+        ),
+        pytest.param(
+            [0, 0xFFFF] * 10,
+            ALL_LINES,
+            20,
+            (0.1, 10, 1.9),
+            [(19, 0.5, (-0.2, "rising"))] * 16,
+            [
+                (i, (i - 3) / 10, "0xffff" if i % 2 else "0x0000", "0xffff")
+                for i in range(1, 17)
+            ],
+            id="sixteen-lines-count-all-edges-show-first-sixteen",
+        ),
+        pytest.param(
+            [0] * 4,
+            ["D0"],
+            1,
+            (1e-9, 1_000_000_000, 3e-9),
+            [LOW],
+            [],
+            id="one-gigasample-per-second",
+        ),
+        pytest.param(
+            [0] * 4,
+            ["D0"],
+            1,
+            (7.12345678912345e-9, 140381282.515, 2.13703703674e-8),
+            [LOW],
+            [],
+            id="twelve-significant-digits",
+        ),
     ],
 )
-def test_digital_rate_and_span_use_twelve_significant_digits(dt, rate, span):
-    stats = summarize([0, 0, 0, 0], ["D0"], rows=1, dt=dt)
-    assert stats.dt_s == dt
-    assert stats.rate_hz == rate
-    assert stats.span_s == span
-
-
-def test_digital_levels_and_first_edges():
-    # D8 moves on its own at index 1. D15 first rises at the trigger.
-    stats = summarize([5, 261, 4, 0x8004, 5], ["D15", "D2", "D3", "D0"], rows=4)
-    assert stats.points == 5
-    assert (stats.span_s, stats.dt_s, stats.rate_hz) == (0.4, 0.1, 10)
-    assert [line.line for line in stats.lines] == ["D15", "D2", "D3", "D0"]
-    clock, high, low, data = stats.lines
-    assert (high.transitions, high.fraction_high, high.first_edge) == (0, 1, None)
-    assert (low.transitions, low.fraction_high, low.first_edge) == (0, 0, None)
-    assert (clock.label, clock.transitions, clock.fraction_high) == ("clock", 2, 0.2)
-    assert (clock.first_edge.time_s, clock.first_edge.direction) == (0, "rising")
-    assert (data.label, data.transitions, data.fraction_high) == ("data", 2, 0.6)
-    assert (data.first_edge.time_s, data.first_edge.direction) == (-0.1, "falling")
-    assert [(c.index, c.time_s, c.word, c.changed) for c in stats.first_changes] == [
-        (2, -0.1, "0x0004", "0x0001"),
-        (3, 0.0, "0x8004", "0x8000"),
-        (4, 0.1, "0x0005", "0x8001"),
-    ]
-
-
-def test_digital_summary_limits_changes_but_counts_all_edges():
-    asked = [f"D{i}" for i in reversed(range(16))]
-    stats = summarize([0, 0xFFFF] * 10, asked, rows=20)
+def test_digital_summary(words, asked, rows, timing, levels, changes):
+    dt, rate, span = timing
+    stats = summarize(words, asked, rows, dt=dt)
+    assert stats.points == len(words)
+    assert (stats.dt_s, stats.rate_hz, stats.span_s) == (dt, rate, span)
     assert [line.line for line in stats.lines] == asked
-    for line in stats.lines:
-        assert line.transitions == 19
-        assert line.fraction_high == 0.5
-        assert line.first_edge.time_s == -0.2
-        assert line.first_edge.direction == "rising"
-    assert [c.index for c in stats.first_changes] == list(range(1, 17))
-    assert all(c.changed == "0xffff" for c in stats.first_changes)
+    for line, expected in zip(stats.lines, levels, strict=True):
+        assert line.label == {"D0": "data", "D15": "clock"}.get(line.line)
+        edge = line.first_edge
+        first = None if edge is None else (edge.time_s, edge.direction)
+        assert (line.transitions, line.fraction_high, first) == expected, line.line
+    assert [
+        (c.index, c.time_s, c.word, c.changed) for c in stats.first_changes
+    ] == changes
