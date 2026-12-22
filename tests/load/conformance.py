@@ -1015,7 +1015,7 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert not any("Beamfind didn't turn" in n for n in status["notices"])
     for notices in (status["notices"], r.state.notices):
         assert any("OCP" in n and "trip" in n for n in notices)
-        assert any("0" in n and "no protection" in n for n in notices)
+        assert any("read 0. Zero may mean no protection." in n for n in notices)
     r.tap.answers[a.measure] = [a.clear_reply]
     r.tap.answers[a.levels["amps"]] = [a.low_level]
     assert not (await r.tool("load_input_off")).is_error
@@ -1032,14 +1032,8 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
         r.mark()
         result = await r.tool("load_configure", mode=mode, setpoint=value)
         assert not result.is_error, text(result)
-        assert r.sent == [
-            *first,
-            a.input,
-            a.select[mode],
-            a.mode,
-            a.set_value[mode],
-            a.setpoints[mode],
-        ]
+        changes = [a.select[mode], a.mode, a.set_value[mode], a.setpoints[mode]]
+        assert r.sent == [*first, a.input, *changes]
         assert result.structured_content["mode"] == mode
         assert result.structured_content["setpoint"] == value
         assert not r.sim.input_on and r.live == "off"
@@ -1053,10 +1047,13 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     assert r.sent == [a.input, a.mode, a.set_value["cr"], a.setpoints["cr"]]
 
     # A different read-back is never success, even if the load stayed silent.
+    advice = "The change was not applied. SHORT is on. Turn it off at the panel first."
     r.tap.answers[a.set_value["cr"]] = [b""]
+    r.tap.answers[a.short] = [a.on_reply]
     assert not (await r.tool("load_configure", setpoint=7500)).is_error
     refused = await r.tool("load_configure", setpoint=0.05)
     assert refused.is_error and "7500" in text(refused) and "0.05" in text(refused)
+    assert advice in text(refused)
     r.tap.answers.clear()
 
     # If a stop arrives after the mode write, finish just its read-back.
@@ -1073,7 +1070,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     r.mark()
     refused = await r.tool("load_configure", mode="cc", setpoint=2)
     assert refused.is_error
-    assert "not applied: SHORT is on; turn it off at the panel first" in text(refused)
+    assert f"The load's mode now reads cv. {advice}" in text(refused)
     assert r.sent[:5] == [a.remote, a.input, a.select["cc"], a.mode, a.short]
     assert a.set_value["cc"] not in r.sent
 

@@ -250,7 +250,7 @@ class LoadDriver(LoadHooks, Driver):
             return
         detail = None
         if value == 0:
-            detail = " read 0. The load accepts zero. It may mean no protection."
+            detail = " read 0. Zero may mean no protection."
         elif value > bound(self.policy(INPUT), field, self._rated()):
             detail = (
                 f" read {value:g}, above the bench limit. Beamfind sets it at"
@@ -908,6 +908,14 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=10,
         )
 
+    def _short_advice(self, ctx: SequenceContext) -> str:
+        """Report SHORT alongside a different read-back without assuming the cause."""
+        if ctx.turn_off_waiting or self.read_short(ctx) != "on":
+            return ""
+        return (
+            " The change was not applied. SHORT is on. Turn it off at the panel first."
+        )
+
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
         check = f"check what the load holds with {self.unit.name}_status"
         with ctx.report_writes_on_error(), self._sequence(ctx, "write"):
@@ -942,12 +950,8 @@ class LoadDriver(LoadHooks, Driver):
                 self.check_set(ctx, "mode")
                 if actual != mode:
                     why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
-                    if (
-                        actual is not None
-                        and not ctx.turn_off_waiting
-                        and self.read_short(ctx) == "on"
-                    ):
-                        why += " Mode change not applied: SHORT is on; turn it off at the panel first."
+                    if actual is not None:
+                        why += self._short_advice(ctx)
                     raise ToolError(why, next_step=check)
             readback = None
             if setting is not None:
@@ -963,11 +967,13 @@ class LoadDriver(LoadHooks, Driver):
                 self.check_set(ctx, "setpoint")
                 if not matches(value, readback, step):
                     shown = readback if readback is not None else "unknown"
-                    raise ToolError(
+                    why = (
                         f"Requested {mode} setpoint {args.setpoint}. The load's {mode}"
-                        f" setpoint now reads {shown}.",
-                        next_step=check,
+                        f" setpoint now reads {shown}."
                     )
+                    if readback is not None:
+                        why += self._short_advice(ctx)
+                    raise ToolError(why, next_step=check)
             return ConfigureResult(mode=mode, setpoint=readback)
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
