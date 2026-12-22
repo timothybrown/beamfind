@@ -791,6 +791,11 @@ async def _lower_the_limits(r):
     },
     sense={"answers": lambda a: {a.sense: [a.on_reply]}},
     program={"answers": lambda a: {a.program: [a.program_reply]}},
+    tripped={
+        "answers": lambda a: {a.measure: [a.trip_reply]},
+        "says": "The load reported high current. Switch the load off and on at its power"
+        " switch before you turn its input on again. No setting was sent",
+    },
     input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
     limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
 )
@@ -905,6 +910,12 @@ async def _status_reads_off(r):
     assert (await r.tool("load_status")).structured_content["input"] == "off"
 
 
+async def _shown_tripped(r, tool):
+    r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
+    assert not (await r.tool(tool)).is_error and r.live == "on"
+    r.tap.answers.clear()
+
+
 async def _taken_back_during_a_status(r):
     r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
     r.tap.after[r.adapter.measure] = r.adapter.take_panel
@@ -980,6 +991,17 @@ async def _taken_back_during_a_status(r):
         )
     },
     turn_off_waiting_after_a_change={"ends": _overtaken_by_a_turn_off},
+    trip_shown_by_a_status={"ends": partial(_shown_tripped, tool="load_status")},
+    trip_shown_by_a_preview={
+        "ends": partial(_shown_tripped, tool="load_preview_input_on")
+    },
+    trip_shown_by_a_direct_query={
+        "ends": partial(
+            _with_replies,
+            replies=lambda a: {a.measure: [a.trip_reply]},
+            call=lambda r: r.direct(r.adapter.measure),
+        )
+    },
     shut_off_during_a_status={
         "ends": partial(
             _with_replies,

@@ -404,6 +404,10 @@ class LoadDriver(LoadHooks, Driver):
     def _record_trips(
         self, ctx: SequenceContext, flags: dict[str, bool | None]
     ) -> None:
+        """Every reading of the trip flags comes here. One that is set ends the cover,
+        whatever the input reads: the load has shut itself off, or will read off soon."""
+        if trips_in(flags):
+            self._end_cover()
         for flag, active in flags.items():
             if active is None:
                 continue
@@ -1558,6 +1562,8 @@ class LoadDriver(LoadHooks, Driver):
             return " ".join(problems)
         if sample := self.read_measurements(ctx):
             self._record_trips(ctx, sample.trip_flags)
+            if tripped := trips_in(sample.trip_flags):
+                return f"The load reported {high(tripped)}. {SWITCH_IT}"
         return None
 
     def _change_live(
