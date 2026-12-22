@@ -2,17 +2,18 @@
 
 ## Read this first
 
-- **Know your instrument's stop action before you turn anything on.** On a Keithley supply, if the display shows **REM** (remote mode, where a computer has control and the panel ignores every key except **Menu**), press **Menu** first to return control to the panel. Then press **Output** once, but only if some channel's display shows readings rather than **OFF**: with the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16). The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once.
+**Learn this before you turn anything on. Output is a toggle: pressed while the outputs are off, it turns them on.** Menu doesn't switch the outputs.
 
-Keep Output Recall off and verify the output state after every power cycle. See the Keithley Series 2200 user manual, p. 20, for the setting.
+**To stop a Keithley 2220 or 2230 supply. Not sure what's on? Use the power switch,** which cuts every output at once. With Output Recall on, outputs come back on when you switch it on again. Otherwise:<br>
+**1.** If the display shows **REM** (remote mode, where a computer has control and the panel ignores every key except **Menu**), press **Menu** first to return control to the panel.<br>
+**2.** With the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16).<br>
+**3.** Press **Output** once, but only if some channel's display shows readings rather than **OFF**. The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on.
+
+**Keep Output Recall off, and check the outputs after every power-up.** With it on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut (Keithley Series 2200 user manual, p. 20).
 
 Beamfind includes the following note in the first result on each supply connection.
 
 > If Output Recall is on (Menu > User Settings), outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up; Beamfind can't read that setting.
-
-## Bench safety rules
-
-- **Know the stop action before you turn anything on.** On a Keithley supply, if the display shows REM, press Menu first to return the panel to local. Then press Output once, but only if some channel's display shows readings rather than OFF; with the outputs off, every channel's display shows OFF. The key toggles, so pressed with the outputs off it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once. With Output Recall on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut. Keep Output Recall off and check the outputs after power-up (Keithley Series 2200 user manual, pp. 7, 16 and 20).
 
 ## Using it
 

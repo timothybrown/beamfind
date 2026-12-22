@@ -1,14 +1,15 @@
 # Using the generator
 
-The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, p. 1). **Treat Trigger Out as live** even when CH1 reads off or `bench_safe` reports `all_off`. It can drive 0 to 3.5 V. Pulses stop in DC mode. Beamfind lists it under `fixed_outputs` in `afg_status` and `cannot_switch` after a stop.
+The AFG2021 has one switchable output, CH1 (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, p. 1). **Treat Trigger Out as live** even when CH1 reads off or `bench_safe` reports `all_off`. It can drive 0 to 3.5 V. Pulses stop in DC mode. The generator's power switch stops both outputs: each read 0 V on the AFG2021 we tested. Beamfind lists Trigger Out under `fixed_outputs` in `afg_status` and `cannot_switch` after a stop.
 
 ## Read this first
 
-- **To stop the AFG2021**, press **Cancel** twice if the panel is locked. Press **Channel On/Off** only if CH1 shows on. The key toggles. If you're unsure, switch off the generator (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 23 and 33). **Trigger Out can still drive 3.5 V with CH1 off.**
+**Learn this before you turn anything on. Channel On/Off is a toggle: pressed while CH1 is off, it turns it on.** Cancel doesn't switch the output.
 
-## Bench safety rules
-
-- **On the AFG2021**, follow the [panel stop instructions](#read-this-first). Treat Trigger Out as live even with CH1 off.
+**To stop a Tektronix AFG2021 generator. Not sure? Switch off the generator,** which stops CH1 and Trigger Out. Otherwise:<br>
+**1.** If the panel is locked, press **Cancel** twice.<br>
+**2.** Press **Channel On/Off** only if CH1 shows on. The key toggles (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 23 and 33).<br>
+**Trigger Out can still drive 3.5 V with CH1 off.**
 
 ## Set up a signal and turn it on
 

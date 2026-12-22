@@ -22,7 +22,15 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 
 ## Read this first
 
-- **To stop an OWON OEL15, OEL30 or OEL60 load**, look for the lock icon on its screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. Then press **On/Off** once, but only if the screen shows **ON**. That key toggles, and also turns the input on. If no lock icon shows, skip SHIFT: SHIFT then On/Off would lock the panel (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17). If you're unsure, disconnect the source. A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-for-a-bounded-envelope). **The input can keep drawing if Beamfind crashes, the lab machine sleeps or the USB link drops.** An [OEL85 stops differently](../INSTRUMENTS.md#owon-oel-owon_oel-driver).
+**Learn this before you turn anything on. On/Off is a toggle: pressed while the input is off, it turns it on.** SHIFT alone doesn't switch the input.
+
+**To stop an OWON OEL15, OEL30 or OEL60 load. Not sure? Disconnect the source,** or switch the load off, which stopped the current on the OEL1520 we tested. Otherwise:<br>
+**1.** Look for the lock icon on the screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. If it doesn't, skip this: SHIFT then On/Off would lock the panel.<br>
+**2.** Press **On/Off** once, but only if the screen shows **ON**. That key toggles, and also turns the input on (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17).
+
+The OEL85 isn't supported, and [stops differently](../INSTRUMENTS.md#owon-oel-owon_oel-driver).
+
+A stop at an unlocked panel [doesn't end a grant](safety.md#arming-one-approval-for-a-bounded-envelope). **The input can keep drawing if Beamfind crashes, the lab machine sleeps or the USB link drops.**
 
 ## Turn the load on
 
