@@ -13,12 +13,14 @@ from pathlib import Path
 from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
+from pydantic import BaseModel
+
+from beamfind.approval_text import checked_text_problem
 from beamfind.arming import LevelRange
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
 from beamfind.cover import Cover, CoverBook
 from beamfind.effects import Effect
-from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -1186,6 +1188,11 @@ class LoadDriver(LoadHooks, Driver):
 
     def _past_everything(self) -> str:
         return f"{PAST_EVERYTHING} If it can't confirm off: {self.panel_stop()}"
+
+    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
+        # While the service drains, only the safe route reaches a worker. At any other
+        # time this is an ordinary call, which another session's lease refuses.
+        return draining and isinstance(args, InputOffArgs)
 
     @tool(
         name="input_off",

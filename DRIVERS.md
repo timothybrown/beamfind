@@ -389,7 +389,8 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
   `quarantine_exit="safe"`.
 - Set `turn_off_suffix` if the turn-off tool isn't `output_off`. A load's is `input_off`. Setup
   uses it to name the tool in a refusal. The server recognizes those two names alone as an
-  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`.
+  instrument's own turn-off, so a third needs a change in `src/beamfind/server.py`. The driver's
+  `stops_on_safe_route` says which of its calls go past a lease or a restart, as `bench_safe` does.
 - Implement `panel_stop()` to return the stop action at the panel. `bench_safe` shows it when it
   can't reach the instrument.
 

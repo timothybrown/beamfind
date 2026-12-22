@@ -160,7 +160,6 @@ from beamfind.catalog.model import Catalog, load_catalog
 from beamfind.command_tools import command_tool_specs
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, UnitConfig
 from beamfind.effects import Effect
-from beamfind.generator.timer import BOOTTIME_REQUIRED, suspend_counting_clock
 from beamfind.instruments.base import Driver, DriverServices, ToolError
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError, public_id
@@ -171,12 +170,14 @@ from beamfind.registry import Registry
 from beamfind.scope.captures import CaptureRefused, CaptureStore
 from beamfind.scope.driver import ScopeDriver
 from beamfind.service_timer import (
+    BOOTTIME_REQUIRED,
     TIMER_AUTHORITY,
     TIMER_ITEM_S,
     TimerBook,
     TimerHooks,
     Wakeup,
     run_timer,
+    suspend_counting_clock,
 )
 from beamfind.setup_tools import (
     EDIT_RUNNING,
