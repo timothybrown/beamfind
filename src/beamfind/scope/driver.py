@@ -121,8 +121,6 @@ from beamfind.instruments.base import (
 from beamfind.journal import public_id
 from beamfind.numbers import Sentinel
 from beamfind.scope.capture import (
-    ARM_KEPT,
-    ARM_UNPUBLISHED,
     COUNT_SETTLE_S,
     LEASE_ENDED,
     MAX_SECONDS,
@@ -960,25 +958,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return LEASE_ENDED
         return None
 
-    def _put_back(self, ctx: SequenceContext, mode: str, *, stop: bool) -> bool | None:
-        """A cancel's clean-up: stop first if ``stop``, then put the arm's trigger
-        mode back, both as a clean-up's put-backs, so they go on a call cancelled
-        meanwhile. The run state read after the stop (None without one, or
-        unread): only False says the scope stopped."""
-        running: bool | None = None
+    def _put_back(self, ctx: SequenceContext, mode: str) -> None:
+        """A cancel's last write: put the arm's trigger mode back on a scope confirmed
+        stopped, as a clean-up's put-back, so it goes on a call cancelled
+        meanwhile."""
         with ctx.cleanup():
-            if stop:
-                _, running = self.stop_and_check(ctx)
             accepted = self.trigger_set(ctx, TriggerChange(mode=mode))
         if accepted.mode != mode:
             raise ToolError(
                 "couldn't confirm the original trigger mode was restored",
                 unit=self.unit.name,
             )
-        # Without ``stop``, the cancel put it back only once confirmed stopped.
-        if not stop or running is False:
-            self.trigger_put_back(ctx, mode)
-        return running
+        self.trigger_put_back(ctx, mode)
 
     def trigger_put_back(self, ctx: SequenceContext, mode: str) -> None:
         """An arm's trigger mode put back from Normal and confirmed, with the
@@ -1027,7 +1018,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     )
             if running is False:
                 self.end_arm("cancelled")
-                self._put_back(ctx, mode, stop=False)
+                self._put_back(ctx, mode)
             elif result is None:
                 ctx.note(
                     f"The arm is still pending: {unit} wasn't confirmed stopped, so"
@@ -2095,137 +2086,38 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 raise ToolError(
                     f"capture store failure ({error})", unit=unit
                 ) from error
-            # Set here, so the guard holds from the sequence's end; published
-            # only once the call's lease is known below. Watched from here too,
-            # whatever then becomes of the call (cancelled even before this
-            # returns): its first poll, this worker's own item, can only follow
-            # this item's end, which gives up the claim and sets its lease.
+            # Set and watched from here, whatever then becomes of the call (even
+            # cancelled before this returns). The first poll, this worker's own
+            # item, can only follow this item's end, which gives up the claim and
+            # sets its lease. If the lease is gone by then, the poll stops the
+            # scope, puts its trigger mode back and leaves a notice.
             self._set_arm(pending)
             made.append(pending)
             self._start_watch(call, pending)
             return out
 
         await self._prune(call, store)
-        try:
-            out = await self.sequence_call(
-                call,
-                take,
-                label="arm",
-                deadline_s=MAX_SECONDS,
-                writes=True,
-                before_framing=check_model,
-            )
-        except BaseException as error:
-            # The sequence's end failed after the arm (its error collection, or
-            # the call cancelled): nothing can be awaited here. An arm still
-            # current stays, guarded and watched (from take), for a fetch, a
-            # cancel or its lease's end to end; one that isn't is ended unsent.
-            if made:
-                if self._publish(call, made[0]) or self._keep(call, made[0]):
-                    error.add_note(ARM_KEPT.format(unit=unit))
-                elif self.end_arm("unpublished", expected=made[0]) is made[0]:
-                    error.add_note(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}.")
-            raise
-        pending = made[0]
-        await self._publish_arm(call, pending)
-        out.armed_wall = pending.armed_wall
-        return out
-
-    def _publish(self, call: CallContext, pending: PendingArm) -> bool:
-        """Record ``pending`` as it stands once ``<unit>_arm``'s sequence is over,
-        its claim given up and its automatic lease set, if the connection it ran
-        on is still current and its session holds the lease: the lease epoch
-        and ``armed_wall`` are taken now. Whether it was."""
-        unit = self.unit.name
-        if not (
-            self._arm_current(call, pending)
-            and self.services.holds_lease(unit, pending.session_key)
+        out = await self.sequence_call(
+            call,
+            take,
+            label="arm",
+            deadline_s=MAX_SECONDS,
+            writes=True,
+            before_framing=check_model,
+        )
+        pending = made[-1]
+        state = call.app.workers[unit].state
+        if (
+            not state.connected
+            or state.health is not Health.OK
+            or state.generation != pending.generation
         ):
-            return False
-        with self._arm_lock:
-            if self._pending_arm is not pending:
-                return False
-            pending.lease_epoch = self.services.lease_epoch(unit)
-            pending.armed_wall = self.services.wall()
-        return True
-
-    def _keep(self, call: CallContext, pending: PendingArm) -> bool:
-        """For a call that failed or was cancelled after its arm: keep
-        ``pending`` while its connection is current and no other lease or claim
-        has begun since the arm (its epoch unchanged), as while the worker still
-        holds this call's claim. Its lease epoch stays the claim's, which the
-        automatic lease keeps; a claim given up without one leaves the arm to
-        end as lost. Whether it was kept."""
-        unit = self.unit.name
-        if not self._arm_current(call, pending):
-            return False
-        with self._arm_lock:
-            if (
-                self._pending_arm is not pending
-                or self.services.lease_epoch(unit) != pending.lease_epoch
-            ):
-                return False
-            pending.armed_wall = self.services.wall()
-        return True
-
-    def _arm_current(self, call: CallContext, pending: PendingArm) -> bool:
-        state = call.app.workers[self.unit.name].state
-        return (
-            state.connected
-            and state.health is Health.OK
-            and state.generation == pending.generation
-        )
-
-    async def _publish_arm(self, call: CallContext, pending: PendingArm) -> None:
-        """Publish the arm (``_publish``). Otherwise nothing is recorded: the
-        scope is stopped and its mode put back if the connection still allows,
-        and the call refuses."""
-        unit = self.unit.name
-        if self._publish(call, pending):
-            return
-        current = self._arm_current(call, pending)
-        if self.end_arm("unpublished", expected=pending) is not pending:
-            raise ToolError(
-                f"{ARM_UNPUBLISHED}: it ended (fetched, cancelled or lost) before"
-                " the call returned",
-                unit=unit,
-            )
-        if not current:
-            raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
-
-        def clean(ctx: SequenceContext) -> bool | None:
-            if ctx.unit.generation != pending.generation:
-                raise ToolError(f"{ARM_UNPUBLISHED}. {MAY_BE_ARMED}", unit=unit)
-            return self._put_back(ctx, pending.trigger_mode_to_restore, stop=True)
-
-        mode = pending.trigger_mode_to_restore
-        try:
-            running = await self.sequence_call(
-                call,
-                clean,
-                label="arm clean-up",
-                deadline_s=SETUP_SEQUENCE_S,
-                writes=True,
-            )
-        except ToolError as error:
-            raise ToolError(
-                f"{ARM_UNPUBLISHED}, and its clean-up failed ({error.what})."
-                f" {MAY_BE_ARMED}",
-                unit=unit,
-            ) from error
-        if running is False:
-            raise ToolError(
-                f"{ARM_UNPUBLISHED}: the scope was stopped and its trigger mode put"
-                f" back ({mode})",
-                unit=unit,
-            )
-        read = "unreadable" if running is None else "still running"
-        raise ToolError(
-            f"{ARM_UNPUBLISHED}: a STOP was sent but the scope wasn't confirmed"
-            f" stopped (its run state read {read}); its trigger mode was put back"
-            f" ({mode}), and it may still be running",
-            unit=unit,
-        )
+            # Lost in the error read after the arm, which the worker recovered.
+            raise ToolError(f"{RECONNECTED}. {MAY_BE_ARMED}", unit=unit)
+        # A lease that ran out during the call gave way to this call's own.
+        pending.lease_epoch = self.services.lease_epoch(unit)
+        out.armed_wall = pending.armed_wall = self.services.wall()
+        return out
 
     @tool(
         name="fetch",

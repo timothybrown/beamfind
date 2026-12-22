@@ -1,7 +1,6 @@
 """An arm that outlasts its call: scope_arm leaves a Single waiting, scope_fetch
 takes its record, and every other write is refused in between."""
 
-import dataclasses
 import errno
 
 import pytest
@@ -170,22 +169,6 @@ async def test_replug_while_armed_loses_the_arm(bench):
         assert out.is_error and RECONNECTED in srv.text(out), srv.text(out)
         assert r.worker.state.generation > generation
         disarmed(r)
-
-
-async def test_an_arm_whose_lease_is_gone_as_it_returns_is_cleaned_up(bench):
-    # The lease manager says the session holds no lease once the claim is
-    # given up: the race with an expiry, without its timing.
-    async with bench() as r:
-        r.quiet()
-        r.driver._services = dataclasses.replace(
-            r.driver.services, holds_lease=lambda unit, session: False
-        )
-        text = await tool(
-            r, "scope_arm", channels=["CH4"], refusal="the arm wasn't recorded"
-        )
-        assert "stopped and its trigger mode put back" in text, text
-        assert r.driver.pending_arm is None
-        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
 
 
 async def test_a_write_after_a_replug_ends_the_lost_arm_and_goes_ahead(bench):

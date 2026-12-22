@@ -674,6 +674,27 @@ async def test_lease_end_disarms_with_notice(bench):
         assert r.store.list() == []
 
 
+async def test_lease_gone_as_the_arm_returns(bench):
+    """The lease ends between the arm's last item and its call's return: the
+    watch's first poll stops the scope and says so."""
+    async with bench() as r:
+        finished = r.worker._finished
+
+        def released(*args, **kwargs):
+            finished(*args, **kwargs)
+            r.app.leases.release(["scope"], r.session.token)
+
+        r.worker._finished = released
+        await arm(r)
+        r.worker._finished = finished
+        r.mark = len(r.tap.received)
+        await poll(r, kind="lease_end", restore_trigger_mode="auto")
+        assert [c for c in r.sent if "?" not in c][-2:] == [STOP, MODE]
+        disarmed(r)
+        notes = " ".join((await tool(r, "scope_status"))["notes"])
+        assert LEASE_ENDED in notes and STOPPED_NOTICE in notes
+
+
 async def test_completed_arm_never_fetched_is_cleaned_up_at_lease_end(bench):
     async with bench() as r:
         await armed(r)

@@ -120,14 +120,6 @@ LEASE_ENDED = (
     "the arm ended with the lease: its session no longer holds the scope, so its"
     " record wasn't taken; arm again"
 )
-ARM_UNPUBLISHED = (
-    "the arm wasn't recorded: its connection or lease changed as the call ended"
-)
-ARM_KEPT = (
-    "The arm is still pending, the scope armed in Normal trigger mode: take its"
-    ' record with {unit}_fetch, or cancel it with {unit}_configure and {{"run":'
-    " false}} alone."
-)
 MAY_BE_ARMED = (
     "Nothing was sent to stop it, so the scope may still be armed in Normal"
     " trigger mode"
