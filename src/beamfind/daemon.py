@@ -131,13 +131,7 @@ import anyio.to_thread
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
 from beamfind.bench_tools import held_since_read
-from beamfind.benchfile import (
-    KILL_AFTER_RENAME_ENV,
-    KILL_BEFORE_RENAME_ENV,
-    RESTART,
-    BenchFile,
-    describe_error,
-)
+from beamfind.benchfile import RESTART, BenchFile, describe_error
 from beamfind.config import BenchConfig, ConfigError, load_bench_bytes
 from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
@@ -482,9 +476,6 @@ def _checked(
             check=partial(check_bench, drivers_dir=drivers_dir),
             wall=wall,
             on_rename=on_rename,
-            kill_before_rename=simulate
-            and bool(os.environ.get(KILL_BEFORE_RENAME_ENV)),
-            kill_after_rename=simulate and bool(os.environ.get(KILL_AFTER_RENAME_ENV)),
         )
         writer.loaded(raw)
     try:

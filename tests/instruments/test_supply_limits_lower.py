@@ -620,17 +620,22 @@ async def test_lower_cancelled_after_the_intent(bench, session, monkeypatch, sta
         loop = asyncio.get_running_loop()
         paused = asyncio.Event()
         resume = threading.Event()
-        obj, name = {
-            "intent": (app.journal, "intent"),
-            "before rename": (app.bench_file, "_unmoved"),
-            "after rename": (app.bench_file, "_on_rename"),
+        # The commit reads the file twice, the second time just before the rename.
+        obj, name, turn = {
+            "intent": (app.journal, "intent", 1),
+            "before rename": (app.bench_file, "_still", 2),
+            "after rename": (app.bench_file, "_on_rename", 1),
         }[stage]
         step = getattr(obj, name)
+        calls = []
 
         def pause(*args, **kwargs):
-            step(*args, **kwargs)
-            loop.call_soon_threadsafe(paused.set)
-            assert resume.wait(5)
+            result = step(*args, **kwargs)
+            calls.append(name)
+            if len(calls) == turn:
+                loop.call_soon_threadsafe(paused.set)
+                assert resume.wait(5)
+            return result
 
         monkeypatch.setattr(obj, name, pause)
         task = asyncio.create_task(spec.handler(call, spec.input_model(limits=CHANGE)))

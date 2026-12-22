@@ -3,7 +3,6 @@
 import json
 import logging
 import math
-import os
 import threading
 
 import pytest
@@ -16,7 +15,6 @@ from beamfind.leases import (
     CLAIM_PURPOSE,
     GRACE_S,
     LEASES_FILE,
-    SETUP_MARKS_FILE,
     LeaseHeld,
     LeaseManager,
 )
@@ -43,6 +41,11 @@ def connect(manager: LeaseManager, *sessions: str) -> None:
     """Open a connection for each session, as every live caller has one."""
     for session in sessions:
         manager.connection_opened(session, f"conn-{session}")
+
+
+def disconnect(manager: LeaseManager, session: str) -> None:
+    """Close the connection ``connect`` opened, which saves the leases it holds."""
+    manager.connection_closed(session, f"conn-{session}")
 
 
 def write(manager: LeaseManager, unit: str, session: str, label: str = "A") -> None:
@@ -1237,9 +1240,10 @@ def test_a_leases_number_and_its_setup_mark_last_across_a_restart(
 ):
     """Plan 2's save before the first change (Task 16): the lease numbers, and
     which lease's setup was kept (``mark_setup_kept``), are saved with the
-    leases. A lease that lasts a restart keeps its number, so one whose setup
-    was kept isn't kept again and one whose setup wasn't still is; numbers go on
-    from where they were, so no later lease takes a number already marked."""
+    leases, a mark at the next save. A lease that lasts a restart keeps its
+    number, so one whose setup was kept isn't kept again and one whose setup
+    wasn't still is; numbers go on from where they were, so no later lease takes
+    a number already marked."""
     connect(manager, A, B)
     manager.reserve(["scope"], A, "A", 10, "capturing")
     manager.reserve(["dmm"], B, "B", 10, "logging")
@@ -1247,6 +1251,7 @@ def test_a_leases_number_and_its_setup_mark_last_across_a_restart(
     assert manager.setup_kept("scope") == 0
     manager.mark_setup_kept("scope", scope)
     assert manager.setup_kept("scope") == scope
+    disconnect(manager, A)
     reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
     assert reloaded.lease_epoch("scope") == scope
     assert reloaded.setup_kept("scope") == scope  # kept: not again
@@ -1269,7 +1274,6 @@ def test_a_leases_number_and_its_setup_mark_last_across_a_restart(
         {"epochs": {"scope": True}},
         {"epochs": {"scope": 1}},  # behind the mark: can't be the marked lease
         {"epochs": 7},
-        # Unreadable in both files (the marks' own file too, below).
         {"setup_kept": {"scope": "x"}, "epochs": {"scope": 2}},
     ],
 )
@@ -1285,6 +1289,7 @@ def test_a_lease_whose_number_cant_be_read_keeps_its_setup_again(
     manager.reserve(["scope"], A, "A", 10, "capturing")
     assert manager.lease_epoch("scope") == 2
     manager.mark_setup_kept("scope", 2)
+    disconnect(manager, A)
     path = tmp_path / LEASES_FILE
     data = json.loads(path.read_text())
     for key, value in damage.items():
@@ -1293,9 +1298,6 @@ def test_a_lease_whose_number_cant_be_read_keeps_its_setup_again(
         else:
             data[key] = value
     path.write_text(json.dumps(data))
-    if "setup_kept" in damage:
-        marks = tmp_path / SETUP_MARKS_FILE
-        marks.write_text(json.dumps({"version": 1, "setup_kept": {"scope": "x"}}))
     reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
     assert reloaded.set_aside is None
     assert reloaded.is_held("scope")
@@ -1310,126 +1312,6 @@ def test_a_lease_whose_number_cant_be_read_keeps_its_setup_again(
             reloaded.setup_kept("scope") == 0
         )
         reloaded.release(["scope"], A)
-
-
-def test_a_setup_mark_in_its_own_file_lasts_a_restart(manager, tmp_path, wall):
-    """The marks have their own file (Task 16, round 3), which the leases' file
-    may not have caught up with: the load takes the larger mark of the two, unit
-    by unit, and no lease number, then or later, is a marked one, even with the
-    leases' file gone."""
-    connect(manager, A)
-    manager.reserve(["scope", "dmm"], A, "A", 10, "capturing")
-    scope = manager.lease_epoch("scope")
-    manager.mark_setup_kept("scope", scope)
-    manager.mark_setup_kept("dmm", manager.lease_epoch("dmm"))
-    path = tmp_path / LEASES_FILE
-    data = json.loads(path.read_text())
-    # The leases' file as a save before the scope's mark left it, with a mark
-    # of the dmm's later than the marks' file has.
-    data["setup_kept"] = {"dmm": 5}
-    data["epochs"]["dmm"] = 5
-    path.write_text(json.dumps(data))
-    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
-    assert reloaded.lease_epoch("scope") == scope
-    assert reloaded.setup_kept("scope") == scope  # kept: not again
-    assert reloaded.setup_kept("dmm") == 5
-    # With the leases' file gone, the next lease is still past every mark.
-    path.unlink()
-    bare = LeaseManager(tmp_path, clock=wall.monotonic)
-    assert bare.setup_kept("scope") == scope
-    connect(bare, A)
-    bare.reserve(["scope"], A, "A", 10, "again")
-    assert bare.lease_epoch("scope") == scope + 1
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["{", '{"version": 9, "setup_kept": {"scope": 1}}', "[]", '{"version": 1}'],
-)
-def test_a_marks_file_that_cant_be_used_is_left_out(manager, tmp_path, wall, text):
-    """A marks file that can't be read or used loses its marks only: the leases
-    load, and a lease whose mark is lost keeps its setup again."""
-    connect(manager, A)
-    manager.reserve(["scope"], A, "A", 10, "capturing")
-    epoch = manager.lease_epoch("scope")
-    manager.mark_setup_kept("scope", epoch)
-    path = tmp_path / LEASES_FILE
-    data = json.loads(path.read_text())
-    data["setup_kept"] = {}  # saved before the mark
-    path.write_text(json.dumps(data))
-    (tmp_path / SETUP_MARKS_FILE).write_text(text)
-    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
-    assert reloaded.set_aside is None
-    assert reloaded.is_held("scope")
-    assert reloaded.lease_epoch("scope") == epoch
-    assert reloaded.setup_kept("scope") == 0
-
-
-MARK_CALLS = ("open", "write", "fsync", "replace", "unlink")
-
-
-@pytest.mark.parametrize("call", MARK_CALLS)
-def test_a_stalled_setup_mark_never_makes_a_lease_save_wait(
-    manager, tmp_path, monkeypatch, call
-):
-    """``mark_setup_kept`` writes its own file, under its own lock (Task 16,
-    round 3): a disk call that stalls there, whichever it is, leaves every lease
-    save free, so another session's reservation and claim go on at once, and a
-    lease check too. (For ``unlink``, the mark's rename fails, so its temporary
-    file is removed.)"""
-    connect(manager, A, B)
-    manager.reserve(["scope"], A, "A", 10, "capturing")
-    epoch = manager.lease_epoch("scope")
-    entered, resume, done = threading.Event(), threading.Event(), threading.Event()
-    real = {name: getattr(os, name) for name in MARK_CALLS}
-    marking = None
-
-    def stalling(name):
-        def stalled(*args, **kwargs):
-            if threading.current_thread() is marking:
-                if name == call and not entered.is_set():
-                    entered.set()
-                    assert resume.wait(5)
-                if call == "unlink" and name == "replace":
-                    raise OSError(28, "No space left on device")
-            return real[name](*args, **kwargs)
-
-        return stalled
-
-    for name in MARK_CALLS:
-        monkeypatch.setattr(os, name, stalling(name))
-
-    def others():
-        manager.reserve(["supply"], B, "B", 10, "logging")
-        manager.claim("dmm", B, "B")
-        done.set()
-
-    marker = threading.Thread(target=manager.mark_setup_kept, args=("scope", epoch))
-    other = threading.Thread(target=others, daemon=True)
-    marking = marker
-    marker.start()
-    try:
-        assert entered.wait(5), f"the mark never reached {call}"
-        other.start()
-        assert done.wait(2), f"a lease save waited on the mark's stalled {call}"
-        assert manager.try_hold("supply", 1.0) is not None
-        manager.check_write("scope", A)
-    finally:
-        resume.set()
-        marker.join(5)
-        if other.is_alive() or done.is_set():
-            other.join(5)
-    monkeypatch.undo()
-    assert manager.setup_kept("scope") == epoch
-    data = json.loads((tmp_path / LEASES_FILE).read_text())
-    assert set(data["leases"]) == {"scope", "supply"}
-    names = sorted(p.name for p in tmp_path.iterdir())
-    if call == "unlink":
-        assert names == [LEASES_FILE]
-    else:
-        assert names == sorted([LEASES_FILE, SETUP_MARKS_FILE])
-        marks = json.loads((tmp_path / SETUP_MARKS_FILE).read_text())
-        assert marks["setup_kept"] == {"scope": epoch}
 
 
 def test_try_hold_never_waits(manager):
@@ -1475,25 +1357,26 @@ def test_live_setup_id_requires_a_lease_and_survives_restart(manager, tmp_path, 
     assert reloaded.live_setup_id("scope") is None
 
 
-@pytest.mark.parametrize("damage", ["legacy", "bad id", "newer mark"])
+@pytest.mark.parametrize("damage", ["marks in two files", "bad id"])
 def test_unusable_setup_id_is_never_carried_forward(manager, tmp_path, wall, damage):
+    """An ID that isn't text is dropped, and its mark still counts. So is one in the
+    marks' own file, which an earlier version kept beside the leases: its mark is
+    in both."""
     connect(manager, A)
     write(manager, "scope", A)
     manager.mark_setup_kept("scope", 1, "first")
-    if damage == "newer mark":
-        path = tmp_path / LEASES_FILE
-        data = json.loads(path.read_text())
-        data["epochs"]["scope"] = data["setup_kept"]["scope"] = 2
+    disconnect(manager, A)
+    path = tmp_path / LEASES_FILE
+    data = json.loads(path.read_text())
+    ids = data.pop("setup_ids")
+    if damage == "bad id":
+        data["setup_ids"] = {"scope": 42}
     else:
-        path = tmp_path / SETUP_MARKS_FILE
-        data = json.loads(path.read_text())
-        if damage == "legacy":
-            del data["setup_ids"]
-        else:
-            data["setup_ids"]["scope"] = 42
+        marks = {"version": 1, "setup_kept": data["setup_kept"], "setup_ids": ids}
+        (tmp_path / "setup-kept.json").write_text(json.dumps(marks))
     path.write_text(json.dumps(data))
-    reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
-    assert reloaded.is_held("scope")
-    assert reloaded.live_setup_id("scope") is None
-    reloaded.mark_setup_kept("other", 1, "another")
-    assert LeaseManager(tmp_path, clock=wall.monotonic).live_setup_id("scope") is None
+    for _ in range(2):  # as loaded, and as that load saved it
+        reloaded = LeaseManager(tmp_path, clock=wall.monotonic)
+        assert reloaded.is_held("scope")
+        assert reloaded.setup_kept("scope") == 1
+        assert reloaded.live_setup_id("scope") is None

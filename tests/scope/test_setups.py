@@ -1485,10 +1485,11 @@ async def mixed_bench(tmp_path):
 async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
     tmp_path, short_socket_path, monkeypatch, route
 ):
-    """The mark that a lease's setup was kept is saved to its own file on the
-    scope's worker. A disk that stalls that save (here its rename) holds up only
-    the scope: a supply's output_off, and bench_safe on a new connection, still
-    turn CH1 off meanwhile (Sol's re-review)."""
+    """The mark that a lease's setup was kept is made on the scope's worker, and
+    saves nothing itself. A scope that stalls there, or on a disk write of the
+    leases before its own write goes, holds up only the scope: a supply's
+    output_off, and bench_safe on a new connection, still turn CH1 off meanwhile
+    (Sol's re-review)."""
     import test_connection as conn
     from hello_fixture import hello_line
 
@@ -1502,19 +1503,30 @@ async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
         scope_thread = app.workers["scope"]._thread
         real_replace = leases.os.replace
 
-        def replace(src, dst):
-            # The marks file's rename only (os is one module: the setup store's
-            # renames come here too), on the scope's worker.
-            if (
-                os.path.basename(dst) == leases.SETUP_MARKS_FILE
-                and threading.current_thread() is scope_thread
-                and not entered.is_set()
-            ):
+        def stall():
+            if threading.current_thread() is scope_thread and not entered.is_set():
                 entered.set()
-                assert resume.wait(8), "the test didn't release the stalled save"
+                assert resume.wait(8), "the test didn't release the stalled mark"
+
+        def replace(src, dst):
+            # The leases' rename only: os is one module, so the setup store's
+            # renames come here too.
+            if os.path.basename(dst) == leases.LEASES_FILE:
+                stall()
             real_replace(src, dst)
 
+        def mark(*args):
+            services.mark_setup_kept(*args)
+            stall()
+
+        driver = app.drivers["scope"]
+        services = driver.services
         monkeypatch.setattr(leases.os, "replace", replace)
+        monkeypatch.setattr(
+            driver,
+            "_services",
+            dataclasses.replace(services, mark_setup_kept=mark),
+        )
 
         async def off():
             if route == "supply_output_off":
@@ -1539,7 +1551,7 @@ async def test_a_stalled_setup_mark_never_holds_up_a_turn_off(
         try:
             await srv.wait_for(entered.is_set)
             traffic = commands(scope)[start:]
-            assert SAVE in traffic  # the save's mark is what stalled
+            assert SAVE in traffic  # the mark after it is what stalled
             assert not any(t.startswith("CH1:SCAle ") for t in traffic)
             turning_off = asyncio.ensure_future(off())
             with anyio.move_on_after(3):
