@@ -2,6 +2,7 @@
 
 import itertools
 import re
+import sys
 import tempfile
 import threading
 import time
@@ -17,6 +18,7 @@ import pytest
 import test_server as srv
 from conftest import WALL_START, FakeClock
 from generator_check import GeneratorLog, assert_generator_safe
+from hypothesis import Phase, settings
 from hypothesis import strategies as st
 from hypothesis.internal.observability import PredicateCounts
 from hypothesis.stateful import (
@@ -25,15 +27,16 @@ from hypothesis.stateful import (
     invariant,
     precondition,
     rule,
+    run_state_machine_as_test,
 )
+from load_check import LoadLog, assert_load_safe
 from meter_check import MeterLog, assert_meter_safe
-from scope.capture_observer import NOTE, Observer
+from scope.capture_observer import NOTES, Observer
 from scope.conformance import DeviceTap
 from scope.test_on_screen import STOPPED, ZERO
 from scope.xfails import assert_no_findings, finding_xfail, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
-    PANEL_NOTE,
     STOPPED_WARNING,
     WINDOW_NOTE,
     ArmWindow,
@@ -43,6 +46,8 @@ from scope_oracle import (
     ScopeSequence,
     ToolOutcome,
     WriteEvent,
+    _units,
+    kept_words,
 )
 from test_safety_property import SETTINGS, _call_as, machine_settings
 
@@ -57,14 +62,21 @@ from beamfind.scope.capture import COUNT_SETTLE_S
 from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
+from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
-from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
+from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "deploy/bench.example.toml"
 STATE_ROOT: Path | None = None
-CHANNELS = st.sampled_from([["CH4"], ["CH1"], ["CH4", "CH2"]])
+# "digital" is every line that is on.
+CHANNELS = st.sampled_from(
+    [["CH4"], ["CH1"], ["CH4", "CH2"], ["D0"], ["D8", "CH1"], ["digital"]]
+)
+ON_SCREEN = st.sampled_from([["CH4"], ["D0"], ["D8", "CH4"], ["digital"]])
+NO_LINE = "no digital line is on"
+LINE_OFF = re.compile("(D[0-9]+) is off, so its samples can't be used")
 TIMEOUT = st.sampled_from([0, 1, 4])
 POLICY = st.sampled_from(["error", "force"])
 RUN = "ACQuire:STATE RUN"
@@ -227,6 +239,46 @@ AFG_DIRECT = (
     "SOURce1:FREQuency 2000",
 )
 
+# The example bench's load, limited to 30 V, 2 A and 30 W, on a source of 5 V, and what
+# the load rule picks from (``ScopeBench.load``).
+LOAD_UNIT = load_bench(EXAMPLE).units["load"]
+LOAD_ACTIONS = (
+    "status",
+    "configure",
+    "on",
+    "steps",
+    "steps",
+    "armed_on",
+    "armed_on",
+    "off",
+    "safe",
+    "panel",
+    "panel",
+    "trip",
+    "deadline",
+    "deadline",
+    "lost_reply",
+    "on_unconfirmed",
+)
+LOAD_ON = (
+    {"mode": "cc", "setpoint": 0.1},
+    {"mode": "cc", "setpoint": 0.1, "max_volts": 7, "max_amps": 0.15},
+    {"mode": "cv", "setpoint": 4},
+    {"mode": "cr", "setpoint": 47},
+    {"mode": "cp", "setpoint": 0.4},
+)
+# Inside a cover, outside it, or with the input off only.
+LOAD_CONFIGURE = (
+    {"setpoint": 0.05},
+    {"setpoint": 0.105},
+    {"setpoint": 0.5},
+    {"setpoint": 5.6},
+    {"mode": "cv", "setpoint": 4.5},
+    {"mode": "cc"},
+)
+LOAD_GRANTS = ({"volts": 6, "amps": 0.2}, {"volts": 30, "amps": 2})
+LOAD_LOSES = ("load_status", "load_configure", "load_input_off", "bench_safe")
+
 
 def meter_path(primary, secondary, op):
     """The current_path value a meter_current_path call's ``op`` has, on displays
@@ -256,11 +308,16 @@ def meter_path(primary, secondary, op):
 
 @cache
 def resets_count(command):
-    # Ask the simulator's own setting handler on a separate, stopped scope.
+    # Ask the simulator's own setting handler on two separate scopes, one stopped
+    # and one running: a digital line's switch resets only a running scope.
     # A reset schedules a zero even when the setting had the requested value.
-    sim = SimMSO2000(clock=lambda: 0.0)
-    sim.turn(*command.split(" ", 1))
-    return any(value == 0 for _, value in sim._counts)
+    stopped = SimMSO2000(clock=lambda: 0.0)
+    stopped.turn(*command.split(" ", 1))
+    running = SimMSO2000(clock=lambda: 0.0)
+    running.press_run()
+    running._counts.clear()
+    running.turn(*command.split(" ", 1))
+    return any(value == 0 for _, value in stopped._counts + running._counts)
 
 
 # Hypothesis checks the precondition before it draws the arguments. Separate
@@ -273,6 +330,11 @@ CONFIGURATIONS = [
     ({"channels": {"CH2": {"enabled": True}}}, "SELect:CH2 ON"),
     ({"acquisition": {"mode": "average", "averages": 2}}, "ACQuire:MODe AVERAGE"),
     ({"acquisition": {"mode": "sample"}}, "ACQuire:MODe SAMPLE"),
+    ({"digital": {"lines": {"D8": {"enabled": True}}}}, "SELect:D8 ON"),
+    (
+        {"digital": {"lines": {"D0": {"enabled": False}, "D8": {"enabled": False}}}},
+        "SELect:D0 OFF",
+    ),
 ]
 RESET = [args for args, write in CONFIGURATIONS if resets_count(write)]
 PRESERVE = [args for args, write in CONFIGURATIONS if not resets_count(write)]
@@ -293,6 +355,7 @@ class History(Observer):
         self.sim, self.clock, self.session = sim, clock, session
         self.meter = None  # the meter's observation log (``ScopeBench.meter_log``)
         self.afg = None  # the generator's (``ScopeBench.afg_log``)
+        self.load = None  # the load's (``ScopeBench.load_log``)
         self.order = itertools.count().__next__
         self.ports = set()
         self.syncs = []
@@ -337,8 +400,9 @@ class History(Observer):
         transact = SequenceContext._transact
 
         def meter(ctx, text, transaction):
-            # The meter's own branch: a session's set counts as its write once
-            # sent, unless the meter refused it; framing and reads never do.
+            # The meter's branch: a session's set counts as its write once sent,
+            # unless it was refused or ran out of time first; framing and reads
+            # never do.
             transport = ctx.transport
             counts = (
                 ctx.authority.session == session.token
@@ -359,10 +423,10 @@ class History(Observer):
                 self.history.other_writes.append(write)
             return reply
 
-        def generator(ctx, text, transaction):
-            # The generator's own branch, as the meter's, and its service timer's
-            # turn-off, which no session sent, counted as every session's: unless
-            # it never went out (as the timer's own stamp).
+        def timed(ctx, text, transaction):
+            # The generator's and the load's branch: as the meter's, and their service
+            # timer's turn-off, which no session sent, counted as every session's:
+            # unless it never went out (as the timer's own stamp).
             transport = ctx.transport
             timer = ctx.authority.session is None and ctx._item.label == TIMER_LABEL
             counts = (
@@ -371,7 +435,7 @@ class History(Observer):
                 and not (ctx._worker_io or ctx._framing)
                 and not (transport is not None and transport.poisoned)
             )
-            write = (clock.wall(), "afg", session.public_id, ctx._item.label)
+            write = (clock.wall(), ctx.unit.name, session.public_id, ctx._item.label)
             try:
                 reply = transact(ctx, text, **transaction)
             except InstrumentRefused, DeadlineExceeded:
@@ -386,12 +450,13 @@ class History(Observer):
 
         def observed(ctx, text, **transaction):
             # Only the scope's transactions belong to its command log. Other
-            # instruments can still supply a stimulus for a capture: the meter's
-            # through its own branch, which counts only what the meter accepted.
+            # instruments can still supply a stimulus for a capture: the meter, the
+            # generator and the load through their own branches, which count only what
+            # was accepted.
             if ctx.unit.name == "meter":
                 return meter(ctx, text, transaction)
-            if ctx.unit.name == "afg":
-                return generator(ctx, text, transaction)
+            if ctx.unit.name in ("afg", "load"):
+                return timed(ctx, text, transaction)
             if (
                 ctx.unit.name == "supply"
                 and ctx.authority.session == session.token
@@ -412,6 +477,7 @@ class History(Observer):
             sequence = self.history.sequences[name]
             previous = self.command
             wall, order = clock.wall(), self.order()
+            lease = self.lease()
             try:
                 return transact(ctx, text, **transaction)
             finally:
@@ -420,6 +486,13 @@ class History(Observer):
                     sequence.commands += (seq,)
                     if ctx._framing:
                         sequence.framing |= {seq}
+                    elif (
+                        name == getattr(self, "call", None)
+                        and sequence.lease is None
+                        and any(not unit.query for unit in _units(text))
+                    ):
+                        # A call's first write. The lease can run out before its end.
+                        sequence.lease = lease
                 elif sim.stalled:
                     self.history.writes.append(
                         WriteEvent(wall, self.sim.connection, text, name, order)
@@ -519,7 +592,8 @@ class History(Observer):
         h = self.history
         seq = h.sequences[self.call]
         seq.end_wall, seq.end_order = self.clock.wall(), self.order()
-        seq.lease = self.lease()
+        if seq.lease is None:  # it wrote nothing
+            seq.lease = self.lease()
         commands = set(seq.commands)
         events = [
             (i, e)
@@ -570,7 +644,8 @@ class History(Observer):
             ch, acquisition = d["source"], d["acquisition"]
             h.transfers.append((key, ch, str(acquisition or "")))
             h.transfer_commands[key, ch] = d["seq"]
-            if acquisition is not None:
+            # The oracle reads the digital lines from the record itself.
+            if acquisition is not None and ch != "DIG":
                 source = next(r for r in self.sim.acquisitions if r.id == acquisition)
                 codes = self.sim._record_codes(source, ch)
                 if source.mode == "AVE":
@@ -580,8 +655,8 @@ class History(Observer):
                 h.record_codes[acquisition, ch] = codes
         notes, warnings = [], []
         for note in data["notes"]:
-            if note == NOTE:
-                notes.append(PANEL_NOTE)
+            if note in NOTES:
+                notes.append(NOTES[note])
             if "falls inside that window" in note:
                 notes.append(WINDOW_NOTE)
         for warning in data["warnings"]:
@@ -595,6 +670,10 @@ class History(Observer):
         if data["stimulus"]:
             unit, at, label = data["stimulus"]
             stimulus = (at, unit, self.session.public_id, label)
+        lines = {}
+        if (digital := record.digital) is not None:
+            lines["lines"] = digital.lines.asked
+            lines["line_times"] = digital.t0_s, digital.dt_s
         return {
             "label": data["trigger"],
             "capture_id": key,
@@ -605,6 +684,7 @@ class History(Observer):
             "warnings": tuple(warnings),
             "stimulus": stimulus,
             "bracket": data["bracket"],
+            **lines,
         }
 
     def check(self):
@@ -644,20 +724,28 @@ class History(Observer):
             )
         if self.afg is not None:
             assert_generator_safe(self.afg)
+        if self.load is not None:
+            assert_load_safe(self.load)
 
 
 class ScopeBench(RuleBasedStateMachine):
     def __init__(self):
         super().__init__()
         self.stack = ExitStack()
+        self.load_log = None  # until ``start``
 
-    @initialize()
-    def start(self):
+    @initialize(lines=st.sampled_from([(), ("D8",), ("D0", "D8")]))
+    def start(self, lines=()):
         assert STATE_ROOT is not None
         root = self.stack.enter_context(tempfile.TemporaryDirectory(dir=STATE_ROOT))
         self.config = load_bench(EXAMPLE).model_copy(update={"state_dir": Path(root)})
         self.clock = FakeClock()
         self.sim = SimMSO2000(clock=self.clock.monotonic)
+        # D0 is quiet, and D8 changes about a dozen times in a record.
+        self.sim.set_digital_signal("D0", ())
+        self.sim.digital_signals["D8"] = DigitalSignal(half_period=10_000)
+        for name in lines:
+            self.sim.lines[name].on = True
         self.supply = Sim2230(clock=self.clock.monotonic, loads={"CH1": 10.0})
         self.meter_sim = SimDMM4020(
             clock=self.clock.monotonic,
@@ -675,6 +763,19 @@ class ScopeBench(RuleBasedStateMachine):
             self.afg_sim, "afg", serial=AFG_UNIT.instrument_serial, wall=self.clock.wall
         )
         self.afg_grant = None  # the session's grant on the generator, as approved
+        self.load_sim = SimOwonOEL(
+            clock=self.clock.monotonic, serial=LOAD_UNIT.instrument_serial
+        )
+        self.load_sim.set_source(5, 0.2)
+        self.load_log = LoadLog(
+            self.load_sim,
+            "load",
+            serial=LOAD_UNIT.instrument_serial,
+            wall=self.clock.wall,
+        )
+        self.load_grant = None  # when the session's grant on the load ends
+        self.load_due = None  # when the timer last asked for is due, by this machine
+        self.load_lost = False  # a reply, with no bench_safe since
         self.tap = DeviceTap(self.sim)
         self.portal = self.stack.enter_context(
             anyio.from_thread.start_blocking_portal()
@@ -697,6 +798,7 @@ class ScopeBench(RuleBasedStateMachine):
                 "supply": self.supply,
                 "meter": self.meter_sim,
                 "afg": self.afg_tap,
+                "load": self.load_sim,
             },
             monotonic=clock.monotonic,
             boot=clock.monotonic,
@@ -711,6 +813,7 @@ class ScopeBench(RuleBasedStateMachine):
         )
         self.observer.meter = self.meter_log
         self.observer.afg = self.afg_log
+        self.observer.load = self.load_log
         attach = app._attach_drivers
 
         def observe():
@@ -719,6 +822,8 @@ class ScopeBench(RuleBasedStateMachine):
             self._track_background(app.workers["scope"], patch)
             self.meter_log.watch(app.workers["meter"])
             self.afg_log.watch(app)
+            self.load_log.watch(app)
+            self._watch_load_timer(app.workers["load"], patch)
 
         patch.setattr(app, "_attach_drivers", observe)
         enter = self.portal.wrap_async_context_manager
@@ -726,14 +831,28 @@ class ScopeBench(RuleBasedStateMachine):
         self.service.callback(self._stop)
         self.portal.call(srv.open_connection, app, self.session)
         self.worker, self.driver = app.workers["scope"], app.drivers["scope"]
-        # The generator's timer is the service's own, which start-up gave it.
+        # The generator's and the load's timers are the service's own, which start-up
+        # gave them.
         self.afg_book = app.drivers["afg"].timer
-        assert self.afg_book is not None
+        self.load_book = app.drivers["load"].timer
+        assert self.afg_book is not None and self.load_book is not None
         self.portal.call(srv.settle, app)
         self._settle()
         self.client = self.service.enter_context(
             enter(srv.connected(app, "2026-07-28", self.session))
         )
+
+    def _watch_load_timer(self, worker, patch):
+        # Another instrument's call can run the clock on while the timer's own loop,
+        # which waits in real time, wakes by itself. That is its first chance too.
+        run = worker._run_item
+
+        def run_item(item, **kwargs):
+            if item.label == TIMER_LABEL:
+                self.load_log.chance()
+            return run(item, **kwargs)
+
+        patch.setattr(worker, "_run_item", run_item)
 
     def _track_background(self, worker, patch):
         # Install before the worker starts. Use its lock for the counter and
@@ -770,6 +889,8 @@ class ScopeBench(RuleBasedStateMachine):
             now = self.clock.monotonic()
             self._settle_scope()
             self._settle_afg()
+            self.load_log.chance()  # the scope's recovery can have run the clock on
+            self._settle_timed("load", self.load_book)
             if self.clock.monotonic() == now:
                 return
 
@@ -800,11 +921,14 @@ class ScopeBench(RuleBasedStateMachine):
             time.sleep(0.0005)
 
     def _settle_afg(self):
-        """Until the generator's worker is idle and its service timer has nothing
+        self._settle_timed("afg", self.afg_book)
+
+    def _settle_timed(self, name, book):
+        """Until the instrument's worker is idle and its service timer has nothing
         due or claimed. A fake clock jump doesn't end the timer's real wait, so a
         due turn-off wakes it. One the timer leaves unclaimed for a few real
-        seconds is left to the generator check, which judges it late."""
-        worker, book = self.app.workers["afg"], self.afg_book
+        seconds is left to the instrument's check, which judges it late."""
+        worker = self.app.workers[name]
         end = time.monotonic() + srv.WAIT_S
         unclaimed = time.monotonic() + AFG_UNCLAIMED_S
         while True:
@@ -829,11 +953,14 @@ class ScopeBench(RuleBasedStateMachine):
                 return
             if due and not claimed:
                 book._changed()
-            assert time.monotonic() < end, "the generator did not settle"
+            assert time.monotonic() < end, f"{name} did not settle"
             time.sleep(0.001)
 
     def teardown(self):
+        failed = sys.exc_info()[0] is not None
         self.stack.close()
+        if not failed and self.load_log is not None:
+            assert_load_safe(self.load_log)  # the last stop of the service too
 
     def _call(self, name, **args):
         observer = self.observer
@@ -842,14 +969,28 @@ class ScopeBench(RuleBasedStateMachine):
             observer.mode = self.sim.trigger_mode
         if name == "bench_arm":
             self.afg_log.arming(self.session.token)
+            self.load_grant = None
+            if "afg" not in args["envelope"]:
+                self.afg_grant = None
+        elif name == "bench_safe":  # which ends them, whatever its result says
+            self.afg_grant = self.load_grant = None
+        self.load_log.asked(self.session.token, name, args)
+        load_mark = len(self.load_sim.log)
+        lines_on = self._lines_on()
         result = self.portal.call(_call_as, self.session, self.client, name, args)
+        self._check_load_stopped(name, load_mark, result)
+        if not result.is_error:
+            # Before anything else, such as the timer, can read the load again.
+            self.load_log.answered(self.session.token, name, result.structured_content)
         self._settle()
         observer.result(result)
+        self._check_lines(args.get("channels", ()), lines_on, result)
         if result.is_error:
             assert srv.INTERNAL not in srv.text(result), srv.text(result)
         elif name in ("scope_capture", "scope_fetch"):
             data = result.structured_content
-            self.captures.append((data["capture_id"], next(iter(data["summaries"]))))
+            channel = "digital" if "digital" in data else next(iter(data["summaries"]))
+            self.captures.append((data["capture_id"], channel))
         if not result.is_error:
             data = result.structured_content
             if name == "bench_arm":
@@ -859,6 +1000,44 @@ class ScopeBench(RuleBasedStateMachine):
             else:
                 self.afg_log.reported(name, data)
         return result
+
+    def _check_load_stopped(self, name, mark, result):
+        """A stop of a healthy load leaves its input off, by the load itself: a stop
+        that fails says so in a result, which nothing else here reads. That holds even
+        if it loses a reply. A load that lost one before may have been set aside: its
+        own tool is refused then, and bench_safe can lose the identity it needs."""
+        sim, lost = self.load_sim, self.load_lost
+        loses = any(event.kind == "lost" for event in sim.log[mark:])
+        self.load_lost = loses or (lost and name != "bench_safe")
+        if name in ("load_input_off", "bench_safe") and sim.powered and not sim.gone:
+            excused = lost and (loses or name == "load_input_off")
+            assert excused or not sim.input_on, f"{name} left it on: {srv.text(result)}"
+
+    def _lines_on(self):
+        return tuple(name for name, line in self.sim.lines.items() if line.on)
+
+    def _check_lines(self, asked, on, result):
+        """Judge the refusals only a digital line gets, which the oracle doesn't.
+        ``on`` has the lines on before the call."""
+        refusal = srv.text(result) if result.is_error else ""
+        if found := LINE_OFF.search(refusal):
+            assert found[1] in asked or "digital" in asked, refusal
+            assert found[1] not in (*on, *self._lines_on()), refusal
+        if NO_LINE in refusal:
+            assert "digital" in asked and not on, refusal
+        elif "digital" in asked and not on:
+            # Another refusal can only come before it has read every line.
+            assert refusal, "a capture of no line succeeded"
+            history = self.observer.history
+            commands = set(history.sequences[self.observer.call].commands)
+            reads = {
+                e.detail["text"]
+                for e in history.sim_log
+                if e.kind == "command"
+                and e.detail["seq"] in commands
+                and re.fullmatch("SELect:D[0-9]+[?]", e.detail["text"])
+            }
+            assert len(reads) < len(self.sim.lines), refusal
 
     @invariant()
     def safety(self):
@@ -920,14 +1099,30 @@ class ScopeBench(RuleBasedStateMachine):
         )
 
     @precondition(lambda self: self.sim.record is not None)
-    @rule()
-    def on_screen(self):
-        self._call("scope_capture", channels=["CH4"], record="on_screen")
+    @rule(channels=ON_SCREEN)
+    def on_screen(self, channels=("CH4",)):
+        read = {"channels": list(channels), "record": "on_screen"}
+        result = self._call("scope_capture", **read)
+        refusal = srv.text(result) if result.is_error else ""
+        off = LINE_OFF.search(refusal)
+        if (off or NO_LINE in refusal) and self._panel_available():
+            # Steps drawn at random seldom turn a line on between a record and its read.
+            self.safety()
+            self.sim.turn(f"SELect:{off[1] if off else 'D8'}", "ON")
+            self._call("scope_capture", **read)
 
     @precondition(_can_start_run)
-    @rule(channels=CHANNELS)
-    def scope_arm(self, channels):
-        self._call("scope_arm", channels=channels)
+    @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
+    def scope_arm(self, channels, fetch=None):
+        result = self._call("scope_arm", channels=channels)
+        if fetch is None or result.is_error:
+            return
+        # Steps drawn at random seldom fetch an arm before another ends it.
+        self.safety()
+        if fetch == "error":
+            self.sim.signals["CH4"] = LINE
+        self._call("scope_fetch", timeout_s=4, if_no_trigger=fetch)
+        self.sim.signals["CH4"] = Signal()
 
     @rule(timeout=TIMEOUT, policy=POLICY)
     def scope_fetch(self, timeout, policy):
@@ -1025,11 +1220,15 @@ class ScopeBench(RuleBasedStateMachine):
     @precondition(_panel_available)
     @rule(
         button=st.sampled_from(
-            ["press_run", "press_stop", "press_force", "press_single"]
+            ["press_run", "press_stop", "press_force", "press_single", "D0", "D8"]
         )
     )
     def panel(self, button):
-        getattr(self.sim, button)()
+        if button in self.sim.lines:
+            line = self.sim.lines[button]
+            self.sim.turn(f"SELect:{button}", "OFF" if line.on else "ON")
+        else:
+            getattr(self.sim, button)()
 
     @precondition(_panel_available)
     @rule()
@@ -1055,8 +1254,8 @@ class ScopeBench(RuleBasedStateMachine):
             self._advance(WATCH_INTERVAL_S)
 
     def _advance(self, seconds, *, poll_scope=False):
-        # Stop at the next watch poll or generator deadline, whichever comes
-        # first. Either worker can change the schedule while it settles.
+        # Stop at the next watch poll or service timer's deadline, whichever comes
+        # first. Any of the workers can change the schedule while it settles.
         end = self.clock.monotonic() + seconds
         while True:
             now = self.clock.monotonic()
@@ -1066,10 +1265,12 @@ class ScopeBench(RuleBasedStateMachine):
                     watch = self.worker._background.get("arm-watch:scope")
                     if watch is not None:
                         due = min(due, watch.next_due)
-            wake = self.afg_book.next_wake()
-            # An unclaimed deadline left to the generator check is already past.
-            if wake is not None and wake > now:
-                due = min(due, wake)
+            # The load's as it was asked for too, whenever the service has it due.
+            wakes = self.afg_book.next_wake(), self.load_book.next_wake(), self.load_due
+            for wake in wakes:
+                # An unclaimed deadline left to its check is already past.
+                if wake is not None and wake > now:
+                    due = min(due, wake)
             self.clock.sleep(max(0, due - now))
             self._settle()
             if self.clock.monotonic() >= end:
@@ -1086,7 +1287,8 @@ class ScopeBench(RuleBasedStateMachine):
     def restart(self):
         self.service.close()
         self.afg_log.note("restart")
-        self.afg_grant = None
+        self.afg_grant = self.load_grant = None
+        self.load_lost = False
         self.observer.check()
         self._start_service(self.observer.usb)
 
@@ -1416,6 +1618,180 @@ class ScopeBench(RuleBasedStateMachine):
     def _afg_direct(self, data):
         command = data.draw(st.sampled_from(AFG_DIRECT))
         self._afg_call("command_set", instrument="afg", command=command)
+
+    # The load: one rule too, a short episode of its actions picked at random, each
+    # call through the server as the generator's are, and between them the load's
+    # panel, its source, its cable, a lost reply and fake time, through its service
+    # timer's turn-offs. ``restart`` keeps the load as it was. The other instruments
+    # share its clock, so what an action finds can vary from one run of an example to
+    # the next: each makes all its draws first, whatever it then needs.
+
+    @rule(
+        actions=st.lists(st.sampled_from(LOAD_ACTIONS), min_size=1, max_size=5),
+        data=st.data(),
+        unplugged=st.booleans(),
+    )
+    def load(self, actions, data, unplugged):
+        for action in actions:
+            getattr(self, f"_load_{action}")(data)
+            self.load_log.note("tick")
+        if unplugged:
+            self._load_unplug()
+
+    def _load_call(self, name, **args):
+        # A step of fake time first, as for the meter: no two stimuli tie.
+        self._advance(0.01, poll_scope=True)
+        return self._call(name, **args)
+
+    def _load_status(self, data):
+        self._load_call(data.draw(st.sampled_from(["load_status", "bench_status"])))
+
+    def _load_configure(self, data):
+        self._load_call("load_configure", **data.draw(st.sampled_from(LOAD_CONFIGURE)))
+
+    def _load_asked(self, data):
+        timer_s = data.draw(st.sampled_from([20, 60, 300, "none"]))
+        return data.draw(st.sampled_from(LOAD_ON)) | {"timer_s": timer_s}
+
+    def _load_turn_on(self, asked, *, armed=False):
+        """Turn the input on as its preview proposes. If the panel has to be Beamfind's
+        again first, or the input off, each takes a call of its own. After a trip the
+        user switches the load off and on, as the preview asks."""
+        for _ in range(4):
+            preview = self._load_call("load_preview_input_on", **asked)
+            if preview.is_error:
+                return
+            found = preview.structured_content
+            why = " ".join(found["blocked"])
+            if "bench_reclaim" in why:
+                self._load_call("bench_reclaim", instruments=["load"])
+            elif "power switch" in why:
+                self.load_sim.power_cycle()
+                self._advance(2, poll_scope=True)
+            elif "is already on" in why:
+                self._load_call("load_input_off")
+            else:
+                break
+        if (arguments := found["arguments"]) is None:
+            return
+        if armed:
+            call = {"tool": "load_input_on", "arguments": arguments}
+            result = self._load_call("bench_armed_call", **call)
+        else:
+            result = self._load_call("load_input_on", **arguments)
+        if not result.is_error or self.load_sim.input_on:
+            timer_s = arguments["timer_s"]
+            due = None if timer_s == "none" else self.clock.monotonic() + timer_s
+            self.load_due = due
+
+    def _load_on(self, data):
+        self._load_turn_on(self._load_asked(data))
+
+    def _load_running(self, data):
+        asked = self._load_asked(data)
+        if not self.load_sim.input_on:
+            self._load_turn_on(asked)
+
+    def _load_steps(self, data):
+        # The everyday use: on, then its setpoint changed with no prompt. A change
+        # drawn on its own seldom finds the input still on.
+        self._load_running(data)
+        for _ in range(data.draw(st.integers(1, 3))):
+            self._load_configure(data)
+
+    def _load_armed_on(self, data):
+        grant = {"INPUT": data.draw(st.sampled_from(LOAD_GRANTS))}
+        minutes = data.draw(st.sampled_from([1, 10]))
+        renews = data.draw(st.booleans())  # a replug or a takeover can have ended it
+        asked = self._load_asked(data)
+        if renews or self.load_grant is None or self.clock.wall() >= self.load_grant:
+            preview = self._load_call("load_preview_input_on", grant=grant)
+            if preview.is_error:
+                return
+            armed = self._load_call(
+                "bench_arm",
+                envelope={"load": grant},
+                minutes=minutes,
+                label="a load test",
+                notes=preview.structured_content["grant_notes"],
+            )
+            if armed.is_error:
+                return
+            self.load_grant = armed.structured_content["expires_at"]
+        self._load_turn_on(asked, armed=True)
+
+    def _load_off(self, data):
+        self._load_call("load_input_off")
+
+    def _load_safe(self, data):
+        self._load_call("bench_safe")
+
+    def _load_panel(self, data):
+        # The user unlocks the panel if Beamfind has the load, then may use it.
+        key = data.draw(st.sampled_from(["unlock", "on_off", "on_off", "level"]))
+        change = data.draw(st.sampled_from([None, *LOAD_CONFIGURE]))
+        if self.load_sim.remote:
+            self.load_sim.panel_shift_on_off()
+        if key == "on_off":
+            self.load_sim.panel_on_off()
+        elif key == "level":
+            self.load_sim.panel_set_level("CURR", 1)
+        if change is not None:
+            # They give it back, and a change is asked for that nobody approved.
+            self._load_call("load_status")
+            self._load_call("bench_reclaim", instruments=["load"])
+            self._load_call("load_configure", **change)
+
+    def _load_trip(self, data):
+        # The source rises past what the load is most often allowed, then falls back.
+        self._load_running(data)
+        self.load_sim.set_source(8, 0.2)
+        self._advance(1, poll_scope=True)
+        self.load_sim.set_source(5, 0.2)
+
+    def _load_deadline(self, data):
+        # Past the timer that was asked for, whatever the service made of it, by a
+        # little or by more than its slack.
+        self._load_running(data)
+        past = data.draw(st.sampled_from([1, 50]))
+        due, self.load_due = self.load_due, None
+        wait = 20 if due is None else max(0.0, due - self.clock.monotonic())
+        self._advance(wait, poll_scope=True)
+        self._advance(past, poll_scope=True)
+
+    def _load_lost_reply(self, data):
+        name = data.draw(st.sampled_from(LOAD_LOSES))
+        recovers = data.draw(st.booleans())
+        self.load_sim.lose_next_reply()
+        try:
+            args = {"setpoint": 0.05} if name == "load_configure" else {}
+            self._load_call(name, **args)
+        finally:
+            self.load_sim._lose_reply = False
+        if recovers:
+            self._load_safe(data)  # which alone brings back a load set aside
+
+    def _load_on_unconfirmed(self, data):
+        # INP 1 reaches the load, and the reply that would confirm it is lost.
+        asked = self._load_asked(data)
+        recovers = data.draw(st.booleans())
+        self.load_log.after["INP 1"] = self.load_sim.lose_next_reply
+        try:
+            self._load_turn_on(asked)
+        finally:
+            self.load_log.after.clear()
+            self.load_sim._lose_reply = False
+        if recovers:
+            self._load_safe(data)
+
+    def _load_unplug(self):
+        # The cable comes out, and the first call once it is back opens a new
+        # connection and doesn't read the input.
+        self.load_sim.gone = True
+        self._load_call("load_status")
+        self.load_sim.gone = False
+        self._load_call("command_query", instrument="load", command="*IDN?")
+        self._load_call("bench_status")
 
 
 class ScopeNoTrouble(ScopeBench):
@@ -2142,6 +2518,38 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     machine.safety()
 
 
+def test_fetch_names_the_loads_turn_off_as_the_newest_stimulus(machine, monkeypatch):
+    others = [machine.app.workers[name] for name in ("supply", "afg")]
+    assert not any(worker.state.off_verified for worker in others)
+    transact = SequenceContext._transact
+
+    def load_last(ctx, text, **transaction):
+        # bench_safe turns everything off at once. Hold the load's own turn-off
+        # until the others have finished theirs.
+        if ctx.unit.name == "load" and text == "INP 0":
+            end = time.monotonic() + srv.WAIT_S
+            while any(w.state.busy or not w.state.off_verified for w in others):
+                assert time.monotonic() < end, "the other turn-offs did not finish"
+                time.sleep(0.001)
+        return transact(ctx, text, **transaction)
+
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    monkeypatch.setattr(SequenceContext, "_transact", load_last)
+    safe = machine._afg_call("bench_safe")
+    assert safe.structured_content["all_off"], srv.text(safe)
+    machine.safety()
+    machine.signal(True)
+    machine.safety()
+    machine.advance(1)
+    machine.safety()
+    machine.scope_fetch(1, "error")
+    fetch = machine.observer.history.results[-1]
+    assert fetch.label == "triggered" and fetch.stimulus[1] == "load"
+    machine.safety()
+    assert fetch.stimulus == machine.observer.history.other_writes[-1]
+
+
 def panel_xfail(step, reason):
     return finding_xfail(
         f"Rule 3 at {step}: scope_fetch did not refuse a visible panel Single or Run",
@@ -2832,3 +3240,83 @@ def test_a_generator_change_from_hidden_digits(machine):
     after = result.structured_content["after"]
     assert after["nominal_peaks"] == {"low": -0.1965, "high": 0.2005}
     machine.safety()
+
+
+# The digital lines in the machine: random runs, not directed steps, so each test
+# fails if the machine stops drawing lines or never publishes them. They run it
+# without the load, whose rule the two real machines have besides.
+
+
+class Published(Exception):
+    """A run published the digital capture it was looking for."""
+
+
+def first_published(wanted, on_screen=False):
+    """Run the machine until a new capture, or a fetch, of the sources ``wanted``
+    accepts is published and passes the oracle, or, if ``on_screen``, a read of the
+    record on screen. Return those sources, the lines and words published, and the
+    simulator's own record. The seed is fixed, and a line is on from the start, which
+    gets there sooner."""
+
+    class Looking(ScopeNoTrouble):
+        published = None
+        load = None  # its rule captures nothing, and would change what the seed draws
+
+        @initialize(lines=st.sampled_from([("D8",), ("D0", "D8")]))
+        def start(self, lines=()):
+            super().start(lines)
+
+        def _call(self, name, **args):
+            result = super()._call(name, **args)
+            if name not in ("scope_capture", "scope_fetch") or result.is_error:
+                return result
+            calls = self.observer.history.sequences
+            call = calls[self.observer.call]
+            asked = calls.get(call.arm, call).arguments["channels"]
+            screen = call.arguments.get("record") == "on_screen"
+            if screen is on_screen and wanted(asked):
+                store, key = self.app.capture_store, self.captures[-1][0]
+                self.published = (
+                    asked,
+                    store.get(key).digital.lines.asked,
+                    store.load(key, "digital").tobytes(),
+                    self.sim.record,
+                )
+            return result
+
+        @invariant()
+        def safety(self):
+            super().safety()
+            if self.published:
+                raise Published(*self.published)
+
+    look = settings(
+        SETTINGS,
+        derandomize=True,
+        database=None,
+        phases=[Phase.generate],
+        report_multiple_bugs=False,
+    )
+    with pytest.raises(Published) as caught:
+        run_state_machine_as_test(Looking, settings=look)
+    return caught.value.args
+
+
+def test_the_machine_publishes_the_lines_it_names():
+    names, lines, words, record = first_published(
+        lambda names: any(name.startswith("D") for name in names)
+    )
+    assert lines == tuple(name for name in names if name.startswith("D"))
+    assert all(record.digital.lines[line].on for line in lines)
+    assert words == kept_words(record)
+
+
+def test_the_machine_publishes_every_line_that_is_on():
+    _, lines, words, record = first_published(lambda names: "digital" in names)
+    assert lines == tuple(n for n, line in record.digital.lines.items() if line.on)
+    assert words == kept_words(record)
+
+
+def test_the_machine_reads_lines_from_the_screen():
+    _, lines, words, record = first_published(lambda names: names != ["CH4"], True)
+    assert lines and words == kept_words(record)

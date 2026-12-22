@@ -158,7 +158,7 @@
       "header": "ACQuire:MODe",
       "page": "2-59",
       "group": "Acquisition",
-      "description": "Sets or reads the acquisition mode: SAMple, or AVErage over ACQuire:NUMAVg acquisitions (SAM on the bench).",
+      "description": "Sets or reads the acquisition mode: SAMple, or AVErage over ACQuire:NUMAVg acquisitions (SAM on the bench). A change zeroes the count within about 1 s.",
       "pattern": "ACQuire:MODe",
       "set": {
         "wire": "ACQuire:MODe",
@@ -244,12 +244,12 @@
       "header": "TRIGger:A:TYPe",
       "page": "2-341",
       "group": "Trigger",
-      "description": "Sets or reads the A trigger type. The catalog sets EDGe only; a read reports any type set at the panel (EDG on the bench).",
+      "description": "Selects EDGe or LOGic for trigger A, or reads any type, also one set at the panel. Both LOGic kinds, pattern and state, fired on the bench.",
       "pattern": "TRIGger:A:TYPe",
       "set": {
         "wire": "TRIGger:A:TYPe",
         "effect": "CONFIGURE",
-        "args": [{"name": "type", "type": "enum", "values": ["EDGe"]}]
+        "args": [{"name": "type", "type": "enum", "values": ["EDGe", "LOGic"]}]
       },
       "query": {
         "wire": "TRIGger:A:TYPe?",
@@ -284,7 +284,7 @@
       "header": "TRIGger:A:EDGE:SOUrce",
       "page": "2-314",
       "group": "Trigger",
-      "description": "Sets or reads the edge trigger source: CH1 to CH4 or LINE. AUX isn't offered: no bench scope has an AUX input, so its level query can't be verified.",
+      "description": "Sets CH1 to CH4, LINE or D0 to D15 as the edge trigger source, or reads it. AUX is excluded because its level query hasn't been verified.",
       "pattern": "TRIGger:A:EDGE:SOUrce",
       "set": {
         "wire": "TRIGger:A:EDGE:SOUrce",
@@ -293,7 +293,11 @@
           {
             "name": "source",
             "type": "enum",
-            "values": ["CH1", "CH2", "CH3", "CH4", "LINE"]
+            "values": [
+              "CH1", "CH2", "CH3", "CH4", "LINE",
+              "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
+              "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15"
+            ]
           }
         ]
       },
@@ -347,11 +351,204 @@
       }
     },
     {
+      "id": "trigger.digital_level",
+      "header": "TRIGger:A:LEVel:D<x>",
+      "page": "2-317",
+      "group": "Trigger",
+      "description": "Sets or reads the level shared by D0 to D7 or D8 to D15. D<x>:THREshold is the same setting. Enter a number from -20 to 20 V, not TTL or ECL.",
+      "pattern": "TRIGger:A:LEVel:D<x>",
+      "infixes": {"x": [0, 15]},
+      "set": {
+        "wire": "TRIGger:A:LEVel:D{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -20, "max": 20, "nr3": true}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LEVel:D{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.class",
+      "header": "TRIGger:A:LOGIc:CLAss",
+      "page": "2-318",
+      "group": "Trigger",
+      "description": "Sets the class to LOGIC for pattern or state triggers, or reads the current class.",
+      "pattern": "TRIGger:A:LOGIc:CLAss",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:CLAss",
+        "effect": "CONFIGURE",
+        "args": [{"name": "class", "type": "enum", "values": ["LOGIC"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:CLAss?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.function",
+      "header": "TRIGger:A:LOGIc:FUNCtion",
+      "page": "2-319",
+      "group": "Trigger",
+      "description": "Sets AND so every required input must match, or reads the current logic function.",
+      "pattern": "TRIGger:A:LOGIc:FUNCtion",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:FUNCtion",
+        "effect": "CONFIGURE",
+        "args": [{"name": "function", "type": "enum", "values": ["AND"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:FUNCtion?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.digital",
+      "header": "TRIGger:A:LOGIc:INPut:D<x>",
+      "page": "2-321",
+      "group": "Trigger",
+      "description": "Sets or reads the condition for D<x>. HIGH and LOW require that state. X ignores the line.",
+      "pattern": "TRIGger:A:LOGIc:INPut:D<x>",
+      "infixes": {"x": [0, 15]},
+      "set": {
+        "wire": "TRIGger:A:LOGIc:INPut:D{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["HIGH", "LOW", "X"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:INPut:D{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.channel",
+      "header": "TRIGger:A:LOGIc:INPut:CH<x>",
+      "page": "2-320",
+      "group": "Trigger",
+      "description": "Reads the logic condition for CH<x>. The only setting offered is X, which ignores the channel.",
+      "pattern": "TRIGger:A:LOGIc:INPut:CH<x>",
+      "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "TRIGger:A:LOGIc:INPut:CH{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["X"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:INPut:CH{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.clock_source",
+      "header": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
+      "page": "2-321",
+      "group": "Trigger",
+      "description": "The clock: NONe for a pattern, D<x> for a state trigger. At the panel, setting that line's input clears it (user manual p. 68).",
+      "pattern": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
+        "effect": "CONFIGURE",
+        "args": [
+          {
+            "name": "source",
+            "type": "enum",
+            "values": [
+              "NONe",
+              "D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
+              "D8", "D9", "D10", "D11", "D12", "D13", "D14", "D15"
+            ]
+          }
+        ]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.clock_edge",
+      "header": "TRIGger:A:LOGIc:INPut:CLOCk:EDGE",
+      "page": "2-320",
+      "group": "Trigger",
+      "description": "Reads the state trigger clock edge or sets it to RISe or FALL (p. 2-321).",
+      "pattern": "TRIGger:A:LOGIc:INPut:CLOCk:EDGE",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:INPut:CLOCk:EDGE",
+        "effect": "CONFIGURE",
+        "args": [{"name": "edge", "type": "enum", "values": ["RISe", "FALL"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:INPut:CLOCk:EDGE?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.when",
+      "header": "TRIGger:A:LOGIc:PATtern:WHEn",
+      "page": "2-323",
+      "group": "Trigger",
+      "description": "When to trigger: TRUe as a match starts, MOREThan as one longer than DELTatime ends. LESSThan is for a shorter one, and hasn't yet been seen to fire.",
+      "pattern": "TRIGger:A:LOGIc:PATtern:WHEn",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:PATtern:WHEn",
+        "effect": "CONFIGURE",
+        "args": [{"name": "when", "type": "enum", "values": ["TRUe", "MOREThan", "LESSThan"]}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:PATtern:WHEn?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "logic.deltatime",
+      "header": "TRIGger:A:LOGIc:PATtern:DELTatime",
+      "page": "2-322",
+      "group": "Trigger",
+      "description": "Sets or reads the pattern time limit. The manual gives 39.6 ns to 10 s. The bench on 2026-12-21 clamped it to 2 ns to 4 s.",
+      "pattern": "TRIGger:A:LOGIc:PATtern:DELTatime",
+      "set": {
+        "wire": "TRIGger:A:LOGIc:PATtern:DELTatime",
+        "effect": "CONFIGURE",
+        "args": [{"name": "seconds", "type": "number", "unit": "s", "min": 2e-9, "max": 4.0, "nr3": true}]
+      },
+      "query": {
+        "wire": "TRIGger:A:LOGIc:PATtern:DELTatime?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
       "id": "trigger.holdoff",
       "header": "TRIGger:A:HOLDoff:TIMe",
       "page": "2-315",
       "group": "Trigger",
-      "description": "Sets or reads the A trigger holdoff in seconds: 20 ns to 8 s.",
+      "description": "Sets or reads the A trigger holdoff in seconds: 20 ns to 8 s. On the bench it had 4 ns steps (2026-12-22).",
       "pattern": "TRIGger:A:HOLDoff:TIMe",
       "set": {
         "wire": "TRIGger:A:HOLDoff:TIMe",
@@ -394,6 +591,69 @@
         "reply": "line",
         "max_bytes": 256,
         "verified_on_bench": "2026-12-13 fw v1.56"
+      }
+    },
+    {
+      "id": "digital.select",
+      "header": "SELect:D<x>",
+      "page": "2-286",
+      "group": "Vertical",
+      "description": "Shows or hides D<x>, or reads 1 or 0. The manual says this resets acquisition. On the bench on 2026-12-21, toggling a line kept the record and count.",
+      "pattern": "SELect:D<x>",
+      "infixes": {"x": [0, 15]},
+      "set": {
+        "wire": "SELect:D{x}",
+        "effect": "CONFIGURE",
+        "args": [{"name": "state", "type": "enum", "values": ["ON", "OFF"]}]
+      },
+      "query": {
+        "wire": "SELect:D{x}?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "digital.threshold",
+      "header": "D<x>:THREshold",
+      "page": "2-146",
+      "group": "MSO",
+      "description": "Sets or reads the threshold D0 to D7 or D8 to D15 share (p. 2-317). TRIGger:A:LEVel:D<x> is the same setting. Enter -20 to 20 V, not TTL or ECL.",
+      "pattern": "D<x>:THREshold",
+      "infixes": {"x": [0, 15]},
+      "set": {
+        "wire": "D{x}:THREshold",
+        "effect": "CONFIGURE",
+        "args": [{"name": "volts", "type": "number", "unit": "V", "min": -20, "max": 20, "nr3": true}]
+      },
+      "query": {
+        "wire": "D{x}:THREshold?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "digital.label",
+      "header": "D<x>:LABel",
+      "page": "2-145",
+      "group": "MSO",
+      "description": "Sets or reads the label for D<x>. The manual gives a limit of 30 characters. The bench accepted 31 on 2026-12-21.",
+      "pattern": "D<x>:LABel",
+      "infixes": {"x": [0, 15]},
+      "set": {
+        "wire": "D{x}:LABel",
+        "effect": "CONFIGURE",
+        "args": [{"name": "label", "type": "string", "max_len": 31}]
+      },
+      "query": {
+        "wire": "D{x}:LABel?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
       }
     },
     {
@@ -616,17 +876,47 @@
       }
     },
     {
+      "id": "horizontal.digital_record",
+      "header": "HORizontal:DIGital:RECOrdlength:MAIN?",
+      "page": "2-168",
+      "group": "Horizontal",
+      "description": "Reads the point count for the main digital record (NR3 on the bench, 2026-12-21).",
+      "pattern": "HORizontal:DIGital:RECOrdlength:MAIN",
+      "query": {
+        "wire": "HORizontal:DIGital:RECOrdlength:MAIN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
+      "id": "horizontal.digital_rate",
+      "header": "HORizontal:DIGital:SAMPLERate:MAIN?",
+      "page": "2-168",
+      "group": "Horizontal",
+      "description": "Reads the main digital sample rate in samples per second (NR3 on the bench, 2026-12-21).",
+      "pattern": "HORizontal:DIGital:SAMPLERate:MAIN",
+      "query": {
+        "wire": "HORizontal:DIGital:SAMPLERate:MAIN?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56"
+      }
+    },
+    {
       "id": "data.source",
       "header": "DATa:SOUrce",
       "page": "2-129",
       "group": "Waveform Transfer",
-      "description": "Sets or reads the waveform a transfer sends: CH1 to CH4 here. On the bench, a WFMOutpre query for a channel that was off hung the link.",
+      "description": "Sets CH1 to CH4 or the DIGital collection (p. 2-130), or reads the source. On the bench a WFMOutpre query for an off channel hung the link.",
       "pattern": "DATa:SOUrce",
       "set": {
         "wire": "DATa:SOUrce",
         "effect": "CONFIGURE",
         "args": [
-          {"name": "source", "type": "channel", "values": ["CH1", "CH2", "CH3", "CH4"]}
+          {"name": "source", "type": "channel", "values": ["CH1", "CH2", "CH3", "CH4", "DIGital"]}
         ],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       },
@@ -644,7 +934,7 @@
       "header": "DATa:COMPosition",
       "page": "2-126",
       "group": "Waveform Transfer",
-      "description": "Sets or reads the data a transfer returns: COMPOSITE_YT (sample data) or SINGULAR_YT (16-bit averaged data).",
+      "description": "Sets or reads the data a transfer returns: COMPOSITE_YT (sample data) or SINGULAR_YT (16-bit averages, or the digital collection, p. B-2).",
       "pattern": "DATa:COMPosition",
       "set": {
         "wire": "DATa:COMPosition",
@@ -688,12 +978,20 @@
       "header": "DATa:RESOlution",
       "page": "2-129",
       "group": "Waveform Transfer",
-      "description": "Makes transfers send the full acquired record (FULL), not a reduced one.",
+      "description": "Selects the full acquired record (FULL) or reads the transfer resolution.",
       "pattern": "DATa:RESOlution",
       "set": {
         "wire": "DATa:RESOlution",
         "effect": "CONFIGURE",
         "args": [{"name": "resolution", "type": "enum", "values": ["FULL"]}],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
+      },
+      "query": {
+        "wire": "DATa:RESOlution?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56",
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
@@ -702,12 +1000,12 @@
       "header": "DATa:ENCdg",
       "page": "2-127",
       "group": "Waveform Transfer",
-      "description": "Sets or reads the transfer encoding. RIBinary sends signed integers with the most significant byte first.",
+      "description": "Sets or reads the transfer encoding. RIBinary sends signed integers and RPBinary unsigned integers, both high byte first (p. 2-128).",
       "pattern": "DATa:ENCdg",
       "set": {
         "wire": "DATa:ENCdg",
         "effect": "CONFIGURE",
-        "args": [{"name": "encoding", "type": "enum", "values": ["RIBinary"]}],
+        "args": [{"name": "encoding", "type": "enum", "values": ["RIBinary", "RPBinary"]}],
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       },
       "query": {
@@ -723,12 +1021,20 @@
       "header": "DATa:WIDth",
       "page": "2-133",
       "group": "Waveform Transfer",
-      "description": "Sets the bytes per transferred point: 1 or 2.",
+      "description": "Sets 1 or 2 bytes per point for analog transfers, or reads the width. Selecting DIGital sets it to 4 automatically (p. 2-130).",
       "pattern": "DATa:WIDth",
       "set": {
         "wire": "DATa:WIDth",
         "effect": "CONFIGURE",
         "args": [{"name": "bytes", "type": "enum", "values": ["1", "2"]}],
+        "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
+      },
+      "query": {
+        "wire": "DATa:WIDth?",
+        "effect": "PASSIVE",
+        "reply": "line",
+        "max_bytes": 256,
+        "verified_on_bench": "2026-12-21 fw v1.56",
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"
       }
     },
@@ -771,7 +1077,7 @@
         "wire": "WAVFrm?",
         "effect": "PASSIVE",
         "reply": "binary",
-        "max_bytes": 2700000,
+        "max_bytes": 5100000,
         "deadline_s": 30.0,
         "verified_on_bench": "2026-12-13 fw v1.56",
         "internal": "only <unit>_capture and <unit>_fetch transfer waveforms, checking their preconditions first"

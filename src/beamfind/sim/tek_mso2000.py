@@ -53,6 +53,7 @@ on it; a hung device ignores it.
 """
 
 import errno
+import itertools
 import math
 import os
 import random
@@ -66,6 +67,8 @@ from dataclasses import dataclass, field, replace
 from fractions import Fraction
 from pathlib import Path
 from typing import Any, Literal
+
+import numpy as np
 
 from beamfind.config import UnitConfig
 from beamfind.sim._tek_mso2000_wire import (
@@ -156,6 +159,7 @@ MAX_SAMPLE_RATE = 1e9  # caps the 1.25x record at fast timebases (Record length)
 TIME_SCALE_RANGE = (2e-9, 100.0)  # s/div (p. 2-170)
 VOLTS_RANGE = (2e-3, 5.0)  # V/div at 1x (5 V: bench 2026-12-09; 2 mV: 12:52Z)
 HOLDOFF_RANGE = (20e-9, 8.0)  # p. 2-315
+HOLDOFF_STEP_NS = 4  # 25 ns read 24, and 125 read 124 (bench 2026-12-22)
 POSITION_RANGE = (-4.0, 4.0)  # divisions (p. 2-103)
 # Digitizing levels a division, by the data width (8 bits: 25; 16 bits: 6400): the
 # bench's YMUlt is the scale over these, and its YOFf the position times them.
@@ -185,7 +189,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " (SAM, RUNST, EDG, RIS, AUTO, LINE, RIB, NON), 0 or 1 for a switch,"
         " numbers in the scope's form (500.0000E-3, 0.0E+0, 1.0000, 20.0000E-9),"
         " CH<x>:BANdwidth? as a frequency, PRObe:ID:TYPE? quoted, and"
-        " WFMOutpre:FILTERFreq? and the record lengths as integers. Settled on the"
+        " WFMOutpre:FILTERFreq? and analog record lengths as integers. Settled on the"
         " bench (2026-12-13 12:52Z)."
     ),
     (
@@ -204,17 +208,17 @@ SIM_ASSUMPTIONS: list[str] = [
         " the reverse) does nothing and queues 113, 'Undefined header', or 100,"
         " 'Command not allowed', with the header as received; a query so refused"
         " gets no reply. Not modelled at all: *CLS, *OPC, BUSY?, DESE, *ESE,"
-        " VERBose, CURVe? and every header outside the typed tools' set but the"
-        " channels' labels. Not yet settled on the bench."
+        " VERBose, CURVe? and most headers outside the typed tools"
+        " and the learn string. Not yet settled on the bench."
     ),
     (
         "Arguments: keywords in short or long form; ON, OFF or a number for a"
         " switch; plain numbers. Errors: an unknown keyword 141 (the bench saw 141"
         " for a bus type on 2026-12-09), a non-number 104, a value outside the"
         " manual's set 222 (ACQuire:NUMAVg not a power of two from 2 to 512,"
-        " DATa:WIDth other than 1 or 2, a record length other than 100000, 125000,"
-        " 1000000 or 1250000), too many arguments 108 and none 109. Only the values"
-        " the typed tools send are modelled: CH1 to CH4 (and LINE for the trigger),"
+        " analog DATa:WIDth other than 1 or 2, a record length other than 100000, 125000,"
+        " 1000000 or 1250000), too many arguments 108 and none 109. The values"
+        " modelled for analog include CH1 to CH4 (and LINE for the trigger),"
         " RIBinary, SAMple and AVErage. Not yet settled on the bench."
     ),
     (
@@ -259,6 +263,92 @@ SIM_ASSUMPTIONS: list[str] = [
         " and then the nominal length. The bench saw 125000 at 40 ms and 1 ms a"
         " division, 1250000 at 1 ms, and 100000 points at 10 us; the rule between"
         " is the sim's. Not yet settled on the bench."
+    ),
+    (
+        "Digital settings: D0 through D15. Each pod of eight shares THRE, TRIG:A:LEV"
+        " and LOGI:THR. TTL reads 1.4000, ECL -1.3000, ±25 clamps silently to ±20,"
+        " 2.48 holds, 2.51 becomes 2.52 and 0.013 becomes 20 mV. Labels of 30 and"
+        " 31 characters, spaces and apostrophes survived (Prog p. 2-145 says 30)."
+        " Stopped, D0 on moved control from CH1 to D0 without starting acquisition."
+        " Off moved it back. Toggling a line kept the trace and NUMACq. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Digital defaults: assume the 2026-12-21 MSO settings on every MSO and"
+        " after reset (lines off, empty labels, TTL). DPO has no lines and rejects"
+        " digital headers with 113. Assume nearest 20 mV with ties away from zero,"
+        " and analog label rules with 151 for embedded quotes or over 31 characters."
+        " Give control to the last enabled input and fall back to the first on"
+        " (CH1 if none). Line selection restarts a run. Threshold writes follow"
+        " analog level changes. Labels and control alone leave acquisition alone. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital timebase: on 2026-12-21 at 100k the bench read 100k at 1 GS/s"
+        " for 10 ns and 1 us/div, at 1M also for 100 us/div, with D0-D7 on."
+        " All sixteen halved both numbers there. Slower settings matched the"
+        " longer analog lengths. Both digital queries gave NR3. Infer the same"
+        " halving whenever both pods have any line on at the 1 GS/s ceiling,"
+        " otherwise keep the full length. On 2026-12-22 a half record came: 500000"
+        " samples beside a channel's 1000000. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital transfer: DIGital reads DIG and selects width 4. Width 1 or 2"
+        " gives 528 and ESR 16. Selecting DIG left COMPOSITE_YT in place."
+        " Sample and Average offer SINGULAR_YT. RPBinary reads RPB. With"
+        " SINGULAR_YT and FULL, WAVFrm? gave 32-bit words (MSB first for"
+        " RIB and RPB, LSB first for SRI and SRP), State, multiplier 1,"
+        " zero offsets and filter, and an integer length (125000 or 1250000)."
+        " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
+        " enabled also worked. Edge Singles completed on D0 and D8. Every"
+        " acquisition records all sixteen lines, on or off. With D0 turned on"
+        " only after the record, with time/div unchanged since, the transfer gave"
+        " that record's D0 and interval, and the signals of D7, D8 and D15, which"
+        " were still off. 1250000 samples took 7.5 s. An averaged channel read"
+        " first, then D0, went well. "
+        "Settled on the bench (2026-12-21 and 2026-12-22)."
+    ),
+    (
+        "Digital safety: with no line on, assume the off-channel hang and events"
+        " for AVAILable?, WFMOutpre queries and WAVFrm?. Untested with all lines off"
+        " on 2026-12-21. Assume analog width returns on leaving DIG and source"
+        " changes keep composition and encoding. Accept RPB on any source since"
+        " SET? puts encoding first. The bench explicitly wrote RIB for analog."
+        " Raise SimNotModelled for analog WFMOutpre or WAVFrm? with RPB."
+        " Model only RIB and RPB for DIG. For digital WAVFrm? require SINGULAR_YT"
+        " and FULL (Prog p. B-2). Raise SimNotModelled for any other combination"
+        " since the bench never fetched one. Reject widths other than 4 with 528."
+        " Single-line sources raise SimNotModelled. The unqualified LEVel?"
+        " is modelled only for digital edge sources. "
+        "Not yet settled on the bench."
+    ),
+    (
+        "Digital samples: infer Dn at bit n for every line, enabled or not"
+        " (Prog pp. 2-130 to 2-131, only D0 and D8 isolated on 2026-12-21)."
+        " Leave bits 16 to 31 zero, including the unmodelled analog logic bits."
+        " Use distinct 0 to 3.3 V square waves or scripted voltages. High means"
+        " strictly above threshold. Assume either edge triggers at its sample,"
+        " even if hidden, with no skew. On 2026-12-22 edges came 2 to 4 ns before"
+        " the trigger, and D0 trailed the same signal on a channel by 8 ns."
+        " Assume a digital edge Single in Auto"
+        " still waits at slow timebases instead of rolling. Changing to or from"
+        " a digital edge source follows the level restart and count rules."
+        " Sample zero is READY for a script and point zero for acquire()."
+        " For a force latched in ARMED, assume sample zero falls at fill"
+        " completion when the force triggers. The bench on 2026-12-21 did"
+        " not check digital alignment under force."
+        " Centre the digital span using its own interval and the same delay or"
+        " trigger position. Use the last displayed acquisition, also in Average,"
+        " zeros if absent or interrupted, and the usual slicing and byte pacing."
+        " An Average cut partway has real data in its lines (2026-12-22, cut at 4"
+        " of 16 and read after a change to Sample). Assume it is the last whole"
+        " acquisition's. Assume that a line turned on after the record answers"
+        " with the record's own interval and start even if time/div was changed"
+        " since, by hand or by a restore. An analog channel answers with its"
+        " settings now (2026-12-13). To check, take a Single with every line off,"
+        " change time/div, turn D0 on and compare XINCR with the record's. "
+        "Not yet settled on the bench."
     ),
     (
         "Messages: units chained with ';' follow the compound-header rule (a header"
@@ -314,6 +404,26 @@ SIM_ASSUMPTIONS: list[str] = [
         " query: the stricter guess, as the bench hasn't shown other values."
     ),
     (
+        "Digital setup: SET? groups THRE and LAB before horizontal settings,"
+        " D selections before CONTRO, and logic clock source and edge before"
+        " D inputs. Pod thresholds appear also under LEV, LOW, LOGI:THR and"
+        " SETH:THR. "
+        "Settled on the bench (2026-12-21)."
+    ),
+    (
+        "Digital replay: assume the 2026-12-21 learn order on every MSO, with"
+        " the existing analog restore rules and timing. Accept LOW and SETH:THR"
+        " aliases only within the replayed setup. Assume event 113 outside it,"
+        " even for writes appended to a restore. The bench never sent the aliases"
+        " separately. For analog-only setups with default lines omit the"
+        " redundant SETH group to keep :SET out of the text. The bench included"
+        " it even then. On 2026-12-22 SET? with the data source on DIGital went as"
+        " with a channel, with lines on and off. A setup that holds DIGital hasn't been"
+        " replayed. Assume that goes as with a channel too. Check by"
+        " replaying one. "
+        "Not yet settled on the bench."
+    ),
+    (
         "Restore: a learn string sent back with a leading :SET is refused whole"
         " (event 100, ESR 32, nothing applied, an answer at once). Sent as read it"
         " applies, and nothing answers for 10.4 to 10.7 s with the *RST or 8.7 s"
@@ -325,8 +435,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Restore details: the longer silence follows any message with *RST in it,"
         " the shorter one a message without *RST that sets every header of the sim's"
-        " learn string but the labels; other messages bring none. Messages during"
-        " the silence take effect at once and their replies come when it ends. A"
+        " learn string except labels and optional SETH copies. Others bring none."
+        " Messages during the silence take effect at once and their replies come"
+        " when it ends. A"
         " *RST resets CH1 to 100 mV/div (2026-12-19) and otherwise uses the"
         " new sim's settings. It leaves the run state, the record,"
         " headers, the lock and the events. A restore's settings neither zero the"
@@ -421,12 +532,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " does it for every clear. Not yet settled on the bench."
     ),
     (
-        "An unavailable composition: WAVFrm? with a DATa:COMPosition that"
+        "An unavailable composition: analog RIB WAVFrm? with a DATa:COMPosition that"
         " DATa:COMPosition:AVAILable? doesn't list replies, with no hang and no"
         " event of its own. Settled on the bench (2026-12-13 13:13Z)."
     ),
     (
-        "Waveform replies: WAVFrm? answers the 19 preamble fields in the bench's"
+        "Waveform replies: analog RIB WAVFrm? answers the 19 fields in the bench's"
         " formats, the block and an LF; the WFMOutpre queries answer one field each,"
         " the record's for a channel in it. YOFf is the channel's position in"
         " digitizing levels, as the bench's CH3 and CH4 read (13:06Z), and"
@@ -466,7 +577,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " CH3 off, CH3 and CH4 at -2 and -0.06 divisions, 40 ms a division with a"
         " 100k record, an edge trigger on the line in Auto, rising, 20 ns holdoff,"
         " DATa:SOUrce CH4), the first channels of them for a smaller model; but"
-        " stopped with no record, nothing on any input but the line, headers on,"
+        " stopped with no record, quiet analog channels, live mains, headers on,"
         " the panel unlocked and 401 queued. Not yet settled on the bench."
     ),
     (
@@ -511,13 +622,13 @@ SIM_ASSUMPTIONS: list[str] = [
         " forces at slow timebases. Not yet settled on the bench."
     ),
     (
-        "Auto and roll: a Single in Auto at 1 ms a division with nothing to trigger"
+        "Auto and roll: an analog Single in Auto at 1 ms/div with nothing to trigger"
         " on waited at READY; at 40 ms a division and slower the running scope"
         " rolled (AUTO), and a Single completed in about 1 s with no trigger."
         " Settled on the bench (2026-12-13 12:55Z)."
     ),
     (
-        "Forces: TRIGger FORCe in READY completed a Single within 0.15 s at 1 ms a"
+        "Forces: with edge triggering, TRIGger FORCe in READY completed a Single within 0.15 s at 1 ms a"
         " division; sent while ARMED, it acted when the fill ended; in Average 4"
         " with nothing to trigger on, four forces took the count through 1, 2, 3"
         " and 4; none queued an event. Settled on the bench (2026-12-13 13:06Z and"
@@ -527,9 +638,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "Stopped changes: while stopped, the trigger mode, the slope, a channel"
         " turned on, V/div and time/div each zero NUMACq a moment after the write"
         " (one read straight after a V/div change still showed 1), and the scope"
-        " stays stopped with its record; a fetch, the DATa writes and HEADer OFF"
+        " stays stopped with its record. A change of acquisition mode zeroes it"
+        " within about a second, and a sooner read still shows the old count."
+        " A fetch, the DATa writes and HEADer OFF"
         " leave the count alone, and a restore keeps it. Settled on the bench"
-        " (2026-12-13 12:53Z, 13:29Z and 13:30Z)."
+        " (2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22)."
     ),
     (
         "Stop in READY: both Singles left NUMACq 0 and only COMPOSITE_YT."
@@ -600,7 +713,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " through completion. Not yet settled on the bench."
     ),
     (
-        "Triggering: only an edge trigger fires, at each crossing of the source's"
+        "Triggering: analog edge triggers fire at each crossing of the source's"
         " level with the slope: a sine's (amplitude_v is its peak), never a steady"
         " or absent signal's, and the line's 60 Hz at its zero crossings, whatever"
         " the level; a channel coupled to GND never triggers; holdoff is ignored."
@@ -610,14 +723,65 @@ SIM_ASSUMPTIONS: list[str] = [
         " settled on the bench."
     ),
     (
+        "Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON"
+        " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
+        " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
+        " 20 s become 4 s, both silently, and 11, 25, 70 and 125 ns hold, unlike"
+        " the 39.6 ns to 10 s range in Prog p. 2-322. The holdoff has 4 ns steps:"
+        " 25 ns read 24, and 125 read 124. D8 still read HIGH once made the clock,"
+        " and X written to it then, with the trigger on edge, took. LOW written to"
+        " D8 as the clock brought no event. The bench read D8 only after clearing"
+        " the clock, and it read X, so two rules fit: the write is ignored while D8"
+        " is the clock, or D8 becomes X as the clock clears. A saved state trigger,"
+        " whose clock comes before D8 X, came back exactly, its clock included."
+        " Settled on the bench (2026-12-21 and 2026-12-22)."
+    ),
+    (
+        "Logic firing: a pattern that is TRUe fires as it starts (D8 fell 4 ns before"
+        " the trigger), and a state trigger at the clock's edge (2 ns before), with"
+        " the pattern line low. MOREThan fires when the pattern ends, if it lasted"
+        " longer than the limit, not when the limit passes: with 200 us, D8 rose 2 ns"
+        " before the trigger. With a limit longer than the pattern ever lasted, it"
+        " never fired."
+        " Settled on the bench (2026-12-22)."
+    ),
+    (
+        "Logic triggering: never infer a match. Suppress roll and Auto."
+        " Only script_logic_trigger supplies a logic event, once, as a match that"
+        " starts at the named sample from READY. With MOREThan the lines' own"
+        " signals say when it ends. LESSThan was accepted but hasn't been seen to"
+        " fire. Assume it fires at the named sample."
+        " Prog p. 2-294 describes force in READY for any"
+        " trigger type and says it is ignored otherwise. The bench saw an edge"
+        " force latch in ARMED on 2026-12-13. Assume remote and panel forces"
+        " under logic act just as for edges, including that latch. A force"
+        " leaves the scripted event pending for the next acquisition."
+        " Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
+        " 2-321), analog inputs X only, and one time clamped to 2 ns through"
+        " 4 s. Setting the clock line's input at the panel clears the clock (user"
+        " manual p. 68). Assume any remote write of it reads X at once and"
+        " leaves the clock set. Check by storing HIGH on D8, making it the clock,"
+        " writing LOW and reading both back. Treat changes, and such"
+        " writes, as level writes"
+        " for restarts and counting. Keep the existing edge timings"
+        " for fills and counts. A pending script lasts until it fires or is replaced."
+        " Assume that the holdoff rounds down, at any length, and that the time limit"
+        " has no step. Check with a holdoff of 27 ns and with limits of several us. "
+        "Not yet settled on the bench."
+    ),
+    (
         "Other changes: the level, the offset, the coupling and the position zero"
         " NUMACq while stopped as the settled changes do; any write of these does,"
         " even of the value already set, and turning a channel off doesn't. A"
         " change during a run starts the run over. On 2026-12-19 a waiting"
         " panel Single at 1 s/div restarted on Sample to Average and NUMAVG"
         " 4 to 8. Both showed stale READY, ARMED, then READY with count 0."
-        " Assume every such write restarts a waiting Single. Check identical"
-        " writes in each phase. Model restarts with the count zeroing 1.0 s later"
+        " Assume every such write restarts a waiting Single, and a new mode any run."
+        " Once on 2026-12-22, after Sample to Average in a run triggered twice a"
+        " second, the count stayed 0 and the trigger READY for over 4 s. The sim"
+        " doesn't do that. Assume the same mode again leaves a stopped count alone."
+        " Check identical writes in each phase."
+        " Model restarts with the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
         " panel Single do the same, with the count zeroing 0.46 s later. Since"
         " gain preserves input settings (2026-12-19), conservatively count any"
@@ -632,7 +796,8 @@ SIM_ASSUMPTIONS: list[str] = [
         "Stops and runs: a continuous run keeps its last complete trace and"
         " count (2026-12-19, Normal at 1 s/div, stopped halfway through the"
         " next acquisition with 125000 valid points and count 3). Assume all"
-        " -128 for a Single stopped during a fill or partway through Average,"
+        " -128 for a channel in a Single stopped during a fill or partway through"
+        " Average,"
         " the incomplete READY case"
         " or a stop with no previous trace. A run starting brings a"
         " count still to come forward so it lands before the run's zeroing, a"
@@ -643,6 +808,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
+        " On 2026-12-22 the scope offered only COMPOSITE_YT for a channel of an"
+        " Average cut at 4 of 16. The sim doesn't do that in Average: it still offers"
+        " SINGULAR_YT there."
         " Not yet settled on the bench."
     ),
     (
@@ -775,6 +943,83 @@ class ChannelState:
         self.offset = min(max(self.offset, -limit), limit)
 
 
+@dataclass(frozen=True)
+class DigitalSignal:
+    """A 0 to 3.3 V square wave, or voltage changes at named samples."""
+
+    half_period: int = 0
+    steps: tuple[tuple[int, float], ...] = ()
+
+    def edge(self, first: int, threshold: float, rising: bool) -> int | None:
+        """Index of the next matching transition, starting at sample first."""
+        if self.half_period:
+            if 0 <= threshold < 3.3:
+                period = 2 * self.half_period
+                phase = self.half_period if rising else 0
+                return first + (phase - first) % period
+            return None
+        previous = 0 > threshold
+        for index, volts in self.steps:
+            high = volts > threshold
+            if index >= first and high != previous and high == rising:
+                return index
+            previous = high
+        return None
+
+    def add_bit(
+        self, words: np.ndarray, first: int, threshold: float, bit: int
+    ) -> None:
+        """Set this line's bit over each high part of the record."""
+        if self.half_period:
+            if threshold < 0:
+                words |= bit
+            elif threshold < 3.3:
+                # Repeat one cycle, including its phase at the first sample.
+                period = 2 * self.half_period
+                cycle = np.arange(period) + first % period
+                high = cycle % period >= self.half_period
+                words |= np.tile(
+                    high.astype(np.uint32) * bit, words.size // period + 1
+                )[: words.size]
+            return
+        start, high = 0, 0 > threshold
+        for index, volts in self.steps:
+            stop = max(0, index - first)
+            if high:
+                words[start:stop] |= bit
+            start, high = stop, volts > threshold
+        if high:
+            words[start:] |= bit
+
+
+@dataclass
+class LineState:
+    """One digital input. All eight lines of a pod share a threshold."""
+
+    on: bool = False
+    threshold: float = 1.4
+    label: str = ""
+
+
+@dataclass
+class DigitalRecord:
+    """One collection, including the inputs that were off during acquisition."""
+
+    lines: dict[str, LineState]
+    signals: dict[str, DigitalSignal]
+    length: int
+    dt: float
+    xzero: float
+    first: int  # sample in the input scripts at the start of this record
+
+    def codes(self) -> bytes:
+        words = np.zeros(self.length, dtype=np.uint32)
+        for name, line in self.lines.items():
+            bit = 1 << int(name[1:])
+            self.signals[name].add_bit(words, self.first, line.threshold, bit)
+        return words.astype(">u4", copy=False).tobytes()
+
+
 @dataclass
 class Acquisition:
     """One record the scope made: ``id`` (from 1); when its fill began
@@ -782,9 +1027,10 @@ class Acquisition:
     it ended (``end_t``); whether a force triggered it (``forced``, by
     ``force_origin``: ``remote`` or ``panel``); whether nothing did
     (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
-    end (``complete``; one cut short by a stop holds only -128 codes); what started
-    its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
-    the channels that were on.
+    end (``complete``; one cut short by a stop holds only -128 codes, though the
+    lines of an Average cut partway hold data); what started its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
+    the analog channels that were on. On an MSO, ``digital`` holds all sixteen
+    lines, on or off.
 
     The rest is what its preamble describes, as acquired: the mode, time/div, the
     actual record length, the delay, and each channel's settings and signal.
@@ -809,6 +1055,7 @@ class Acquisition:
     signals: dict[str, Signal] = field(default_factory=dict)
     codes: dict[str, bytes] = field(default_factory=dict)
     displayed: bool = True  # an interrupted acquisition may never replace the trace
+    digital: DigitalRecord | None = None
 
 
 @dataclass
@@ -827,6 +1074,7 @@ class _Acquiring:
     roll: bool
     single: bool  # a restore can overwrite STOPAfter before it sends STATE 0
     scan_from: float = -math.inf  # READY: triggers count from here
+    ready_t: float | None = None  # sample zero of the digital inputs
     trigger_t: float | None = None
     force_origin: str | None = None  # what forced the trigger under way
     force_at: float | None = None  # READY: when a force on its way triggers
@@ -898,7 +1146,7 @@ def _esr_bit(code: int) -> int:
         return PON
     if 100 <= code < 200:
         return CME
-    if 200 <= code < 300 or 2000 <= code < 3000:
+    if 200 <= code < 300 or 2000 <= code < 3000 or code == 528:
         return EXE
     if 300 <= code < 400:
         return DDE
@@ -919,7 +1167,10 @@ def _full_bandwidth(model: str) -> float:
 
 def _is_label(unit: Unit) -> bool:
     """Whether ``unit`` sets a channel's label."""
-    return not unit.query and re.fullmatch(r"CH\d:LABEL", unit.long or "") is not None
+    return (
+        not unit.query
+        and re.fullmatch(r"(?:CH|D)\d+:LABEL", unit.long or "") is not None
+    )
 
 
 def _quoted(label: str) -> str:
@@ -1031,7 +1282,9 @@ class SimMSO2000(SimDevice):
     ``data_encoding``, ``data_width``, ``data_start``, ``data_stop``,
     ``image_format``, ``ink_saver``, ``channels`` (a ChannelState per name,
     ``probe_type`` included) and ``reply_delay_s``; and ``signals``, a Signal per
-    channel and for ``LINE``.
+    channel and for ``LINE``. On MSO models, ``lines`` holds D0 through D15.
+    Use ``set_digital_signal`` to supply voltage steps in place of a square wave
+    and ``_record_codes(record, "DIG")`` for the collection as big-endian words.
 
     The acquisition moves on with the clock, and these read it as of now:
     ``running``, ``numacq``, ``trigger_state``, ``record`` (the last record, or
@@ -1104,6 +1357,7 @@ class SimMSO2000(SimDevice):
         self.keep_ready_record = keep_ready_record
         self.trigger_position = trigger_position
         self.seed = seed
+        self._logic_sample: int | None = None
 
         self._default_settings()
         self.header = True
@@ -1113,6 +1367,9 @@ class SimMSO2000(SimDevice):
         self.connection = 0
         quiet = {name: Signal() for name in self.channel_names}
         self.signals = _Signals(self, {**quiet, "LINE": LINE, **(signals or {})})
+        self.digital_signals = {
+            name: DigitalSignal(half_period=5 + i) for i, name in enumerate(self.lines)
+        }
 
         self._log_entries: list[SimEvent] = []
         self._acquiring: _Acquiring | None = None
@@ -1390,6 +1647,38 @@ class SimMSO2000(SimDevice):
 
     # --- Test controls -----------------------------------------------------------
 
+    def set_digital_signal(
+        self, name: str, steps: tuple[tuple[int, float], ...]
+    ) -> None:
+        """Replace a square wave with (sample, volts) changes, initially 0 V.
+
+        Sample zero is READY for each acquisition (negative indices give its
+        history), or the first point for acquire(). Each step lasts to the next.
+        """
+        with self._mutex:
+            self._advance()
+            if name not in self.lines:
+                raise ValueError(f"unknown digital line {name}")
+            changes = tuple((index, volts) for index, volts in steps)
+            if any(a[0] >= b[0] for a, b in itertools.pairwise(changes)):
+                raise ValueError("digital signal samples must increase")
+            self.digital_signals[name] = DigitalSignal(steps=changes)
+
+    def script_logic_trigger(self, sample: int) -> None:
+        """Fire once for a match that starts at this digital sample after READY, even
+        if the lines don't match there. With "longer than" the scope triggers where
+        the lines then leave the pattern, if it lasted longer than the limit."""
+        if not isinstance(sample, int) or sample < 0:
+            raise ValueError("expected a nonnegative digital sample index")
+        with self._mutex:
+            self._advance()
+            run = self._acquiring
+            if run is not None and run.phase == "READY" and self.trigger_type == "LOG":
+                assert run.ready_t is not None
+                if run.ready_t + sample * self._digital_grid()[1] < run.scan_from:
+                    raise ValueError("the scripted trigger sample has passed")
+            self._logic_sample = sample
+
     def acquire(self) -> Acquisition:
         """Test control: one acquisition completes now, of the channels that are on,
         as if triggered now, and the count reads 1 in Sample or the average count in
@@ -1495,7 +1784,7 @@ class SimMSO2000(SimDevice):
         due = (run.phase_end, "auto")  # READY: inf unless running in Auto
         if run.force_at is not None and run.force_at < due[0]:
             due = (run.force_at, "force")
-        trigger = self._next_trigger(run.scan_from)
+        trigger = self._next_trigger(run)
         if trigger is not None and trigger < due[0]:
             due = (trigger, "trigger")
         return due
@@ -1520,17 +1809,25 @@ class SimMSO2000(SimDevice):
     def _step(self, run: _Acquiring, t: float, what: str) -> None:
         post = self._spans()[1]
         if what == "filled" and run.latched is not None:
+            run.ready_t = t
             self._trigger(run, t, run.latched)
             run.latched = None
         elif what == "filled":
             run.phase, run.scan_from, run.force_at = "READY", t, None
             if self._delayed_rearm(run):
                 run.scan_from += 0.09  # fit to the December 19 delayed Average
-            auto = self.trigger_mode == "AUTO" and self.stop_after != "SEQ"
+            run.ready_t = run.scan_from
+            auto = (
+                self.trigger_type != "LOG"
+                and self.trigger_mode == "AUTO"
+                and self.stop_after != "SEQ"
+            )
             run.phase_end = t + self.auto_wait_s if auto else math.inf
         elif what == "force":
             self._trigger(run, t, run.pending)
         elif what == "trigger":
+            if self.trigger_type == "LOG":
+                self._logic_sample = None
             self._trigger(run, t, None)
         elif what == "auto":  # running in Auto: it triggers itself
             run.phase, run.phase_end = "AUTO", t + post
@@ -1542,12 +1839,32 @@ class SimMSO2000(SimDevice):
         run.force_at = None
         run.phase_end = t + self._spans()[1]
 
-    def _next_trigger(self, after: float) -> float | None:
-        """The trigger source's first crossing of its level with the slope after
-        ``after``, or None if it never crosses (SIM_ASSUMPTIONS, Triggering)."""
+    def _next_trigger(self, run: _Acquiring) -> float | None:
+        """Next scripted logic event or matching edge from the READY scan."""
+        after = run.scan_from
+        if self.trigger_type == "LOG":
+            if self._logic_sample is None:
+                return None
+            assert run.ready_t is not None
+            sample = self._logic_sample
+            if self.logic_when == "MORET" and self.logic_clock == "NON":
+                sample = self._pattern_end(sample)
+            if sample is None:
+                return None
+            return run.ready_t + sample * self._digital_grid()[1]
+        if self.trigger_type != "EDG":
+            return None
         source = self.trigger_source
+        if source in self.lines:
+            assert run.ready_t is not None
+            _, dt = self._digital_grid()
+            first = math.ceil((after - run.ready_t) / dt)
+            index = self.digital_signals[source].edge(
+                first, self.lines[source].threshold, self.slope == "RIS"
+            )
+            return None if index is None else run.ready_t + index * dt
         signal = self.signals.get(source, Signal())
-        if self.trigger_type != "EDG" or signal.kind != "sine":
+        if signal.kind != "sine":
             return None
         if signal.freq_hz <= 0 or signal.amplitude_v <= 0:
             return None
@@ -1567,6 +1884,21 @@ class SimMSO2000(SimDevice):
         t = (math.ceil(after * f - phase) + phase) / f
         return t if t > after else t + 1 / f
 
+    def _pattern_end(self, start: int) -> int | None:
+        """The sample where the lines leave the pattern that starts at ``start``, or
+        None if they never do or it lasted no longer than the limit."""
+        ends = [
+            self.digital_signals[name].edge(
+                start + 1, self.lines[name].threshold, rising=value == "LOW"
+            )
+            for name, value in self.logic_inputs.items()
+            if value != "X"
+        ]
+        end = min((e for e in ends if e is not None), default=None)
+        if end is None or (end - start) * self._digital_grid()[1] <= self.logic_time:
+            return None
+        return end
+
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)
         run.done += 1
@@ -1579,6 +1911,7 @@ class SimMSO2000(SimDevice):
         run.between = "AUTO" if run.trigger_t is None else "TRIG"
         run.after_force = run.force_origin is not None
         run.acq_start, run.trigger_t, run.force_origin = t, None, None
+        run.ready_t = None
         run.force_at = run.latched = None
         if run.roll:
             run.phase, run.phase_end = "AUTO", t + ROLL_DIVS * self.time_scale
@@ -1593,7 +1926,9 @@ class SimMSO2000(SimDevice):
         now = self.clock()
         restart = self._acquiring is not None
         roll = (
-            self.trigger_mode == "AUTO"
+            self.trigger_type != "LOG"
+            and not (self.trigger_source in self.lines and self.stop_after == "SEQ")
+            and self.trigger_mode == "AUTO"
             and self.acq_mode == "SAM"
             and self.time_scale >= ROLL_FROM_S * (1 - 1e-9)
         )
@@ -1630,9 +1965,15 @@ class SimMSO2000(SimDevice):
         keep = not run.single or (ready and self.keep_ready_record)
         # Record the interruption in the acquisition history even when the
         # interrupted acquisition never reaches the display or WAVFrm?.
+        last = self._acquisitions[-1] if self._acquisitions else None
         record = self._record_run(
             run, now, complete=False, displayed=not keep or self._record is None
         )
+        if run.single and run.done and last is not None and last.digital is not None:
+            # An Average cut partway: its lines hold real data (bench 2026-12-22),
+            # taken to be its last whole acquisition's.
+            record.digital = last.digital
+            record.codes["DIG"] = last.digital.codes()
         self._stopped_ready = ready
         self._halt(run, now)
         self._log("stop", origin=origin, record=record.id)
@@ -1686,6 +2027,8 @@ class SimMSO2000(SimDevice):
                 run.hide_rearm and run.phase == "ARMED" and not run.done
             ):
                 return run.stale
+            if self.trigger_type == "LOG":
+                return run.phase
             if run.phase in ("ARMED", "READY") and run.between is not None:
                 if (
                     self.acq_mode == "AVE"
@@ -1722,6 +2065,7 @@ class SimMSO2000(SimDevice):
     ) -> Acquisition:
         return self._add_record(
             start_t=run.acq_start,
+            ready_t=run.ready_t,
             trigger_t=run.trigger_t,
             end_t=t,
             forced=run.force_origin is not None,
@@ -1732,7 +2076,7 @@ class SimMSO2000(SimDevice):
             origin=run.origin,
         )
 
-    def _add_record(self, **facts: Any) -> Acquisition:
+    def _add_record(self, *, ready_t: float | None = None, **facts: Any) -> Acquisition:
         """A new record of the channels on now, with the settings it was made
         with; it is the record from here on, and logged at its end."""
         record = Acquisition(
@@ -1746,6 +2090,20 @@ class SimMSO2000(SimDevice):
             signals=dict(self.signals),
             **facts,
         )
+        if self.lines:
+            length, dt = self._digital_grid()
+            xzero = self._digital_zero(length, dt)
+            first = 0
+            if ready_t is not None and record.trigger_t is not None:
+                first = round((record.trigger_t - ready_t + xzero) / dt)
+            record.digital = DigitalRecord(
+                {n: replace(line) for n, line in self.lines.items()},
+                dict(self.digital_signals),
+                length,
+                dt,
+                xzero,
+                first,
+            )
         self._acquisitions.append(record)
         if record.displayed:
             self.record = record
@@ -1777,6 +2135,13 @@ class SimMSO2000(SimDevice):
         self.trigger_type = "EDG"
         self.trigger_mode = "AUTO"
         self.trigger_source = "LINE"
+        self.logic_class = "LOGIC"
+        self.logic_function = "AND"
+        self.logic_channels = dict.fromkeys(self.channel_names, "X")
+        self.logic_clock = "NON"
+        self.logic_edge = "RIS"
+        self.logic_when = "TRU"
+        self.logic_time = 8e-9
         self.slope = "RIS"
         self.holdoff = 20e-9
         self.time_scale = 40e-3
@@ -1785,6 +2150,13 @@ class SimMSO2000(SimDevice):
         self.record_length = 100_000
         names = self.channel_names
         self.data_source = "CH4" if "CH4" in names else names[0]
+        self.control = self.data_source
+        self.lines = (
+            {f"D{i}": LineState() for i in range(16)}
+            if self.model.upper().startswith("MSO")
+            else {}
+        )
+        self.logic_inputs = dict.fromkeys(self.lines, "X")
         self.data_composition = "COMPOSITE_YT"
         self.data_resolution = "FULL"
         self.data_encoding = "RIB"
@@ -1855,14 +2227,23 @@ class SimMSO2000(SimDevice):
         Labels can move. A separate write appended to the string stays explicit.
         """
         order = self._learn_order
+        # Match each setup with or without its complete SETH group. A trailing
+        # alias must not change how the preceding setup is recognised.
+        orders = [order]
+        if self.lines:
+            aliases = tuple(f"TRIGGER:A:SETH:THR:{n}" for n in self.lines)
+            i = order.index("DATA:ENCDG")
+            orders.append(order[:i] + aliases + order[i:])
         at = [i for i, unit in enumerate(units) if not _is_label(unit)]
         saved = set()
         for start, i in enumerate(at):
             if units[i].logged != order[0]:
                 continue
-            block = at[start : start + len(order)]
-            if tuple(units[j].logged for j in block) == order:
-                saved.update(block)
+            for candidate in orders:
+                block = at[start : start + len(candidate)]
+                if tuple(units[j].logged for j in block) == candidate:
+                    saved.update(block)
+                    break
         return saved
 
     def _run_units(
@@ -1894,10 +2275,21 @@ class SimMSO2000(SimDevice):
                     rate = self.transfer_bps
         return replies, delay, rate, applied
 
+    def _has_input(self, pattern: str, suffix: int | None) -> bool:
+        if ":LOGIc:" in pattern and not self.lines:
+            return False
+        if "D<x>" in pattern:
+            return f"D{suffix}" in self.lines
+        if suffix is not None:
+            return 1 <= suffix <= self.channel_count
+        return ":DIGital:" not in pattern or bool(self.lines)
+
     def _run(self, unit: Unit, *, learned: bool = False) -> bytes | None:
         command = unit.command
-        if command is None or (
-            unit.suffix is not None and not 1 <= unit.suffix <= self.channel_count
+        if (
+            command is None
+            or (command.replay_only and not learned)
+            or not self._has_input(command.pattern, unit.suffix)
         ):
             raise Refused(113, f"Undefined header; {unit.header.removesuffix('?')}")
         handler = command.query if unit.query else command.set
@@ -1937,10 +2329,12 @@ class SimMSO2000(SimDevice):
 
     def _available(self, call: Call) -> str:
         call.none()
+        if self.data_source == "DIG":
+            self._check_waveform_source(call)
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
-        if self.acq_mode != "SAM":
+        if self.data_source == "DIG" or self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
         if self._stopped_ready or (
             self._record is not None and not self._record.complete
@@ -1948,11 +2342,51 @@ class SimMSO2000(SimDevice):
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 
+    def _digital_preamble(self) -> dict[str, str]:
+        source = self._source_record("DIG")
+        if source is None:
+            length, dt = self._digital_grid()
+            tdiv, zero = self.time_scale, self._digital_zero(length, dt)
+        else:
+            record = source.digital
+            assert record is not None
+            length, dt = record.length, record.dt
+            tdiv, zero = source.time_scale, record.xzero
+        points = max(0, min(self.data_stop, length) - self.data_start + 1)
+        wfid = (
+            f'"Digital, unknown coupling, {si(tdiv, "s")}/div,'
+            f' {length} points, Digital mode"'
+        )
+        fields = (
+            "4",
+            "32",
+            "BIN",
+            self.data_encoding[:2],
+            "MSB",
+            wfid,
+            str(points),
+            "Y",
+            '"s"',
+            nr3(dt),
+            nr3(zero),
+            "0",
+            '"State"',
+            "1.0000",
+            "0.0E+0",
+            "0.0E+0",
+            "SINGULAR_YT",
+            str(length),
+            "0",
+        )
+        return dict(zip((name.upper() for name in PREAMBLE), fields, strict=True))
+
     def _preamble_fields(self, ch: str) -> dict[str, str]:
         """The preamble of ``ch``'s waveform, keyed by the WFMOutpre headers' long
         forms, in WAVFrm?'s order (bench 2026-12-13 12:55Z): the record as acquired
         if ``ch`` was in it, else ``ch``'s settings now (bench 13:29Z and 13:41Z).
         The transfer's own fields (width, points) are as set now."""
+        if ch == "DIG":
+            return self._digital_preamble()
         record = self._record
         if record is not None and ch in record.channels:
             state, tdiv, length = record.settings[ch], record.time_scale, record.length
@@ -1998,20 +2432,27 @@ class SimMSO2000(SimDevice):
         )
         return dict(zip((name.upper() for name in PREAMBLE), fields))
 
-    def _off_source(self, call: Call) -> None:
-        """A waveform query on an off channel: no reply, and the scope hangs."""
-        if not self.channels[self.data_source].on:
+    def _check_waveform_source(self, call: Call) -> None:
+        """An inactive source hangs before any transfer settings are checked."""
+        if self.data_source == "DIG":
+            active = any(line.on for line in self.lines.values())
+        else:
+            active = self.channels[self.data_source].on
+        if not active:
             self._queue_event(
                 NOT_ACTIVE, f"Source waveform is not active; {call.header}"
             )
             self._queue_event(*UNTERMINATED)
             raise _Hang("query on an off channel")
+        if self.data_source != "DIG" and self.data_encoding == "RPB":
+            raise self._not_modelled(f"{call.header} on {self.data_source} with RPB")
 
     def _source_record(self, ch: str) -> Acquisition | None:
-        """The last record ``ch`` was in since the last power cycle: the one its
-        data comes from (bench 13:41Z)."""
+        """The record ``ch``'s data comes from: the one on screen for the digital
+        lines, and for a channel the last it was in since the last power cycle
+        (bench 13:41Z)."""
         record = self._record
-        if record is not None and ch in record.channels:
+        if ch == "DIG" or (record is not None and ch in record.channels):
             return record
         live = self._acquisitions[self._live_from :]
         return next(
@@ -2022,6 +2463,14 @@ class SimMSO2000(SimDevice):
         """The points DATa:STARt to DATa:STOP of ``ch``'s data, as long as its
         preamble says, at the data width (16-bit codes carry the 8-bit sample in
         their high byte). Zeros where it was never in a record."""
+        if ch == "DIG":
+            source = self._source_record(ch)
+            codes = (
+                self._record_codes(source, ch)
+                if source
+                else bytes(4 * self._digital_grid()[0])
+            )
+            return codes[4 * (self.data_start - 1) : 4 * self.data_stop]
         record = self._record
         if record is not None and ch in record.channels:
             length = record.length
@@ -2043,6 +2492,8 @@ class SimMSO2000(SimDevice):
         if ch in record.codes:
             return record.codes[ch]
         if not record.complete:
+            if ch == "DIG" and record.digital is not None:
+                return bytes(record.digital.length * 4)
             return bytes((NO_DATA,)) * record.length
         key = (record.id, ch)
         if key not in self._codes_cache:
@@ -2052,6 +2503,9 @@ class SimMSO2000(SimDevice):
         return self._codes_cache[key]
 
     def _make_codes(self, record: Acquisition, ch: str) -> bytes:
+        if ch == "DIG":
+            assert record.digital is not None
+            return record.digital.codes()
         dt = 10 * record.time_scale / record.length
         first = record.delay - PRE_DIVS * record.time_scale  # point 0, from the trigger
         if record.trigger_t is not None:
@@ -2094,6 +2548,10 @@ class SimMSO2000(SimDevice):
             f":ALI {int(self.alias)}",
             f":HARDC:INKS {int(self.ink_saver)}",
             f":SAV:IMAG:FILEF {self.image_format}",
+        ]
+        units += [f":{n}:THRE {nr3(s.threshold)}" for n, s in self.lines.items()]
+        units += [f":{n}:LAB {_quoted(s.label)}" for n, s in self.lines.items()]
+        units += [
             f":HOR:SCA {nr3(self.time_scale)}",
             f"RECO {self._actual_record()}",
             f"DEL:MOD {int(self.delay_mode)}",
@@ -2103,6 +2561,9 @@ class SimMSO2000(SimDevice):
             (":SEL:" if i == 0 else "") + f"{name} {int(chans[name].on)}"
             for i, name in enumerate(names)
         ]
+        if self.lines:
+            units += [f"{n} {int(s.on)}" for n, s in self.lines.items()]
+            units.append(f"CONTRO {self.control}")
         for node, value in (
             ("BAN", lambda s: nr3(s.bandwidth)),
             ("COUP", lambda s: s.coupling),
@@ -2119,10 +2580,45 @@ class SimMSO2000(SimDevice):
             ("LEV:" if i == 0 else "") + f"{name} {nr3(chans[name].trigger_level)}"
             for i, name in enumerate(names)
         ]
+        thresholds = [f"{n} {nr3(s.threshold)}" for n, s in self.lines.items()]
+        units += thresholds
+        if thresholds:
+            units += [":TRIG:A:LOW:" + thresholds[0], *thresholds[1:]]
         units += [
             f":TRIG:A:HOLD:TIM {nr3(self.holdoff)}",
             f":TRIG:A:EDGE:SOU {self.trigger_source}",
             f"SLO {self.slope}",
+        ]
+        if self.lines:
+            # The bench (2026-12-21) writes the clock before the D inputs. The
+            # clock line's own input, replayed after it, leaves the clock set.
+            limit = saved(self.logic_time)
+            units += [
+                f":TRIG:A:LOGI:CLA {self.logic_class}",
+                f"FUNC {self.logic_function}",
+                "THR:" + thresholds[0],
+                *thresholds[1:],
+                f":TRIG:A:LOGI:INP:CH1 {self.logic_channels['CH1']}",
+                *(f"{name} {self.logic_channels[name]}" for name in names[1:]),
+                f"CLOC:SOU {self.logic_clock}",
+                f"EDGE {self.logic_edge}",
+                f":TRIG:A:LOGI:INP:D0 {self.logic_inputs['D0']}",
+                *(f"{n} {v}" for n, v in self.logic_inputs.items() if n != "D0"),
+                f":TRIG:A:LOGI:PAT:WHE {self.logic_when}",
+                f"WHE:LESSL {limit}",
+                f"MOREL {limit}",
+                f":TRIG:A:LOGI:PAT:DELT {limit}",
+            ]
+            # Preserve the analog learn string's absence of :SET even inside
+            # :SETH. This fifth copy adds no setting to an analog-only setup.
+            if (
+                self.data_source == "DIG"
+                or self.trigger_source in self.lines
+                or self.trigger_type == "LOG"
+                or any(line != LineState() for line in self.lines.values())
+            ):
+                units += [":TRIG:A:SETH:THR:" + thresholds[0], *thresholds[1:]]
+        units += [
             f":DAT:ENC {self.data_encoding}",
             f"SOU {self.data_source}",
             f"STAR {self.data_start}",
@@ -2214,8 +2710,12 @@ class SimMSO2000(SimDevice):
         return self.stop_after
 
     def _set_acq_mode(self, call: Call) -> None:
+        previous = self.acq_mode
         self.acq_mode = call.keyword("SAMple", "AVErage")
-        self._restart_waiting_single()
+        if self.acq_mode != previous:
+            self._setting_changed()
+        else:
+            self._restart_waiting_single()
 
     def _acq_mode(self, call: Call) -> str:
         call.none()
@@ -2254,7 +2754,10 @@ class SimMSO2000(SimDevice):
         self._force(self._actor)
 
     def _set_trigger_type(self, call: Call) -> None:
+        previous = self.trigger_type
         self.trigger_type = call.keyword("EDGe", "LOGic", "PULSe", "BUS", "VIDeo")
+        if "LOG" in (previous, self.trigger_type):
+            self._setting_changed()
 
     def _trigger_type(self, call: Call) -> str:
         call.none()
@@ -2277,7 +2780,10 @@ class SimMSO2000(SimDevice):
         return self.trigger_mode
 
     def _set_trigger_source(self, call: Call) -> None:
-        self.trigger_source = call.keyword(*self.channel_names, "LINE")
+        previous = self.trigger_source
+        self.trigger_source = call.keyword(*self.channel_names, "LINE", *self.lines)
+        if previous in self.lines or self.trigger_source in self.lines:
+            self._setting_changed()
 
     def _trigger_source(self, call: Call) -> str:
         call.none()
@@ -2293,11 +2799,19 @@ class SimMSO2000(SimDevice):
 
     def _set_holdoff(self, call: Call) -> None:
         low, high = HOLDOFF_RANGE
-        self.holdoff = min(max(call.number(), low), high)
+        # Rounded down. The small addition keeps a whole step whole in floating point.
+        steps = math.floor(call.number() * 1e9 / HOLDOFF_STEP_NS + 1e-6)
+        self.holdoff = min(max(steps * HOLDOFF_STEP_NS / 1e9, low), high)
 
     def _holdoff(self, call: Call) -> str:
         call.none()
         return nr3(self.holdoff)
+
+    def _source_level(self, call: Call) -> str:
+        call.none()
+        if self.trigger_source not in self.lines:
+            raise Refused(113, f"Undefined header; {call.header.removesuffix('?')}")
+        return nr3(self.lines[self.trigger_source].threshold)
 
     def _set_level(self, call: Call) -> None:
         self.channels[call.channel].set_level(call.number())
@@ -2307,10 +2821,76 @@ class SimMSO2000(SimDevice):
         call.none()
         return nr3(self.channels[call.channel].trigger_level)
 
+    # --- Logic trigger settings -----------------------------------------------
+
+    def _set_logic_constant(self, call: Call, value: str) -> None:
+        call.keyword(value)
+        if value == "LOGIC":
+            self.logic_class = value
+        elif value == "AND":
+            self.logic_function = value
+        else:
+            self.logic_channels[call.channel] = value
+
+    def _logic_constant(self, call: Call, value: str) -> str:
+        call.none()
+        if value == "LOGIC":
+            return self.logic_class
+        if value == "AND":
+            return self.logic_function
+        return self.logic_channels[call.channel]
+
+    def _set_logic_input(self, call: Call) -> None:
+        value = call.keyword("HIGH", "LOW", "X")
+        if self.logic_clock == call.line:
+            if self._actor == "panel":
+                self.logic_clock = "NON"  # user manual p. 68
+            else:
+                value = "X"  # a guess at when (SIM_ASSUMPTIONS, Logic triggering)
+        self.logic_inputs[call.line] = value
+        self._setting_changed()
+
+    def _logic_input(self, call: Call) -> str:
+        call.none()
+        return self.logic_inputs[call.line]
+
+    def _set_clock_source(self, call: Call) -> None:
+        self.logic_clock = call.keyword("NONe", *self.lines)
+        self._setting_changed()
+
+    def _clock_source(self, call: Call) -> str:
+        call.none()
+        return self.logic_clock
+
+    def _set_clock_edge(self, call: Call) -> None:
+        self.logic_edge = call.keyword("RISe", "FALL")
+        self._setting_changed()
+
+    def _clock_edge(self, call: Call) -> str:
+        call.none()
+        return self.logic_edge
+
+    def _set_when(self, call: Call) -> None:
+        self.logic_when = call.keyword("TRUe", "MOREThan", "LESSThan")
+        self._setting_changed()
+
+    def _when(self, call: Call) -> str:
+        call.none()
+        return self.logic_when
+
+    def _set_logic_time(self, call: Call) -> None:
+        self.logic_time = min(4.0, max(2e-9, call.number()))
+        self._setting_changed()
+
+    def _logic_time(self, call: Call) -> str:
+        call.none()
+        return nr3(self.logic_time)
+
     # --- Handlers: channels and the timebase -------------------------------------
 
     def _set_select(self, call: Call) -> None:
         on = self.channels[call.channel].on = call.switch()
+        self._move_control(call.channel, on)
         if on:
             self._setting_changed()
 
@@ -2363,13 +2943,17 @@ class SimMSO2000(SimDevice):
         call.none()
         return self.channels[call.channel].coupling
 
-    def _set_label(self, call: Call) -> None:
+    @staticmethod
+    def _label_text(call: Call) -> str:
         given = call.one()
         if not _DOUBLE_QUOTED.fullmatch(given):
             raise call.refuse(104, "Data type error")
         if not all(" " <= c <= "~" for c in given):  # the stricter guess
             raise call.refuse(151, "Invalid string data")
-        self.channels[call.channel].label = given[1:-1].replace('""', '"')
+        return given[1:-1].replace('""', '"')
+
+    def _set_label(self, call: Call) -> None:
+        self.channels[call.channel].label = self._label_text(call)
 
     def _label(self, call: Call) -> str:
         call.none()
@@ -2456,10 +3040,90 @@ class SimMSO2000(SimDevice):
         call.none()
         return str(self._actual_record())
 
+    # --- Digital lines --------------------------------------------------------
+
+    def _move_control(self, name: str, on: bool) -> None:
+        if on:
+            self.control = name
+        elif self.control == name:
+            inputs = self.channels | self.lines
+            self.control = next((n for n, state in inputs.items() if state.on), "CH1")
+
+    def _set_control(self, call: Call) -> None:
+        self.control = call.keyword(*self.channels, *self.lines)
+
+    def _control(self, call: Call) -> str:
+        call.none()
+        return self.control
+
+    def _set_line(self, call: Call) -> None:
+        line = self.lines[call.line]
+        line.on = call.switch()
+        self._move_control(call.line, line.on)
+        if self._acquiring is not None:
+            self._setting_changed()
+
+    def _line(self, call: Call) -> str:
+        call.none()
+        return str(int(self.lines[call.line].on))
+
+    def _set_digital_label(self, call: Call) -> None:
+        label = self._label_text(call)
+        if len(label) > 31 or '"' in label:
+            raise call.refuse(151, "Invalid string data")
+        self.lines[call.line].label = label
+
+    def _digital_label(self, call: Call) -> str:
+        call.none()
+        return _quoted(self.lines[call.line].label)
+
+    def _set_threshold(self, call: Call) -> None:
+        value = {"TTL": 1.4, "ECL": -1.3}.get(call.one().upper())
+        if value is None:
+            value = min(20, max(-20, call.number()))
+        steps = math.floor(abs(Fraction(str(value))) * 50 + Fraction(1, 2))
+        threshold = math.copysign(steps / 50, value)
+        assert call.suffix is not None
+        first = call.suffix // 8 * 8
+        for i in range(first, first + 8):
+            self.lines[f"D{i}"].threshold = threshold
+        self._setting_changed()
+
+    def _threshold(self, call: Call) -> str:
+        call.none()
+        return nr3(self.lines[call.line].threshold)
+
+    def _digital_grid(self) -> tuple[int, float]:
+        """Points and seconds per point, capped at 1 GS/s or 500 MS/s."""
+        length = self._actual_record()
+        dt = max(1 / MAX_SAMPLE_RATE, 10 * self.time_scale / length)
+        pods = {i // 8 for i, line in enumerate(self.lines.values()) if line.on}
+        if len(pods) == 2 and dt <= 1 / MAX_SAMPLE_RATE:
+            return length // 2, dt * 2
+        return length, dt
+
+    def _digital_zero(self, length: int, dt: float) -> float:
+        if self.delay_mode:
+            return self.delay_time - length * dt / 2
+        return -length * dt * self.trigger_position / 100
+
+    def _digital_length(self, call: Call) -> str:
+        call.none()
+        return nr3(self._digital_grid()[0])
+
+    def _digital_rate(self, call: Call) -> str:
+        call.none()
+        return nr3(1 / self._digital_grid()[1])
+
     # --- Handlers: waveform transfer ---------------------------------------------
 
     def _set_source(self, call: Call) -> None:
-        self.data_source = call.keyword(*self.channel_names)
+        if call.one().upper() in self.lines:
+            raise self._not_modelled(f"DATa:SOUrce {call.one()}")
+        if self.lines and call.one().upper() in spellings("DIGital"):
+            self.data_source = "DIG"
+        else:
+            self.data_source = call.keyword(*self.channel_names)
 
     def _source(self, call: Call) -> str:
         call.none()
@@ -2482,14 +3146,26 @@ class SimMSO2000(SimDevice):
         return self.data_resolution
 
     def _set_encoding(self, call: Call) -> None:
-        self.data_encoding = call.keyword("RIBinary")
+        self.data_encoding = call.keyword("RIBinary", "RPBinary")
 
     def _encoding(self, call: Call) -> str:
         call.none()
         return self.data_encoding
 
+    @property
+    def data_width(self) -> int:
+        return 4 if self.data_source == "DIG" else self._analog_width
+
+    @data_width.setter
+    def data_width(self, width: int) -> None:
+        self._analog_width = width
+
     def _set_width(self, call: Call) -> None:
         width = call.integer()
+        if self.data_source == "DIG":
+            if width == 4:
+                return
+            raise Refused(528, f"Parameter out of range; {call.header} {call.one()}")
         if width not in (1, 2):
             raise call.refuse(222, "Data out of range")
         self.data_width = width
@@ -2521,7 +3197,7 @@ class SimMSO2000(SimDevice):
 
     def _preamble(self, call: Call, name: str | None) -> str:
         call.none()
-        self._off_source(call)
+        self._check_waveform_source(call)
         fields = self._preamble_fields(self.data_source)
         if name is not None:
             return fields[name]
@@ -2531,10 +3207,15 @@ class SimMSO2000(SimDevice):
 
     def _wavfrm(self, call: Call) -> bytes:
         call.none()
-        self._off_source(call)
+        self._check_waveform_source(call)
         if self.header:
             raise self._not_modelled("WAVFrm? with headers on")
         ch = self.data_source
+        if ch == "DIG":
+            if self.data_composition != "SINGULAR_YT":
+                raise self._not_modelled(f"WAVFrm? on DIG with {self.data_composition}")
+            if self.data_resolution != "FULL":
+                raise self._not_modelled(f"WAVFrm? on DIG with {self.data_resolution}")
         data = self._codes(ch)
         size = str(len(data))
         source = self._source_record(ch)

@@ -22,6 +22,7 @@ from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse
 from beamfind.config import BenchConfig
 from beamfind.instruments.base import Identity, ToolError
 from beamfind.instruments.tek_mso2000 import (
@@ -197,6 +198,41 @@ async def test_checked_combination_has_no_notice(scope_app):
     assert identity.bench_checked
     assert FAMILY.untested(identity) is None
     assert not [n for n in notices if FAMILY.family_label in n]
+
+
+@pytest.mark.parametrize(
+    "text,missing",
+    [
+        ("SEL:D0?", "D0"),
+        ("D15:THRE?", "D15"),
+        ('D0:LAB "CH4"', "D0"),
+        ("TRIG:A:LEV:D8 1.4", "D8"),
+        ("TRIG:A:LOGI:INP:D15 HIGH", "D15"),
+        ("TRIG:A:EDGE:SOU d0", "D0"),
+        ("TRIG:A:LOGI:INP:CLOC:SOU D15", "D15"),
+        ("HOR:DIG:RECO:MAIN?", "digital"),
+        ("HOR:DIG:SAMPLER:MAIN?", "digital"),
+    ],
+)
+def test_direct_digital_lines_checked_before_io(text, missing):
+    driver = FAMILY(scope_unit(FAMILY))
+    parsed = parse(load_catalog(FAMILY.catalog_path()), text)
+
+    def context(model):
+        row = FAMILY.row_for("TEKTRONIX", model)
+        identity = Identity(row, SERIAL, "v1.56")
+        return SimpleNamespace(unit=SimpleNamespace(identity=identity))
+
+    # Neither context can send anything, even a snapshot query before a set.
+    dpo = context("DPO2012B")
+    with pytest.raises(ToolError, match=rf"DPO2012B.*{missing}"):
+        if parsed.kind == "query":
+            driver.before_query(dpo, parsed)
+        else:
+            driver.direct_snapshot(dpo, parsed)
+
+    mso = context("MSO2012B")
+    driver._direct_channels(mso, parsed)
 
 
 # --- on_connect: headers off, and the panel ---------------------------------------
@@ -825,6 +861,7 @@ def test_the_quarantine_settings():
     assert "stopped answering" in step
     assert "re-authoriz" in step and "USB" in step
     assert "power-cycle" in step
+    assert "loses the record on screen" in step and "keeps the settings" in step
     assert "bench_safe" not in step
     assert SERIAL not in step and not re.search(r"\d{5,}", step)
 

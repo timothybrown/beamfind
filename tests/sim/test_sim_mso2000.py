@@ -1698,6 +1698,7 @@ def test_average_with_a_continuous_source_completes_quickly(scope):
         "SELect:CH2 ON",
         "CH1:SCAle 1.0",
         "HORizontal:SCAle 2.0E-3",
+        "ACQuire:MODe AVErage",  # 2026-12-22, within about a second
         # The sim's, not yet settled on the bench:
         "TRIGger:A:LEVel:CH1 1.0",
         "CH1:OFFSet 0.1",
@@ -2236,12 +2237,20 @@ SETTLED_BY = {
     "Channel limits:": None,
     "Saved channels:": None,
     "Record length:": None,
+    "Digital settings:": "2026-12-21",
+    "Digital defaults:": None,
+    "Digital timebase:": None,
+    "Digital transfer:": "2026-12-21 and 2026-12-22",
+    "Digital safety:": None,
+    "Digital samples:": None,
     "Messages:": None,
     "Events:": "2026-12-13 12:52Z, 13:06Z, 13:10Z and 13:13Z",
     "Event details:": None,
     "Interrupted replies:": "2026-12-09 and 2026-12-13 13:13Z",
     "A reply still coming": None,
     "SET?:": "2026-12-13 13:06Z",
+    "Digital setup:": "2026-12-21",
+    "Digital replay:": None,
     "Restore:": "2026-12-13 13:06Z and 13:30Z",
     "Restore details:": None,
     "Labels:": None,
@@ -2267,13 +2276,16 @@ SETTLED_BY = {
     "Trigger states:": None,
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
-    "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",
+    "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22",
     "Stop in READY:": None,
     "USB replug:": "2026-12-19",
     "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
     "Triggering:": None,
+    "Logic settings:": "2026-12-21 and 2026-12-22",
+    "Logic firing:": "2026-12-22",
+    "Logic triggering:": None,
     "Other changes:": None,
     "Stops and runs:": None,
     "Record data:": None,
@@ -2609,3 +2621,491 @@ def test_refused_learned_offset_cancels_pending_run(scope):
     scope.send(learn.replace(":CH1:OFFS 0.0E+0", ":CH1:OFFS bad"))
     assert "104," in scope.events()[1]
     assert not scope.sim.running
+
+
+# --- Digital lines (bench 2026-12-21, MSO2024B v1.56) ----------------------------
+
+
+def test_digital_thresholds_share_a_pod_and_round_to_twenty_mv(scope):
+    scope.events()
+    scope.send("D12:THREshold ECL")
+    for command, expected in (
+        ("D3:THREshold 25", "20.0000"),
+        ("D0:THREshold -25", "-20.0000"),
+        ("TRIGger:A:LEVel:D7 2.48", "2.4800"),
+        ("TRIGger:A:LOGIc:THReshold:D0 2.51", "2.5200"),
+        ("D0:THREshold 0.013", "20.0000E-3"),
+        ("D0:THREshold TTL", "1.4000"),
+    ):
+        scope.send(command)
+        for i in range(16):
+            value = expected if i < 8 else "-1.3000"
+            assert scope.ask(f"D{i}:THREshold?") == value
+            assert scope.ask(f"TRIGger:A:LEVel:D{i}?") == value
+            assert scope.ask(f"TRIGger:A:LOGIc:THReshold:D{i}?") == value
+    assert scope.events() == ("0", NO_EVENTS)
+
+
+@pytest.mark.parametrize(
+    ("before", "message", "pod"),
+    [
+        # The LOW and SETH aliases were seen only in SET?. A standalone write must
+        # not change the pod, even in a message containing a reset.
+        ("D12:THRE ECL", "TRIG:A:LOW:D8 5", "-1.3000"),
+        ("D12:THRE ECL", "TRIG:A:SETH:THR:D8 5", "-1.3000"),
+        ("D12:THRE ECL", "*RST;:TRIG:A:SETH:THR:D8 5", "1.4000"),
+        # Nor can one change which headers the setup before it needs. The first
+        # setup has no optional SETH group of its own, and the second has one.
+        ("DAT:STOP 100", "{setup};:TRIG:A:SETH:THR:D8 5", "1.4000"),
+        ("D8:THRE 2;:TRIG:A:TYP LOG", "{setup};:TRIG:A:LOW:D8 5", "2.0000"),
+    ],
+)
+def test_threshold_aliases_are_undefined_outside_a_setup(scope, before, message, pod):
+    scope.port.set_timeout(30000)
+    scope.events()
+    scope.send(before)
+    stop = scope.ask("DAT:STOP?")
+    scope.send(message.format(setup=scope.ask("SET?")))
+    header = message.rpartition(";")[2].removesuffix(" 5")
+    assert scope.events() == ("32", f'113,"Undefined header; {header}"')
+    assert scope.ask("D15:THRE?") == pod
+    if "{setup}" in message:
+        assert scope.ask("DAT:STOP?") == stop
+
+
+def test_headers_of_absent_digital_lines_are_undefined(scope):
+    dpo = Scope(model="DPO2012B", channels=2)
+    for target, header in (
+        (scope, "SELect:D16"),
+        (dpo, "D0:THREshold"),
+        (dpo, "SELect:D1"),
+        (dpo, "TRIGger:A:LEVel:D2"),
+        (dpo, "HORizontal:DIGital:RECOrdlength:MAIN"),
+    ):
+        target.events()
+        target.send(header + "?")
+        assert target.idle()
+        assert target.events() == ("32", f'113,"Undefined header; {header}"')
+
+
+DIGITAL_PREAMBLE = (
+    '4;32;BIN;RP;MSB;"Digital, unknown coupling, 200.0us/div, 125000 points,'
+    ' Digital mode";125000;Y;"s";16.0000E-9;-1.0000E-3;0;"State";1.0000;'
+    "0.0E+0;0.0E+0;SINGULAR_YT;125000;0"
+)
+
+
+def test_digital_collection_sends_all_sixteen_bits_at_width_four(scope):
+    sim = scope.sim
+    scope.events()
+    scope.send("HORizontal:SCAle 200e-6;:SELect:D8 ON;:DATa:WIDth 2")
+    scope.send("DATa:SOUrce DIGital")
+    assert scope.ask("DATa:SOUrce?") == "DIG"
+    # Selecting the lines sets the width, and no other is taken.
+    for width in (1, 2):
+        scope.send(f"DATa:WIDth {width}")
+        refusal = f'528,"Parameter out of range; DATa:WIDth {width}"'
+        assert scope.events() == ("16", refusal)
+        assert scope.ask("DATa:WIDth?") == "4"
+    assert scope.ask("DATa:COMPosition:AVAILable?") == "SINGULAR_YT"
+    scope.send("DATa:COMPosition SINGULAR_YT;ENCdg RPBinary")
+    record = sim.acquire()
+    fields, data = fetch(scope, "DIG")
+    assert ";".join(fields) == DIGITAL_PREAMBLE
+    # Each line has its own square wave, whether or not it's on.
+    assert len(data) == 4 * 125000
+    words = struct.unpack_from(">512I", data)
+    assert max(words) < 65536
+    traces = [bytes((word >> i) & 1 for word in words) for i in range(16)]
+    assert len(set(traces)) == 16 and all(set(t) == {0, 1} for t in traces)
+    assert data == sim._record_codes(record, "DIG")
+    [event] = kinds(sim, "waveform")
+    assert event.detail["source"] == "DIG"
+    assert event.detail["acquisition"] == record.id and event.detail["current"]
+    scope.send("DATa:SOUrce CH1")
+    assert scope.ask("DATa:WIDth?") == "2" and scope.ask("DATa:ENCdg?") == "RPB"
+
+
+def test_a_digital_record_keeps_the_signals_and_settings_it_was_taken_with(scope):
+    sim = scope.sim
+    scope.send("SELect:D8 ON")
+    sim.acquire()
+    scope.send("SELect:D8 OFF;:HORizontal:SCAle 200e-6")
+    scope.send("DATa:COMPosition SINGULAR_YT;ENCdg RPBinary;SOUrce DIGital")
+    # One pulse per bit at its own sample, taken with every line off.
+    for i in range(16):
+        sim.set_digital_signal(f"D{i}", ((i, 3.3), (i + 1, 0)))
+    scope.send('D0:LABel "DAV"')
+    record = sim.acquire()
+    scope.send("SELect:D8 ON")
+    sim.set_digital_signal("D0", ())
+    scope.send('D0:LABel "";:D0:THREshold 4;:HORizontal:SCAle 1e-6')
+    assert record.digital.lines["D0"].label == "DAV"
+    assert not record.digital.lines["D0"].on
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "125000"
+    fields, data = fetch(scope, "DIG")
+    assert ";".join(fields) == DIGITAL_PREAMBLE
+    pulses = struct.pack(">16I", *(1 << i for i in range(16)))
+    assert data == pulses + bytes(4 * (125000 - 16))
+    # The new signals and threshold are in the next record.
+    sim.acquire()
+    words = struct.unpack_from(">16I", fetch(scope, "DIG")[1])
+    assert words == (0,) * 8 + tuple(1 << i for i in range(8, 16))
+
+
+@pytest.mark.parametrize(
+    ("settings", "command", "unmodelled"),
+    [
+        ("SOU DIG;COMP SINGULAR_YT;RESO REDU", "WAVFrm?", "REDU"),
+        ("SOU DIG", "WAVFrm?", "COMPOSITE_YT"),
+        ("SOU DIG;COMP COMPOSITE_ENV", "WAVFrm?", "COMPOSITE_ENV"),
+        ("SOU CH1;ENC RPB", "WFMOutpre:BN_Fmt?", "RPB"),
+        ("SOU CH1;ENC RPB", "WFMOutpre?", "RPB"),
+        ("SOU CH1;ENC RPB", "WAVFrm?", "RPB"),
+        ("SOU CH1", "DATa:SOUrce D8", "D8"),
+    ],
+)
+def test_digital_transfer_the_bench_hasnt_shown_is_not_modelled(
+    scope, settings, command, unmodelled
+):
+    scope.send("SELect:CH1 ON;D0 ON;D8 ON;:DATa:" + settings)
+    for setting in settings.split(";"):
+        header, _, value = setting.partition(" ")
+        assert scope.ask(f"DATa:{header}?") == value
+    scope.sim.acquire()
+    with pytest.raises(SimNotModelled, match=unmodelled):
+        scope.send(command)
+    assert kinds(scope.sim, "waveform") == []
+
+
+def test_digital_record_queries_hang_with_every_line_off(scope):
+    scope.events()
+    scope.send("SELect:D0 ON;:DATa:SOUrce DIGital;COMPosition SINGULAR_YT")
+    scope.sim.acquire()
+    scope.send("SELect:D0 OFF")
+    # The bench always left a line on. Assume a hang even with a saved record.
+    for query in (
+        "DATa:COMPosition:AVAILable?",
+        "WFMOutpre:RECOrdlength?",
+        "WFMOutpre?",
+        "WAVFrm?",
+    ):
+        scope.send(query)
+        assert scope.sim.stalled and scope.idle()
+        scope.sim.reauthorize(USB)
+        scope.reopen()
+        assert scope.events() == (
+            "20",
+            f'2244,"Source waveform is not active; {query}",420,"Query UNTERMINATED"',
+        )
+
+
+def assert_d0_pulse_at_trigger(scope):
+    fields, data = fetch(scope, "DIG")
+    trigger = -float(fields[10]) / float(fields[9])
+    assert trigger == pytest.approx(62500, abs=1e-6)
+    words = struct.unpack_from(">17I", data, 4 * (round(trigger) - 1))
+    assert [word & 1 for word in words] == [0] + [1] * 15 + [0]
+
+
+def test_digital_edge_trigger_fires_on_the_lines_crossing(scope):
+    setup(scope, source="D8", tdiv="200e-6")
+    scope.send("SELect:D8 ON;:DATa:COMPosition SINGULAR_YT")
+    assert scope.ask("TRIGger:A:EDGE:SOUrce?") == "D8"
+    assert scope.ask("TRIGger:A:LEVel?") == "1.4000"
+    sim = scope.sim
+    sim.set_digital_signal("D8", ((5, 1), (19, 3), (29, 0)))
+    for slope, sample, pair in (("RISe", 19, (0, 256)), ("FALL", 29, (256, 0))):
+        scope.send(f"TRIGger:A:EDGE:SLOpe {slope}")
+        start = run(scope)
+        scope.clock.sleep(3)
+        assert sim.record.trigger_t == pytest.approx(
+            start + 1.501 + sample * 16e-9, abs=1e-10
+        )
+        data = fetch(scope, "DIG")[1]
+        assert (
+            tuple(w & 256 for w in struct.unpack_from(">2I", data, 4 * 62499)) == pair
+        )
+    scope.send("D15:THREshold 4")
+    assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
+    scope.send("ACQ:STATE STOP")
+
+    # At the default slow timebase assume a digital edge Single waits even
+    # in Auto. Its trigger must be a crossing, including on a default input.
+    scope.send("SEL:D0 ON;:TRIG:A:EDGE:SOU D0;SLO RIS;:TRIG:A:MOD AUTO")
+    scope.send("HOR:SCA 40e-3")
+    start = run(scope)
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.trigger_t == pytest.approx(start + 1.7 + 5 * 3.2e-6, abs=1e-10)
+    scope.send("D0:THRE 4")
+    assert row_at(scope, run(scope), 3) == ("1", "READY", "0")
+
+
+@pytest.mark.parametrize(
+    ("trigger", "origin", "state", "pulse", "after"),
+    [
+        # A force latched in ARMED fires as the fill ends. That instant is
+        # sample zero for the script, with half the record still before it.
+        ("edge", "remote", "ARMED", 0, 1.501),
+        ("logic", "panel", "ARMED", 0, 1.7),
+        # READY begins at 1.7 s. A remote force at 1.75 s takes another
+        # 0.27 s, or 100000 samples from READY at 3.2 us per sample.
+        ("logic", "remote", "READY", 100000, 2.02),
+    ],
+)
+def test_a_force_puts_the_scripts_start_at_the_trigger(
+    scope, trigger, origin, state, pulse, after
+):
+    sim = scope.sim
+    if trigger == "edge":
+        setup(scope, source="D8", tdiv="200e-6")
+        sim.set_digital_signal("D8", ())
+    else:
+        scope.send("TRIGger:A:TYPe LOGic;:TRIGger:A:LOGIc:INPut:D0 HIGH")
+        scope.send("ACQuire:STOPAfter SEQuence")
+    scope.send("SELect:D0 ON;:DATa:COMPosition SINGULAR_YT")
+    sim.set_digital_signal("D0", ((pulse, 3.3), (pulse + 15, 0)))
+    start = run(scope)
+    assert row_at(scope, start, 1.45 if state == "ARMED" else 1.75) == ("1", state, "0")
+    if origin == "panel":
+        sim.press_force()
+    else:
+        scope.send("TRIGger FORCe")
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.forced and sim.record.force_origin == origin
+    assert sim.record.trigger_t == pytest.approx(start + after, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
+
+
+def test_digital_length_halves_only_at_one_gs_per_second_with_both_pods(scope):
+    # The bench read the settings at each combination. Fetching a half record
+    # and enabling just one line per pod are inferences.
+    for nominal in (100000, 1000000):
+        scope.send(f"HORizontal:RECOrdlength {nominal}")
+        for scale in (1e-8, 1e-6, 1e-4, 1e-3, 0.04):
+            scope.send(f"HORizontal:SCAle {scale}")
+            fast = scale <= nominal / 1e10
+            length = nominal if fast else nominal * 5 // 4
+            for count in (8, 16):
+                for i in range(16):
+                    scope.send(f"SELect:D{i} {int(i < count)}")
+                factor = 2 if fast and count == 16 else 1
+                rate = 1e9 if fast else length / (10 * scale)
+                assert scope.ask("HORizontal:RECOrdlength?") == str(length)
+                assert (
+                    float(scope.ask("HORizontal:DIGital:RECOrdlength:MAIN?"))
+                    == length / factor
+                )
+                assert float(
+                    scope.ask("HORizontal:DIGital:SAMPLERate:MAIN?")
+                ) == pytest.approx(rate / factor)
+    for i in range(16):
+        scope.send(f"SELect:D{i} {int(i in (0, 8))}")
+    scope.send("HOR:SCA 1e-6;RECO 100000;:DAT:SOU DIG;ENC RPB")
+    scope.send("DAT:COMP SINGULAR_YT")
+    assert scope.ask("HOR:DIG:RECO:MAIN?") == "50.0000E+3"
+    assert scope.ask("HOR:DIG:SAMPLER:MAIN?") == "500.0000E+6"
+    scope.sim.acquire()
+    scope.send("SEL:D8 OFF")
+    assert scope.ask("HOR:DIG:RECO:MAIN?") == "100.0000E+3"
+    assert scope.ask("HOR:DIG:SAMPLER:MAIN?") == "1.0000E+9"
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "50000"
+    fields, data = fetch(scope, "DIG")
+    assert fields[6] == fields[17] == "50000"
+    assert fields[9] == "2.0000E-9" and len(data) == 50000 * 4
+    scope.send("HOR:SCA 1e-3;RECO 1000000")
+    scope.sim.acquire()
+    assert scope.ask("WFMOutpre:RECOrdlength?") == "1250000"
+    fields, data = fetch(scope, "DIG")
+    assert fields[9] == "8.0000E-9" and len(data) == 5000000
+
+
+def test_logic_trigger_settings_read_back(scope):
+    scope.events()
+    scope.send("TRIGger:A:TYPe LOGic")
+    assert scope.ask("TRIGger:A:TYPe?") == "LOG"
+    logic = "TRIGger:A:LOGIc:"
+    for path, value, reply in (
+        ("CLAss", "LOGIC", "LOGIC"),
+        ("FUNCtion", "AND", "AND"),
+        ("INPut:CH4", "X", "X"),
+        ("INPut:D0", "HIGH", "HIGH"),
+        ("INPut:CLOCk:SOUrce", "NONE", "NON"),
+        ("PATtern:WHEn", "TRUe", "TRU"),
+        ("PATtern:WHEn", "MOREThan", "MORET"),
+        ("PATtern:WHEn", "LESSThan", "LESST"),
+    ):
+        scope.send(logic + path + " " + value)
+        assert scope.ask(logic + path + "?") == reply
+    limits = [
+        logic + "PATtern:" + path
+        for path in ("DELTatime", "WHEn:LESSLimit", "WHEn:MORELimit")
+    ]
+    assert scope.ask(limits[0] + "?") == "8.0000E-9"
+    for header, value, expected in zip(
+        limits, ("1e-9", "20", "70e-9"), ("2.0000E-9", "4.0000", "70.0000E-9")
+    ):
+        scope.send(f"{header} {value}")
+        assert [scope.ask(h + "?") for h in limits] == [expected] * 3
+    # Bench, 2026-12-22: these limits read back as asked, and the holdoff has 4 ns steps.
+    for value in ("11", "25", "125"):
+        scope.send(f"{limits[0]} {value}e-9")
+        assert scope.ask(limits[0] + "?") == f"{value}.0000E-9"
+    for value, step in (("25", "24"), ("125", "124"), ("20", "20")):
+        scope.send(f"TRIGger:A:HOLDoff:TIMe {value}e-9")
+        assert scope.ask("TRIGger:A:HOLDoff:TIMe?") == f"{step}.0000E-9"
+    # A line made the clock keeps its input (bench, 2026-12-21). A write of it then
+    # leaves it X, as the bench read it once the clock was gone (2026-12-22). The
+    # panel clears the clock instead (user manual p. 68).
+    source, line = logic + "INPut:CLOCk:SOUrce", logic + "INPut:D0"
+    scope.send(source + " D0")
+    assert scope.ask(line + "?") == "HIGH"
+    for value in ("X", "LOW"):
+        scope.send(f"{line} {value}")
+        assert (scope.ask(source + "?"), scope.ask(line + "?")) == ("D0", "X")
+    scope.sim.turn(line, "LOW")
+    assert (scope.ask(source + "?"), scope.ask(line + "?")) == ("NON", "LOW")
+    assert scope.events() == ("0", NO_EVENTS)
+
+
+def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
+    sim = scope.sim
+    scope.send("SELect:D0 ON;:TRIGger:A:TYPe LOGic;:TRIGger:A:LOGIc:INPut:D0 HIGH")
+    scope.send("ACQ:STOPA SEQ;:DAT:COMP SINGULAR_YT")
+    sim.set_digital_signal("D0", ((0, 3.3), (15, 0), (12500, 3.3), (12515, 0)))
+    start = run(scope)
+    assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
+    assert row_at(scope, start, 3) == ("1", "READY", "0")
+    assert row_at(scope, start, 6) == ("1", "READY", "0")
+    scope.send("ACQ:STATE STOP")
+
+    # A latched panel force wins this Single. The pending event must
+    # still fire on the next Single, at the second pulse.
+    sim.script_logic_trigger(12500)
+    start = run(scope)
+    assert row_at(scope, start, 1.45) == ("1", "ARMED", "0")
+    sim.press_force()
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    assert sim.record.forced
+
+    start = run(scope)
+    assert row_at(scope, start, 1.72) == ("1", "READY", "0")
+    assert row_at(scope, start, 1.75) == ("1", "TRIG", "0")
+    assert row_at(scope, start, 3) == ("0", "SAV", "1")
+    record = sim.record
+    assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6, abs=1e-10)
+    assert_d0_pulse_at_trigger(scope)
+    assert not record.forced and not record.untriggered
+    # "longer than" fires as the pattern ends, 15 samples or 48 us after its start
+    # (bench, 2026-12-22), and never if it ends sooner than the limit.
+    scope.send("TRIGger:A:LOGIc:PATtern:WHEn MOREThan;DELTatime 40e-6")
+    sim.script_logic_trigger(12500)
+    assert row_at(scope, run(scope), 3) == ("0", "SAV", "1")
+    late = 15 * 3.2e-6
+    record, before = sim.record, record
+    assert record.trigger_t - record.start_t == pytest.approx(
+        before.trigger_t - before.start_t + late, abs=1e-10
+    )
+    scope.send("TRIGger:A:LOGIc:PATtern:DELTatime 60e-6")
+    sim.script_logic_trigger(12500)
+    assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
+    scope.send("ACQ:STOPA RUNST")
+    assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
+
+
+def test_a_digital_lines_selection_and_label_keep_the_record(scope):
+    scope.events()
+    scope.send("SELect:CH1 ON")
+    assert scope.ask("SELect:CONTROl?") == "CH1"
+    scope.send("SELect:D0 ON")
+    assert scope.ask("SELect:CONTROl?") == "D0"
+    assert row(scope) == ("0", "SAV", "0")
+    record = scope.sim.acquire()
+    scope.send("DAT:COMP SINGULAR_YT")
+    before = fetch(scope, "DIG")
+    assert before[0][3:5] == ["RI", "MSB"]
+    scope.send("SELect:D0 OFF")
+    assert scope.ask("SELect:CONTROl?") == "CH1"
+    scope.send("SELect:D0 ON")
+    for label in ("A" * 30, "B" * 31, "it's ready"):
+        scope.send(f'D0:LABel "{label}"')
+        assert scope.ask("D0:LABel?") == f'"{label}"'
+    with pytest.raises(ValueError):
+        scope.sim.turn("D0:LABel", '"' + "A" * 32 + '"')
+    assert fetch(scope, "DIG") == before
+    assert scope.sim.record is record and row(scope) == ("0", "SAV", "1")
+
+
+def digital_setup(scope) -> str:
+    """Set the digital lines, a clocked logic trigger and their transfer, all away
+    from the defaults, and return SET?."""
+    scope.events()
+    scope.send('SEL:CH1 ON;D0 ON;D8 ON;:D3:THRE 2;:D0:LAB "it\'s ready"')
+    scope.send("TRIG:A:TYP LOG;:TRIG:A:LOGI:INP:D0 LOW;D8 X;CLOC:EDGE FALL;SOU D8")
+    scope.send("TRIG:A:LOGI:PAT:WHE MORET;DELT 70e-9")
+    assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "D8"
+    scope.send("DAT:SOU DIG;ENC RPB")
+    scope.port.set_timeout(30000)
+    return scope.ask("SET?")
+
+
+def test_set_lists_the_digital_settings_in_the_benchs_order(scope):
+    learn = digital_setup(scope)
+    paths = resolve(learn)
+    values = dict(zip(paths, (part.partition(" ")[2] for part in split_units(learn))))
+    for i in range(16):
+        for path in (
+            f":D{i}:THRE",
+            f":TRIG:A:LEV:D{i}",
+            f":TRIG:A:LOW:D{i}",
+            f":TRIG:A:LOGI:THR:D{i}",
+            f":TRIG:A:SETH:THR:D{i}",
+        ):
+            assert values[path] == ("2.0000" if i < 8 else "1.4000")
+    order = [
+        ":D0:THRE",
+        ":D15:LAB",
+        ":HOR:SCA",
+        ":SEL:D0",
+        ":SEL:CONTRO",
+        ":TRIG:A:LEV:D0",
+        ":TRIG:A:LOW:D0",
+        ":TRIG:A:EDGE:SOU",
+        ":TRIG:A:LOGI:CLA",
+        ":TRIG:A:LOGI:THR:D0",
+        ":TRIG:A:LOGI:INP:CH4",
+        ":TRIG:A:LOGI:INP:CLOC:SOU",
+        ":TRIG:A:LOGI:INP:D0",
+        ":TRIG:A:LOGI:PAT:WHE",
+        ":TRIG:A:LOGI:PAT:DELT",
+        ":TRIG:A:SETH:THR:D0",
+        ":DAT:ENC",
+    ]
+    assert [p for p in paths if p in order] == order
+    assert ";CLOC:SOU D8;EDGE FALL;:TRIG:A:LOGI:INP:D0 LOW;" in learn
+    assert ":DAT:ENC RPB;SOU DIG;" in learn
+
+
+def test_a_setup_replay_restores_the_digital_settings(scope):
+    learn = digital_setup(scope)
+    scope.send("SEL:D0 OFF;:TRIG:A:TYP EDG;:DAT:SOU CH1;ENC RIB")
+    scope.send(learn)
+    assert scope.events() == ("0", NO_EVENTS)
+    for query, reply in (
+        ("SEL:D0?", "1"),
+        ("SEL:CONTRO?", "D8"),
+        ("D0:LAB?", '"it\'s ready"'),
+        ("D7:THRE?", "2.0000"),
+        ("TRIG:A:TYP?", "LOG"),
+        ("TRIG:A:LOGI:INP:D0?", "LOW"),
+        ("TRIG:A:LOGI:PAT:WHE?", "MORET"),
+        ("TRIG:A:LOGI:PAT:DELT?", "70.0000E-9"),
+        ("TRIG:A:LOGI:INP:CLOC:EDGE?", "FALL"),
+        # D8's own X follows the clock in the setup, and doesn't clear it (bench,
+        # 2026-12-22).
+        ("TRIG:A:LOGI:INP:D8?", "X"),
+        ("TRIG:A:LOGI:INP:CLOC:SOU?", "D8"),
+        ("DAT:SOU?", "DIG"),
+        ("DAT:ENC?", "RPB"),
+    ):
+        assert scope.ask(query) == reply, query

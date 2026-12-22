@@ -20,6 +20,8 @@ the real ``SerialTransport``, as ``SimKernelPort`` does for USBTMC. What it mode
 - **Unplugging:** while ``device.gone`` is set, every call but ``close`` raises
   ``OSError(ENODEV)``, which the transport reports as the device gone. ``close``
   always works; a closed port refuses everything with ``EBADF``.
+- **Hang-up:** set ``port.hung_up`` to leave this descriptor readable but
+  returning no bytes, even if the instrument is back on another port.
 
 For tests: ``writes`` holds the bytes of each write, and ``clear_calls`` counts the
 Ctrl-C bytes (0x03) handed to the device.
@@ -39,7 +41,11 @@ CTRL_C = 0x03
 
 
 class SimLineDevice(Protocol):
-    """A simulated instrument on a serial line, as the simulated port drives it."""
+    """A simulated instrument on a serial line, as the simulated port drives it.
+
+    A device may optionally implement ``port_opened(now)``. Each new port calls
+    it once at construction with the opening time on the shared clock.
+    """
 
     gone: bool  # the cable is unplugged; tests set it, and clear it to plug it back
 
@@ -79,18 +85,26 @@ class SimSerialPort:
         self.writes: list[bytes] = []
         self.clear_calls = 0
         self.closed = False
+        self.hung_up = False
         self._clock = clock
         self._sleep = sleep
         self._received = bytearray()  # bytes come from the device and not yet read
+        port_opened = getattr(device, "port_opened", None)
+        if port_opened is not None:
+            port_opened(clock())
 
     @property
     def in_waiting(self) -> int:
         self._check()
+        if self.hung_up:
+            return 1  # signal readiness even though read will return no bytes
         self._take_output()
         return len(self._received)
 
     def write(self, data: bytes) -> int:
         self._check()
+        if self.hung_up:
+            raise OSError(errno.ENODEV, "the serial port hung up")
         data = bytes(data)
         self.writes.append(data)
         if self._linked():
@@ -103,6 +117,8 @@ class SimSerialPort:
         start = self._clock()
         end = None if self.timeout is None else start + self.timeout
         while True:
+            if self.hung_up:
+                return b""
             # Only what arrived by the deadline, however late the sleep woke.
             self._take_output(end)
             if len(self._received) >= size:

@@ -86,6 +86,7 @@ from beamfind.workers import (
 
 if TYPE_CHECKING:
     from beamfind.app import App, SessionInfo
+    from beamfind.service_timer import TimerHooks
 
 # The repository's, or a release's, catalogs/ folder (Design 14), found from this
 # file's own location, never from the working directory. Releases are installed
@@ -636,14 +637,19 @@ class Driver:
     How the instrument is reached:
 
     - ``transport_kind``: ``"usbtmc"`` (the default), found by the table's USB IDs
-      and the unit's ``usb_serial``; or ``"serial"``, through a USB-serial cable
-      that the unit names by the cable's USB IDs and serial (``usb_vid``,
-      ``usb_pid``, ``usb_serial``), at the unit's line settings. A serial driver
-      opens its own transport (``open_transport``), sets ``line_framing``, has no
-      ``vid`` and no row with a ``pid`` (the IDs are the cable's), and uses
-      ``StbMode.NONE``. A unit gives every one of the cable and line fields
-      (``config.SERIAL_FIELDS``) for a serial driver, and none of them, nor a
-      ``current_jack``, for a USBTMC one;
+      and the instrument's ``usb_serial``, or ``"serial"``, through a USB-serial cable
+      named by its USB IDs and serial or port, at the configured line settings.
+      A serial driver opens its own transport (``open_transport``), sets
+      ``line_framing``, has no ``vid`` and no row with a ``pid`` (the IDs are the
+      cable's), and uses ``StbMode.NONE``. A serial instrument needs every cable
+      and line field in ``config.SERIAL_FIELDS``. A USBTMC instrument takes none
+      of them and no ``current_jack``.
+    - ``allow_usb_port``: a serial driver can also find the cable by ``usb_port``
+      instead of ``usb_serial``. Set ``clear_byte=None`` in the line framing so
+      only the identity query goes out on open.
+    - ``serial_preview_settings``: a serial driver with limits supplies values
+      for ``config.SERIAL_FIELDS`` that it accepts when previewing limits. These
+      settings are never written to the bench file or used to open a port.
     - ``line_framing``: a serial family's part of the line settings, which
       ``line_settings_for`` joins to the unit's; None for a USBTMC driver;
     - ``wiring_keys``: the keys every unit's wiring table must have, exactly; None
@@ -680,6 +686,7 @@ class Driver:
     untested_sentence: ClassVar[str]
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
+    turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
@@ -692,6 +699,8 @@ class Driver:
     quarantine_next_step: ClassVar[str | None] = None
     limits_model: ClassVar[LimitsModel | None] = None
     transport_kind: ClassVar[Literal["usbtmc", "serial"]] = "usbtmc"
+    allow_usb_port: ClassVar[bool] = False
+    serial_preview_settings: ClassVar[Mapping[str, str | int] | None] = None
     line_framing: ClassVar[LineFraming | None] = None
     wiring_keys: ClassVar[frozenset[str] | None] = None
     simulator: ClassVar[
@@ -920,11 +929,14 @@ class Driver:
         volts and amps show as they are). No I/O."""
         return []
 
-    def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
+    def grant_notes(
+        self, ranges: Mapping[str, LevelRange] | Mapping[str, ChannelLimit]
+    ) -> list[str]:
         """The lines ``bench_arm`` requires, word for word, for a grant of
-        ``ranges`` on this instrument: what the user must see, since an armed call
+        ``ranges`` on this instrument, signed ranges or the most volts and amps,
+        whichever ``resolve`` gives: what the user must see, since an armed call
         is never prompted. Empty when a grant needs none (the base, and a supply).
-        No I/O."""
+        A ToolError says why the instrument can't use such a grant. No I/O."""
         return []
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
@@ -938,6 +950,25 @@ class Driver:
         afresh: status and bench_status show them whether or not the unit has ever
         connected, such as a quantity only its rating bounds. The base has none."""
         return []
+
+    def limit_notices_for(self, policies: Mapping[str, ChannelPolicy]) -> list[str]:
+        """``limit_notices`` on these policies, for a status that shows one reading
+        of the limits everywhere. A driver whose ``limit_notices`` doesn't take
+        ``policies`` reads its own."""
+        if "policies" in inspect.signature(type(self).limit_notices).parameters:
+            return self.limit_notices(policies=policies)
+        return self.limit_notices()
+
+    def fixed_outputs(self) -> Mapping[str, str]:
+        """The outputs no turn-off reaches, each with the line that says so, which
+        bench_safe lists even for an instrument it couldn't reach. The base has
+        none."""
+        return {}
+
+    def panel_stop(self) -> str:
+        """How to stop the instrument without Beamfind, which bench_safe says when it
+        couldn't reach it. Empty where the driver has no words for it (the base)."""
+        return ""
 
     def _no_limits(self) -> str:
         return f"the {self.model} driver's instruments have no limits"
@@ -1194,6 +1225,29 @@ class Driver:
             return []
         return [f"{self.model}'s driver can't read its outputs off"]
 
+    def idle_read(self) -> Callable[[SequenceContext], dict | None] | None:
+        """The sequence that reads the outputs afresh for the check before a restart,
+        so that one turned on at the panel since the last read is seen. The service
+        runs it on a unit in good health that nobody holds. It returns the unit's
+        stored snapshot, or None if it didn't read, such as with a turn-off waiting.
+
+        A driver with one takes ``trust_off`` in ``busy_reasons``: False means that
+        neither such a read nor a continuous hold vouches for the snapshot, so an
+        output it has as off counts as unknown. The base has none: the check goes by
+        the snapshot as it is."""
+        return None
+
+    def service_timer(self) -> TimerHooks | None:
+        """The service timer's hooks (``beamfind.service_timer.TimerHooks``) for a
+        driver whose outputs Beamfind turns off at a deadline: the App asks every
+        driver, makes each such driver's book at start-up, runs its timer loop,
+        tells the book of each new connection, keeps the worker's turn-offs
+        through a drain and, while its timer runs, stops that worker last. With
+        a ``clean_stop`` in the hooks, the App also runs it on the worker as soon
+        as the service begins to stop, to turn off what a pending timer covers.
+        The base has none: no book, no timer and an ordinary drain."""
+        return None
+
     # Write sequences
 
     @contextmanager
@@ -1347,6 +1401,8 @@ def _check_transport(cls: type[Driver], name: str) -> None:
     its framing, with no USB IDs of its own (a unit's are its cable's) and no status
     byte (RS-232 has none); a USBTMC driver has no line framing."""
     if cls.transport_kind == "usbtmc":
+        if cls.allow_usb_port:
+            raise TypeError(f"{name}.allow_usb_port requires a serial driver")
         if cls.line_framing is not None:
             raise TypeError(
                 f"{name} reaches its instrument by USBTMC, so its line_framing must"
@@ -1364,6 +1420,10 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         )
     if cls.line_framing is None:
         problems.append("set line_framing")
+    elif cls.allow_usb_port and cls.line_framing.clear_byte is not None:
+        problems.append(
+            "set clear_byte=None so only *IDN? is sent before identification"
+        )
     if cls.vid is not None:
         problems.append(
             f"have vid None, not {cls.vid!r}: the cable's IDs are the instrument's"
@@ -1408,16 +1468,35 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
     cable and line fields its transport needs and no others, and the wiring keys
     the driver declares. ConfigError naming each field."""
     where = f"{cls.instrument_label} {unit.name}"
+    if cls.allow_usb_port:
+        if unit.usb_port is None and not unit.usb_serial.strip():
+            if "usb_serial" in unit.model_fields_set:
+                raise ConfigError(f"{where}: give a non-blank usb_serial or usb_port")
+            raise ConfigError(f"{where}: give usb_serial or usb_port")
+        if unit.usb_port is not None and "usb_serial" in unit.model_fields_set:
+            raise ConfigError(
+                f"{where}: give either a non-blank usb_serial or usb_port, never both"
+            )
+    elif unit.usb_port is not None:
+        if "usb_serial" not in unit.model_fields_set:
+            where = f"units.{unit.name}.usb_serial: Field required. {where}"
+        raise ConfigError(
+            f"{where}: the {unit.driver} driver needs usb_serial and doesn't accept"
+            " usb_port"
+        )
+    elif "usb_serial" not in unit.model_fields_set:
+        raise ConfigError(f"units.{unit.name}.usb_serial: Field required")
     given = [name for name in OPTIONAL_FIELDS if getattr(unit, name) is not None]
     if cls.transport_kind == "serial":
         missing = [name for name in SERIAL_FIELDS if getattr(unit, name) is None]
-        if not unit.usb_serial.strip():
+        if not cls.allow_usb_port and not unit.usb_serial.strip():
             missing.insert(0, "usb_serial (the cable's, which can't be blank)")
         if missing:
+            key = "usb_serial or usb_port" if cls.allow_usb_port else "usb_serial"
             raise ConfigError(
                 f"{where}: the {cls.model} driver reaches its instrument through a"
                 " USB-serial cable, so the bench file must give the cable's usb_vid,"
-                " usb_pid and usb_serial, and the line settings baud, data_bits,"
+                f" usb_pid and {key}, and the line settings baud, data_bits,"
                 f" parity, stop_bits and flow_control; it leaves out"
                 f" {', '.join(missing)}"
             )
@@ -1434,6 +1513,8 @@ def _check_unit(cls: type[Driver], unit: UnitConfig) -> None:
             f"{where}: the {cls.model} driver reaches its instrument by USBTMC, so"
             f" the bench file can't give {', '.join(given)}"
         )
+    elif not unit.usb_serial.strip():
+        raise ConfigError(f"{where}: usb_serial can't be blank")
     if cls.wiring_keys is not None and unit.wiring.keys() != cls.wiring_keys:
         wanted = ", ".join(sorted(cls.wiring_keys))
         extra = sorted(unit.wiring.keys() - cls.wiring_keys)
@@ -1689,6 +1770,13 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         lambda v: v is None or isinstance(v, LimitsModel),
     ),
     "transport_kind": ('"usbtmc" or "serial"', lambda v: v in ("usbtmc", "serial")),
+    "allow_usb_port": ("True or False", lambda v: type(v) is bool),
+    "serial_preview_settings": (
+        "None or a mapping with the cable IDs and line settings in SERIAL_FIELDS",
+        lambda v: (
+            v is None or (isinstance(v, Mapping) and set(v) == set(SERIAL_FIELDS))
+        ),
+    ),
     "line_framing": (
         "None or a LineFraming",
         lambda v: v is None or isinstance(v, LineFraming),
@@ -1815,6 +1903,8 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "ceilings": (("channel",), ()),
     "check_policy": (("channel", "policy"), ()),
     "limit_notices": ((), ()),
+    "fixed_outputs": ((), ()),
+    "panel_stop": ((), ()),
     "limit_lines": ((), ("policies", "ranges")),
     "grant_notes": (("ranges",), ()),
     "begin_write": (("ctx",), ("turning_off",)),
@@ -1843,6 +1933,7 @@ _HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
     "collect_errors": (("ctx",), ()),
     "busy_reasons": (("state",), ()),
     "outputs_not_off": (("ctx",), ()),
+    "idle_read": ((), ()),
     "line_settings_for": (("unit",), ()),
 }
 # The hooks that are classmethods, so they can run on the driver class with no

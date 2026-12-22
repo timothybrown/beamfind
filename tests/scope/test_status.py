@@ -559,9 +559,164 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         ]:
             assert schema["$defs"][name]["properties"].keys() == reading.keys()
 
-        result = await client.call_tool("scope_configure", {"run": True})
+        lines = {"D0": {"enabled": True}}
+        result = await client.call_tool(
+            "scope_configure", {"run": True, "digital": {"lines": lines}}
+        )
         assert not result.is_error, srv.text(result)
         change = result.structured_content
         schema = schemas["scope_configure"]
         assert schema["properties"].keys() == change.keys()
         assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
+
+
+@pytest.mark.parametrize("model", ["DPO2024B", "MSO2024B"])
+async def test_configure_omits_empty_digital(bench, model):
+    async with bench(model=model) as (client, *_):
+        args = [{}, {"channels": {"CH1": {"enabled": True}}}]
+        if model == "MSO2024B":
+            args.extend(
+                [{"digital": {}}, {"digital": {"lines": {"D0": {}}}, "run": False}]
+            )
+        for request in args:
+            result = await client.call_tool("scope_configure", request)
+            assert not result.is_error, srv.text(result)
+            assert "digital" not in result.structured_content
+
+
+async def test_digital_status_with_no_lines_on_and_unknown_readings(bench):
+    async with bench() as (client, sim, tap, *_):
+        sim.time_scale = 1e-6
+        digital = (await read(client))["digital"]
+        assert digital == {
+            "record_length": 100000,
+            "sample_rate_hz": 1e9,
+            "lines": {
+                f"D{i}": {"enabled": False, "label": "", "threshold_v": 1.4}
+                for i in range(16)
+            },
+        }
+        sim.lines["D8"].on = True
+        sim.lines["D8"].label = "clk"
+        sim.trigger_source = "D8"
+        bad = {
+            "D1:LABel?",
+            "D1:THREshold?",
+            "SELect:D1?",
+            "HORizontal:DIGital:RECOrdlength:MAIN?",
+        }
+        tap.rewrite = lambda w: (lambda _: b"bad\n") if w in bad else None
+        result = await read(client)
+        assert result["digital"]["lines"]["D1"] == {
+            "enabled": None,
+            "label": None,
+            "threshold_v": None,
+        }
+        assert result["digital"]["lines"]["D8"] == {
+            "enabled": True,
+            "label": "clk",
+            "threshold_v": 1.4,
+        }
+        assert result["digital"]["record_length"] is None
+        assert result["trigger"]["level_v"] == 1.4
+
+
+async def test_digital_label_and_selection_spellings(bench):
+    async with bench() as (client, _, tap, *_):
+        replies = {
+            "SELect:D0?": b"ON\n",
+            "SELect:D1?": b"OFF\n",
+            "D0:LABel?": b"'clk''s'\n",
+            "D1:LABel?": b"''\n",
+        }
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        lines = (await read(client))["digital"]["lines"]
+        assert lines["D0"]["enabled"] is True
+        assert lines["D1"]["enabled"] is False
+        assert lines["D0"]["label"] == "clk's"
+        assert lines["D1"]["label"] == ""
+
+
+async def test_logic_status_active_conditions_and_spellings(bench):
+    async with bench() as (client, sim, tap, app, _):
+        sim.trigger_type = "LOGIC"
+        sim.logic_inputs.update(D8="HIGH", D11="LOW")
+        sim.logic_clock = "NONE"
+        common = {"mode": "auto", "holdoff_s": 20e-9}
+        for word, when in [
+            ("TRU", "true"),
+            ("TRUE", "true"),
+            ("MORETHAN", "longer_than 8e-09"),
+            ("LESST", "shorter_than 8e-09"),
+            ("LESSTHAN", "shorter_than 8e-09"),
+        ]:
+            sim.logic_when = word
+            assert (await read(client))["trigger"] == common | {
+                "type": "pattern",
+                "pattern": "D8=high D11=low",
+                "when": when,
+            }
+        sim.logic_clock = "D8"
+        sim.logic_when = "TRU"
+        for word, edge in [
+            ("RISE", "rising"),
+            ("RIS", "rising"),
+            ("FALL", "falling"),
+            ("EIT", "either"),
+            ("EITHER", "either"),
+        ]:
+            sim.logic_edge = word
+            assert (await read(client))["trigger"] == common | {
+                "type": "state",
+                "pattern": "D11=low",
+                "clock": "D8 " + edge,
+            }
+        for wire in tap.received:
+            if "?" in wire:
+                parsed = parse(app.catalogs["scope"], wire)
+                assert (
+                    parsed.form.verified_on_bench
+                    and render(parsed.form, parsed.args) == wire
+                )
+
+
+async def test_logic_status_does_not_invent_a_pattern(bench):
+    async with bench() as (client, sim, _, *_):
+        sim.trigger_type = "LOG"
+        sim.logic_inputs["D2"] = "HIGH"
+        for attr, value in [
+            ("logic_class", "SETHOLD"),
+            ("logic_function", "OR"),
+            ("logic_when", "EQUAL"),
+            ("logic_clock", "CH1"),
+            ("logic_channels", {"CH1": "LOW", "CH2": "X", "CH3": "X", "CH4": "X"}),
+        ]:
+            old = getattr(sim, attr)
+            setattr(sim, attr, value)
+            assert (await read(client))["trigger"] == {
+                "type": "logic",
+                "mode": "auto",
+                "holdoff_s": 20e-9,
+            }
+            setattr(sim, attr, old)
+
+
+@pytest.mark.parametrize(
+    "command",
+    [
+        "TRIG:A:LOGI:CLA?",
+        "TRIG:A:LOGI:INP:CH1 X",
+        "TRIG:A:LOGI:INP:CH2?",
+        "TRIG:A:TYP LOG",
+        "TRIG:A:LOGI:INP:CLOC:SOU NON",
+    ],
+)
+async def test_dpo_refuses_direct_logic_before_any_logic_io(bench, command):
+    async with bench(model="DPO2002B", channels=2) as (client, _, tap, *_):
+        tap.received.clear()
+        tool = "command_query" if command.endswith("?") else "command_set"
+        result = await client.call_tool(
+            tool, {"instrument": "scope", "command": command}
+        )
+        assert result.is_error and "DPO2002B" in srv.text(result)
+        assert all("LOGI" not in w and w != "SET?" for w in tap.received)

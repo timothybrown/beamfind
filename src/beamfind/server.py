@@ -7,8 +7,9 @@ serving every connection in both protocol eras.
   2. validates the arguments with the tool's input model (absent means ``{}``); a
      refusal runs the tool's ``on_invalid``, if it has one (bench_arm's ends the
      session's earlier grant, ruling R41);
-  3. is refused while the service drains, except for bench_safe and a turn-off
-     naming a combined output, and a unit's own tool is refused if its driver
+  3. is refused while the service drains, except for bench_safe, a turn-off
+     naming a combined output and a load's own turn-off, and an instrument's own
+     tool is refused if its driver
      couldn't attach its services, or if, a scope, its opener gave a transport
      the guard refused (``App.unattached``). Each admitted call counts in
      ``app.calls`` from that same step on the event loop until it is answered, so
@@ -19,8 +20,8 @@ serving every connection in both protocol eras.
      fail fast (the worker claims the lease at dequeue, Task 11);
   6. runs the tool with an ``Authority``: the prompt route for a marked tool, whose
      every call the user approved in Claude Code's prompt, the safe route for
-     a combined stop, and no route otherwise, which never energizes. It carries
-     the epochs to the worker;
+     a combined stop or a load's while the service drains, and no route
+     otherwise, which never energizes. It carries the epochs to the worker;
   7. returns the result as structured content with a one-line summary, then any
      images the result carries.
 - **Failures are tool results, never protocol errors** (Design 13). A failure meant
@@ -43,8 +44,9 @@ serving every connection in both protocol eras.
   whose instructions would reach it (the App runs it as it is built); the tests keep
   every driver the package ships, together, within it. Within that cut, a budget
   (Task 13b): the neutral text at most ``INSTRUCTIONS_NEUTRAL_LIMIT`` characters and
-  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``, so four families
-  fit. The tests hold the package's drivers to it; a configured driver over it, on
+  each family's paragraph at most ``INSTRUCTIONS_PARAGRAPH_LIMIT``. Four paragraphs
+  of that length fit and five don't. The package ships five families, whose shorter
+  ones fit together. The tests hold them to both; a configured driver over it, on
   a bench whose instructions fit, is a logged warning and a start-up notice.
   Rules that bind every call are in the neutral text; a family's paragraph says
   only what Claude must know before choosing its tools, and the how-to is in the
@@ -82,6 +84,7 @@ from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
 from beamfind.instruments.keithley2230 import COMBINED_OUTPUTS, OutputOffArgs
 from beamfind.leases import LeaseHeld
+from beamfind.load.types import InputOffArgs
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.workers import (
@@ -159,7 +162,8 @@ never sent. Reasons name the tool.
 INSTRUCTIONS_LIMIT = 4096
 # The budget within it (Decisions, 2026-12-14; Task 13b): the neutral text at most
 # this many characters, and each family's paragraph, stripped, at most this many,
-# so the neutral text and four families' paragraphs fit, joined, with room to spare.
+# so the neutral text and four paragraphs of that length fit, joined. The package's
+# five families fit because theirs are shorter.
 INSTRUCTIONS_NEUTRAL_LIMIT = 1500
 INSTRUCTIONS_PARAGRAPH_LIMIT = 600
 
@@ -295,7 +299,8 @@ def build_server(app: App) -> Server:
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
         # A combined name always reaches both members, even if the mode
-        # changed. Only this validated turn-off may use the unit's safe route.
+        # changed. Only this validated turn-off, and a load's below, may use the
+        # unit's safe route.
         combined_stop = (
             spec.unit is not None
             and name == f"{spec.unit}_output_off"
@@ -303,8 +308,19 @@ def build_server(app: App) -> Server:
             and isinstance(args, OutputOffArgs)
             and not COMBINED_OUTPUTS.isdisjoint(args.channels or ())
         )
-        if app.draining and name not in RUNS_WHILE_DRAINING and not combined_stop:
-            if spec.unit is not None and name == f"{spec.unit}_output_off":
+        # A load has no combined name. While the service drains, only the safe
+        # route reaches a worker, so its validated turn-off takes it then. At any
+        # other time it is an ordinary call, which another session's lease refuses.
+        load_stop = (
+            app.draining
+            and spec.unit is not None
+            and name == f"{spec.unit}_input_off"
+            and spec.effect is Effect.CONFIGURE
+            and isinstance(args, InputOffArgs)
+        )
+        safe_stop = combined_stop or load_stop
+        if app.draining and name not in RUNS_WHILE_DRAINING and not safe_stop:
+            if _is_turn_off(spec):
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")
             return _error(RESTARTING)
         unattached = app.unattached(spec.unit)
@@ -314,7 +330,7 @@ def build_server(app: App) -> Server:
         # daemon's idle check (which sets draining) sees every call let through.
         app.calls[name] += 1
         try:
-            return await _admitted(ctx, name, spec, args, attempt, combined_stop)
+            return await _admitted(ctx, name, spec, args, attempt, safe_stop)
         finally:
             app.calls[name] -= 1
             if app.calls[name] <= 0:
@@ -326,7 +342,7 @@ def build_server(app: App) -> Server:
         spec: ToolSpec,
         args: BaseModel,
         attempt: _Attempt,
-        combined_stop: bool,
+        safe_stop: bool,
     ) -> CallToolResult:
         """A call let past the draining check: steps 4 to 7."""
         session = current_session.get(None)
@@ -342,7 +358,7 @@ def build_server(app: App) -> Server:
         received = {
             unit: worker.state.safe_epoch for unit, worker in app.workers.items()
         }
-        if combined_stop:
+        if safe_stop:
             route = "safe"
         else:
             route = "prompt" if spec.marked else "none"
@@ -350,7 +366,7 @@ def build_server(app: App) -> Server:
                 for unit in units:
                     await app.lease_call(app.leases.check_write, unit, session.token)
             except LeaseHeld as e:
-                if spec.unit is not None and spec.name == f"{spec.unit}_output_off":
+                if _is_turn_off(spec):
                     e.add_note(PAST_ANY_LEASE)  # a turn-off refused: name what works
                 raise
         authority = Authority(
@@ -395,6 +411,14 @@ class _Attempt:
     started: bool = False
     units: list[str] | None = None
     writes: bool = False
+
+
+def _is_turn_off(spec: ToolSpec) -> bool:
+    """Whether the tool is an instrument's own turn-off."""
+    return spec.unit is not None and spec.name in (
+        f"{spec.unit}_output_off",
+        f"{spec.unit}_input_off",
+    )
 
 
 def _internal(attempt: _Attempt, app: App) -> str:
