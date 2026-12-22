@@ -409,21 +409,42 @@ class LoadDriver(LoadHooks, Driver):
             return []
         return [f"{INPUT} reads {live}" + ("" if live == "on" else " (not read off)")]
 
-    def busy_reasons(self, state: UnitState) -> list[str]:
+    def idle_read(self) -> Callable[[SequenceContext], dict | None]:
+        return self._idle_snapshot
+
+    def _idle_snapshot(self, ctx: SequenceContext) -> dict | None:
+        """The input for the check before a restart. The load answers only in remote,
+        so each check takes the panel once, for under a second, and hands it back.
+        A user at the panel then can lose an edit, which is accepted. One who took the
+        panel back keeps it (``_read_now``)."""
+        return None if ctx.turn_off_waiting else self.snapshot(ctx)
+
+    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
+        """The input unless it is off, with the way out. Without ``trust_off``
+        (``idle_read``) an off counts as unknown."""
         unit = self.unit.name
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         entry = (snapshot.get("channels") or {}).get(INPUT)
         live = entry.get("live") if isinstance(entry, dict) else None
         reasons = super().busy_reasons(state)
+        found = None
         if live == "on":
-            reasons.append(
-                f"{unit} {INPUT} last read on: {unit}_status reads it again, and"
-                f" {unit}_input_off turns it off"
-            )
+            found = "last read on"
         elif live != "off":
+            found = "last read unknown"
+        elif not trust_off:
+            found = (
+                "unknown, since its panel could have turned it on after the last read"
+            )
+        if found is not None:
+            when = ""
+            if state.health is Health.ABSENT:
+                when = " once it is plugged in and switched on"
+            elif not trust_off:
+                when = " (after bench_reclaim, if the user has the panel)"
             reasons.append(
-                f"{unit} {INPUT} last read unknown: {unit}_status reads it again, and"
-                f" {unit}_input_off turns it off"
+                f"{unit} {INPUT} {found}: {unit}_status reads it again{when}, and"
+                f" {unit}_input_off (or bench_safe, if that is refused) turns it off"
             )
         if self.timer is not None:
             reasons.extend(self.timer.busy_reasons())
