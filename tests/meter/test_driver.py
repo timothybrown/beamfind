@@ -15,7 +15,6 @@ from beamfind.effects import MARKED_EFFECTS, Effect
 from beamfind.instruments import loader
 from beamfind.instruments.base import (
     ModelRow,
-    ToolError,
     check_driver,
     equipment_class,
     tool_effects,
@@ -26,12 +25,8 @@ from beamfind.meter.driver import (
     CurrentPathArgs,
     MeterDriver,
     MeterModelRow,
-    ReadArgs,
-    StatusArgs,
 )
 from beamfind.transports.serial import LineFraming
-
-pytestmark = pytest.mark.anyio
 
 ROW = MeterModelRow("ACME", "M1", None, False, frozenset(), profile="acme")
 
@@ -56,6 +51,12 @@ class TestMeter(MeterDriver):
     @classmethod
     def open_transport(cls, unit):
         raise AssertionError("the test meter is never opened")
+
+    def _never(self, *args):
+        raise AssertionError("no tool of the test meter runs")
+
+    read_sample = status_details = jack_status = _never
+    configure_in = current_path_in = _never
 
 
 def family(**attributes) -> type[MeterDriver]:
@@ -86,6 +87,9 @@ def test_check_class_refuses_a_concrete_model_or_outputs():
         ),
         # The bench file's current_jack is checked against the family's words.
         ({"current_jacks": frozenset()}, "current_jacks must be a non-empty"),
+        # The tools call these, so a family without one never loads.
+        ({"read_sample": None}, "must implement read_sample"),
+        ({"configure_in": None}, "must implement configure_in"),
         # The class's own policy stays the class's.
         ({"validate_unit": lambda self, unit: None}, "overrides validate_unit"),
     ):
@@ -125,11 +129,9 @@ TOOLS = {
         "Changing how the meter measures current can open or close the circuit.",
     ),
 }
-# The tools still to be built, and an argument for each.
-ARGS = {"status": StatusArgs(), "read": ReadArgs()}
 
 
-async def test_meter_tools_and_effects_are_declared_once(unit_config):
+def test_meter_tools_and_effects_are_declared_once(unit_config):
     # Declared on the class alone: every family has the same four, as the class
     # declares them, and the family declares none of its own.
     assert tool_effects(MeterDriver) == {
@@ -181,11 +183,6 @@ async def test_meter_tools_and_effects_are_declared_once(unit_config):
         assert spec.armable is opening.armable, name
         assert spec.description.splitlines()[0] == opening.sentence, name
         assert not re.search(r"\bunits?\b", spec.description, re.IGNORECASE), name
-        # Until their bodies are built, each refuses plainly and sends nothing: the
-        # call never reaches a worker (no call context is even given).
-        if name in ARGS:
-            with pytest.raises(ToolError, match="isn't built yet, so nothing was sent"):
-                await getattr(driver, name)(None, ARGS[name])
 
 
 def test_a_display_given_must_mean_something():

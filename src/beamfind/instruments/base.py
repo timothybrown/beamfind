@@ -324,13 +324,10 @@ class DriverServices:
     - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch, setup_id)``: the lease
       manager's mark of the lease a unit's setup was last kept for, which lasts a
       restart with the leases (a scope's save before the first change).
-    - ``stimulus_snapshot(session, unit, since_wall)``,
-      ``last_write_elsewhere(session, unit, since_wall)`` and
-      ``running_elsewhere(session, unit)``: the App's, with the same raw token.
-      Note the order: the session comes first here, the unit first in
+    - ``stimulus_snapshot(session, unit, since_wall)``: the App's, with the same raw
+      token. Note the order: the session comes first here, the unit first in
       ``holds_lease``.
-    - ``schedule_background``, ``cancel_background`` and ``background_scheduled``:
-      the unit's own worker's (``InstrumentWorker``).
+    - ``schedule_background``: the unit's own worker's (``InstrumentWorker``).
     """
 
     wall: Callable[[], float]
@@ -344,11 +341,7 @@ class DriverServices:
         [str, str, float],
         tuple[list[tuple[str, str]], tuple[str, float, str] | None],
     ]
-    last_write_elsewhere: Callable[[str, str, float], tuple[str, float, str] | None]
-    running_elsewhere: Callable[[str, str], list[tuple[str, str]]]
     schedule_background: Callable[..., None]
-    cancel_background: Callable[[str], None]
-    background_scheduled: Callable[[str], bool]
 
     def __post_init__(self) -> None:
         if not isinstance(self.state_dir, Path):
@@ -626,8 +619,8 @@ class Driver:
     article can't be derived) and ``untested_sentence``; and with defaults
     ``stb_mode``, ``output_bearing``, ``local_key`` (the front-panel key that
     returns the instrument to local mode, or None for one with no remote mode),
-    ``startup_wait_s``, ``predicates`` (the live predicates ``live_predicates`` can
-    establish), ``limits_model`` (the model for each unit's limits, or None),
+    ``predicates`` (the live predicates ``live_predicates`` can establish),
+    ``limits_model`` (the model for each unit's limits, or None),
     ``instructions_paragraph`` (the family's own rules, which the
     server's instructions join after their instrument-neutral text for a bench with
     a unit on the driver; empty for none), ``direct_sequence_s`` (the deadline of a
@@ -688,7 +681,6 @@ class Driver:
     output_bearing: ClassVar[bool] = False
     turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
-    startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()
     instructions_paragraph: ClassVar[str] = ""
     # Builder's number: two snapshots of about thirty queries each (the 2230's), the
@@ -1745,7 +1737,6 @@ _ATTRIBUTES: dict[str, tuple[str, Callable[[Any], bool]]] = {
         "None or non-empty text",
         lambda v: v is None or (isinstance(v, str) and bool(v.strip())),
     ),
-    "startup_wait_s": ("a finite number of seconds, not negative", _number),
     "predicates": (
         "a frozenset of predicate names",
         lambda v: isinstance(v, frozenset) and all(isinstance(p, str) and p for p in v),

@@ -437,7 +437,6 @@ class BenchStatus(ToolResult):
             " for one journaled before intents recorded it)"
         )
     )
-    jobs: list[dict[str, Any]]
     journal_diagnostics: list[str]
     notices: list[str] = Field(description="The service's own problems")
 
@@ -1003,7 +1002,6 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         incomplete=incomplete,
         recent_operations=recent,
         last_approvals=approvals,
-        jobs=[],
         journal_diagnostics=diagnostics,
         notices=notices,
     )

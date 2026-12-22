@@ -42,17 +42,13 @@ including panel mode and any errors. Record line endings separately where they m
 replies drop a trailing LF (`src/beamfind/transports/usbtmc.py`). Check how control returns to the panel. Stop on
 a mismatch or uncertain output state. Never assume a clear is safe after a missing reply.
 
-Read the probe docstrings. Both tools support `--dry-run` without opening a device. Use their
-checks as examples when writing a probe for another family.
+Read the docstring of `tools/probe_2230.py`, and use its checks as examples when writing a probe for
+another family. `--dry-run` prints its plan without opening a device. It checks the master and
+measured channel voltages. It tries catalog queries in their exact wire forms. It also selects
+channels, enters and leaves remote and can write back selected settings it just read. It never
+enables a channel.
 
-- `tools/probe_2230.py` checks the master and measured channel voltages. It tries catalog queries
-  in their exact wire forms. It also selects channels, enters and leaves remote and can write back
-  selected settings it just read. It never enables a channel.
-- `tools/probe_mso2000.py` checks only `DATa:ENCdg?` and each analog channel's `CH<n>:POSition?`
-  after identity (Tek programmer manual 077-0738-00, pp. 2-127 and 2-102). It leaves settings
-  alone and stops on a bad reply without retrying or clearing the scope.
-
-Both mask serials by default. Inspect the report and any logs before sharing. Blank every serial,
+It masks serials by default. Inspect the report and any logs before sharing. Blank every serial,
 including the one inside the identity reply. Keep reports made with `--keep-serials` private.
 
 ## 3. Split the code by equipment class, family and model
@@ -90,7 +86,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
-  serial protocol and picks the command profile from the identified `MeterModelRow`.
+  serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
+  family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
+  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
 
 ### Generator families
 

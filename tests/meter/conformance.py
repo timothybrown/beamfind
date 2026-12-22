@@ -235,11 +235,7 @@ class MeterRig:
                 setup_kept=lambda unit: 0,
                 mark_setup_kept=lambda unit, epoch, setup_id: None,
                 stimulus_snapshot=lambda session, unit, since_wall: ([], None),
-                last_write_elsewhere=lambda session, unit, since_wall: None,
-                running_elsewhere=lambda session, unit: [],
                 schedule_background=self.worker.schedule_background,
-                cancel_background=self.worker.cancel_background,
-                background_scheduled=self.worker.background_scheduled,
             )
         )
 

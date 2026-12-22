@@ -5685,7 +5685,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         stopped = False  # the whole unit's stop was sent
         if paired:
             # A member's OUTPUT:ENABLE 0 takes the supply out of the pair (design
-            # §8; a panel combine found at the recheck too, session A): never sent.
+            # §8; a panel combine found at the recheck too): never sent.
             # With the master on, the whole unit is turned off instead.
             pair = self._combination()
             members = ", ".join(sorted(paired))

@@ -65,7 +65,7 @@ daemon then exits 0 without starting.
   from the ``RELEASE`` file beside the catalogs (written by the deployment), or
   ``"dev"`` in a working tree.
 
-**Idle** (Design 14: no jobs, leases, grants, outputs on or sequences in flight): no
+**Idle** (Design 14: no leases, grants, outputs on or sequences in flight): no
 call in flight (``app.calls``), no lease or claim, no grant, no sequence queued or
 running, every unit ``OK`` or ``ABSENT`` (none initializing, quarantined or wedged),
 and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown, and

@@ -314,12 +314,6 @@ class Journal:
             ops.append(op)
         return ops
 
-    def last_approvals(self) -> dict[str, dict]:
-        """The newest intent for each approval route that has one."""
-        with self._lock:
-            intents, _ = self._read_intents()
-        return {i["route"]: i for i in intents if i["route"] in APPROVAL_ROUTES}
-
     def audit(
         self,
         session: str | None,

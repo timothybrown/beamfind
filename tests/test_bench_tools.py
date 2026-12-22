@@ -2460,7 +2460,6 @@ def bench_status_of(units: list[UnitStatus], notes: list[str]) -> BenchStatus:
         incomplete=[],
         recent_operations=[],
         last_approvals={},
-        jobs=[],
         journal_diagnostics=[],
         notices=[],
         notes=notes,
@@ -2740,7 +2739,6 @@ async def test_bench_status_fields(app, session):
     assert {tool: op["op_id"] for tool, op in status["last_approvals"].items()} == {
         op["tool"]: op["op_id"] for op in operations
     }
-    assert status["jobs"] == []
     assert status["journal_diagnostics"] == []
 
 
@@ -2938,7 +2936,6 @@ def test_bench_status_summary_is_bounded():
         incomplete=[],
         recent_operations=[],
         last_approvals={},
-        jobs=[],
         journal_diagnostics=["x" * 3000],
         notices=[],
     )
