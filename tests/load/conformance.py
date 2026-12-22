@@ -1801,6 +1801,10 @@ async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False)
         # The takeover check sees the input change since the preview.
         assert r.live == "off"
         r.turn_on()
+    # A turn-off that wasn't confirmed, on a model with another panel stop.
+    unconfirmed = "Beamfind can't confirm that load INPUT is off after a turn-off. "
+    other = unconfirmed + r.adapter.other_stop
+    r.worker._edit_notices(lambda standing: [*standing, other])
     r.mark()
     result = await r.tool("load_limits_raise", **args)
     assert not result.is_error, text(result)
@@ -1809,6 +1813,8 @@ async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False)
     status = await r.status()
     assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
     assert any("INPUT was found on" in note for note in status["notices"])
+    said = [note for note in status["notices"] if note.startswith(unconfirmed)]
+    assert said == [unconfirmed + r.adapter.panel_stop]
     assert status["observed_at"] == r.state.snapshot_at
     if not held:
         assert status["observed_at"] == observed

@@ -161,7 +161,11 @@ def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
 
 
 def rating_problems(
-    policy: ChannelPolicy, row: LoadModelRow, *, before: ChannelPolicy | None = None
+    policy: ChannelPolicy,
+    row: LoadModelRow,
+    *,
+    before: ChannelPolicy | None = None,
+    lower_tool: str = "limits_lower",
 ) -> list[str]:
     """Excessive limits may already be in the file, but a change must fit."""
     problems = []
@@ -173,15 +177,17 @@ def rating_problems(
                 f"A limit of {_exact(value)} {symbol} is above the"
                 f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
             )
-            if (
-                before is not None
-                and before[field] == value
-                and any(
+            if before is not None and before[field] == value:
+                lowering = any(
                     LOAD_LIMITS.direction(key, old, policy[key]) == "tighter"
                     for key, old in before.items()
                 )
-            ):
-                problem += " Lower it in the same call."
+                problem += (
+                    " Lower it in the same call."
+                    if lowering
+                    else " It is already in the bench file, so lower it first with"
+                    f" {lower_tool}."
+                )
             problems.append(problem)
     return problems
 

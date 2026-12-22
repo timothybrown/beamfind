@@ -537,7 +537,7 @@ def test_a_service_that_may_run_is_asked_even_when_not_enabled(
 
 
 def test_idle_uses_the_non_draining_op(laptop, fake, capsys):
-    """status --idle asks {"op": "idle"}, never drain_if_idle: it changes nothing.
+    """status --idle asks {"op": "idle"}, never drain_if_idle: calls go on.
     Busy is exit 3, with the service's reasons."""
     laptop.release("r1")
     laptop.link("current", "r1")
