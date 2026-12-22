@@ -1,12 +1,14 @@
 """Deployment checks with a fake home and no sockets or systemd."""
 
 import configparser
+import fcntl
 import json
 import os
 import shlex
 import shutil
 import subprocess
 import sys
+import threading
 import tomllib
 from pathlib import Path
 
@@ -775,6 +777,9 @@ def test_hook_stages_what_main_points_at_once_it_holds_the_lock(hooked):
     """F18: the push reported SECOND, but while it waited for the deploy lock another
     push moved main to THIRD. Holding the lock, the hook reads main again (the git
     stub answers only then) and stages THIRD, never SECOND."""
+    held = (hooked.base / "deploy.lock").open()
+    fcntl.flock(held, fcntl.LOCK_EX)
+    threading.Timer(0.5, held.close).start()  # another deployment, then done
     done = hooked.push(THIRD, refs=f"{FIRST} {SECOND} refs/heads/main\n")
     assert done.returncode == 0, done.stderr
     assert (hooked.base / "pending").readlink() == hooked.release(THIRD)
