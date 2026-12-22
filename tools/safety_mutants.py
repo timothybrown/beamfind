@@ -3120,7 +3120,10 @@ MUTANTS = (
         None,
         ((_DISCOVERY, _LOAD_CABLE_IDS, "        if len(nodes) != 1:\n"),),
         (
-            "tests/test_load_check.py::test_another_cable_in_the_loads_port_is_not_the_load",
+            (
+                "tests/transports/test_discovery_by_port.py::"
+                "test_wrong_ids_at_the_port_read_as_not_plugged_in"
+            ),
         ),
         "assert found is None",
     ),

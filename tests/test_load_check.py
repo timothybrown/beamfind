@@ -5,18 +5,14 @@ that passes and through ones that break it. The simulated load answers every com
 so what passes here is what a load accepts.
 """
 
-from contextlib import suppress
-
 import pytest
 from conftest import FakeClock
 from load_check import LoadLog
 
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
-from beamfind.transports.discovery import DiscoveryError, find_serial
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
-from tests.transports.test_discovery import FakeTtys
 
 LIMITS = {"volts": 30, "amps": 2, "watts": "none"}
 SESSION, OTHER = "session A", "session B"
@@ -423,15 +419,3 @@ def test_l7_limits_that_loosen_without_an_approved_raise(label, route, amps, fou
     story.see("limits", limits=LIMITS | {"amps": amps})
     expected = [] if found is None else [f"L7: the limits loosened in amps {found}"]
     assert story.log.check() == expected
-
-
-def test_another_cable_in_the_loads_port_is_not_the_load(tmp_path):
-    """Nothing on the wire shows which cable was opened, so the log can't."""
-    ttys = FakeTtys(tmp_path / "sys")
-    ttys.add_cable("ttyUSB0", "1-2", "0403", "6001", serial=None)
-    found = None
-    with suppress(DiscoveryError):
-        found = find_serial(
-            "1a86", "7523", usb_port="1-2", sysfs_root=ttys.root, dev_root=ttys.dev
-        )
-    assert found is None
