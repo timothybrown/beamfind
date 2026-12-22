@@ -2962,8 +2962,8 @@ class InstrumentWorker:
         would leave it, and the next attempt is delegated, so the driver's
         emergency_off clears the device, identifies it, then turns every output off
         and verifies it. A verified off ends the quarantine, as after any bench_safe
-        on a quarantined unit; anything less leaves it quarantined, or absent if it
-        is lost meanwhile (``_lost``)."""
+        on a quarantined unit, and so does a recover that says OK. Anything less
+        leaves it quarantined, or absent if it is lost meanwhile (``_lost``)."""
         ctx._escalated = True
         clear = getattr(self._transport, "clear_text", None) or "a link clear"
         message = (
@@ -3590,9 +3590,9 @@ class InstrumentWorker:
         transport and drop what was known about its state. Returns what was tried.
 
         The unit is absent, unless it was quarantined before this item: that lasts
-        until bench_safe verifies its outputs off. The quarantine of this item's own
-        escalation (``_escalate``) only let its second attempt go ahead, so it ends
-        with that attempt."""
+        until bench_safe verifies its outputs off or a later recover says OK. The
+        quarantine of this item's own escalation (``_escalate``) only let its second
+        attempt go ahead, so it ends with that attempt."""
         self._close()
         state = self.state
         state.snapshot = None
@@ -4263,9 +4263,9 @@ class InstrumentWorker:
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
-        """Change the health, with its reason and time, announce a unit that became
-        absent or was set aside to ``on_unreachable``, and journal the change as a
-        notice. The worker thread calls it."""
+        """Change the health, with its reason and time, announce a unit found absent or
+        set aside to ``on_unreachable``, and journal the change as a notice. The worker
+        thread calls it."""
         with self._lock:
             changed, previous = self._apply_health(health, reason)
         if not changed:

@@ -1981,8 +1981,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " generator. A new bench_arm ends this session's grant first, even"
             " if refused, unless a load hasn't been identified yet."
             " The grant also ends on expiry, bench_safe, session end or service"
-            " restart, or once a covered instrument stops answering, is set aside"
-            " after a fault or reconnects."
+            " restart, when a covered instrument reconnects, and when a call or a"
+            " timer finds that one can't be reached or was set aside after a fault."
             " Returns the grant ID and expiry.",
             _bench_arm,
             ArmArgs,

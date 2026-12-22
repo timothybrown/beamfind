@@ -97,41 +97,76 @@ async def test_an_armed_input_on_beyond_its_grant_is_refused(load, asked, before
     assert ADAPTER.on not in load.sent and not load.sim.input_on
 
 
+async def _found_switched_off(r):
+    ADAPTER.switch_off(r.sim)
+    with pytest.raises(TransportError):
+        await r.read()
+
+
+async def _set_aside(r):
+    ADAPTER.lose_reply(r.sim)
+    with pytest.raises(TransportError):
+        await r.read()
+
+
+async def _found_switched_off_then_set_aside(r):
+    await _found_switched_off(r)
+    ADAPTER.switch_on(r.sim)
+    r.clock.sleep(5)
+    await _set_aside(r)
+
+
+async def _found_switched_off_after_it_expired(r):
+    r.clock.sleep(601)
+    await _found_switched_off(r)
+
+
 @pytest.mark.parametrize(
-    "lose, why",
+    "lose, says",
     [
-        (ADAPTER.switch_off, "stopped answering"),
-        (ADAPTER.lose_reply, "was set aside after a fault"),
+        (
+            _found_switched_off,
+            "the approval ended because the load couldn't be reached)",
+        ),
+        (
+            _set_aside,
+            (
+                "the approval ended because the load was set aside after a fault; if it"
+                " still is, run bench_safe before arming again)"
+            ),
+        ),
+        (
+            _found_switched_off_then_set_aside,
+            "the approval ended because the load couldn't be reached)",
+        ),
+        (_found_switched_off_after_it_expired, "or it expired"),
     ],
-    ids=["absent", "set aside"],
+    ids=["absent", "set aside", "set aside later", "expired first"],
 )
 async def test_a_grant_ends_for_the_supply_too_once_its_load_is_lost(
-    tmp_path, lose, why
+    tmp_path, lose, says
 ):
     adapter = replace(ADAPTER, bench=FIXTURE.read_text() + ADAPTER.bench)
     async with load_rig(adapter, tmp_path) as r:
         channels = {"CH1": {"volts": 5.0, "amps": 0.2}}
         assert not (await r.tool("supply_configure", channels=channels)).is_error
         notes = r.driver.grant_notes({"INPUT": ChannelLimit(**GRANT["INPUT"])})
+        both = {"envelope": CH1_GRANT | {"load": GRANT}, "notes": notes}
         for session, grant in (
-            (r.session, {"envelope": CH1_GRANT | {"load": GRANT}, "notes": notes}),
-            (r.other, {"envelope": CH1_GRANT}),
+            (r.session, both | {"minutes": 10.0}),
+            (r.other, {"envelope": CH1_GRANT, "minutes": 30.0}),
         ):
-            granted = await r.tool(
-                "bench_arm", session, minutes=10.0, label="test", **grant
-            )
+            granted = await r.tool("bench_arm", session, label="test", **grant)
             assert not granted.is_error, text(granted)
 
-        lose(r.sim)
-        with pytest.raises(TransportError):
-            await r.read()
+        await lose(r)
         call = on_args() | {"timer_s": 60}
         refused = await r.tool(
             "bench_armed_call", tool="supply_output_on", arguments=call
         )
         assert "OUTPUT ON" not in r.app.sims["supply"].received
         assert refused.is_error and "bench_arm" in text(refused)
-        assert f"the approval ended because the load {why}" in text(refused)
+        assert says in text(refused)
         # A grant that doesn't cover the load stands.
         assert r.app.arming.active(r.other.token) is not None
 

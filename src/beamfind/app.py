@@ -1723,18 +1723,17 @@ class App:
             book.on_generation(generation)
 
     def on_unreachable(self, unit: str, health: Health) -> None:
-        """``unit`` became absent or was set aside: end the grants covering it, so
-        that nothing else they cover is energized while this instrument can't be read
-        or turned off. Its timer's obligation stays. In memory only, since a turn-off
-        may come next."""
+        """The worker found ``unit`` absent or set it aside: end the grants covering
+        it, so that from then on nothing else they cover is energized while this
+        instrument can't be read or turned off. Its timer's obligation stays. In
+        memory only, since a turn-off may come next."""
         what = (
-            "stopped answering"
+            "couldn't be reached"
             if health is Health.ABSENT
-            else "was set aside after a fault"
+            else "was set aside after a fault; if it still is, run bench_safe before"
+            " arming again"
         )
-        self.arming.revoke_unit(
-            unit, reason=what, lost=True, why=f"{self._the(unit)} {what}"
-        )
+        self.arming.revoke_unit(unit, lost=True, why=f"{self._the(unit)} {what}")
 
     def _the(self, unit: str) -> str:
         """``unit`` as a sentence names it: "the load", "the generator afg"."""

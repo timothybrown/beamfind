@@ -573,11 +573,11 @@ def test_a_lost_unit_ends_its_grants_and_the_requests_for_one(arming):
     loss goes through."""
     grant = arm(arming)
     since = arming.epochs(B)
-    arming.revoke_unit("supply", lost=True, why="the supply stopped answering")
+    arming.revoke_unit("supply", lost=True, why="the supply couldn't be reached")
     # A call already running under the grant is told why, too.
     why = arming.covers(grant.id, A, "supply", 1, values(1.0, 0.1))
-    assert "the approval ended because the supply stopped answering" in why
-    with pytest.raises(Superseded, match="the supply stopped answering while arming"):
+    assert "the approval ended because the supply couldn't be reached" in why
+    with pytest.raises(Superseded, match="while arming, the supply couldn't be"):
         arm(arming, session=B, since=since)
     assert arming.snapshot() == []
     again = arm(arming, session=B, since=arming.epochs(B))

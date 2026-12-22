@@ -17,8 +17,9 @@ range counts on the monotonic clock alone, as it always has.
 
 Grants are kept in memory only, so a service restart ends them all. A grant also ends
 at its expiry (on the monotonic clock, and for a range also on ``boot``), on
-``bench_safe`` (``revoke_all``), as soon as any unit it covers is lost, meaning absent
-or set aside (``revoke_unit`` with ``lost``), on a new connection generation for one
+``bench_safe`` (``revoke_all``), once a unit it covers is found lost, meaning absent
+or set aside (``revoke_unit`` with ``lost``; nothing polls a unit, so a call to it or
+its timer has to find that), on a new connection generation for one
 (``revoke_unit``, or ``covers`` finding one), when the same session's next grant
 replaces it, and when its session ends
 (``revoke_session``: the bridge's goodbye, or the grace after its last connection
@@ -92,9 +93,10 @@ NO_SLEEP_CLOCK = (
     " must count that time too, so a generator can't be armed here"
 )
 
-# What ``epochs`` gives: the global epoch, the session's, and each unit's takeover
-# epoch and loss epoch (a unit missing from one had none then).
-Epochs = tuple[int, int, dict[str, int], dict[str, int]]
+# What ``epochs`` gives: the global epoch, the session's, each unit's takeover epoch,
+# and each unit's loss epoch with that loss in words (a unit missing from one had none
+# then).
+Epochs = tuple[int, int, dict[str, int], dict[str, tuple[int, str]]]
 
 
 def taken_back_while_arming(units: list[str]) -> str:
@@ -366,12 +368,11 @@ class Arming:
         # Each unit's takeover epoch (module docstring): how many takeovers were
         # recorded on it. One int per unit ever taken back.
         self._takeover_epochs: dict[str, int] = {}
-        # Each unit's loss epoch: how many times it became absent or was set aside.
-        self._loss_epochs: dict[str, int] = {}
-        # What each unit last did to end grants, in words (revoke_unit's ``why``), and
-        # each session whose last grant that ended, until something replaces it: the
-        # grant's ID and the unit (``ended``).
-        self._why: dict[str, str] = {}
+        # Each unit's loss epoch: how many times it was found absent or was set aside,
+        # and the last of them in words.
+        self._losses: dict[str, tuple[int, str]] = {}
+        # Each session whose last grant a unit ended, until something replaces it:
+        # the grant's ID and why it ended (``ended``).
         self._ended: dict[str, tuple[str, str]] = {}
 
     def epochs(self, session: str) -> Epochs:
@@ -382,7 +383,7 @@ class Arming:
                 self._epoch,
                 self._session_epochs.get(session, 0),
                 dict(self._takeover_epochs),
-                dict(self._loss_epochs),
+                dict(self._losses),
             )
 
     def _superseded(
@@ -401,9 +402,10 @@ class Arming:
         if taken:
             return Superseded(taken_back_while_arming(taken), taken_back=True)
         for unit in sorted(set(units)):
-            if self._loss_epochs.get(unit, 0) != losses.get(unit, 0):
+            loss = self._losses.get(unit)
+            if loss is not None and loss != losses.get(unit):
                 return Superseded(
-                    f"{self._why[unit]} while arming; nothing was granted", lost=True
+                    f"while arming, {loss[1]}. Nothing was granted", lost=True
                 )
         return None
 
@@ -620,8 +622,8 @@ class Arming:
                 if ended is None or ended[0] != grant_id:
                     return NO_SUCH_GRANT
                 return (
-                    f"the approval ended because {self._why[ended[1]]}. Request a new"
-                    " grant with bench_arm."
+                    f"the approval ended because {ended[1]}. Request a new grant with"
+                    " bench_arm."
                 )
             now = self._clock()
             left = self._left(grant, now)
@@ -719,12 +721,12 @@ class Arming:
             return self._effective(grant, now)
 
     def ended(self, session: str) -> str | None:
-        """What a unit did that ended the session's last grant, such as "the load
-        stopped answering", or None: nothing said why, or something has replaced or
-        ended it since."""
+        """Why a unit ended the session's last grant, such as "the load couldn't be
+        reached", or None: nothing said why, the grant had already expired, or
+        something has replaced or ended it since."""
         with self._lock:
             ended = self._ended.get(session)
-            return None if ended is None else self._why[ended[1]]
+            return None if ended is None else ended[1]
 
     def revoke_all(self, reason: str) -> None:
         """End every grant, and refuse every request already begun (bench_safe)."""
@@ -748,9 +750,9 @@ class Arming:
         why: str | None = None,
     ) -> None:
         """End every grant covering ``unit``: it has a new connection generation, the
-        user took its front panel back (Task 31), or it was lost; ``reason`` says
-        which in the log. Each session whose grant ended refuses its requests already
-        begun.
+        user took its front panel back (Task 31), or it was found lost; ``reason``
+        says which in the log. Each session whose grant ended refuses its requests
+        already begun.
 
         Given that ``generation``, a later grant recorded on an older one is refused,
         so a reconnection between identifying the unit and granting can't leave a
@@ -760,8 +762,10 @@ class Arming:
         made it, even if the unit is reclaimed before its grant would be made.
 
         With ``lost`` (``App.on_unreachable``: it is absent or was set aside), the
-        unit's loss epoch moves likewise. ``why`` says in words what the unit did,
-        for each session whose grant ended (``ended``, ``covers``); a loss needs it.
+        unit's loss epoch moves likewise, and nothing is logged: a turn-off may be
+        next, which must not wait for a log, and the unit's change of health is in
+        the audit log. ``why`` says in words what happened to the unit, for each
+        session whose grant this ended (``ended``, ``covers``); a loss needs it.
         """
         if lost and why is None:
             raise ValueError("a loss says why")
@@ -773,16 +777,16 @@ class Arming:
             if taken_back:
                 self._takeover_epochs[unit] = self._takeover_epochs.get(unit, 0) + 1
             if lost:
-                self._loss_epochs[unit] = self._loss_epochs.get(unit, 0) + 1
+                self._losses[unit] = self._losses.get(unit, (0, ""))[0] + 1, why
             ended = [g for g in self._grants.values() if unit in g.envelope]
-            if why is not None and (lost or ended):
-                # A reconnection after the loss that ended a grant doesn't replace it.
-                self._why[unit] = why
+            now = self._clock()
             for grant in ended:
                 self._remove(grant)
                 self._session_changed(grant.session)
-                if why is not None:
-                    self._ended[grant.session] = grant.id, unit
+                if why is not None and self._left(grant, now) > 0:
+                    self._ended[grant.session] = grant.id, why
+        if lost:
+            return
         for grant in ended:
             log.info("arming: grant %s revoked: %s (%s)", grant.id, unit, reason)
 
