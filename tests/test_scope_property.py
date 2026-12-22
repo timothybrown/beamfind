@@ -61,7 +61,7 @@ from beamfind.scope.watch import WATCH_INTERVAL_S
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
-from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
+from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimEvent, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
 
@@ -351,6 +351,22 @@ class History(Observer):
             retained[active] = replace(
                 run, detail=run.detail | {"connection": sim.connection}
             )
+        # The new service sees nothing of the lines its predecessor turned on, so they
+        # reach its history as the panel's do.
+        retained += [
+            SimEvent(
+                clock.monotonic(),
+                "panel",
+                {
+                    "action": "turn",
+                    "origin": "panel",
+                    "setting": f"SELECT:{name}",
+                    "value": "ON",
+                },
+            )
+            for name, line in sim.lines.items()
+            if line.on
+        ]
         self.start = len(log) - len(retained)
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
