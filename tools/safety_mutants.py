@@ -2867,7 +2867,7 @@ MUTANTS = (
         "GEN_ON_BEFORE_COMMIT",
         "the generator's turn-on sends OUTPut1 ON before ctx.commit journals the"
         " intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2881,11 +2881,18 @@ MUTANTS = (
                 '        ctx.send("output.state", {"x": 1, "state": True})\n',
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[turn_on_commits_records_unknown_and_"
+                "the_timer_before_on_then_verifies]"
+            ),
+        ),
+        'assert seen == [("pending", "unknown", [op_id], op_id)]',
     ),
     Mutant(
         "GEN_ON_OUTSIDE_ENVELOPE",
         "a generator turn-on skips the check that its envelope contains the peaks",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2893,6 +2900,13 @@ MUTANTS = (
                 "        if False:\n",
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[turn_on_refuses_peaks_outside_the_"
+                "envelope_or_an_envelope_outside_the_limits]"
+            ),
+        ),
+        'assert preview["arguments"] is None and why in preview["blocked"][0]',
     ),
     Mutant(
         "GEN_GRANT_HIGH_ONLY",
@@ -2967,7 +2981,7 @@ MUTANTS = (
     Mutant(
         "GEN_OFF_UNREAD",
         "a generator turn-off reports off without reading the output",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2975,6 +2989,8 @@ MUTANTS = (
                 _GEN_OFF_READ.replace("self.output_now(ctx, ch)", '"off"'),
             ),
         ),
+        (f"{_GEN_AFG_TESTS}::test_conformance[output_off_sends_off_then_verifies]",),
+        "assert r.sent(mark) == [r.adapter.off, r.adapter.output]",
     ),
     Mutant(
         "GEN_TIMER_NEVER_FIRES",
@@ -3015,7 +3031,7 @@ MUTANTS = (
         "GEN_NO_RESYNC",
         "the generator's transport clears without the resync, so it sends again"
         " after ambiguous I/O or a reopen",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _TEK_AFG_TRANSPORT,
@@ -3027,6 +3043,13 @@ MUTANTS = (
                 ),
             ),
         ),
+        (
+            (
+                "tests/transports/test_tek_afg_transport.py"
+                "::test_clear_resyncs_one_request_behind"
+            ),
+        ),
+        "assert not t.poisoned and link.device.requests_behind == 0",
     ),
     Mutant(
         "GEN_EXTERNAL_SOURCE",
@@ -3344,7 +3367,7 @@ MUTANTS = (
     Mutant(
         "LOAD_ON_BEFORE_COMMIT",
         "a load's turn-on sends INP 1 before ctx.commit journals the intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3355,11 +3378,15 @@ MUTANTS = (
             (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
             (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
         ),
+        _load_check(
+            "input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once"
+        ),
+        'assert all(c == a.remote or c.endswith("?") for c in sent_before)',
     ),
     Mutant(
         "LOAD_LEVEL_SKIPPED",
         "a load's turn-on neither sets nor compares its trip level in amps",
-        "ScopeNoTrouble",
+        None,
         (
             (_LOAD_DRIVER, _LOAD_SET_LEVELS, _LOAD_SET_LEVELS.replace(*_NO_AMPS)),
             (
@@ -3368,6 +3395,10 @@ MUTANTS = (
                 _LOAD_COMPARE_LEVELS.replace(*_NO_AMPS),
             ),
         ),
+        _load_check(
+            "input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once"
+        ),
+        "assert r.sent[len(sent_before) :] == [",
     ),
     Mutant(
         "LOAD_LIVE_UNCOVERED",
@@ -3425,7 +3456,7 @@ MUTANTS = (
     Mutant(
         "LOAD_TIMER_UNRECORDED",
         "a load's turn-on journals its timer and never starts it",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3433,6 +3464,10 @@ MUTANTS = (
                 "",
             ),
         ),
+        _load_check(
+            "input_on_journals_its_timer_and_settles_it_on_every_outcome", "done"
+        ),
+        "assert standing == [ops[name] for name in pending]",
     ),
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}

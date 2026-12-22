@@ -1636,10 +1636,11 @@ async def turn_on_commits_records_unknown_and_the_timer_before_on_then_verifies(
     send_on = r.driver.send_on
 
     def observed(ctx, channel):
-        [op] = [o for o in _ops(r) if o["op_id"] == ctx.op_id]
+        # Before the commit there is no operation to find.
+        op = next((o for o in _ops(r) if o["op_id"] == ctx.op_id), None)
         seen.append(
             (
-                op["status"],
+                op and op["status"],
                 worker.state.snapshot["channels"][channel]["live"],
                 [o.op_id for o in r.driver.timer.obligations(channel)],
                 ctx.op_id,
