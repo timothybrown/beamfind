@@ -286,6 +286,28 @@ async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
         assert not excess(await supply_notices(client))
 
 
+async def test_configure_refuses_even_to_lower_a_live_setpoint(bench):
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set(CH, amps=1.2)
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        args = {"channels": {CH: {"amps": 0.5}}}
+        assert (await client.call_tool("supply_configure", args)).is_error
+        assert sim.live() == {CH} and sim.channels[CH].amps == 1.2
+        assert not (await client.call_tool(e.OFF, {})).is_error
+
+
+async def test_a_setpoint_read_before_pairing_keeps_its_own_limit(bench):
+    """In series CH2 can't be read by itself, so its old warning stands."""
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_set("CH2", amps=0.3)
+        old = "CH2's setpoint, 0.3 A, is above its limit, 0.1 A"
+        assert any(n.startswith(old) for n in await e.status(client))
+        sim.panel_combine("SERIES")
+        [line] = [n for n in await e.status(client) if "0.3 A" in n]
+        assert line.startswith(old) and "unknown" in line
+
+
 def warned(lines):
     """The units of CH1's setpoints that are said to be above their limits."""
     return {n.split(",")[1][-1] for n in lines if n.startswith("CH1's setpoint,")}
