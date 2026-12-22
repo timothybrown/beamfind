@@ -618,14 +618,22 @@ def test_a_release_pending_names_is_never_built_in_place(sandbox):
     assert not release.exists()
 
 
-def test_failed_smoke_leaves_current_untouched(sandbox):
+@pytest.mark.parametrize(
+    ("flag", "says"),
+    [
+        ("FAIL_BRIDGE", "simulated bridge smoke failure"),
+        ("REJECT_BENCH", "simulated invalid bench file"),
+    ],
+)
+def test_failed_smoke_leaves_current_untouched(sandbox, flag, says):
     for commit in (FIRST, SECOND):
         done = sandbox.install(commit)
         assert done.returncode == 0, done.stderr
     sandbox.log.unlink()
-    done = sandbox.install(THIRD, FAIL_BRIDGE="yes")
+    value = str(sandbox.bench) if flag == "REJECT_BENCH" else "yes"
+    done = sandbox.install(THIRD, **{flag: value})
     assert done.returncode != 0
-    assert "simulated bridge smoke failure" in done.stderr
+    assert says in done.stderr
     assert not (sandbox.release(THIRD) / "COMPLETE").exists()
     assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
     assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
