@@ -16,6 +16,7 @@ from scope.conformance import CHECKS, _a_record, run_conformance, scope_rig
 from beamfind.instruments import tek_mso2000
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope import captures
 from beamfind.scope.waveform import signed_rails, validity
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 
@@ -329,6 +330,36 @@ class MarksTooBriefly(TekMSO2000Family):
         return super().waveform_read(brief, ch, width=width)
 
 
+class SwapsThePods(TekMSO2000Family):
+    """Stores each digital word high byte first."""
+
+    def to_digital(self, raw):
+        samples = super().to_digital(raw)
+        words = np.frombuffer(samples.data, dtype="<u2")
+        return dataclasses.replace(samples, data=words.astype(">u2").tobytes())
+
+
+class NoLineRecheck(TekMSO2000Family):
+    """Checks the digital lines once, at the start, and never again."""
+
+    def _lines_still_on(self, ctx, lines, before):
+        if before == "the transfer was set up":
+            super()._lines_still_on(ctx, lines, before)
+
+
+class SendsTheLinesUnmarked(TekMSO2000Family):
+    """Clears the busy marker before the digital transfer."""
+
+    def digital_read(self, ctx, lines):
+        @contextlib.contextmanager
+        def busy(seconds, reason):
+            with ctx.busy(seconds, reason):
+                pass
+            yield
+
+        return super().digital_read(_Busy(ctx, busy), lines)
+
+
 @pytest.mark.parametrize(
     ("family", "check", "message"),
     [
@@ -436,6 +467,21 @@ class MarksTooBriefly(TekMSO2000Family):
             "optional_hooks_follow_their_flags",
             "record_triggered is absent, but sent ['ACQuire:STATE?'] first",
         ),
+        (
+            SwapsThePods,
+            "digital_capture_returns_the_lines",
+            "is 0x0200, not 0x0002 as driven",
+        ),
+        (
+            SendsTheLinesUnmarked,
+            "digital_capture_returns_the_lines",
+            "the digital lines: the transfer 'WAVFrm?' wasn't inside the busy marker",
+        ),
+        (
+            NoLineRecheck,
+            "off_line_is_never_transferred",
+            "D10 off after 'DATa:SOUrce DIGITAL': the read was taken",
+        ),
     ],
     ids=lambda value: value.__name__ if isinstance(value, type) else "",
 )
@@ -469,6 +515,13 @@ async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
         error_read=ERROR_READ,
         learn_add=add_to_learn_string,
     )
+
+
+async def test_the_change_list_check_fails_a_list_of_every_line(tmp_path, monkeypatch):
+    everything = property(lambda lines: 0xFFFF)
+    monkeypatch.setattr(captures.DigitalLines, "mask", everything)
+    with pytest.raises(AssertionError, match="the change list holds"):
+        await check(tmp_path, "change_list_matches_the_samples")
 
 
 def wide_sine_sim(**options):

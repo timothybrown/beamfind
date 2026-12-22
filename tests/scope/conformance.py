@@ -113,6 +113,19 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   sentinel's size).
 - ``outputs_inventory``: the scope's own outputs, described, with no I/O.
 
+These three run only on a family with digital lines (``digital_channels``):
+
+- ``digital_capture_returns_the_lines``: with two lines driven differently, one in
+  each half of the word, a capture (``capture_new``) stores each line's levels as
+  driven, and no other line changes. The transfer is marked busy as a channel's
+  is: once, around the last on-checks and the transfer and nothing else.
+- ``off_line_is_never_transferred``: a line that is off is refused (a ToolError)
+  after its on-check alone, with nothing else asked. One turned off at the panel
+  between any two messages of a read, except just after an on-check, gets the read
+  refused, with no query unanswered and no record sent.
+- ``change_list_matches_the_samples``: the change list a capture stores is the one
+  its samples give for the lines asked for, and leaves out a line that wasn't.
+
 The suite reads what it can from the family's own declarations: its rows,
 capabilities and flags, the preamble its transfer read and the provenance its
 waveform records. What it still assumes, each the family's to meet or the suite's
@@ -144,6 +157,11 @@ to widen when a family can't:
   ``sample``. Each field given is one write. Where the trigger was already on
   edge, the fields not given read the same afterwards.
 - ``run`` leaves ``stop_after`` at ``runstop``, ``arm_single`` at ``sequence``.
+- Digital lines are ``D0`` to ``D15``. Their simulated device takes
+  ``set_digital_signal(line, steps)``, (sample, volts) changes counted from the
+  trigger being ready, and ``channel_off`` turns a line off too. An edge trigger
+  takes a line as its source, and 3.3 V reads high at the thresholds the device
+  starts with. The family has ``line_on``, whose message is the read's on-check.
 - ``?GARBLED?`` is a reply no read-back takes for a value. While replies are
   garbled, only the hook's own are (``garbled``): ``*IDN?`` and the worker's own
   messages around the hook, its error read included, are left alone.
@@ -194,6 +212,8 @@ from beamfind.catalog.scpi import ParsedCommand, parse, render
 from beamfind.config import BenchConfig, ConfigError, UnitConfig
 from beamfind.instruments.base import DriverServices, ToolError
 from beamfind.journal import Journal
+from beamfind.scope.capture import CaptureIn, CaptureOut, capture_new
+from beamfind.scope.captures import CaptureStore
 from beamfind.scope.driver import (
     ScopeDriver,
     ScopeModelRow,
@@ -1464,10 +1484,25 @@ async def check_waveform_read_is_marked_busy(family, make_sim, tmp_path, **_) ->
 async def _check_the_transfer_is_marked(
     rig: ScopeRig, ch: str, width: int, on_check: list[str]
 ) -> None:
-    """One read of ``ch`` at ``width`` marks the unit busy once, naming ``ch``,
-    around its last on-check and the transfer and nothing else, for at least as
-    long as the transfer took on the fake clock, and clears the marker."""
-    where = f"width {width}"
+    """One read of ``ch`` at ``width`` is marked busy (``_marked``)."""
+
+    async def read() -> int:
+        return len((await rig.call("waveform_read", ch, width=width)).codes)
+
+    await _marked(rig, f"width {width}", ch, on_check, read)
+
+
+async def _marked(
+    rig: ScopeRig,
+    where: str,
+    named: str,
+    on_check: list[str],
+    read: Callable[[], Awaitable[int]],
+) -> None:
+    """``read``, which returns its record's size in bytes, marks the unit busy once,
+    naming what it reads (``named``), around the last on-checks and the transfer
+    and nothing else, for at least as long as the transfer took on the fake clock,
+    and clears the marker."""
     journal = rig.journal
     # Each marker set or cleared: what, where among the messages, its end on the
     # wall clock (set) or the wall clock's time (cleared), and its reason.
@@ -1486,7 +1521,7 @@ async def _check_the_transfer_is_marked(
     start = len(rig.received)
     journal.busy, journal.busy_cleared = marked, unmarked
     try:
-        raw = await rig.call("waveform_read", ch, width=width)
+        size = await read()
     finally:
         journal.busy, journal.busy_cleared = busy, cleared
     assert [mark[0] for mark in marks] == ["busy", "cleared"], (
@@ -1495,17 +1530,15 @@ async def _check_the_transfer_is_marked(
     )
     assert _busy_records(journal)[recorded:] == ["busy", "busy_cleared"]
     (_, up, until, reason), (_, down, ended, _) = marks
-    assert reason is not None and ch in reason, (
-        f"{where}: the busy marker's reason {reason!r} doesn't name {ch}"
+    assert reason is not None and named in reason, (
+        f"{where}: the busy marker's reason {reason!r} doesn't name {named}"
     )
     # The transfer: the one message whose reply carried the record.
     transfers = [
-        i
-        for i in range(start, len(rig.received))
-        if rig.tap.replied[i] >= len(raw.codes)
+        i for i in range(start, len(rig.received)) if rig.tap.replied[i] >= size
     ]
     assert len(transfers) == 1, (
-        f"{where}: the record of {len(raw.codes)} bytes came in reply to"
+        f"{where}: the record of {size} bytes came in reply to"
         f" {[rig.received[i] for i in transfers]}, not one message"
     )
     [at] = transfers
@@ -1710,6 +1743,148 @@ async def check_outputs_inventory(family, make_sim, tmp_path, **_) -> None:
         assert rig.received[mark:] == []
 
 
+# --- The digital lines ---------------------------------------------------------------
+
+
+@asynccontextmanager
+async def _digital_rig(family, make_sim, tmp_path):
+    """A rig on a model with digital lines, one 0 to 7 and one 8 to 15 (bits a
+    wrong byte order would swap), both on. D1 triggers 1000 samples after the
+    trigger is ready, D10 rises 250 samples later, and every other line is low."""
+    async with scope_rig(family, make_sim, tmp_path) as rig:
+        if not rig.row.digital_channels:
+            pytest.skip(f"{family.family_label} has no digital lines")
+        for n in range(rig.row.digital_channels):
+            rig.sim.set_digital_signal(f"D{n}", ())
+        rig.sim.set_digital_signal("D1", ((1000, 3.3),))
+        rig.sim.set_digital_signal("D10", ((1250, 3.3),))
+        for line in ("D1", "D10"):
+            assert (await rig.call("line_set", line, enabled=True)).enabled is True
+        await rig.call("trigger_set", TriggerChange(type="edge", source="D1"))
+        yield rig
+
+
+async def _capture_lines(rig: ScopeRig, tmp_path: Path) -> tuple[CaptureOut, Path]:
+    """A new capture of D1 and D10, through the class, and its folder."""
+    store = CaptureStore(tmp_path / "captures")
+    args = CaptureIn(channels=["D1", "D10"])
+
+    def take(ctx) -> CaptureOut:
+        return capture_new(rig.driver, ctx, args, store, "session")
+
+    out = await rig.in_sequence(take, deadline_s=120.0)
+    return out, store.root / out.capture_id
+
+
+def _words(folder: Path) -> list[int]:
+    data = (folder / "digital.bin").read_bytes()
+    return [low | high << 8 for low, high in zip(data[::2], data[1::2], strict=True)]
+
+
+async def _on_checks(rig: ScopeRig) -> list[str]:
+    sent = []
+    for line in ("D1", "D10"):
+        on, check = await rig.counted("line_on", line)
+        assert on is True, f"{line} reads as {on}, not on"
+        sent += check
+    return sent
+
+
+async def check_digital_capture_returns_the_lines(
+    family, make_sim, tmp_path, **_
+) -> None:
+    async with _digital_rig(family, make_sim, tmp_path) as rig:
+        on_checks = await _on_checks(rig)
+        words: list[int] = []
+
+        async def read() -> int:
+            _, folder = await _capture_lines(rig, tmp_path)
+            words.extend(_words(folder))
+            return 2 * len(words)
+
+        await _marked(rig, "the digital lines", "digital", on_checks, read)
+        assert rig.health is Health.OK
+    rise = next((i for i, word in enumerate(words) if word), len(words))
+    levels = [0] * rise + [1 << 1] * 250
+    levels += [1 << 1 | 1 << 10] * (len(words) - len(levels))
+    wrong = next(
+        (i for i, pair in enumerate(zip(words, levels)) if pair[0] != pair[1]), None
+    )
+    assert wrong is None, (
+        f"sample {wrong} is {words[wrong]:#06x}, not {levels[wrong]:#06x} as driven"
+    )
+
+
+async def check_off_line_is_never_transferred(
+    family, make_sim, tmp_path, *, channel_off, **_
+) -> None:
+    async with _digital_rig(family, make_sim, tmp_path) as rig:
+        on_checks = await _on_checks(rig)
+        lines = ("D1", "D10")
+        await _a_record(rig, channels(rig)[0])
+        record = len((await rig.call("digital_read", lines)).data)
+        sent = rig.sent
+
+        async def refused(where: str) -> None:
+            start = len(rig.received)
+            try:
+                await rig.call("digital_read", lines)
+            except ToolError:
+                pass
+            except Exception as e:  # any other end is the failure
+                raise AssertionError(f"D10 off {where}: the read ended in {e!r}") from e
+            else:
+                raise AssertionError(f"D10 off {where}: the read was taken")
+            assert rig.health is Health.OK, f"D10 off {where}: a query went unanswered"
+            assert not any(n >= record for n in rig.tap.replied[start:]), (
+                f"D10 off {where}: the record was transferred"
+            )
+
+        for k, message in enumerate(sent[:-1]):
+            if message in on_checks:
+                continue
+            await rig.call("line_set", "D10", enabled=True)
+            start = len(rig.received) + len(rig.sequence_start)
+
+            def before(text: str, k: int = k, start: int = start) -> None:
+                if len(rig.received) - start - 1 == k + 1:
+                    channel_off(rig.sim, "D10")
+
+            rig.tap.before = before
+            try:
+                await refused(f"after {message!r}")
+            finally:
+                rig.tap.before = None
+        await refused("from the start")
+        assert rig.sent == on_checks, (
+            f"with D10 off, the read sent {rig.sent}, not the on-checks alone"
+        )
+
+
+async def check_change_list_matches_the_samples(
+    family, make_sim, tmp_path, **_
+) -> None:
+    async with _digital_rig(family, make_sim, tmp_path) as rig:
+        # A line that isn't asked for changes too.
+        rig.sim.set_digital_signal("D4", ((1100, 3.3),))
+        _, folder = await _capture_lines(rig, tmp_path)
+    words = _words(folder)
+    assert any(word & 1 << 4 for word in words), "D4 isn't in the samples"
+    asked = [word & (1 << 1 | 1 << 10) for word in words]
+    expected = [(0, asked[0], 0)] + [
+        (i, after, before ^ after)
+        for i, (before, after) in enumerate(itertools.pairwise(asked), 1)
+        if before != after
+    ]
+    header, *rows = (folder / "digital-changes.csv").read_text().splitlines()
+    assert header == "index,time_s,word,changed"
+    listed = [
+        (int(index), int(word, 16), int(changed, 16))
+        for index, _, word, changed in (row.split(",") for row in rows)
+    ]
+    assert listed == expected, f"the change list holds {listed}, not {expected}"
+
+
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_in_the_bench_file": check_refuses_limits_in_the_bench_file,
@@ -1735,6 +1910,9 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
         check_to_waveform_marks_rails_and_sentinels_invalid
     ),
     "outputs_inventory": check_outputs_inventory,
+    "digital_capture_returns_the_lines": check_digital_capture_returns_the_lines,
+    "off_line_is_never_transferred": check_off_line_is_never_transferred,
+    "change_list_matches_the_samples": check_change_list_matches_the_samples,
 }
 
 
