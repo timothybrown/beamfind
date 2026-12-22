@@ -645,6 +645,15 @@ def unchanged(ctx: SequenceContext) -> str:
 #   settled read: channels it turned on (or may have) and, if it found the
 #   scope running or couldn't read its run state, every channel. A Single it
 #   stopped is a stop record as above.
+# - A digital line turned on by a tool while all of them read off (change_line).
+#   Establishes: the restore watch, for every line, from the first settled read.
+#   Toggling a line kept the record and the count (bench 2026-12-21). What the
+#   scope sends for a record taken with no line on hasn't been seen, and the
+#   simulator guesses an older collection, or zeros. All lines off and then one
+#   back on refuses a record that did hold them (the stricter guess). Doesn't: a
+#   line turned on at the panel or by a direct command, which nothing here sees,
+#   nor one turned on with another line's state unread. Every on-screen
+#   read of lines says their data may be older.
 # - A reconnect. The same maker, model and serial can still have the stopped
 #   record. A different scope, a recovery probe or a power-on report ends it.
 #   Exception: recovery from an unread watch count keeps the record on the
@@ -771,6 +780,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # a positive count.
         self._restored_channels: dict[str, str] = {}
         self._restore_since: _Since | None = None
+        # Whether every digital line read off just before the first one this
+        # write sequence turns on. None: not read.
+        self._no_line_on: bool | None = None
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
@@ -1063,6 +1075,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
         self._count_checked = False
+        self._no_line_on = None
         self.readback_reserve_s = 0.0
         return []
 
@@ -1525,6 +1538,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Read the digital settings of a model with digital inputs."""
         raise Unsupported("This scope has no digital lines")
 
+    def line_on(self, ctx: SequenceContext, line: Line) -> bool | None:
+        """Whether ``line`` is on (displayed), from one query. None: not read, which
+        is never reported as off."""
+        raise Unsupported("This scope has no digital lines")
+
     def line_set(
         self,
         ctx: SequenceContext,
@@ -1534,8 +1552,49 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         label: str | None = None,
         threshold_v: float | None = None,
     ) -> LineSettings:
-        """Set a line or its shared threshold, then read the settings back."""
+        """Set a line or its shared threshold, then read the settings back. Tools
+        turn a line on through ``change_line``."""
         raise Unsupported("This scope has no digital lines")
+
+    def digital_lines(self, ctx: SequenceContext) -> list[Line]:
+        """The identified model's digital lines, in order: none on a DPO."""
+        identity = ctx.unit.identity
+        assert identity is not None and isinstance(identity.row, ScopeModelRow)
+        row = identity.row
+        return [n for n in get_args(Line) if row.source_number(n) is not None]
+
+    def change_line(
+        self,
+        ctx: SequenceContext,
+        line: Line,
+        *,
+        enabled: bool | None = None,
+        label: str | None = None,
+    ) -> LineSettings:
+        """``line_set``, for every tool that turns a line on. The first line a call
+        turns on while all of them read off leaves a mark: the record on screen was
+        taken with no line on, so none is read from it until a later acquisition
+        completes (the evidence table above _Since). With a line's state unread they
+        didn't all read off, so there's no mark."""
+        if enabled and self._no_line_on is None:
+            self._no_line_on = all(
+                self.line_on(ctx, other) is False for other in self.digital_lines(ctx)
+            )
+        try:
+            return self.line_set(ctx, line, enabled=enabled, label=label)
+        finally:
+            # Marked even if the read-back failed, but not if nothing was sent.
+            if enabled and self._no_line_on and ctx.wrote:
+                self._no_line_on = False
+                why = (
+                    f"every digital line was off until Beamfind turned on {line}, and"
+                    " no later acquisition has been observed, so the record on screen"
+                    " may hold no digital data of its own"
+                )
+                self._restored_channels.update(
+                    dict.fromkeys(self.digital_lines(ctx), why)
+                )
+                self._restore_since = _Since()
 
     def level_channel(self, ctx: SequenceContext) -> str:
         """The channel whose level a change without a source would set."""

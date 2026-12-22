@@ -1108,6 +1108,12 @@ class TekMSO2000Family(ScopeDriver):
             )
         return n
 
+    def line_on(self, ctx: SequenceContext, line: Line) -> bool | None:
+        """One ``SELect:D<x>?``: on, off, or None for a reply in neither form."""
+        return _word(
+            self._q(ctx, "digital.select", self._line(ctx, line)), _LINE_SELECTION
+        )
+
     def line_set(
         self,
         ctx: SequenceContext,
