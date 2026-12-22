@@ -86,7 +86,9 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
-  serial protocol and picks the command profile from the identified `MeterModelRow`.
+  serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
+  family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
+  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
 
 ### Generator families
 

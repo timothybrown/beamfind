@@ -2173,7 +2173,7 @@ async def test_start_creates_the_state(tmp_path, session):
 
 
 async def test_start_reads_the_journals_incomplete_intents(tmp_path, session, clock):
-    """An intent left by an earlier run is kept for bench_status (Task 19)."""
+    """An intent left by an earlier run is kept for bench_status."""
     config = example(tmp_path)
     journal = Journal(tmp_path)
     journal.intent(
