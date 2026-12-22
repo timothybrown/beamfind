@@ -142,7 +142,7 @@ async def test_kill_before_the_rename_replays_nothing(
             sim_dir,
             short_socket_path,
             limits=BENCH_LIMITS,
-            kill_before_rename=True,
+            kill_at_rename="before",
         )
         original = first.bench.read_bytes()
         async with bridges.client(MODERN) as client:
@@ -187,7 +187,7 @@ async def test_raise_killed_after_the_rename(
             sim_dir,
             short_socket_path,
             limits=BENCH_LIMITS,
-            kill_after_rename=True,
+            kill_at_rename="after",
         )
         original = first.bench.read_bytes()
         async with bridges.client(MODERN) as client:

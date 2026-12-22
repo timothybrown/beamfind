@@ -822,10 +822,7 @@ def test_failures_before_the_rename_leave_the_file_as_it_was(
     assert bench_file.unchanged()
 
 
-AFTER_THE_RENAME = ["the kill-after hook", "the folder's sync", "on_rename", "publish"]
-
-
-@pytest.mark.parametrize("failing", AFTER_THE_RENAME)
+@pytest.mark.parametrize("failing", ["the folder's sync", "on_rename", "publish"])
 def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
     """Once the rename has happened, any later failure is RenamedButUnfinished
     (the caller freezes the service), even one whose message can't be formatted;
@@ -844,17 +841,10 @@ def test_after_the_rename_failures_are_reported(tmp_path, monkeypatch, failing):
         path,
         tmp_path,
         on_rename=fail if failing == "on_rename" else lambda op_id: None,
-        kill_after_rename=failing == "the kill-after hook",
     )
     candidate = prepare(bench_file)
     publish = fail if failing == "publish" else ignore
-    if failing == "the kill-after hook":
-
-        def kill(pid: int, signum: int) -> None:
-            raise PermissionError(errno.EPERM, "Operation not permitted")
-
-        monkeypatch.setattr(os, "kill", kill)
-    elif failing == "the folder's sync":
+    if failing == "the folder's sync":
         real_fsync = os.fsync
         folder = path.parent.stat()
 

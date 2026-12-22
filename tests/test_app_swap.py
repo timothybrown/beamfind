@@ -739,20 +739,6 @@ def test_builder_checks_candidates_with_the_services_drivers_dir(tmp_path):
     assert candidate.config.units["supply"].driver == "dropin2230"
 
 
-def test_builder_enables_rename_kill_hooks_only_in_simulate_mode(tmp_path, monkeypatch):
-    from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV
-
-    monkeypatch.setenv(KILL_BEFORE_RENAME_ENV, "1")
-    monkeypatch.setenv(KILL_AFTER_RENAME_ENV, "1")
-    path = write_bench(tmp_path)
-    normal = daemon.build_app(path, drivers_dir=path.parent / daemon.DRIVERS_FOLDER)
-    assert not normal.bench_file._kill_before_rename
-    assert not normal.bench_file._kill_after_rename
-    simulated = from_file(path)
-    assert simulated.bench_file._kill_before_rename
-    assert simulated.bench_file._kill_after_rename
-
-
 @pytest.mark.parametrize("malformed", ["{ This is not JSON", '{"supply": {"CH1": 7}}'])
 async def test_malformed_limits_written_doesnt_crash_start_up(
     tmp_path, session, malformed

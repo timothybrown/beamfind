@@ -48,18 +48,12 @@ file while it runs.
   of it is kept. A change of the file's permissions while the new file is written
   is lost too. Only an editor that took the file lock could close that
   window.
-- **Test hooks.** ``kill_before_rename`` and ``kill_after_rename`` send this process
-  SIGKILL just before the rename (after the final check) and just after it returns,
-  for the end-to-end crash tests. The service sets them only in simulate mode, from
-  the variables named by ``KILL_BEFORE_RENAME_ENV`` and ``KILL_AFTER_RENAME_ENV``;
-  this module never reads the environment.
 """
 
 import difflib
 import hashlib
 import os
 import re
-import signal
 import stat
 import tempfile
 import threading
@@ -80,9 +74,6 @@ from beamfind.stores import make_directories, sync_directory
 
 HISTORY_FOLDER = "bench-history"
 HISTORY_MODE = 0o600
-# The test-only variables the service reads, in simulate mode only, to set the hooks.
-KILL_BEFORE_RENAME_ENV = "BEAMFIND_TEST_KILL_BEFORE_RENAME"
-KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 # An operation ID is part of a history file's name: letters, digits and dashes (the
 # journal's are UUIDs), so it can't name another folder or add a colon.
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
@@ -166,16 +157,12 @@ class BenchFile:
         check: Callable[[Path], BenchConfig],
         wall: Callable[[], float],
         on_rename: Callable[[str], None] = lambda op_id: None,
-        kill_before_rename: bool = False,
-        kill_after_rename: bool = False,
     ) -> None:
         self.path = Path(path)
         self.state_dir = Path(state_dir)
         self._check = check
         self._wall = wall
         self._on_rename = on_rename
-        self._kill_before_rename = kill_before_rename
-        self._kill_after_rename = kill_after_rename
         self._lock = threading.Lock()
         # What the service loaded or last wrote: the file the path resolved to, and
         # the hash of its bytes. None until loaded.
@@ -289,8 +276,6 @@ class BenchFile:
                 )
                 try:
                     self._still(candidate)
-                    if self._kill_before_rename:
-                        _kill()
                     candidate.check_cancelled()
                     os.replace(new, seen.target)
                 except BaseException:
@@ -300,11 +285,8 @@ class BenchFile:
                 history.unlink(missing_ok=True)
                 raise
             replaced()
-            step = "the test hook after the rename"
+            step = "syncing its folder"
             try:
-                if self._kill_after_rename:
-                    _kill()
-                step = "syncing its folder"
                 sync_directory(seen.target.parent)
                 step = "reporting the rename"
                 self._on_rename(op_id)
@@ -759,10 +741,3 @@ def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view) :]
-
-
-def _kill() -> None:
-    os.kill(os.getpid(), signal.SIGKILL)
-    # On macOS kill can return before the process dies.
-    while True:
-        signal.pause()
