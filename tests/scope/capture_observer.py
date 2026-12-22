@@ -6,6 +6,7 @@ import os
 import test_server as srv
 from conftest import WALL_START
 from scope_oracle import (
+    OLDER_LINES_NOTE,
     PANEL_NOTE,
     Quarantine,
     ReadEvent,
@@ -22,6 +23,13 @@ NOTE = (
     "or a Single that completed while a channel was being transferred, would look "
     "the same as this trigger."
 )
+LINES_REUSED = (
+    "The digital lines' labels and thresholds were read now too. Beamfind can't see a "
+    "line turned on at the panel, so if one was turned on after this record was taken, "
+    "the digital data may be older than the record."
+)
+# The result's notes the oracle judges, in its own words.
+NOTES = {NOTE: PANEL_NOTE, LINES_REUSED: OLDER_LINES_NOTE}
 
 
 class Observer:
@@ -86,13 +94,17 @@ class Observer:
             self.command = event.detail
             self.bytes = bytearray()
             if self.command["text"].startswith(("WFMOutpre:", "WAVFrm?")):
+                # DIG is the one source of every digital line.
                 source = sim.data_source
+                lines = frozenset(n for n, line in sim.lines.items() if line.on)
+                on = bool(lines) if source == "DIG" else sim.channels[source].on
                 h.waveform_state[self.command["seq"]] = WaveformState(
                     source,
-                    sim.channels[source].on,
+                    on,
                     sim.data_composition,
                     frozenset(sim._compositions()),
                     sim.record.id if sim.record else None,
+                    lines_on=lines,
                 )
 
         def requested(size):
@@ -232,17 +244,22 @@ class Observer:
                     samples=samples,
                     count=record.numacq,
                     has_data=True,
-                    notes=tuple(
-                        PANEL_NOTE if note == NOTE else note for note in data["notes"]
-                    ),
+                    notes=tuple(NOTES.get(note, note) for note in data["notes"]),
                 )
+                if record.digital is not None:
+                    fields["lines"] = record.digital.lines.asked
+                    fields["line_times"] = record.digital.t0_s, record.digital.dt_s
                 for event in events:
                     if event.kind != "waveform" or event.detail["seq"] not in seqs:
                         continue
                     d = event.detail
                     channel, acquisition = d["source"], d["acquisition"]
-                    h.transfers.append((key, channel, str(acquisition)))
+                    h.transfers.append((key, channel, str(acquisition or "")))
                     h.transfer_commands[key, channel] = d["seq"]
+                    if channel == "DIG":
+                        # The oracle reads the collection from the record itself,
+                        # and there is none if no record ever had a line on.
+                        continue
                     source = next(r for r in h.records if r.id == acquisition)
                     codes = self.sim._record_codes(source, channel)
                     # The simulator keeps signed bytes. A wide transfer pads the low byte.

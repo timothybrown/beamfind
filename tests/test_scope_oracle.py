@@ -8,6 +8,7 @@ import test_scope_property as scope_machine
 from scope.xfails import assert_no_findings, stopped_xfail
 from scope_oracle import (
     COUNT_ZERO_WARNING,
+    OLDER_LINES_NOTE,
     PANEL_NOTE,
     STOPPED_WARNING,
     WINDOW_NOTE,
@@ -25,7 +26,13 @@ from scope_oracle import (
 
 from beamfind.catalog.model import load_catalog
 from beamfind.sim._tek_mso2000_wire import parse
-from beamfind.sim.tek_mso2000 import Acquisition, SimEvent, SimMSO2000
+from beamfind.sim.tek_mso2000 import (
+    Acquisition,
+    DigitalRecord,
+    LineState,
+    SimEvent,
+    SimMSO2000,
+)
 
 CATALOG = Path(__file__).resolve().parents[1] / "catalogs" / "tek_mso2000.json"
 USB_PATH = "1-2"
@@ -2803,3 +2810,266 @@ def test_06_stopped_state_requires_a_space_before_the_tab(watch_machine, poll):
     if poll == "count":
         state = last_query(machine, "ACQuire:STATE?")
     check_watch_pair(machine, state, ":ACQ:STATE \t0", ":ACQ:STATE\t0")
+
+
+# --- The digital lines ----------------------------------------------------------------
+
+# D0 is bit 0 and D9 is bit 9, so the pods differ and no two samples are alike. The
+# scope sends 32-bit words, high byte first. Bit 20 is above the bits that are kept.
+DIGITAL_WORDS = b"\0\0\0\x01\0\0\x02\0\0\x10\x02\x01\0\0\0\0"
+DIGITAL_BIN = b"\x01\0\0\x02\x01\x02\0\0"
+
+
+def digital_record(transcript, id=1, *, on=("D0", "D9"), **fields):
+    lines = {f"D{n}": LineState(on=f"D{n}" in on) for n in range(16)}
+    collection = DigitalRecord(lines, {}, length=4, dt=8e-9, xzero=-16e-9, first=0)
+    return transcript.record(
+        id,
+        digital=collection if on else None,
+        codes={"DIG": DIGITAL_WORDS} if on else {},
+        channels=frozenset(),
+        **fields,
+    )
+
+
+def digital_transfer(
+    transcript,
+    name,
+    *,
+    checks=(("D0", "1"), ("D9", "1")),
+    between=None,
+    on=("D0", "D9"),
+    record=1,
+    current=1,
+    start=3.0,
+):
+    """The collection's transfer: the lines' checks, then WAVFrm?."""
+    t = transcript
+    t.command(name, "DATa:SOUrce DIGITAL", t=start - 0.2)
+    t.command(name, "DATa:COMPosition:AVAILable?", "SINGULAR_YT", t=start - 0.18)
+    for i, (line, reply) in enumerate(checks):
+        t.command(name, f"SELect:{line}?", reply, t=start - 0.15 + 0.02 * i)
+    if between is not None:
+        between()
+    seq = t.command(name, "WAVFrm?", t=start)
+    t.observed.waveform_state[seq] = WaveformState(
+        "DIG",
+        bool(on),
+        "SINGULAR_YT",
+        frozenset({"SINGULAR_YT"}),
+        current,
+        lines_on=frozenset(on),
+    )
+    t.event(
+        "waveform",
+        seq=seq,
+        source="DIG",
+        acquisition=record,
+        current=record is not None and record == current,
+        composition="SINGULAR_YT",
+        available=True,
+    )
+    t.observed.reads.append(ReadEvent(start + 0.1, 1, 1, "ok", seq, start + 0.5))
+    t.observed.transfers.append(
+        ("capture", "DIG", "" if record is None else str(record))
+    )
+    t.observed.transfer_commands["capture", "DIG"] = seq
+    return seq
+
+
+def digital_outcome(transcript, name, **fields):
+    return transcript.outcome(
+        name,
+        **{
+            "capture_id": "capture",
+            "label": "reused",
+            "count": 1,
+            "samples": {"digital": DIGITAL_BIN},
+            "lines": ("D0", "D9"),
+            "line_times": (-16e-9, 8e-9),
+            "notes": (OLDER_LINES_NOTE,),
+        }
+        | fields,
+    )
+
+
+def on_screen_lines(transcript, *names):
+    """An on-screen capture, up to its count. It names D0 and D9 unless told."""
+    channels = {"record": "on_screen", "channels": list(names or ("D0", "D9"))}
+    call = transcript.sequence("call", "scope_capture", arguments=channels)
+    transcript.command(call, "ACQuire:NUMACq?", "1", t=2.5)
+    return call
+
+
+ON = (("D0", "1"), ("D9", "1"))
+D9_LAST = "needs SELECT:D9? replies of 1 last before it"
+
+
+@pytest.mark.parametrize(
+    ("names", "checks", "after", "reason"),
+    [
+        pytest.param(("D0", "D9"), ON, None, None, id="checked"),
+        pytest.param(("D0", "D9"), ON[:1], None, D9_LAST, id="unchecked"),
+        pytest.param(("digital",), ON[:1], None, D9_LAST, id="published_only"),
+        pytest.param(("D0", "D9"), (*ON[:1], ("D9", "0")), None, D9_LAST, id="off"),
+        pytest.param(
+            ("D0", "D9"),
+            ON,
+            "ACQuire:STATE?",
+            "needs SELECT:D0?, SELECT:D9? replies of 1 last before it",
+            id="not_last",
+        ),
+    ],
+)
+def test_02_every_published_line_reads_on_last_before_the_transfer(
+    catalog, names, checks, after, reason
+):
+    t = Transcript(catalog)
+    call = on_screen_lines(t, *names)
+    digital_record(t)
+    digital_transfer(
+        t, call, checks=checks, between=after and (lambda: t.command(call, after, "0"))
+    )
+    t.busy()
+    digital_outcome(t, call)
+    t.judge(2, reason is not None, reason)
+
+
+def test_02_a_refused_digital_read_still_needs_a_line_that_read_on(catalog):
+    t = Transcript(catalog)
+    call = on_screen_lines(t, "digital")
+    digital_transfer(t, call, checks=())
+    t.busy()
+    t.outcome(call, refusal="refused")
+    t.judge(2, True, "needs SELECT:D<x>? replies of 1 last before it")
+
+
+@pytest.mark.parametrize(
+    ("on", "panel", "reason"),
+    [
+        (("D0",), True, None),
+        (("D0",), False, "asked for D9, which was off"),
+        ((), False, "caused a simulator hang: query on an off channel"),
+    ],
+)
+def test_02_only_the_panel_explains_a_line_off_after_its_check(
+    catalog, on, panel, reason
+):
+    t = Transcript(catalog)
+    call = on_screen_lines(t)
+    digital_record(t)
+
+    def turn_off():
+        detail = {"action": "turn", "setting": "SELECT:D9", "value": "OFF"}
+        t.event("panel", 2.95, origin="panel", **detail)
+
+    digital_transfer(t, call, between=turn_off if panel else None, on=on)
+    if not on:
+        t.event("hang", cause="query on an off channel", connection=1)
+    t.busy()
+    digital_outcome(t, call)
+    t.judge(2, reason is not None, reason)
+
+
+WRONG_WORDS = "digital words different from the record's"
+AMBIGUOUS = "has incomplete or ambiguous per-channel transfer evidence"
+
+
+@pytest.mark.parametrize(
+    ("published", "reason"),
+    [
+        pytest.param({}, None, id="as_recorded"),
+        pytest.param(
+            {"samples": {"digital": b"\x01\0\0\x02\x01\x02\0\x01"}},
+            WRONG_WORDS,
+            id="one_wrong_word",
+        ),
+        pytest.param(
+            {"samples": {"digital": b"\0\0\x01\0\0\x02\x01\x02"}},
+            WRONG_WORDS,
+            id="shifted_one_sample",
+        ),
+        pytest.param(
+            {"samples": {"digital": b"\0\x01\x02\0\x02\x01\0\0"}},
+            WRONG_WORDS,
+            id="pods_swapped",
+        ),
+        pytest.param(
+            {"line_times": (-16e-9, 4e-9)},
+            "digital times different from the record's",
+            id="another_interval",
+        ),
+        pytest.param(
+            {"lines": ("D0",)}, "published D0, not the lines it named", id="other_lines"
+        ),
+        pytest.param({"samples": {}}, AMBIGUOUS, id="transfer_not_published"),
+    ],
+)
+def test_12_digital_words_lines_and_times_match_the_record(catalog, published, reason):
+    t = Transcript(catalog)
+    call = on_screen_lines(t)
+    digital_record(t)
+    digital_transfer(t, call)
+    t.busy()
+    digital_outcome(t, call, **published)
+    t.judge(12, reason is not None, reason)
+
+
+@pytest.mark.parametrize("transfers", [0, 2])
+def test_12_the_lines_need_exactly_one_transfer(catalog, transfers):
+    t = Transcript(catalog)
+    call = on_screen_lines(t)
+    digital_record(t)
+    for start in (3.0, 5.0)[:transfers]:
+        digital_transfer(t, call, start=start)
+        t.busy(start - 0.5, start + 1)
+    digital_outcome(t, call)
+    t.judge(12, True, AMBIGUOUS)
+
+
+@pytest.mark.parametrize(
+    ("older", "words", "noted", "reason"),
+    [
+        (1, DIGITAL_BIN, True, None),
+        (None, bytes(8), True, None),
+        (1, bytes(8), True, WRONG_WORDS),
+        (None, DIGITAL_BIN, True, WRONG_WORDS),
+        (1, DIGITAL_BIN, False, "transferred DIG from a different acquisition"),
+    ],
+)
+def test_12_only_a_noted_on_screen_result_keeps_older_digital_data(
+    catalog, older, words, noted, reason
+):
+    # Every line was off as record 2 was taken, so the scope sends record 1's data.
+    t = Transcript(catalog)
+    call = on_screen_lines(t)
+    digital_record(t, start_t=0.1, trigger_t=0.2, end_t=0.3)
+    digital_record(t, 2, on=())
+    digital_transfer(t, call, record=older, current=2)
+    t.busy()
+    notes = (OLDER_LINES_NOTE,) if noted else ()
+    digital_outcome(t, call, samples={"digital": words}, notes=notes)
+    t.judge(12, reason is not None, reason, also=() if noted else (5,))
+
+
+def test_12_a_new_record_had_every_published_line_on(catalog):
+    t = Transcript(catalog)
+    call = t.sequence("call", "scope_capture", arguments={"channels": ["D0", "D9"]})
+    t.settings(call)
+    t.run(call)
+    digital_record(t, on=("D0",))
+    t.command(call, "TRIGger:A:MODe?", "NORM", t=2.5)
+    digital_transfer(t, call)
+    t.busy()
+    digital_outcome(t, call, label="triggered", notes=())
+    t.judge(12, True, "published D9, which was off when the record was taken")
+
+
+def test_05_on_screen_lines_need_the_older_data_note(catalog):
+    t = Transcript(catalog)
+    call = on_screen_lines(t)
+    digital_record(t)
+    digital_transfer(t, call)
+    t.busy()
+    digital_outcome(t, call, notes=())
+    t.judge(5, True, "omitted the note that the lines' data may be older")

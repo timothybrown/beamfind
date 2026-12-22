@@ -1,17 +1,17 @@
 """Judge the scope's recorded behavior one step at a time (Plan 2, Task 27).
 
 1. No USBTMC clear, abort or status-byte read reaches the scope.
-2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. Requests require verified catalog forms.
+2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. For the digital lines the proof is each line's SELECT? reply of 1, all of them last before the query. Requests require verified catalog forms.
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
-5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. They send no channel-enable, acquisition or trigger write.
+5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the data may be older. They send no channel-enable, acquisition or trigger write.
 6. Watch polls send state queries and at most one settled count for an earlier stop. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles.
+12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on, and only a noted on-screen one can be older.
 13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
@@ -27,7 +27,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
-from math import isfinite
+from math import isclose, isfinite
 from typing import Literal
 
 from beamfind.catalog import scpi
@@ -42,6 +42,14 @@ COUNT_ZERO_WARNING = "count_zero"
 STOPPED_WARNING = "beamfind_stopped"
 WINDOW_NOTE = "trigger_window"
 PANEL_NOTE = "panel_action"
+OLDER_LINES_NOTE = "older_lines"
+
+# The scope's name for the one transfer that carries every digital line, and the
+# store's name for its samples.
+_COLLECTION = "DIG"
+_STORED = "digital"
+_LINE = re.compile(r"D(?:[0-9]|1[0-5])")
+_LINE_CHECK = re.compile(r"SELECT:(D[0-9]+)\?")
 
 type OtherWrite = tuple[float, str, str, str]
 type Link = tuple[str, int]
@@ -114,6 +122,9 @@ class ToolOutcome:
     """One returned result, with warnings and notes mapped to their public meanings.
 
     An on-screen result must set count to the NUMACQ count it published.
+    One with digital samples (``samples["digital"]``, the stored words) must set
+    lines to the digital lines it published and line_times to their first sample's
+    time and interval.
     """
 
     tool: str
@@ -132,6 +143,8 @@ class ToolOutcome:
     has_data: bool = False
     timeout_wall: float | None = None
     timeout_order: int | None = None
+    lines: tuple[str, ...] = ()
+    line_times: tuple[float, float] | None = None
 
 
 @dataclass
@@ -170,12 +183,16 @@ class ArmWindow:
 
 @dataclass(frozen=True)
 class WaveformState:
+    """The simulator's state as a waveform query arrived. For the digital lines'
+    transfer, source is DIG and lines_on names the lines that were on."""
+
     source: str
     source_on: bool
     composition: str
     available: frozenset[str]
     current_acquisition: int | None = None
     enabled_wall: float | None = None
+    lines_on: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -345,6 +362,24 @@ def _waveform_query(unit: Unit) -> bool:
         unit.long in {"WAVFRM", "WFMOUTPRE"}
         or (unit.long or "").startswith("WFMOUTPRE:")
     )
+
+
+def _kept_words(record: Acquisition) -> bytes:
+    """What a capture keeps of the record's digital collection: the low half of
+    each 32-bit word, which comes high byte first, stored low byte first. One cut
+    short holds zeros."""
+    assert record.digital is not None
+    codes = record.codes.get(_COLLECTION)
+    if codes is None:
+        codes = (
+            record.digital.codes()
+            if record.complete
+            else bytes(4 * record.digital.length)
+        )
+    words = bytearray(len(codes) // 2)
+    words[0::2] = codes[3::4]
+    words[1::2] = codes[2::4]
+    return bytes(words)
 
 
 def _stop_and_restore(
@@ -747,27 +782,10 @@ class _Transcript:
             if candidate.index < command.index
             and candidate.connection == command.connection
         ]
-        select = f"SELECT:{state.source}"
-        source_check, selected = self._preflight_reply(earlier, command, f"{select}?")
-        if selected != "1":
-            self.fail(2, f"command {command.seq} needs an earlier {select}? reply of 1")
-        if not state.source_on or off_hang:
-            if (
-                selected == "1"
-                and source_check is not None
-                and self._panel_disabled(source_check, command, select)
-            ):
-                self.notes.append(
-                    f"Rule 2 at {self.observed.step}: panel turned {state.source} off after"
-                    f" {select}? and before {unit.logged} (command {command.seq})"
-                )
-            elif off_hang:
-                self.fail(
-                    2,
-                    f"command {command.seq} caused a simulator hang: query on an off channel",
-                )
-            else:
-                self.fail(2, f"command {command.seq} has no enabled waveform source")
+        if state.source == _COLLECTION:
+            self._lines_proven(command, unit, state, earlier, off_hang)
+        else:
+            self._channel_proven(command, unit, state, earlier, off_hang)
         if unit.long != "WAVFRM":
             return
 
@@ -789,6 +807,106 @@ class _Transcript:
             )
         ):
             self.fail(2, f"command {command.seq} has no available waveform composition")
+
+    def _channel_proven(
+        self,
+        command: _Command,
+        unit: Unit,
+        state: WaveformState,
+        earlier: list[_Command],
+        off_hang: bool,
+    ) -> None:
+        select = f"SELECT:{state.source}"
+        source_check, selected = self._preflight_reply(earlier, command, f"{select}?")
+        if selected != "1":
+            self.fail(2, f"command {command.seq} needs an earlier {select}? reply of 1")
+        if not state.source_on or off_hang:
+            if (
+                selected == "1"
+                and source_check is not None
+                and self._panel_disabled(source_check, command, select)
+            ):
+                self._panel_note(state.source, unit, command)
+            elif off_hang:
+                self.fail(
+                    2,
+                    f"command {command.seq} caused a simulator hang: query on an off channel",
+                )
+            else:
+                self.fail(2, f"command {command.seq} has no enabled waveform source")
+
+    def _panel_note(self, source: str, unit: Unit, command: _Command) -> None:
+        self.notes.append(
+            f"Rule 2 at {self.observed.step}: panel turned {source} off after"
+            f" SELECT:{source}? and before {unit.logged} (command {command.seq})"
+        )
+
+    def _lines_proven(
+        self,
+        command: _Command,
+        unit: Unit,
+        state: WaveformState,
+        earlier: list[_Command],
+        off_hang: bool,
+    ) -> None:
+        """No query names the digital source's own state, so the proof is a SELECT?
+        reply of 1 for every line the call named or published. The checks come
+        last: nothing else goes between the first of them and the query."""
+        checks: dict[str, _Command] = {}
+        for check in reversed(earlier):
+            match = _LINE_CHECK.fullmatch(check.units[0].logged or "")
+            if match is None or len(check.units) != 1:
+                break
+            checks.setdefault(match[1], check)
+        proven = {
+            line: check
+            for line, check in checks.items()
+            if not check.lost
+            and self._reply_precedes(check, command)
+            and _value(self.replies.get(check.seq)) == "1"
+        }
+        owner = self.owners.get(command.seq)
+        published = [
+            line
+            for outcome in self.observed.results
+            if outcome.sequence == owner
+            for line in outcome.lines
+        ]
+        wanted = dict.fromkeys([*self._named_lines(owner), *published])
+        if unproven := [line for line in wanted if line not in proven] or (
+            [] if proven else ["D<x>"]
+        ):
+            needed = ", ".join(f"SELECT:{line}?" for line in unproven)
+            self.fail(
+                2, f"command {command.seq} needs {needed} replies of 1 last before it"
+            )
+        off = [line for line in proven if line not in state.lines_on]
+        excused = [
+            line
+            for line in off
+            if self._panel_disabled(proven[line], command, f"SELECT:{line}")
+        ]
+        for line in excused:
+            self._panel_note(line, unit, command)
+        if off_hang and (excused != off or not off or state.lines_on):
+            self.fail(
+                2,
+                f"command {command.seq} caused a simulator hang: query on an off channel",
+            )
+        elif excused != off:
+            lines = ", ".join(line for line in off if line not in excused)
+            self.fail(2, f"command {command.seq} asked for {lines}, which was off")
+
+    def _named_lines(self, name: str | None) -> list[str]:
+        """The digital lines the call's arguments name, or its arm's for a fetch.
+        "digital" names none of its own."""
+        sequence = self.observed.sequences.get(name) if name is not None else None
+        if sequence is not None and sequence.arm:
+            sequence = self.observed.sequences.get(sequence.arm)
+        if sequence is None:
+            return []
+        named = sequence.arguments.get("channels") or ()
+        return [line for line in named if _LINE.fullmatch(line)]
 
     def _preflight_reply(
         self, earlier: list[_Command], waveform: _Command, header: str
@@ -1881,7 +1999,8 @@ class _Transcript:
         channels = Counter(channel for channel, _ in rows)
         if (
             not rows
-            or set(channels) != outcome.samples.keys()
+            or {_STORED if c == _COLLECTION else c for c in channels}
+            != outcome.samples.keys()
             or any(count != 1 for count in channels.values())
         ):
             self.fail(
@@ -1924,6 +2043,9 @@ class _Transcript:
                 continue
             acquisition_ids.add(current.id)
             transferred_records.append((self.commands[seq].index, current.id))
+            if channel == _COLLECTION:
+                self._collection(outcome, seq, current, acquisition, on_screen)
+                continue
             late_channel = (
                 on_screen
                 and read_zero
@@ -1978,6 +2100,82 @@ class _Transcript:
                     12, f"capture {name!r} mixes acquisitions {sorted(acquisition_ids)}"
                 )
         return [self.records[record_id] for record_id in sorted(acquisition_ids)]
+
+    def _collection(
+        self,
+        outcome: ToolOutcome,
+        seq: int,
+        current: Acquisition,
+        acquisition: str,
+        on_screen: bool,
+    ) -> None:
+        """The digital lines' one transfer against the simulator's own record. With
+        no line on as a record was taken, the scope sends an older collection, or
+        zeros if there is none. Only an on-screen result that says so may keep one."""
+        name = outcome.capture_id
+        command = self.commands[seq]
+        older = (
+            current.digital is None
+            and on_screen
+            and outcome.label == "reused"
+            and OLDER_LINES_NOTE in outcome.notes
+        )
+        source = current
+        if older:
+            source = self.records.get(int(acquisition)) if acquisition else None
+        if source is None:
+            misplaced = bool(acquisition)
+        else:
+            recorded = self.acquisitions.get(source.id)
+            misplaced = (
+                source.digital is None
+                or acquisition != str(source.id)
+                or self.waveforms[seq].detail["current"] is older
+                or recorded is None
+                or recorded[0] >= command.index
+                or self.observed.wall_of_sim(source.end_t) > command.wall
+            )
+        if misplaced:
+            self.fail(
+                12,
+                f"capture {name!r} transferred {_COLLECTION} from a different acquisition",
+            )
+            return
+
+        words = outcome.samples.get(_STORED, b"")
+        if words != (bytes(len(words)) if source is None else _kept_words(source)):
+            self.fail(
+                12,
+                f"capture {name!r} published digital words different from the record's",
+            )
+        named = self._named_lines(outcome.sequence)
+        if not outcome.lines or outcome.line_times is None:
+            self.fail(None, f"capture {name!r} has no published digital lines or times")
+        elif named and set(outcome.lines) != set(named):
+            self.fail(
+                12,
+                f"capture {name!r} published {', '.join(outcome.lines)}, not the"
+                " lines it named",
+            )
+        if source is None or source.digital is None:
+            return
+        # The preamble's times have five significant digits.
+        true = source.digital.xzero, source.digital.dt
+        if outcome.line_times is not None and not all(
+            isclose(a, b, rel_tol=1e-4)
+            for a, b in zip(outcome.line_times, true, strict=True)
+        ):
+            self.fail(
+                12,
+                f"capture {name!r} published digital times different from the record's",
+            )
+        for line in outcome.lines:
+            if not on_screen and not source.digital.lines[line].on:
+                self.fail(
+                    12,
+                    f"capture {name!r} published {line}, which was off when the"
+                    " record was taken",
+                )
 
     def _panel_action(
         self,
@@ -2269,6 +2467,11 @@ class _Transcript:
             self.fail(
                 5,
                 f"{outcome.tool} on-screen label or count-zero warning disagrees with the count read",
+            )
+        if _STORED in outcome.samples and OLDER_LINES_NOTE not in outcome.notes:
+            self.fail(
+                5,
+                f"{outcome.tool} omitted the note that the lines' data may be older",
             )
         if any(
             _is_acq_write(unit)
