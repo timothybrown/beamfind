@@ -1,3 +1,9 @@
 # Contributing
 
-Issues are welcome: bugs, questions, and reports of how it behaves on your instruments. Please open an issue before a pull request. Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. Pull requests should pass the four checks in [DEVELOPMENT.md](DEVELOPMENT.md#checks), with tests written first.
+**Tell us how it goes.** Issues are welcome: bugs, questions, and [reports of how it behaves on your instruments](https://github.com/timothybrown/beamfind/issues/new/choose). Remove serial numbers first.
+
+**Report a safety problem privately.** See [SECURITY.md](SECURITY.md).
+
+**Open an issue before a pull request.** Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. For a new instrument, start with [DRIVERS.md](DRIVERS.md).
+
+**Pull requests need tests, written first, and four passing checks.** GitHub runs the checks by itself on every pull request, at the light setting. They take about 11 minutes. A maintainer may have to approve your first run. To run them yourself, see [DEVELOPMENT.md](DEVELOPMENT.md#checks).
