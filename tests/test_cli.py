@@ -414,7 +414,7 @@ def test_console_script_runs(tmp_path):
         timeout=PROCESS_S,
     )
     assert run.returncode == 0, run.stderr
-    for command in ("status", "safe", "log", "restart"):
+    for command in ("status", "safe", "log", "restart", "demo"):
         assert command in run.stdout
 
 
