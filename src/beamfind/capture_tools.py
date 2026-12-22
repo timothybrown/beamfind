@@ -302,11 +302,14 @@ def _digital_window(
         points=max(0, last - first + 1),
         digital=window,
     )
-    if first >= len(words) or last < 0:
-        result.notes.append(
-            "The window is outside the record. It contains no word or changes."
-        )
-        return result
+    if held < 0 or stop_first >= len(words):
+        span = f"{sample_time(0):.12g} s to {sample_time(len(words) - 1):.12g} s"
+        if first >= len(words) or last < 0:
+            result.notes.append(
+                f"The window is outside the record ({span}). It contains no word or changes."
+            )
+            return result
+        result.notes.append(f"Part of the window is outside the record ({span}).")
 
     # Between samples the held word precedes the window. At an exact start,
     # recover the comparison the first row of a slice would otherwise lose.

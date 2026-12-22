@@ -915,3 +915,27 @@ async def test_digital_window_between_samples_has_zero_points(bench):
     assert window["index"] == [1]
     assert window["word"] == ["0x0008"] and window["changed"] == ["0x0000"]
     assert window["change_count"] == result.structured_content["points"] == 0
+
+
+@pytest.mark.parametrize(
+    ("start", "stop"), [(-1, 0), (0, 1), (-1, 1), (-2, -1), (1, 2), (-0.2, 0.2)]
+)
+async def test_digital_window_reports_the_record_range(bench, start, stop):
+    _, _, client = bench
+    record = save_digital(bench, [0, 8, 0, 8, 0])
+    result = await client.call_tool(
+        "capture_window",
+        {
+            "capture_id": record.id,
+            "channel": "digital",
+            "start_s": start,
+            "stop_s": stop,
+        },
+    )
+    assert not result.is_error, text(result)
+    notes = result.structured_content["notes"]
+    if start < -0.2 or stop > 0.2:
+        assert "outside" in text(result)
+        assert "-0.2 s to 0.2 s" in " ".join(notes)
+    else:
+        assert notes == []
