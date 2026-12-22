@@ -1256,8 +1256,8 @@ async def test_outputs_not_verified_off_are_busy(
     bench_app, short_socket_path, tmp_path
 ):
     """An earlier instance's unfinished intent on a unit that can't be read (gone at
-    start-up, so nothing has read its outputs): its outputs are unknown, so the
-    bench isn't idle until they are read off."""
+    start-up, so nothing has read its outputs): the output it was to turn on may be
+    on, so the bench isn't idle until it is read off."""
     app = bench_app
     journal = Journal(tmp_path)
     journal.intent(
@@ -1280,9 +1280,9 @@ async def test_outputs_not_verified_off_are_busy(
         assert app.workers["supply"].state.health is Health.ABSENT
         answer = await control(short_socket_path, "drain_if_idle")
         assert answer["idle"] is False
-        assert {"supply: CH1 unknown", "supply: health absent"} <= set(
-            answer["reasons"]
-        )
+        [sent, unreachable] = answer["reasons"]
+        assert sent.startswith("supply: a turn-on or live change of CH1 began at ")
+        assert "can't be reached now, so its outputs are unknown" in unreachable
         assert not app.draining
         sim.gone = False
         async with client(short_socket_path, "reading") as c:

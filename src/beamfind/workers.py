@@ -371,6 +371,17 @@ BACKGROUND = Authority(None, "background", "none")
 PROBE = Authority(None, "the probe of its reset USB link", "none")
 
 
+@dataclass(frozen=True)
+class LastOutput:
+    """What is known of an output once its instrument can't be reached: its last
+    reading of on or off. With ``sent`` it is no reading but a turn-on or live change
+    begun since, which counts as on until the output is read."""
+
+    live: Literal["on", "off"]
+    at: float  # wall time
+    sent: bool = False
+
+
 @dataclass
 class UnitState:
     """What the service knows about one unit. The worker thread changes it; anything
@@ -391,6 +402,13 @@ class UnitState:
     last_error: str | None = None
     snapshot: dict | None = None  # the last state the driver read
     snapshot_at: float | None = None  # wall time
+    # Each output's last reading of on or off (``read_outputs``). Unlike the snapshot it
+    # outlasts the connection: the check before a restart goes by it while the unit is
+    # absent. Replaced, never changed.
+    last_outputs: dict[str, LastOutput] = field(default_factory=dict)
+    # The outputs the running item has read off, and when: last_outputs takes them as
+    # the item ends (``keep_read_off``).
+    read_off: dict[str, float] = field(default_factory=dict)
     # True only after the current sequence read every output as off; reset when each
     # sequence starts and at commit.
     off_verified: bool = False
@@ -410,6 +428,40 @@ class UnitState:
     # wall time of its last change.
     remote: RemoteMode = "unknown"
     remote_since: float | None = None
+
+    @property
+    def unreachable(self) -> bool:
+        """Whether the last try to open or identify the unit failed. One that nothing
+        has tried yet is ABSENT too, with no time: whether it can be reached isn't
+        known."""
+        return self.health is Health.ABSENT and self.health_since is not None
+
+    def read_outputs(self, readings: Mapping[str, str], at: float) -> None:
+        """Keep a driver's fresh readings of its outputs for ``last_outputs``: on at
+        once, and off as the item ends, unless the driver has called it unknown by
+        then, as it does when the reply turns out to be in doubt. Unknown leaves what
+        was known before."""
+        for name, live in readings.items():
+            self.read_off.pop(name, None)
+            if live == "off":
+                self.read_off[name] = at
+            elif live == "on":
+                self.last_outputs = self.last_outputs | {name: LastOutput("on", at)}
+
+    def keep_read_off(self) -> None:
+        """The item has ended: what it read off, and left so, is each one's last."""
+        read, self.read_off = self.read_off, {}
+        self.last_outputs = self.last_outputs | {
+            name: LastOutput("off", at) for name, at in read.items()
+        }
+
+    def turn_on_sent(self, names: Iterable[str], at: float) -> None:
+        """A committed call may turn these on, or change them live, from here: no
+        earlier reading of off stands, whatever becomes of the call."""
+        for name in names:
+            self.read_off.pop(name, None)
+            sent = LastOutput("on", at, sent=True)
+            self.last_outputs = self.last_outputs | {name: sent}
 
     @property
     def profile(self) -> str | None:
@@ -2738,6 +2790,7 @@ class InstrumentWorker:
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True
+            self.state.keep_read_off()
             if item.startup:
                 try:
                     self._startup_ended(error)
@@ -4403,6 +4456,8 @@ class InstrumentWorker:
             try:
                 self._commit_check(ctx, effect, values, timer_s, written=True)
                 self._commit_point(ctx, op_id, generation, NOTHING_SENT)
+                if effect is Effect.ENERGIZE:
+                    self.state.turn_on_sent(values or self.unit.limits, time.time())
             except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
                 refusal = e
                 if item.state is _ItemState.COMMITTING:

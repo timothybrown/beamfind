@@ -49,6 +49,7 @@ daemon then exits 0 without starting.
 
 **Control requests** (Task 21's control line, one answer each):
 - ``{"op": "idle"}``: ``{"idle": true}``, or ``{"idle": false, "reasons": [...]}``.
+  Idle has ``unreached`` too if there are instruments that can't be reached.
   It never sets ``draining``; ``beamfind status --idle`` uses it (Task 24).
 - ``{"op": "drain_if_idle"}``: the same check, through the same function; if idle it
   sets ``app.draining`` in the same step on the event loop, so no call can begin
@@ -68,9 +69,14 @@ daemon then exits 0 without starting.
 call in flight (``app.calls``), no lease or claim, no grant, no sequence queued or
 running, every unit ``OK`` or ``ABSENT`` (none initializing, quarantined or wedged),
 and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown, and
-its health when it isn't OK). An intent a previous instance left without an outcome
-doesn't count: no later instance writes it, so it would keep the bench busy for good;
-``bench_status`` keeps reporting it, and an output it left on is a driver's reason.
+its health when it isn't OK). A unit that can't be reached (``UnitState.unreachable``)
+isn't busy for that. It is if an output of its last read on, if a turn-on or live change
+began since then or if a timer stands. ``last_outputs`` outlasts the connection for
+this. Otherwise the answer's ``unreached`` has a line that says its outputs are
+unknown, and when each last read off. An intent a previous instance left without an
+outcome counts only so, on a unit this instance hasn't reached: no later instance
+writes it, so it would keep the bench busy for good. ``bench_status`` keeps reporting
+it, and an output it left on is a driver's reason.
 Before the final check, a free instrument whose driver has an ``idle_read`` and whose
 panel was handed back is read through its worker. The final check reads memory only.
 The lock is tried without blocking (a thread may hold it saving the leases), again
@@ -125,7 +131,7 @@ import anyio.to_thread
 
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
-from beamfind.bench_tools import held_since_read
+from beamfind.bench_tools import _listed, held_since_read, output_names
 from beamfind.benchfile import (
     KILL_AFTER_RENAME_ENV,
     KILL_BEFORE_RENAME_ENV,
@@ -138,7 +144,7 @@ from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
-from beamfind.workers import OWN_ITEM_S, Authority, Health
+from beamfind.workers import OWN_ITEM_S, Authority, Health, UnitState
 
 # Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
 log = logging.getLogger("beamfind.daemon")
@@ -175,6 +181,14 @@ REPLY_WRITE_S = 0.1
 # without a SIGTERM before it clears itself, so a restart that failed after "idle"
 # can't leave the service refusing every call. Read when each drain begins.
 DRAIN_HOLD_S = 120.0
+
+# Why a unit that can't be reached is still busy ends with the ways out.
+UNREACHED = (
+    "it can't be reached now, so its outputs are unknown. A call reads it again once it"
+    " is plugged in and switched on. If it has to stay off, check at the instrument that"
+    " its outputs are off. The user can then run beamfind restart --force on the lab"
+    " machine"
+)
 
 IDLE = "idle"
 DRAIN_IF_IDLE = "drain_if_idle"
@@ -718,7 +732,10 @@ class Control:
             if answer["idle"]:
                 if not self._stop.is_set():
                     self._begin_hold()
-                log.info("drain_if_idle: the bench is idle; draining")
+                log.info(
+                    "drain_if_idle: the bench is idle; draining%s",
+                    "".join(f". {line}" for line in answer.get("unreached", [])),
+                )
             else:
                 log.info(
                     "drain_if_idle: the bench isn't idle: %s",
@@ -823,6 +840,8 @@ async def _idle_reads(app: App) -> dict[str, dict]:
 async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> dict:
     """The idle check (module docstring), shared by ``idle``, ``drain_if_idle`` and
     ``restart_if_idle``: ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``.
+    An idle bench's answer names under ``unreached`` each instrument that can't be
+    reached, if there are any (``_unreached``).
     With ``drain``, an idle bench starts draining in the same step as the check.
     ``own_call`` is the asking tool's name: one call of it isn't counted
     (``busy_reasons``)."""
@@ -837,9 +856,10 @@ async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> 
             # the event loop, so no call can begin in between.
             reasons = busy_reasons(app, leases, fresh, own_call=own_call)
             if not reasons:
+                lines = _unreached(app)
                 if drain:
                     app.draining = True
-                return {"idle": True}
+                return {"idle": True} | ({"unreached": lines} if lines else {})
             return {"idle": False, "reasons": reasons}
         if anyio.current_time() >= deadline:
             return {
@@ -892,6 +912,55 @@ def busy_reasons(
     return list(dict.fromkeys(reasons))
 
 
+def _last_on(state: UnitState) -> list[str]:
+    """What keeps a unit that can't be reached busy, whatever its driver says: each
+    output last read on, and each with a turn-on or live change that no reading has
+    followed."""
+    return [
+        f"a turn-on or live change of {output} began at {_date_time(last.at)}, with no"
+        " reading of it on record since"
+        if last.sent
+        else f"{output} last read on at {_date_time(last.at)}"
+        for output, last in sorted(state.last_outputs.items())
+        if last.live == "on"
+    ]
+
+
+def _unreached(app: App) -> list[str]:
+    """One line for each instrument that can't be reached, which doesn't keep the bench
+    busy by itself: that its outputs are unknown, and when each last read off. None
+    last read on, which keeps the bench busy (``_last_on``)."""
+    lines = []
+    for name, worker in sorted(app.workers.items()):
+        state = worker.state
+        if not state.unreachable:
+            continue
+        lost = (
+            f"{name} couldn't be reached at {_date_time(state.health_since)} and hasn't"
+            " been since"
+        )
+        if not app.drivers[name].output_bearing:
+            lines.append(f"{lost}. It has no outputs to turn off.")
+            continue
+        read: dict[str, list[str]] = {}
+        unread = []
+        for output in output_names(app, name):
+            if (last := state.last_outputs.get(output)) is None:
+                unread.append(output)
+            else:
+                read.setdefault(_date_time(last.at), []).append(output)
+        known = [
+            f"{_listed(names)} last read off at {at}" for at, names in read.items()
+        ]
+        if unread:
+            which = _listed(unread) if read else "them"
+            known.append(
+                f"Beamfind has no on or off reading of {which} since it started"
+            )
+        lines.append(f"{lost}, so its outputs are unknown. {'. '.join(known)}.")
+    return lines
+
+
 def _lease_reason(entry: dict) -> str:
     holder = f"{entry['label']} ({entry['holder_id']})"
     if entry.get("running"):
@@ -906,6 +975,14 @@ def _clock_time(epoch: object) -> str:
     try:
         return time.strftime("%H:%M:%S", time.localtime(epoch))  # type: ignore[arg-type]
     except TypeError, ValueError, OverflowError, OSError:
+        return "an unknown time"
+
+
+def _date_time(epoch: float | None) -> str:
+    """With its date, since a reading can be days old."""
+    try:
+        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
+    except ValueError, OverflowError, OSError:  # from a damaged journal
         return "an unknown time"
 
 
@@ -941,6 +1018,8 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
             "its driver couldn't say whether it is idle (see the service log)"
         )
     else:
+        if state.unreachable and (found := found + _last_on(state)):
+            found.append(UNREACHED)
         reasons.extend(found)
     return reasons
 
@@ -961,8 +1040,9 @@ async def restart_if_idle(
 ) -> dict:
     """Stop the service for systemd to start again, if the bench file is as the
     service loaded or last wrote it and the bench is idle (module docstring):
-    ``{"restarting": True}``, or ``{"restarting": False, "reasons": [...]}``.
-    ``session`` is the caller, named in the audit event."""
+    ``{"restarting": True, "unreached": [...]}`` with ``idle_answer``'s lines, or
+    ``{"restarting": False, "reasons": [...]}``. ``session`` is the caller, named in
+    the audit event."""
     if app.bench_file is None or bench_path is None:
         return {
             "restarting": False,
@@ -981,20 +1061,22 @@ async def restart_if_idle(
     # needed.
     stop.set()
     waiting = list(app.waiting_for_restart)
+    unreached = answer.get("unreached", [])
     log.info(
         "bench_restart: the bench is idle; stopping for systemd to start the service"
-        " again (%s)",
+        " again (%s)%s",
         "; ".join(waiting) or "no bench file edit waits",
+        "".join(f". {line}" for line in unreached),
     )
     try:
         await anyio.to_thread.run_sync(
-            partial(_record_restart, app, session, waiting),
+            partial(_record_restart, app, session, waiting, unreached),
             limiter=app.setup_limiter,
             abandon_on_cancel=True,  # never holds up the stop
         )
     except Exception:
         log.exception("the audit log couldn't record the restart; it goes ahead")
-    return {"restarting": True}
+    return {"restarting": True, "unreached": unreached}
 
 
 def _file_reasons(app: App, bench_path: Path, drivers_dir: Path | None) -> list[str]:
@@ -1019,8 +1101,11 @@ def _file_reasons(app: App, bench_path: Path, drivers_dir: Path | None) -> list[
     return [reason]
 
 
-def _record_restart(app: App, session: SessionInfo | None, waiting: list[str]) -> None:
-    """The audit event ``restart``, naming the caller and the edits it loads."""
+def _record_restart(
+    app: App, session: SessionInfo | None, waiting: list[str], unreached: list[str]
+) -> None:
+    """The audit event ``restart``, naming the caller, the edits it loads and each
+    instrument that couldn't be reached."""
     if app.journal is None:
         return
     app.journal.event(
@@ -1029,6 +1114,7 @@ def _record_restart(app: App, session: SessionInfo | None, waiting: list[str]) -
         {
             "label": None if session is None else session.label,
             "waiting_for_restart": waiting,
+            **({"unreached": unreached} if unreached else {}),
         },
         session=None if session is None else session.token,
     )

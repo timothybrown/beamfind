@@ -10,9 +10,9 @@
   ``beamfind.socket`` isn't enabled (not commissioned yet) and neither it nor
   ``beamfind.service`` is active, starting or stopping (``nothing_runs``; one
   started by hand is asked as usual). Otherwise it asks the service with the
-  control request ``{"op": "idle"}``, which never drains: idle is 0, busy is 3 with
-  the service's reasons, and no answer within ``ANSWER_S`` (or a failed service) is
-  4, "outputs may be on". A failed service isn't idle, and the CLI never works out
+  control request ``{"op": "idle"}``, which never drains: idle is 0, naming each
+  instrument that couldn't be reached, busy is 3 with the service's reasons, and no
+  answer within ``ANSWER_S`` (or a failed service) is 4, "outputs may be on". A failed service isn't idle, and the CLI never works out
   idleness itself.
 - ``safe`` calls ``bench_safe`` and prints each instrument's readings. A drain,
   lease or quarantine never blocks it. Exit 0 requires at least one switchable
@@ -32,9 +32,10 @@
      file) and name itself (its ``RELEASE`` file).
   3. It sends the control request ``drain_if_idle``; connecting may start the
      service through its socket, which then takes stock of the instruments. Not
-     idle is exit 3 with the reasons (an instrument switched off or unplugged is
-     never idle: then, after checking the bench, ``--force``); no answer is exit 4.
-     ``--force`` goes on regardless, and says so. If start-up is all that keeps the
+     idle is exit 3 with the reasons; no answer is exit 4. An instrument that can't
+     be reached is named, but keeps the bench busy only if an output there last read
+     on, has a turn-on begun since or has a timer pending. ``--force`` goes on
+     regardless, and says so. If start-up is all that keeps the
      bench from idle (``starting_up``: the socket was started just before, so the
      service is taking stock of the instruments), it says so in one line and asks
      the ``idle`` check, which never drains, every ``STARTUP_POLL_S`` until start-up
@@ -176,9 +177,9 @@ UNREAD = " unknown"
 NO_ANSWER_HINT = "outputs may be on: check the bench, then use --force"
 SAFE_HINT = "outputs may be on: check the bench"
 BUSY_HINT = (
-    "Run `beamfind restart` again once the bench is idle. An instrument that is"
-    " switched off or unplugged never reads as idle (its outputs are unknown): if"
-    " that's why, check the bench, then run `beamfind restart --force`."
+    "Run `beamfind restart` again once the bench is idle. If the reason is an"
+    " instrument that's switched off or unplugged, check at it that its outputs are"
+    " off, then run `beamfind restart --force`."
 )
 CLOSED = (
     "the service closed the connection before answering (it closes a connection"
@@ -458,7 +459,8 @@ def _idle(args: argparse.Namespace) -> int:
         _error(f"couldn't tell whether the service runs ({why}); asking it")
     path = _socket(args)
     try:
-        reasons = idle_reasons(control(path, "idle", ANSWER_S))
+        answer = control(path, "idle", ANSWER_S)
+        reasons = idle_reasons(answer)
     except NoAnswer as e:
         raise Failed(
             f"couldn't ask the service whether the bench is idle: {e}\n{NO_ANSWER_HINT}",
@@ -466,6 +468,7 @@ def _idle(args: argparse.Namespace) -> int:
         ) from None
     if not reasons:
         _note("idle")
+        _note_unreached(answer)
         return EXIT_OK
     _note(f"the bench isn't idle:\n{_listed(reasons)}")
     return EXIT_BUSY
@@ -652,15 +655,22 @@ def idle_reasons(answer: dict) -> list[str]:
     Anything but the service's two answers is NoAnswer: never taken as idle."""
     if answer == {"idle": True}:
         return []
-    reasons = answer.get("reasons")
+    idle = answer.get("idle") is True
+    lines = answer.get("unreached" if idle else "reasons")
     if (
-        answer.get("idle") is False
-        and set(answer) == {"idle", "reasons"}
-        and isinstance(reasons, list)
-        and all(isinstance(reason, str) for reason in reasons)
+        (idle or answer.get("idle") is False)
+        and len(answer) == 2
+        and isinstance(lines, list)
+        and all(isinstance(line, str) for line in lines)
     ):
-        return reasons or ["the service gave no reason"]
+        return [] if idle else lines or ["the service gave no reason"]
     raise NoAnswer("the service's answer isn't an idle check's")
+
+
+def _note_unreached(answer: dict) -> None:
+    """What an idle answer says of each instrument that couldn't be reached."""
+    for line in answer.get("unreached", []):
+        _note(line)
 
 
 def starting_up(reasons: list[str]) -> list[str]:
@@ -1291,7 +1301,8 @@ class _Promotion:
         # here on ends with undrain, which is harmless if nothing drained.
         self.may_be_draining = True
         try:
-            reasons = idle_reasons(control(self.path, "drain_if_idle", ANSWER_S))
+            answer = control(self.path, "drain_if_idle", ANSWER_S)
+            reasons = idle_reasons(answer)
         except NoAnswer as e:
             if not self.args.force:
                 # No undrain on this exit: a drain whose answer went astray ends by
@@ -1306,6 +1317,7 @@ class _Promotion:
             return None
         if reasons:
             self.may_be_draining = False  # busy: the service didn't drain
+        _note_unreached(answer)
         return reasons
 
     def _await_startup(self, units: list[str]) -> None:

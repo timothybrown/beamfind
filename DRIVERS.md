@@ -353,6 +353,13 @@ snapshot, or `None` if it didn't read, for instance because a turn-off is waitin
 false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
 as off as unknown.
 
+The worker drops the snapshot when it loses the instrument. To let a restart go ahead while the
+instrument can't be reached, give every fresh reading of an output, unknown ones included, to
+`ctx.unit.read_outputs(readings, at)`, and leave outputs and health out of `busy_reasons` while
+`state.unreachable`. Keep the timer's reasons. The idle check then refuses for an output last read
+on, or one with a turn-on or live change that no reading has followed. Without this, a driver with
+outputs keeps the bench busy whenever its instrument can't be reached.
+
 ### Decide what turn-off must do
 
 Set `output_bearing=True` if the instrument has outputs to switch off. In

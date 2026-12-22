@@ -29,7 +29,8 @@
   idle, its own call aside. It's refused without systemd's socket activation, since
   nothing would start the service again, and while anything keeps the bench busy:
   each reason is listed, and a lease the caller holds is named as bench_release's
-  to end.
+  to end. An instrument that can't be reached doesn't by itself keep it busy, and
+  the result names it.
 """
 
 import grp
@@ -1275,6 +1276,10 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
 
 class RestartResult(ToolResult):
     applies: list[str] = Field(description="The bench file edits the restart loads")
+    unreached: list[str] = Field(
+        description="Each instrument Beamfind couldn't reach before the restart, with"
+        " what it last read there. Tell the user: its outputs may be on"
+    )
     next: str
 
 
@@ -1286,7 +1291,11 @@ async def _bench_restart(call: CallContext, args: NoArgs) -> RestartResult:
     answer = await restart(session=call.session)
     if not answer["restarting"]:
         raise await _restart_refused(app, call.session.public_id, answer["reasons"])
-    return RestartResult(applies=list(app.waiting_for_restart), next=RESTART_NEXT)
+    return RestartResult(
+        applies=list(app.waiting_for_restart),
+        unreached=answer.get("unreached", []),
+        next=RESTART_NEXT,
+    )
 
 
 async def _restart_refused(app: App, me: str, reasons: list[str]) -> ToolError:
@@ -1393,9 +1402,12 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
             title="Restart Beamfind",
             description=(
                 "Restart Beamfind to load the new instrument list and settings."
-                " Beamfind restarts only when every switchable output is confirmed off, no other"
-                " call is running, no session holds an instrument and no arming grant"
-                " is active. Checking takes the panel of a load that nobody holds for"
+                " Beamfind restarts only when every switchable output it can read is off,"
+                " no other call is running, no session holds an instrument, no arming"
+                " grant is active and no timer is pending. An instrument it can't reach"
+                " stops the restart only if an output there last read on, or Beamfind began"
+                " to turn it on or change it since. The result names each one. Checking"
+                " takes the panel of a load that nobody holds for"
                 " under a second, which can cancel an edit there. Use bench_release to"
                 " give back any instrument this session holds. The service stops and"
                 " closes its connections to the instruments. When it starts again,"

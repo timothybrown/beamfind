@@ -2517,6 +2517,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ]
         ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
+        ctx.unit.read_outputs(
+            {name: c["live"] for name, c in ctx.unit.snapshot["channels"].items()},
+            snap["observed_at"],
+        )
         stopped = self._turning_off is ctx
         if not stopped:
             # A blank channel (e.g. CH2 in series) has no off verdict. A
@@ -3894,7 +3898,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         the health when it isn't OK. Without a snapshot all outputs are unknown.
         With panel access, only an on read after the last change of control
         still counts. An off needs the idle check's own successful read or a
-        continuous hold."""
+        continuous hold. While the supply can't be reached, the
+        idle check goes by ``last_outputs`` instead."""
+        if state.unreachable:
+            return []
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         if not trust_off and (
             state.remote_since is None

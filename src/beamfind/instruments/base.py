@@ -1205,7 +1205,10 @@ class Driver:
         """Why the unit isn't idle, from its cached state alone (Design 6), such as
         "CH1 on". The base gives its health when it isn't OK, except ABSENT for a
         driver that isn't output-bearing: an unplugged unit with no outputs leaves
-        nothing on that a restart could strand."""
+        nothing on that a restart could strand. An output-bearing driver that gives
+        every reading of its outputs to ``state.read_outputs`` says nothing of
+        one that is ``state.unreachable``: the idle check then names each output last
+        read on, and lets the others through."""
         if state.health is Health.OK:
             return []
         if state.health is Health.ABSENT and not self.output_bearing:

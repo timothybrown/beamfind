@@ -819,6 +819,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         observed = self.timer.wall() if self.timer else time.time()
         ctx.unit.snapshot = {"observed_at": observed, "channels": channels}
         ctx.unit.snapshot_at = observed
+        ctx.unit.read_outputs(readings, observed)
         ctx.unit.turned_on_by = owners
         if readings and all(c["live"] == "off" for c in channels.values()):
             self._withdraw_panel_notice(ctx)
@@ -943,8 +944,9 @@ class GeneratorDriver(GeneratorHooks, Driver):
         unit = self.unit.name
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         channels = snapshot.get("channels") or {}
-        reasons = super().busy_reasons(state)
-        for ch in self.unit.limits:
+        absent = state.unreachable  # then the idle check goes by last_outputs
+        reasons = [] if absent else super().busy_reasons(state)
+        for ch in () if absent else self.unit.limits:
             entry = channels.get(ch)
             live = entry.get("live") if isinstance(entry, dict) else None
             if live == "on":
