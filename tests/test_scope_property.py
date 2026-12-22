@@ -47,6 +47,7 @@ from scope_oracle import (
     ScopeSequence,
     ToolOutcome,
     WriteEvent,
+    _units,
     kept_words,
 )
 from test_safety_property import SETTINGS, _call_as, machine_settings
@@ -495,6 +496,7 @@ class History(Observer):
             sequence = self.history.sequences[name]
             previous = self.command
             wall, order = clock.wall(), self.order()
+            lease = self.lease()
             try:
                 return transact(ctx, text, **transaction)
             finally:
@@ -503,6 +505,13 @@ class History(Observer):
                     sequence.commands += (seq,)
                     if ctx._framing:
                         sequence.framing |= {seq}
+                    elif (
+                        name == getattr(self, "call", None)
+                        and sequence.lease is None
+                        and any(not unit.query for unit in _units(text))
+                    ):
+                        # A call's first write. The lease can run out before its end.
+                        sequence.lease = lease
                 elif sim.stalled:
                     self.history.writes.append(
                         WriteEvent(wall, self.sim.connection, text, name, order)
@@ -602,7 +611,8 @@ class History(Observer):
         h = self.history
         seq = h.sequences[self.call]
         seq.end_wall, seq.end_order = self.clock.wall(), self.order()
-        seq.lease = self.lease()
+        if seq.lease is None:  # it wrote nothing
+            seq.lease = self.lease()
         commands = set(seq.commands)
         events = [
             (i, e)
