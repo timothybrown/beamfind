@@ -93,6 +93,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " remaining text arriving separately." + _SETTLED
     ),
     (
+        "In six OCP tries the fault message arrived 0.76 to 1.04 s after the"
+        " write that caused the trip. Four came just after a reply's LF in the"
+        " same read and two came alone between exchanges. With no line ending,"
+        " the message runs into the front of the next reply." + _SETTLED
+    ),
+    (
         "In local, On/Off turns the input off. In remote it is locked. SHIFT then"
         " On/Off toggles remote without changing the input. SYST:LOC releases either"
         " lock. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
@@ -199,9 +205,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " power samples." + _OPEN
     ),
     (
-        "Send the fault with the first reply in the observed window or alone"
-        " at 850 ms. After a reply, send the rest 20 ms after CH1. The whole"
-        " message can also land in front of a reply." + _OPEN
+        "Send the fault with the first reply 600 to 850 ms after the trip or"
+        " alone at 850 ms. After a reply, send the rest 20 ms after CH1." + _OPEN
+    ),
+    (
+        "Keep fault_position='before' to allow a fault message between a query"
+        " and its reply. The bench never showed this in six tries." + _OPEN
     ),
     (
         "Extend the OEL1520 protocol to other compact models and firmware. Use"

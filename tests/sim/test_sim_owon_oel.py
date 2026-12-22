@@ -569,6 +569,21 @@ def test_a_trip_survives_inp_0_and_clears_on_panel_or_remote_turn_on():
 
 
 def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_reply():
+    # A message already waiting between exchanges runs into the next voltage.
+    load = Load()
+    load.sim.set_source(4.996, 0.2, lead_ohms=0)
+    load.send("SYST:REM", "CURR 0.1", "INP 1")
+    load.clock.sleep(0.250)
+    load.change("CURR:PROT 0.05", 50)
+    assert load.query_at(250, "INP?") == b"OFF\n"
+    load.clock.sleep(0.750)
+    assert load.port.in_waiting == len(b"CH1 Output_Fault_Code 8")
+    fault = next(e for e in load.sim.log if e.kind == "fault")
+    assert 0.76 <= fault.t - load.changed_at <= 1.04
+    assert load.exchange("MEAS:ALL:INFO?") == (
+        b"CH1 Output_Fault_Code 84.996,0.000,0.000,OFF,ON,OFF\n"
+    )
+
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
     load.send("SYST:REM", "CURR 0.1", "INP 1")
@@ -585,6 +600,10 @@ def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_repl
     load.send("POW:PROT 1", "INP 1")
     load.clock.sleep(0.250)
     load.sim.fault_position = "before"
+    assert any(
+        "fault_position" in row and "before" in row and "Not yet settled" in row
+        for row in SIM_ASSUMPTIONS
+    )
     load.send("VOLT:PROT 4")
     load.clock.sleep(0.550)
     assert load.port.in_waiting == 0
