@@ -37,13 +37,13 @@ App is built once, before the first is accepted (Design 5.1).
   couldn't attach takes no call but bench_safe's (``unattached``).
 - **A scope unit's transport** sends no USBTMC class control request: every
   transport its worker opens, its driver's own ``open_transport``'s included, is
-  wrapped in ``NoClassRequests`` (Global Constraints: a clear sent while the
-  MSO2024B was busy hung its USB link until a power cycle). One the guard can't
-  bar, anything but a UsbtmcTransport over the real node's or the simulator's
-  port, fails the unit closed at the first open that yields one, which may be the
-  first, made at start-up, or a later one after a re-enumeration, once the unit
-  has connected: from then it never connects, a notice says why, and it takes no
-  call but bench_safe's (``unattached``), as for a failed attach.
+  barred from them first (``bar_class_requests``; Global Constraints: a clear sent
+  while the MSO2024B was busy hung its USB link until a power cycle). One that
+  can't be barred, anything but a UsbtmcTransport over the real node's or the
+  simulator's port, fails the unit closed at the first open that yields one, which
+  may be the first, made at start-up, or a later one after a re-enumeration, once
+  the unit has connected: from then it never connects, a notice says why, and it
+  takes no call but bench_safe's (``unattached``), as for a failed attach.
 - **The limits record.** ``limits-written.json`` holds each unit's limits as
   Beamfind last wrote them. At start-up a field the file loosened against it is a
   standing "raised by hand" line in that unit's notices, until Beamfind next
@@ -192,11 +192,7 @@ from beamfind.sim.usb import kernel_lines as sim_kernel_lines
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.serial import SerialTransport
-from beamfind.transports.usbtmc import (
-    ForeignTransport,
-    NoClassRequests,
-    UsbtmcTransport,
-)
+from beamfind.transports.usbtmc import ForeignTransport, UsbtmcTransport
 from beamfind.workers import (
     BENCH_FILE_FROZEN,
     HAND_BACK_POLL_S,
@@ -1320,8 +1316,8 @@ class App:
 
     def _fail_closed(self, name: str, error: ForeignTransport) -> None:
         """Refuse every call to scope unit ``name`` but bench_safe's from now on, as
-        for a failed attach, with a notice: its opener gave a transport the guard
-        can't bar (``_without_class_requests``). On the unit's worker thread, once,
+        for a failed attach, with a notice: its opener gave a transport that can't
+        be barred (``_without_class_requests``). On the unit's worker thread, once,
         at the first open that yields one, which may come after a re-enumeration
         once the unit has connected; from then its worker never connects."""
         why = str(error).removeprefix(f"{name}: ")
@@ -1338,8 +1334,8 @@ class App:
     def unattached(self, unit: str | None) -> str | None:
         """Why a call to ``unit`` is refused because it couldn't be set up as the
         service started, or None: its driver couldn't attach its services
-        (``_attach_drivers``), or, a scope, its opener gave a transport the guard
-        can't bar (``_fail_closed``). The server asks before a unit's own tool runs.
+        (``_attach_drivers``), or, a scope, its opener gave a transport that can't be
+        barred (``_fail_closed``). The server asks before a unit's own tool runs.
         Never for a unit with outputs, nor for a tool of no unit, such as
         bench_safe."""
         if unit is None:
@@ -1991,31 +1987,42 @@ def _without_class_requests(
     unit: str,
     fail_closed: Callable[[str, ForeignTransport], None],
 ) -> Callable[[], Transport]:
-    """``opener``, its every transport wrapped so that no USBTMC class control
-    request reaches the device (``NoClassRequests``): a scope unit's, its driver's
-    own ``open_transport``'s included (Global Constraints).
+    """``opener``, its every transport barred from USBTMC class control requests
+    before it opens (``bar_class_requests``): a scope unit's, its driver's own
+    ``open_transport``'s included (Global Constraints).
 
-    A transport the guard can't bar (ForeignTransport, as it is built or as it
-    opens) fails the unit closed: ``fail_closed`` is told once, and from then on
-    every open fails before ``opener`` is asked, so the unit never connects. The
-    guard bounds the framework's paths to the device; driver code is trusted."""
+    Only a UsbtmcTransport itself, never a subclass, can be barred: any other could
+    send one from its own open or receive, so it is refused unopened. That refusal,
+    or the barred transport's of a port of the family's own, fails the unit closed:
+    ``fail_closed`` is told, and from then on every open fails before ``opener`` is
+    asked. This bounds the framework's paths to the device; driver code is trusted: a
+    family that opened the node itself could send what it liked."""
     why = (
         f"{unit}: no USBTMC clear or status-byte read is sent to a scope (one sent"
         " while the MSO2024B was busy hung its USB link until a power cycle)"
     )
-    refusals: list[ForeignTransport] = []  # the first, once there is one
+    refusals: list[ForeignTransport] = []  # the one, once there is one
 
     def refused(error: ForeignTransport) -> None:
-        if not refusals:
-            refusals.append(error)
-            fail_closed(unit, error)
+        refusals.append(error)
+        fail_closed(unit, error)
 
     def open_transport() -> Transport:
         if refusals:
             raise ForeignTransport(
                 f"{refusals[0]}; nothing is opened until the service restarts"
             )
-        return NoClassRequests(opener(), why, refused=refused)
+        transport = opener()
+        if type(transport) is not UsbtmcTransport:
+            error = ForeignTransport(
+                f"{why}, but its transport ({type(transport).__qualname__}) isn't a"
+                " UsbtmcTransport, so its class requests can't be barred; nothing was"
+                " opened"
+            )
+            refused(error)
+            raise error
+        transport.bar_class_requests(why, refused)
+        return transport
 
     return open_transport
 

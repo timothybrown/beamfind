@@ -447,10 +447,8 @@ _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
     "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
 )
-_ONLY_USBTMC = (
-    "        if type(inner) is not UsbtmcTransport:\n            self._refuse(\n"
-)
-_BAR_INNER = "        inner.bar_class_requests(why)\n"
+_ONLY_USBTMC = "        if type(transport) is not UsbtmcTransport:\n"
+_BAR = "        transport.bar_class_requests(why, refused)\n"
 _KNOWN_PORTS = "    return kind is FdKernelPort or kind is SimKernelPort\n"
 _FOREIGN = (
     f"{_SCOPE_TESTS}::test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar"
@@ -1133,11 +1131,11 @@ MUTANTS = (
         " polls its status byte for each reply",
         None,
         (
-            (_USBTMC, _ONLY_USBTMC, "        if False:\n            self._refuse(\n"),
+            (_APP, _ONLY_USBTMC, "        if False:\n"),
             (
-                _USBTMC,
-                _BAR_INNER,
-                "        if type(inner) is UsbtmcTransport:\n    " + _BAR_INNER,
+                _APP,
+                _BAR,
+                "        if type(transport) is UsbtmcTransport:\n    " + _BAR,
             ),
         ),
         (f"{_FOREIGN}[clearing_adapter]", f"{_FOREIGN}[polling_adapter]"),
