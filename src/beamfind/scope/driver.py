@@ -1951,9 +1951,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         slope or level selects edge. Mode and holdoff alone keep the type.
         A D0–D15 level sets the threshold for its whole pod of eight inputs.
         For pattern or state, give type and a pattern of high or low D lines.
-        Pattern takes when ("true" by default, or longer_than_s or shorter_than_s).
+        Lines left out are ignored. Pattern takes when ("true" by default, or
+        longer_than_s or shorter_than_s).
         State takes a clock with a separate line and rising or falling edge.
-        Use digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl or ecl).
+        Use digital.lines to turn lines on or off and label them, and
+        digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl = 1.4 V or ecl = -1.3 V).
         Probe ratio is attenuation (10 for a 10× probe). The first change in
         a lease saves the setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.
