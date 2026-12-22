@@ -68,14 +68,45 @@ async def _trip_under_a_short_grant(r):
         "source": 0,
         "max_volts": 30,
         "max_amps": 2,
-        "explains": "No source voltage is present",
+        "explains": "reads 0 V, below 0.5 V. The preview uses the highest allowed"
+        " max_volts and max_amps.",
+    },
+    no_source_in_cv={
+        "asked": {"mode": "cv", "setpoint": 4},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 2,
+        "explains": "uses the highest allowed max_volts and max_amps.",
+    },
+    no_source_in_cc={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 0.11,
+        "explains": "uses the highest allowed max_volts.",
+    },
+    no_source_with_amps_given={
+        "asked": {"mode": "cr", "setpoint": 50, "max_amps": 1},
+        "source": 0,
+        "max_volts": 30,
+        "max_amps": 1,
+        "explains": "uses the highest allowed max_volts.",
+    },
+    no_source_under_a_grant={
+        "asked": {"mode": "cr", "setpoint": 50, "grant": GRANT},
+        "source": 0,
+        "max_volts": 6,
+        "max_amps": 0.2,
+        "explains": "uses the highest allowed max_volts. The grant holds max_volts to"
+        " 6 V. The grant holds max_amps to 0.2 A.",
     },
     hardly_a_source={
         "asked": {"mode": "cr", "setpoint": 50},
         "source": 0.4,
         "max_volts": 30,
         "max_amps": 2,
-        "explains": "No source voltage is present",
+        "explains": "reads 0.4 V, below 0.5 V. The preview uses the highest allowed"
+        " max_volts and max_amps.",
     },
     held_by_a_grant={
         "asked": {"mode": "cv", "setpoint": 4, "grant": GRANT},
@@ -87,7 +118,7 @@ async def _trip_under_a_short_grant(r):
         "max_amps": 0.11,
         "timer_s": "none",
         "before": _trip_under_a_short_grant,
-        "explains": "so this call goes through Claude Code's prompt",
+        "explains": "Turning on needs the user's approval, even with a grant",
     },
 )
 async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
@@ -125,20 +156,23 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
 @cases(
     its_envelope={
         "asked": {"mode": "cv", "setpoint": 5.6},
-        "says": "The envelope of 5.5 V and 2 A allows at most 5.5 V. Give a higher"
-        " max_volts.",
+        "says": "These shutoff settings allow up to 5.5 V. Choose 5.5 V or less. For"
+        " more, give a higher max_volts.",
     },
     a_grant={
         "asked": {"mode": "cv", "setpoint": 7, "grant": GRANT},
-        "says": "The grant allows at most 6 V. Request a new grant with bench_arm",
+        "says": "The grant allows up to 6 V. Choose a setting within the grant and preview"
+        " again. For more, request a new grant with bench_arm.",
     },
     the_bench_limits={
         "asked": {"mode": "cc", "setpoint": 2},
-        "says": "load_limits_raise raises them",
+        "says": "The bench limits allow up to {highest} A. At 2 A the load may shut off."
+        " Choose {highest} A or less. For more, raise the bench limits",
     },
     an_input_already_on={
         "asked": {"mode": "cc", "setpoint": 0.1},
-        "says": "nothing was changed. load_configure changes its setpoint",
+        "says": "load INPUT is already on. Nothing was changed. Check load_status for this"
+        " session's approval before using load_configure",
         "on": True,
     },
 )
@@ -147,18 +181,22 @@ async def preview_names_what_stops_a_call_and_the_way_past_it(r, asked, says, on
         r.turn_on()
     preview = await r.preview(**asked)
     assert preview["arguments"] is None
-    assert says in " ".join(preview["blocked"]), preview["blocked"]
+    said = " ".join(preview["blocked"])
+    assert says.format(highest=under(r, 2)) in said, said
 
 
 @cases(
-    left_out={"change": lambda notes: notes[1:], "names": "The load draws 0.1 A."},
+    left_out={
+        "change": lambda notes: notes[1:],
+        "names": "Turn on the load with a 0.1 A target.",
+    },
     reworded={
         "change": lambda notes: [notes[0].replace("0.1", "0.01"), *notes[1:]],
-        "names": "The load draws 0.1 A.",
+        "names": "Turn on the load with a 0.1 A target.",
     },
     out_of_date={
         "change": list,
-        "names": "The load tripped on over-current earlier.",
+        "names": "The load previously shut off for high current.",
         "tripped": True,
     },
 )
@@ -181,14 +219,18 @@ async def input_on_refuses_notes_that_differ_naming_the_right_lines(
     no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
     cc_at_its_level={
         "wrong": {"setpoint": 0.11},
-        "says": "allows at most {highest} A. A load may trip at its current level, so"
-        " cc stays under it.\nnext step: give a higher max_amps",
+        "says": "No setting was sent. These shutoff settings allow up to {highest} A. At"
+        " 0.11 A the load may shut off.\nnext step: choose {highest} A or less. For"
+        " more, give a higher max_amps",
     },
     cv={
         "wrong": {"mode": "cv", "setpoint": 5.501},
-        "says": "step: give a higher max_volts",
+        "says": "5.5 V or less. For more, give a higher max_volts",
     },
-    cp={"wrong": {"mode": "cp", "setpoint": 0.606}, "says": "allows at most 0.605 W"},
+    cp={
+        "wrong": {"mode": "cp", "setpoint": 0.606},
+        "says": "These shutoff settings allow up to 0.605 W",
+    },
     cr={
         "wrong": {"mode": "cr", "setpoint": 0.04},
         "says": "allows a plain decimal from 0.05",
@@ -314,8 +356,8 @@ async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_on
 
 
 MODE = "mode cc"
-SETPOINT = f"{MODE}, setpoint 0.1 A"
-LEVELS = f"{SETPOINT}, protection 5.5 V, protection 0.11 A, protection 0.605 W"
+SETPOINT = f"{MODE}, setting 0.1 A"
+LEVELS = f"{SETPOINT}, shutoff 5.5 V, shutoff 0.11 A, shutoff 0.605 W"
 
 
 def _use_the_panel(r):
@@ -340,16 +382,18 @@ def _use_the_panel(r):
         "sent": LEVELS,
         "live": "unknown",
         "then": _use_the_panel,
+        "now": " INPUT may be on. Use load_input_off.",
     },
     on_with_the_panel_locked_again={
         "answers": lambda a: {a.levels["volts"]: a.low_level},
         "sent": LEVELS,
         "live": "on",
         "then": lambda r: r.toggle(),
+        "now": " INPUT now reads on. Turn it off with load_input_off.",
     },
 )
 async def a_readback_that_differs_stops_before_inp_1(
-    r, answers, sent, live="off", then=None
+    r, answers, sent, live="off", then=None, now=""
 ):
     call = await r.arguments()
     for command, reply in answers(r.adapter).items():
@@ -357,8 +401,7 @@ async def a_readback_that_differs_stops_before_inp_1(
     if then is not None:
         r.tap.after[r.adapter.setpoints["cc"]] = lambda sim: then(r)
     refused = await r.tool("load_input_on", **call)
-    now = f" INPUT now reads {live}. Turn it off with load_input_off."
-    said = f"Sent before that: {sent}.{now if live != 'off' else ''}\n"
+    said = f"Earlier settings sent were {sent}.{now}\n"
     assert refused.is_error and said in text(refused), text(refused)
     assert r.adapter.on not in r.sent and r.live == live
     # Journaled as failed too: as unknown, a restart would bring its timer back.
@@ -368,19 +411,22 @@ async def a_readback_that_differs_stops_before_inp_1(
 
 
 @cases(
-    bench_safe={"happens": lambda r: r.worker.begin_safe(), "says": "bench_safe ran"},
+    bench_safe={
+        "happens": lambda r: r.worker.begin_safe(),
+        "says": "send the turn-on. bench_safe ran.",
+    },
     timer_loop={
         "happens": lambda r: r.driver.timer.stopped(),
-        "says": "service timer stopped",
+        "says": "send the turn-on. The service timer stopped.",
     },
     deadline={
         "happens": lambda r: _deadline_passes(r, 10),
-        "says": "the timer's deadline passed",
+        "says": "send the turn-on. The timer's deadline passed.",
         "timer_s": 10,
     },
     waiting_turn_off={
         "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
-        "says": "a turn-off was waiting. Sent before that: nothing",
+        "says": "A turn-off was waiting. No settings were sent.",
     },
     between_levels={
         "happens": lambda r: setattr(
@@ -388,7 +434,7 @@ async def a_readback_that_differs_stops_before_inp_1(
             "_turn_off_waiting",
             lambda: r.adapter.set_number["volts"].format("5.5") in r.sent,
         ),
-        "says": "Sent before that: mode cc, setpoint 0.1 A, protection 5.5 V.",
+        "says": "Earlier settings sent were mode cc, setting 0.1 A, shutoff 5.5 V.",
         "live": "unknown",
     },
 )
@@ -437,7 +483,7 @@ async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stoppe
             a.input: [a.on_reply, a.off_reply],
             a.measure: [a.trip_reply],
         },
-        "says": "tripped on over-current",
+        "says": "The load reported high current at turn-on.",
     },
 )
 async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
@@ -475,7 +521,7 @@ async def a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_work
     r.tap.after[a.on] = lambda sim: r.tap.answers.update(lost)
     failed = await r.tool("load_input_on", **call)
     assert failed.is_error and f"next step: turn it off with {way}" in text(failed)
-    assert "INPUT is unknown and may be on" in text(failed)
+    assert "INPUT may be on. The link failed during turn-on" in text(failed)
     assert r.state.health is health and r.sim.input_on
     assert r.sent.count(a.on) == 1 and a.off not in r.sent
     assert r.driver.timer.pending_op("INPUT") is not None
@@ -484,10 +530,13 @@ async def a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_work
 
 
 @cases(
-    on={"replies": ["on_reply"], "names": ("load_configure", "load_input_off")},
+    on={
+        "replies": ["on_reply"],
+        "names": ("load_status", "load_configure", "load_input_off"),
+    },
     turned_on_meanwhile={
         "replies": ["off_reply", "on_reply"],
-        "names": ("load_configure", "load_input_off"),
+        "names": ("load_status", "load_configure", "load_input_off"),
     },
     unknown={"replies": ["zero_level"], "names": ("load_status",)},
 )
@@ -548,7 +597,9 @@ async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
     assert not result.is_error, text(result)
     data = result.structured_content
     assert (data["mode"], data["setpoint"], data["input"]) == ("cc", 0.05, live)
-    assert ("changed with the input off" in " ".join(data["notes"])) == (live == "off")
+    assert ("INPUT was off when the setting changed" in " ".join(data["notes"])) == (
+        live == "off"
+    )
     assert changes(r) == [r.adapter.set_number["cc"].format("0.05")]
     assert r.sim.input_on == (live == "on")
 
@@ -596,7 +647,7 @@ async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense
     another_session={"says": "belongs to another session", "other": True},
     another_mode={"says": "mode can't change", "change": {"mode": "cv"}},
     past_the_envelope={
-        "says": "The approved envelope allows at most {highest} A",
+        "says": "The approved current setting goes up to {highest} A",
         "change": {"setpoint": 0.11},
     },
 )
@@ -703,14 +754,16 @@ async def the_trip_notice_follows_the_flags_and_only_a_prompted_input_on_clears_
     r.clock.sleep(2)  # the source gives up to 0.2 A, so the load trips
     status = (await r.tool("load_status")).structured_content
     assert status["input"] == "off" and status["trip_flags"]["ocp"]
-    assert any("OCP trip" in notice for notice in status["notices"])
+    assert any("reported high current (OCP)" in notice for notice in status["notices"])
     assert not (await r.tool("load_input_off")).is_error
-    assert any("OCP trip" in notice for notice in r.state.notices)
+    assert any("reported high current (OCP)" in notice for notice in r.state.notices)
 
     call = await r.arguments()
-    assert any("Turning the input on clears that trip" in n for n in call["notes"])
+    assert any("Turning it on clears that warning" in n for n in call["notes"])
     assert not (await r.tool("load_input_on", **call)).is_error
-    assert not any("OCP trip" in notice for notice in r.state.notices)
+    assert not any(
+        "reported high current (OCP)" in notice for notice in r.state.notices
+    )
 
 
 async def status_shows_the_timer_and_only_the_callers_cover(r):

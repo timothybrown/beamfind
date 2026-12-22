@@ -63,7 +63,8 @@ class LoadStatus(ToolResult):
     )
     cover: dict | None = Field(
         None,
-        description="What this session may change the setpoint within without asking",
+        description="This session's approval to change the setting without asking:"
+        " its mode and the shutoff settings it was approved with",
     )
 
 
@@ -73,7 +74,8 @@ class ConfigureArgs(ToolInput):
     mode: Mode | None = None
     setpoint: Setpoint | None = Field(
         default=None,
-        description="Plain decimal in amps (cc), volts (cv), ohms (cr) or watts (cp).",
+        description="The setting, a plain decimal in amps (cc), volts (cv), ohms (cr) or"
+        " watts (cp).",
     )
 
 
@@ -85,6 +87,15 @@ class ConfigureResult(ToolResult):
     input: OutputState = Field(description="The input as this call read it")
 
 
+# The same help for the preview's arguments and the call's: it may be all that shows
+# beside a number.
+MAX_VOLTS = "Voltage shutoff setting in volts"
+MAX_AMPS = "Current shutoff setting in amps"
+TIMER = (
+    'Seconds before Beamfind tries to stop the load, from 10, or "none" for no timer'
+)
+
+
 class InputOnArgs(ToolInput):
     """What the user approves, in the order the prompt shows it."""
 
@@ -92,21 +103,18 @@ class InputOnArgs(ToolInput):
         description="Constant current (cc), voltage (cv), resistance (cr) or power (cp)"
     )
     setpoint: Number = Field(
-        description="In amps (cc), volts (cv), ohms (cr) or watts (cp)"
+        description="The setting in amps (cc), volts (cv), ohms (cr) or watts (cp)"
     )
-    max_volts: Number = Field(description="The most volts the source may show")
-    max_amps: Number = Field(description="The most amps the load may draw")
-    timer_s: TimerSeconds = Field(
-        description="Seconds until Beamfind turns the input off, from 10, or"
-        ' "none" for no automatic turn-off'
-    )
+    max_volts: Number = Field(description=MAX_VOLTS)
+    max_amps: Number = Field(description=MAX_AMPS)
+    timer_s: TimerSeconds = Field(description=TIMER)
     notes: list[str] = Field(description="Copy exactly from the preview")
 
 
 def _grant_schema(schema, handler):
     result = handler(schema)
     handler.resolve_ref_schema(result)["description"] = (
-        "The most volts and amps, both given as numbers."
+        "Maximum shutoff settings in volts and amps"
     )
     return result
 
@@ -121,11 +129,11 @@ class PreviewInputOnArgs(ToolInput):
 
     mode: Mode | None = Field(None, description="Leave out for the active mode")
     setpoint: Setpoint | None = Field(
-        None, description="Leave out for the mode's stored setpoint"
+        None, description="Leave out for the mode's stored setting"
     )
-    max_volts: Number | None = None
-    max_amps: Number | None = None
-    timer_s: TimerSeconds | None = None
+    max_volts: Number | None = Field(None, description=MAX_VOLTS)
+    max_amps: Number | None = Field(None, description=MAX_AMPS)
+    timer_s: TimerSeconds | None = Field(None, description=TIMER)
     grant: dict[str, GrantLimit] | None = Field(
         None, description="A proposed grant's volts and amps for INPUT, for its notes"
     )
@@ -147,7 +155,9 @@ class InputOnResult(ToolResult):
     outputs: dict[str, OutputState]
     mode: Mode
     setpoint: float
-    levels: dict[str, float] = Field(description="The load's trip levels, read back")
+    levels: dict[str, float] = Field(
+        description="The load's shutoff settings, read back"
+    )
     readings: dict[str, float | None] = dict.fromkeys(QUANTITIES)
     timer_s: float | Literal["none"]
     deadline: str | None

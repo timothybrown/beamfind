@@ -109,5 +109,8 @@ async def test_command_query_in_local_is_refused_naming_load_status(tmp_path):
         r.sim.panel_shift_on_off()
         r.mark()
         refused = await query("FUNC?")
-        assert refused.is_error and "load_status" in text(refused)
+        assert (
+            refused.is_error
+            and "use bench_reclaim, which the user approves" in text(refused)
+        )
         assert r.sent == ["INP?"] and r.worker.takeovers() == 1

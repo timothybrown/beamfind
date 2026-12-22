@@ -44,11 +44,13 @@ from beamfind.load.approval import (
     DEFAULT_TIMER_S,
     GRANT_SLACK_S,
     NO_VOLTAGE,
+    SOURCE_V,
     Approved,
     Levels,
     clipped,
     clock_text,
     grant_notes,
+    high,
     highest_setpoint,
     input_on_notes,
     proposed_amps,
@@ -56,10 +58,10 @@ from beamfind.load.approval import (
     source_problem,
     step_of,
     trip_levels,
-    tripped_on,
 )
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
+    _KINDS,
     INPUT,
     LIMITS_WORDS,
     LOAD_LIMITS,
@@ -72,6 +74,7 @@ from beamfind.load.limits import (
     matches,
     rating_problems,
     setpoint_range,
+    shutoff_last_read,
     step_problems,
     with_symbol,
 )
@@ -134,11 +137,12 @@ FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
 NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
-PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
+PAST_EVERYTHING = "bench_safe requests a stop across the bench, even after a fault."
 PANEL_HAS_CONTROL = (
     "The panel has control. Use bench_reclaim to let Beamfind read the load"
     " again or bench_safe to turn it off."
 )
+NOT_SENT = "Beamfind didn't send the turn-on."
 AFTER_STOP = "try again once the turn-off has finished"
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
@@ -152,13 +156,16 @@ def _described(error: BaseException) -> str:
 
 
 def _with_way(error: ToolError) -> str:
-    """A refusal as one of a preview's lines, with its next step as a sentence. A
-    tool's name keeps its case."""
-    if not (way := error.next_step):
-        return error.what
-    first, _, rest = way.partition(" ")
-    first = first if "_" in first else first.capitalize()
-    return f"{error.what} {first} {rest}."
+    """A refusal as one of a preview's lines, with its next step as a sentence."""
+    way = error.next_step
+    return f"{error.what} {_sentence(way)}" if way else error.what
+
+
+def _sentence(words: str) -> str:
+    """The words as a sentence. A tool's name keeps its case."""
+    first, space, rest = words.rstrip(".").partition(" ")
+    first = first if "_" in first else f"{first[:1].upper()}{first[1:]}"
+    return f"{first}{space}{rest}."
 
 
 class Unconfirmed(ToolError):
@@ -401,12 +408,14 @@ class LoadDriver(LoadHooks, Driver):
                 continue
             self._notice(
                 ctx,
-                f"{self.unit.name} {flag.upper()} trip",
-                f" flag last read set. Turning the input on again with {self.unit.name}_input_on"
-                " clears it through the prompt."
-                if active
-                else None,
+                self._reported(flag),
+                ". Turning the input on again clears the warning." if active else None,
             )
+
+    def _reported(self, flag: str) -> str:
+        """How the notice about one of the load's warnings begins, with the panel's
+        own name for it."""
+        return f"{self.unit.name} last reported {high([flag])} ({flag.upper()})"
 
     def _record_level(
         self, ctx: SequenceContext, field: str, value: float | None
@@ -417,8 +426,11 @@ class LoadDriver(LoadHooks, Driver):
         # Only the warning about zero is independent of the limits in force.
         self._notice(
             ctx,
-            f"{self.unit.name} protection in {field}",
-            " read 0. Zero may mean no protection." if value == 0 else None,
+            shutoff_last_read(self.unit.name, field),
+            f" {with_symbol(field, value)}. Protection may be disabled. If {INPUT} is on,"
+            f" use {self.unit.name}_input_off."
+            if value == 0
+            else None,
         )
 
     # The cover: what an approved turn-on lets its session change without asking. The
@@ -462,7 +474,8 @@ class LoadDriver(LoadHooks, Driver):
 
     def _forget_levels(self, ctx: SequenceContext) -> None:
         self._last_levels = {}
-        self._notice(ctx, f"{self.unit.name} protection in ", None)
+        for quantity in QUANTITIES:
+            self._notice(ctx, shutoff_last_read(self.unit.name, quantity), None)
 
     def _record(
         self,
@@ -544,8 +557,7 @@ class LoadDriver(LoadHooks, Driver):
             if self.row != identity.row:
                 self._record(ctx, "unknown")
                 self._forget_levels(ctx)
-                name = self.unit.name
-                old = tuple(f"{name} {k.upper()} trip" for k in TRIPS)
+                old = tuple(self._reported(flag) for flag in TRIPS)
                 ctx.edit_notices(
                     lambda notices: [n for n in notices if not n.startswith(old)]
                 )
@@ -855,9 +867,12 @@ class LoadDriver(LoadHooks, Driver):
         self, ctx: SequenceContext, *, for_limits: bool = False
     ) -> NoReturn:
         unit = self.unit.name
-        way = "writes are refused until the user approves bench_reclaim."
+        way = (
+            "use bench_reclaim, which the user approves, before reading or changing"
+            " settings"
+        )
         if not for_limits:
-            way += f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
+            way += f". {unit}_input_off still works"
         raise ToolError(
             f"{TREATED_AS_TAKEN_BACK} ({ctx.takeover_why or FOUND_LOCAL}), so nothing"
             " was changed",
@@ -1153,10 +1168,10 @@ class LoadDriver(LoadHooks, Driver):
         on_invalid=lambda driver, _: driver._past_everything(),
     )
     async def input_off(self, call: CallContext, args: InputOffArgs) -> SafeReport:
-        """Turn the load's input off and check that it stopped drawing.
-        This jumps the queue without asking. It works while the user has the panel,
-        then hands the panel back. That can interrupt someone at the panel. Check the
-        reading for off, on or unknown."""
+        """Ask the load to turn its input off and check whether it reads off.
+        This session may use it without asking, and it jumps the queue. It works while
+        the user has the panel, then hands the panel back. That can interrupt someone
+        at the panel. Check the reading for off, on or unknown."""
         unit = self.unit.name
         route = call.authority.route
 
@@ -1287,14 +1302,16 @@ class LoadDriver(LoadHooks, Driver):
 
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> LoadStatus:
-        """Read the load's input, mode, setpoint, readings, protection levels and timer.
-        Reading takes remote control, which can interrupt someone at the panel.
-        Null readings are unknown. Setpoints are in amps (cc), volts (cv),
-        ohms (cr) and watts (cp). timer is the pending turn-off: its deadline, the
-        seconds left and whether it is overdue. cover is what this session may
-        change the setpoint within without asking.
-        To preview a limits raise, give after with volts, amps and watts for
-        INPUT. Copy the returned change line exactly into the raise."""
+        """Check whether the load is drawing and read its settings and timer.
+        Null readings are unknown. setpoints are the stored settings, in amps (cc),
+        volts (cv), ohms (cr) and watts (cp). levels are the load's own shutoff
+        settings, and trip_flags its shutoff warnings. timer is the pending turn-off:
+        its deadline, the seconds left and whether it is overdue. cover is this
+        session's approval to change the setting without asking: its mode and the
+        shutoff settings it was approved with. To preview a limits raise, give after
+        with volts, amps and watts for INPUT, and copy the returned change line
+        exactly into the raise. Reading takes remote control, which can interrupt
+        someone at the panel."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
             lambda ctx: self._status(ctx, args.after, call.app.arming),
@@ -1335,14 +1352,14 @@ class LoadDriver(LoadHooks, Driver):
         """Send a checked setpoint for the active mode, and return its read-back."""
         ctx.check_cancelled()
         self.set_setpoint(ctx, mode, value)
-        self._sent.append(f"setpoint {with_symbol(mode, value)}")
+        self._sent.append(f"setting {with_symbol(mode, value)}")
         readback = self.read_setpoint(ctx, mode)
-        self.check_set(ctx, "setpoint")
+        self.check_set(ctx, "setting")
         if readback is None or not matches(value, readback, step):
             shown = readback if readback is not None else "unknown"
             why = (
-                f"Requested {mode} setpoint {_exact(value)}. The load's {mode}"
-                f" setpoint now reads {shown}."
+                f"Requested {mode} setting {_exact(value)}. The load's {mode}"
+                f" setting now reads {shown}."
             )
             if readback is not None:
                 why += self._short_advice(ctx)
@@ -1356,9 +1373,9 @@ class LoadDriver(LoadHooks, Driver):
             for quantity in QUANTITIES:
                 level = getattr(levels, quantity)
                 self.set_level(ctx, quantity, level)
-                self._sent.append(f"protection {with_symbol(quantity, level)}")
+                self._sent.append(f"shutoff {with_symbol(quantity, level)}")
         found = self.read_levels(ctx)
-        self.check_set(ctx, "protection level")
+        self.check_set(ctx, "shutoff setting")
         for quantity, level in found.items():
             self._record_level(ctx, quantity, level)
         if wrong := self._level_problem(found, levels):
@@ -1373,10 +1390,10 @@ class LoadDriver(LoadHooks, Driver):
         for quantity in QUANTITIES:
             wanted, level = getattr(approved, quantity), found[quantity]
             if not level or not matches(wanted, level, step_of(row, quantity)):
-                reads = "unknown" if level is None else _exact(level)
+                reads = "unknown" if level is None else with_symbol(quantity, level)
                 return (
-                    f"The protection level in {quantity} reads {reads}, not the"
-                    f" approved {_exact(wanted)}"
+                    f"The {_KINDS[quantity]} shutoff setting reads {reads}, not the"
+                    f" approved {with_symbol(quantity, wanted)}"
                 )
         return None
 
@@ -1441,49 +1458,34 @@ class LoadDriver(LoadHooks, Driver):
             (
                 self._levels(limits.volts, limits.amps),
                 "The bench limits allow",
-                f"{unit}_limits_raise raises them",
+                f"raise the bench limits with {unit}_limits_raise",
             )
         ]
         if grant is not None:
-            bounds.append(
-                (
-                    self._levels(
-                        min(limits.volts, grant.volts), min(limits.amps, grant.amps)
-                    ),
-                    "The grant allows",
-                    (
-                        "request a new grant with bench_arm, or call"
-                        f" {unit}_input_on directly for Claude Code's prompt"
-                    ),
-                )
-            )
-        higher = {"cc": "max_amps", "cv": "max_volts", "cp": "max_volts or max_amps"}
-        volts, amps = (
-            with_symbol("volts", levels.volts),
-            with_symbol("amps", levels.amps),
-        )
-        bounds.append(
-            (levels, "The approved envelope allows", self._way_back_on())
-            if approved
-            else (
-                levels,
-                f"The envelope of {volts} and {amps} allows",
-                f"give a higher {higher.get(mode)}",
-            )
-        )
-        for bounding, who, way in bounds:
+            volts = min(limits.volts, grant.volts)
+            amps = min(limits.amps, grant.amps)
+            bounds.append((self._levels(volts, amps), "The grant allows", None))
+        if approved:
+            kind = {"cc": "current", "cv": "voltage", "cp": "power"}.get(mode)
+            who, more = f"The approved {kind} setting goes", self._way_back_on()
+        else:
+            who = "These shutoff settings allow"
+            higher = {"cc": "max_amps", "cv": "max_volts"}
+            more = f"give a higher {higher.get(mode, 'max_volts or max_amps')}"
+        bounds.append((levels, who, more))
+        for bounding, who, more in bounds:
             most = self._allowed(mode, bounding)[1]
             if number > most:
                 break
-        why = (
-            " A load may trip at its current level, so cc stays under it."
-            if mode == "cc"
-            else ""
-        )
+        shown = with_symbol(mode, most)
+        near = with_symbol("amps", bounding.amps)
+        why = f" At {near} the load may shut off." if mode == "cc" else ""
         raise ToolError(
-            f"Refused {mode} setpoint {_exact(number)}. {who} at most"
-            f" {with_symbol(mode, most)}.{why}",
-            next_step=way,
+            f"No setting was sent. {who} up to {shown}.{why}",
+            next_step=f"choose {shown} or less. For more, {more}"
+            if more
+            else "choose a setting within the grant and preview again. For more, request a"
+            " new grant with bench_arm",
         )
 
     def _way_back_on(self) -> str:
@@ -1536,12 +1538,14 @@ class LoadDriver(LoadHooks, Driver):
         if args.mode not in (None, approved.mode):
             raise ToolError(
                 f"{unit} {INPUT} is on in {approved.mode}, so its mode can't change: it"
-                " would go live at the new mode's stored setpoint.",
+                " would go live at the new mode's stored setting.",
                 unit=unit,
                 next_step=self._way_back_on(),
             )
         if args.setpoint is None:
-            raise ToolError(f"{unit} is in {approved.mode} already. Give a setpoint.")
+            raise ToolError(
+                f"{unit} is in {approved.mode} already. Give setpoint to change its setting."
+            )
         value, step = self._approved_setpoint(
             approved.mode, args.setpoint, approved.levels, approved=True
         )
@@ -1551,7 +1555,7 @@ class LoadDriver(LoadHooks, Driver):
                 live, local = self._ask(ctx)
         except TurnOffFirst:
             raise ToolError(
-                "A turn-off is waiting. No setpoint was sent.", next_step=AFTER_STOP
+                "A turn-off is waiting. No setting was sent.", next_step=AFTER_STOP
             ) from None
         if local:
             self._report_local(ctx)
@@ -1563,14 +1567,14 @@ class LoadDriver(LoadHooks, Driver):
         if surprise is not None:
             self._end_cover()
             raise ToolError(
-                f"{surprise} No setpoint was sent, and the approval has ended.",
+                f"{surprise} No setting was sent, and the approval has ended.",
                 unit=unit,
                 next_step=self._way_back_on(),
             )
         self._require_cover(ctx, arming)  # it can have ended during those reads
         if ctx.turn_off_waiting:
             raise ToolError(
-                "A turn-off is waiting. No setpoint was sent.", next_step=AFTER_STOP
+                "A turn-off is waiting. No setting was sent.", next_step=AFTER_STOP
             )
         ctx.check_cancelled()
         try:
@@ -1597,8 +1601,8 @@ class LoadDriver(LoadHooks, Driver):
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(
-                    "The active mode is unknown. No setpoint was sent.",
-                    next_step=f"{check}, then give mode as well as the setpoint",
+                    "The active mode is unknown. No setting was sent.",
+                    next_step=f"{check}, then give mode as well as setpoint",
                 )
             setting = None
             if args.setpoint is not None:
@@ -1617,15 +1621,14 @@ class LoadDriver(LoadHooks, Driver):
             if setting is not None:
                 if ctx.turn_off_waiting:
                     raise ToolError(
-                        f"A turn-off is waiting. The mode reads {mode}. No setpoint was sent.",
+                        f"A turn-off is waiting. The mode reads {mode}. No setting was sent.",
                         next_step=f"{check} and {AFTER_STOP}",
                     )
                 readback = self._write_setpoint(ctx, mode, *setting)
             if self._on_for is not None and self._on_for == ctx.authority.session:
                 ctx.note(
-                    f"{INPUT} is off, though this session turned it on: its timer, a"
-                    " trip or someone at the panel can have turned it off. The setting"
-                    " was changed with the input off."
+                    f"{INPUT} was off when the setting changed. This session had turned"
+                    " it on earlier."
                 )
             return ConfigureResult(mode=mode, setpoint=readback, input="off")
 
@@ -1633,14 +1636,14 @@ class LoadDriver(LoadHooks, Driver):
     async def configure(
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
-        """Change the load's mode or setpoint.
-        With the input off, give a mode, a setpoint for the active mode, or both to
-        change mode first. With it on, only the setpoint can change, and only
-        inside what the user approved for this session at input_on. Use a plain
-        decimal in amps (cc), volts (cv), ohms (cr) or watts (cp). Each change is
-        read back. Taking remote control can interrupt someone at the panel."""
+        """Change the load's setting, even while it is drawing if approved.
+        With the input off, give mode, setpoint or both, and the mode changes first.
+        With it on, the mode can't change, and the setting can change only inside what
+        the user approved for this session. Use a plain decimal in amps (cc), volts
+        (cv), ohms (cr) or watts (cp). Each change is read back. Taking remote control
+        can interrupt someone at the panel."""
         if args.mode is None and args.setpoint is None:
-            raise ToolError("Give a mode, a setpoint or both.")
+            raise ToolError("Give mode, setpoint or both.")
         unit = self.unit.name
         return await call.app.workers[unit].submit(
             lambda ctx: self._configure(ctx, args, call.app.arming),
@@ -1721,7 +1724,7 @@ class LoadDriver(LoadHooks, Driver):
         levels = self._levels(args.max_volts, args.max_amps)
         setpoint, step = self._approved_setpoint(args.mode, args.setpoint, levels)
         if problem := self._panel_problem(ctx):
-            raise ToolError(f"{problem} The input wasn't turned on.", unit=unit)
+            raise ToolError(f"{problem} {NOT_SENT}", unit=unit)
         sample = self.read_measurements(ctx)
         if sample is None:
             raise ToolError(NO_VOLTAGE, unit=unit, next_step=self._check())
@@ -1729,10 +1732,13 @@ class LoadDriver(LoadHooks, Driver):
         clears, unread = _latched(sample.trip_flags)
         if (clears or unread) and ctx.authority.route != "prompt":
             raise ToolError(
-                "The load has tripped, or its trip flags can't be read, and turning the"
-                " input on would clear a trip. A grant doesn't cover it.",
+                "No turn-on was sent. A shutoff warning is present or unreadable."
+                " Clearing a possible warning needs the user's approval.",
                 unit=unit,
-                next_step=f"call {unit}_input_on directly, so the user sees the trip",
+                next_step=(
+                    f"run {unit}_preview_input_on again and use its arguments with"
+                    f" {unit}_input_on directly"
+                ),
             )
         if problem := source_problem(self._rated(), levels, sample.volts):
             raise ToolError(
@@ -1770,11 +1776,11 @@ class LoadDriver(LoadHooks, Driver):
         if live == "on":
             unit = self.unit.name
             raise ToolError(
-                f"{unit} {INPUT} is on already, so nothing was changed.",
+                f"{unit} {INPUT} is already on. Nothing was changed.",
                 unit=unit,
                 next_step=(
-                    f"{unit}_configure changes its setpoint under this session's"
-                    f" approval, and {unit}_input_off turns it off"
+                    f"check {unit}_status for this session's approval before using"
+                    f" {unit}_configure. To start again, use {unit}_input_off first"
                 ),
             )
         self._require_off(live)
@@ -1823,10 +1829,12 @@ class LoadDriver(LoadHooks, Driver):
             error.add_note("The turn-on was never sent.")
             raise
         sent = list(self._sent)
-        what = (
-            f"The input wasn't turned on: {why.rstrip('.')}."
-            f" Sent before that: {', '.join(sent) or 'nothing'}."
+        earlier = (
+            f"Earlier settings sent were {', '.join(sent)}."
+            if sent
+            else "No settings were sent."
         )
+        what = f"{NOT_SENT} {_sentence(why)} {earlier}"
         if not ctx.turn_off_waiting:
             what += self._read_after_failure(ctx, what)
         ctx.set_outcome("failed", {"reason": why, "sent": sent})
@@ -1844,14 +1852,15 @@ class LoadDriver(LoadHooks, Driver):
             self._report_local(ctx)
         if live == "off":
             return ""
-        return (
-            f" {INPUT} now reads {live}. Turn it off with {self.unit.name}_input_off."
-        )
+        off = f"{self.unit.name}_input_off"
+        if live == "unknown":
+            return f" {INPUT} may be on. Use {off}."
+        return f" {INPUT} now reads {live}. Turn it off with {off}."
 
     def _lost_after_on(self, error: TransportError) -> Unconfirmed:
         return Unconfirmed(
-            "The turn-on was sent, but the link failed before the load confirmed it"
-            f" ({_described(error)}). {INPUT} is unknown and may be on.",
+            f"{INPUT} may be on. The link failed during turn-on, so Beamfind couldn't"
+            f" confirm it. ({_described(error)})",
             unit=self.unit.name,
         )
 
@@ -1893,7 +1902,7 @@ class LoadDriver(LoadHooks, Driver):
             result.readings = sample.values()
             self._record_trips(ctx, sample.trip_flags)
         if tripped:
-            ctx.note(f"The load tripped on {tripped_on(tripped)} as it turned on.")
+            ctx.note(f"The load reported {high(tripped)} at turn-on.")
         if live == "on":
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
@@ -1908,8 +1917,8 @@ class LoadDriver(LoadHooks, Driver):
             )
         elif live == "off" and not tripped:
             ctx.note(
-                f"{INPUT} reads off after the turn-on. It may have tripped at once:"
-                f" check {unit}_status."
+                f"{INPUT} reads off after the turn-on. The load may have shut itself off"
+                f" at once: check {unit}_status."
             )
         elif live == "off":
             ctx.note(f"{INPUT} reads off after the turn-on.")
@@ -1940,7 +1949,7 @@ class LoadDriver(LoadHooks, Driver):
                         on = self._ready_to_turn_on(ctx, args)
                 except TurnOffFirst:
                     raise ToolError(
-                        "A turn-off is waiting. The input wasn't turned on.",
+                        f"A turn-off is waiting. {NOT_SENT}",
                         next_step=AFTER_STOP,
                     ) from None
                 identity = ctx.unit.identity
@@ -2001,8 +2010,8 @@ class LoadDriver(LoadHooks, Driver):
         timer_s = DEFAULT_TIMER_S if args.timer_s is None else args.timer_s
         if any(_latched(flags)):
             notes.append(
-                "The load has tripped, or its trip flags can't be read. A grant doesn't"
-                " cover clearing a trip, so this call goes through Claude Code's prompt."
+                "A shutoff warning is present or unreadable. Turning on needs the user's"
+                " approval, even with a grant."
             )
             return None, timer_s
         grant = self._session_grant(call)
@@ -2018,8 +2027,7 @@ class LoadDriver(LoadHooks, Driver):
             blocked.append(
                 f"This grant has {floor(left)} s left. With {GRANT_SLACK_S} s set aside"
                 f" for the next calls, the shortest timer of {MIN_TIMER_S:g} s doesn't"
-                " fit. Request a new grant with bench_arm, or call"
-                f" {self.unit.name}_input_on directly for Claude Code's prompt."
+                " fit. Request a new grant with bench_arm and preview again."
             )
         elif timer_s == "none" or timer_s > most:
             notes.append(
@@ -2046,10 +2054,14 @@ class LoadDriver(LoadHooks, Driver):
             "amps": proposed_amps(mode, value, source),
         }
         if args.max_volts is None and implied["volts"] is None:
-            also = " and the grant" if grant is not None else ""
+            # The amps too, where nothing implies them. A grant that holds them has its
+            # own line.
+            free = args.max_amps is None and implied["amps"] is None
+            held = grant is not None and grant.amps < limits.amps
+            also = " and max_amps" if free and not held else ""
             notes.append(
-                f"No source voltage is present: it reads {_exact(source)} V. So"
-                f" max_volts is as high as the bench limits{also} allow."
+                f"The source reads {_exact(source)} V, below {SOURCE_V} V. The preview"
+                f" uses the highest allowed max_volts{also}."
             )
         chosen = {"volts": args.max_volts, "amps": args.max_amps}
         for quantity, asked in chosen.items():
@@ -2131,7 +2143,9 @@ class LoadDriver(LoadHooks, Driver):
             blocked.append(_with_way(error))
         blocked.extend(filter(None, (problem, self._timer_problem())))
         if mode is None or setpoint is None:
-            blocked.append("The mode or its setpoint couldn't be read. Give both.")
+            blocked.append(
+                "The mode or its setting couldn't be read. Give mode and setpoint."
+            )
         if sample is None:
             blocked.append(NO_VOLTAGE)
             return result
@@ -2172,13 +2186,12 @@ class LoadDriver(LoadHooks, Driver):
     async def preview_input_on(
         self, call: CallContext, args: PreviewInputOnArgs
     ) -> PreviewInputOnResult:
-        """Prepare the exact arguments for turning the load's input on.
-        It changes no setting. Copy arguments exactly to input_on, or see blocked if
-        there are none. Left out, max_volts and max_amps get a margin over what the
-        source and the setpoint imply, within the bench limits and this session's
-        grant. Give grant, such as {"INPUT": {"volts": 6, "amps": 0.25}}, for the
-        notes that bench_arm needs. Reading takes remote control, which can interrupt
-        someone at the panel."""
+        """Preview turning the load on without changing its settings.
+        Copy arguments exactly to input_on, or see blocked if there are none. Left
+        out, max_volts and max_amps get a margin over what the source and the setting
+        imply, within the bench limits and this session's grant. Give grant, such as
+        {"INPUT": {"volts": 6, "amps": 0.25}}, for the notes that bench_arm needs.
+        Reading takes remote control, which can interrupt someone at the panel."""
         unit = self.unit.name
         result = await call.app.workers[unit].submit(
             lambda ctx: self._preview(ctx, call, args),
@@ -2193,14 +2206,14 @@ class LoadDriver(LoadHooks, Driver):
 
     @tool(name="input_on", title="Turn on the load's input", effect=Effect.ENERGIZE)
     async def input_on(self, call: CallContext, args: InputOnArgs) -> InputOnResult:
-        """Turn on the load's input so it draws power from the source, within limits you approve.
-        This session can then change the setpoint without asking, as the notes say.
-        The load's own trips hold max_volts, max_amps and their product, or the bench
-        file's watts if lower. Beamfind turns the input off after timer_s, but only
-        while it is running, the computer is awake and the USB link is up. Copy every
-        argument from preview_input_on. The input must read off. The load can trip just
-        after the reading this returns, so check status a second later. Taking remote
-        control can interrupt someone at the panel."""
+        """Turn on the load and allow this session to change its setting within the approved range.
+        Copy every argument from preview_input_on. The input must read off. max_volts
+        and max_amps become the load's own shutoff settings, and so does their product
+        in watts, or the bench limit if that is lower. Current can rise higher before
+        the load shuts off. Beamfind starts any timer before setup and tries to turn
+        the input off at the deadline. A normal service shutdown tries to stop a timed
+        load early. Check status a second after turn-on. Taking remote control can
+        interrupt someone at the panel."""
         unit = self.unit.name
         worker = call.app.workers[unit]
         try:
@@ -2315,12 +2328,12 @@ class LoadDriver(LoadHooks, Driver):
     async def limits_lower(
         self, call: CallContext, args: LowerArgs
     ) -> LoadLimitsResult:
-        """Tighten the load's voltage, current and power limits.
-        This updates the bench file, applies at once and ends grants covering
-        the load. For INPUT give only the volts, amps or watts to lower.
-        A number can replace "none". The input must read off or read on with
-        all protection levels within the new limits. Reading takes remote
-        control, which can interrupt someone at the panel."""
+        """Lower the bench limits for the load and end grants covering it.
+        This updates the bench file, and Beamfind uses the new limits at once. For
+        INPUT give only the volts, amps or watts to lower. A number can replace "none".
+        The input must read off, or read on with all its shutoff settings within the
+        new limits. Reading takes remote control, which can interrupt someone at the
+        panel."""
         self._rated()
         unit = self.unit.name
         return await call.app.workers[unit].submit(
@@ -2421,12 +2434,12 @@ class LoadDriver(LoadHooks, Driver):
     async def limits_raise(
         self, call: CallContext, args: RaiseArgs
     ) -> LoadLimitsResult:
-        """Loosen the load's voltage, current and power limits.
-        Each raise needs prompt approval. It updates the bench file and
-        applies at once. Give volts, amps and watts for INPUT in before and
-        after. Use "none" for the model's rating. Copy change exactly from
-        status with the proposed after. That preview takes remote control,
-        which can interrupt someone at the panel. Tighten limits separately."""
+        """Raise the bench limits for the load. Existing shutoff settings stay unchanged.
+        Each raise needs prompt approval. It updates the bench file, and Beamfind uses
+        the new limits at once. Give volts, amps and watts for INPUT in before and
+        after. Use "none" for the model's rating. Copy change exactly from status with
+        the proposed after. That preview takes remote control, which can interrupt
+        someone at the panel. Lower limits separately."""
         self._rated()
         unit = self.unit.name
         result = await call.app.workers[unit].submit(
