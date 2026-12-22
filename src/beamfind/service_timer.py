@@ -6,8 +6,9 @@ deadline: a driver says it has one through its hook, ``Driver.service_timer``
 the instrument's kind (``instrument``) and its off tool's name (``off_tool``)
 from the class that makes its book.
 
-**Obligations.** Every turn-on and every live change commits with a timer: a
-deadline for Beamfind to try to turn the channel off. The class plans it before
+**Obligations.** Every turn-on, and every live change that needs its own
+approval, commits with a timer: a deadline for Beamfind to try to turn the
+channel off. The class plans it before
 its commit (``TimerBook.plan``, whose ``detail()`` goes in the intent's detail),
 records it as soon as the commit returns, before anything energizing is sent
 (``begin``), and settles it with the operation's outcome (``settle``):
@@ -34,7 +35,7 @@ when a commit, a settled outcome, a released claim, a new connection or a
 restore could bring a turn-off forward.
 A loop that exits unexpectedly (``stopped``) is not restarted: until the
 service restarts, ``plan`` refuses every new timer, ``"none"`` too, so no
-turn-on and no set_live runs, and every turn-off route still works.
+turn-on and no live change that commits runs, and every turn-off route still works.
 
 **When one is due** the App submits the timer's item (``run_due``), on the safe
 route that bench_safe uses: no lease, no grant revoked, at ``Priority.SAFE`` and
@@ -43,6 +44,11 @@ due obligation, then requests a stop on that channel only. It uses the emergency
 route where the worker delegated identity, stamped as a sessionless stimulus.
 Until a stop is confirmed it retries every ``RETRY_S`` and at each new connection
 (``on_generation``), and a standing notice names the channel and the deadline.
+
+**When the service stops** the App turns off each instrument that has a timer
+pending and whose driver gives a ``clean_stop`` (a load's does), before its
+deadline. One whose driver gives none stays as it is (a generator's), and so does
+an output with a timer of ``"none"``.
 
 **The end record** (``END_RECORD``), one small JSON file per timed instrument
 in the state directory, holds for each instrument serial and channel the newest

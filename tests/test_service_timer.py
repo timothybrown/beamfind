@@ -312,7 +312,7 @@ async def test_the_generators_texts_are_unchanged(tmp_path, monkeypatch, unit_co
     # The clock: the start-up refusals, and a book with no clock of its own.
     boottime = (
         "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
-        " for arming grants and generator timers."
+        " for arming grants and service timers."
     )
     assert generator_timer.BOOTTIME_REQUIRED == boottime
     custom = FakeClock()
