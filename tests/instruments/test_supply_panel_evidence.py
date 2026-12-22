@@ -1,11 +1,12 @@
-"""Direct evidence after the owner takes the panel back, and direct writes
-whose after-snapshot stops early, on both supply layouts."""
+"""What direct replies and writes show once the panel may have been used, and
+whose settings can't be read afterwards."""
 
 import pytest
 
+from beamfind.workers import SequenceContext
 from tests.instruments import test_supply_explanations as e
 from tests.instruments.test_supply_cap_targets import targets
-from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
+from tests.instruments.test_supply_limits_lower import lower, supply_notices
 from tests.test_server import settle, text
 
 pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
@@ -42,17 +43,11 @@ def others(layout):
     return ["CH2", "CH3"] if layout == "2230" else ["CH2"]
 
 
-async def held_after_takeover(app, sim, client, *, live=False):
-    """CH2 keeps a tighter 2 V cap and CH1 is capped at 3 V (or enabled with
-    1.2 A, for ``live``), all confirmed by status; then the owner presses Menu
-    and selects CH1 between calls."""
+async def held_after_takeover(app, sim, client):
+    """CH2 keeps a tighter 2 V cap and CH1 is capped at 3 V, both confirmed by
+    status. Then someone presses Menu and selects CH1 between calls."""
     sim.panel_set_vlimit("CH2", 2, True)
-    if live:
-        sim.panel_set(CH, amps=1.2)
-        args = {"channels": {CH: {"enabled": True}}}
-        assert not (await client.call_tool("supply_configure", args)).is_error
-    else:
-        assert not (await lower(client, {CH: {"volts": 3}})).is_error
+    assert not (await lower(client, {CH: {"volts": 3}})).is_error
     before = await e.status(client)
     [kept] = [n for n in before if n.startswith(KEPT)]
     assert not targets(before, "CH2") and not targets(before)
@@ -106,52 +101,6 @@ async def test_panel_reading_updates_the_channel(bench, query, reply):
     else:
         assert TARGET in lines and TARGET in fresh
         assert targets(lines) == targets(fresh) == ["3 V"]
-
-
-async def test_panel_reading_shows_a_live_channel(bench):
-    async with bench(audit=True) as (app, sim, _, client):
-        before, _ = await held_after_takeover(app, sim, client, live=True)
-        assert e.OFF_ADVICE in before
-        sim.panel_on(CH)
-        mark = len(sim.sent)
-        result = await direct(client, "CHANNEL:OUTPUT?")
-        assert not result.is_error, text(result)
-        reentered_and_selected(sim, mark, "CHANNEL:OUTPUT?")
-        assert float(result.structured_content["reply"]) == 1
-        lines = await supply_notices(client)
-        fresh = await e.status(client)
-        assert not (await client.call_tool("bench_safe", {})).is_error
-    assert [n for n in fresh if e.EXCESS in n] == [LIVE_ADVICE]
-    assert [n for n in lines if e.EXCESS in n] == [LIVE_ADVICE]
-
-
-# EX-34: an output verdict from before the takeover doesn't feed the advice.
-
-
-@pytest.mark.parametrize("live", [True, False])
-async def test_setting_reading_after_takeover_has_neutral_advice(bench, live):
-    async with bench(audit=True) as (app, sim, _, client):
-        if live:
-            args = {"channels": {CH: {"enabled": True}}}
-            assert not (await client.call_tool("supply_configure", args)).is_error
-        else:
-            assert not (await sim.approved_on(client, e.ON)).is_error
-        await e.status(client)
-        assert app.workers["supply"].state.remote == "held"
-        sim.press_menu()
-        sim.panel_select(CH)
-        if not live:
-            sim.panel_press_output()
-        sim.panel_set(CH, amps=1.2)
-        if live:
-            sim.panel_on(CH)
-        assert (CH in sim.live()) == live
-        assert await e.query(client, "CURRENT?") == 1.2
-        lines = await supply_notices(client)
-        fresh = await e.status(client)
-        assert not (await client.call_tool("bench_safe", {})).is_error
-    assert current_warnings(lines) == [POSSIBLE]
-    assert current_warnings(fresh) == [LIVE_ADVICE if live else e.OFF_ADVICE]
 
 
 # A-EX-23: a failed direct cap read after re-entry and a verified selection.
@@ -285,281 +234,130 @@ async def test_unproven_selection_valid_cap_reply(
     assert not any(n.startswith("CH2 cap 3.0 V") for n in lines)
 
 
-# B-EX-25: a completed direct set supersedes its setting's warning even when
-# the after-snapshot stops before reading it.
-
-
-def garble_after(sim, monkeypatch, command):
-    handle = sim.handle
-
-    def inject(message):
-        handle(message)
-        if sim.received[-1] == command:
-            sim.garble_next("INSTRUMENT:SELECT?")
-
-    monkeypatch.setattr(sim, "handle", inject)
-
-
-async def views_after_reconnect(client, sim):
-    """Cached notices now, then after a reconnect and a stop."""
-    immediate = await supply_notices(client)
-    sim.gone = True
-    sim.gone = False
-    assert not (await client.call_tool(e.OFF, {})).is_error
-    return immediate, await supply_notices(client)
-
-
-async def test_interrupted_direct_write(bench, monkeypatch):
-    async with bench(audit=True) as (_, sim, _, client):
-        sim.panel_set(CH, amps=1.2)
-        assert e.OFF_ADVICE in await e.status(client)
-        garble_after(sim, monkeypatch, "CURRENT 0.5")
-        result = await client.call_tool(
-            "command_set", {"instrument": "supply", "command": "CURRENT 0.5"}
-        )
-        assert not result.is_error, text(result)
-        assert result.structured_content["after"] is None
-        assert sim.channels[CH].amps == 0.5
-        monkeypatch.undo()
-        views = await views_after_reconnect(client, sim)
-        assert not any(e.EXCESS in n for n in await e.status(client))
-    assert [any(e.EXCESS in n for n in view) for view in views] == [False, False]
-
-
-async def test_interrupted_direct_voltage_write(bench, monkeypatch):
-    excess = "CH1's setpoint, 6 V, is above its limit, 5 V"
-    async with bench(audit=True) as (_, sim, _, client):
-        # The cap installed at 5 V would hold the setpoint down.
-        sim.panel_set_vlimit(CH, 30, False)
-        sim.panel_set(CH, volts=6)
-        assert sim.channels[CH].volts == 6
-        assert any(n.startswith(excess) for n in await e.status(client))
-        garble_after(sim, monkeypatch, "VOLTAGE 4")
-        result = await client.call_tool(
-            "command_set", {"instrument": "supply", "command": "VOLTAGE 4"}
-        )
-        assert not result.is_error, text(result)
-        assert result.structured_content["after"] is None
-        assert sim.channels[CH].volts == 4
-        monkeypatch.undo()
-        views = await views_after_reconnect(client, sim)
-        assert not any(excess in n for n in await e.status(client))
-    assert [any(excess in n for n in view) for view in views] == [False, False]
-
-
-# Controls (B-d, B-e, B-g): no superseding write keeps the last known warning.
-
-
-@pytest.mark.parametrize(
-    "write,error",
-    [
-        (None, False),
-        ("CURRENT:STEP 0.5", False),
-        ("CURRENT 1.5", False),
-        # The 2230 reports an error for the write: it may not have taken it.
-        ("CURRENT 0.5", True),
-    ],
-)
-async def test_warning_kept_without_a_superseding_write(
-    bench, monkeypatch, write, error
-):
-    async with bench(audit=True) as (_, sim, _, client):
-        sim.panel_set(CH, amps=1.2)
-        assert e.OFF_ADVICE in await e.status(client)
-        if write is not None:
-            garble_after(sim, monkeypatch, write)
-            if error:
-                sim.error_on_next(write, -222, "Data out of range")
-            mark = len(sim.received)
-            result = await client.call_tool(
-                "command_set", {"instrument": "supply", "command": write}
-            )
-            monkeypatch.undo()
-            if write == "CURRENT 1.5":
-                # Refused before anything is sent: above the 1 A limit.
-                assert result.is_error
-                assert write not in sim.received[mark:]
-            else:
-                assert not result.is_error, text(result)
-                assert result.structured_content["after"] is None
-                if error:
-                    assert result.structured_content["errors"] == [
-                        '-222, "Data out of range"'
-                    ]
-                else:
-                    assert sim.channels[CH].amps_step == 0.5
-        if not error:
-            assert sim.channels[CH].amps == 1.2
-        views = await views_after_reconnect(client, sim)
-    assert [e.OFF_ADVICE in view or e.NEUTRAL in view for view in views] == [
-        True,
-        True,
-    ]
-    assert [any(e.EXCESS in n for n in view) for view in views] == [True, True]
-
-
-# An ordinary hand-back: between calls the panel is the user's.
-
-
-async def released(app, sim, client):
-    """A status, then the unit handed back (a 2230 is back in local already)."""
-    before = await e.status(client)
-    if app.workers["supply"].state.remote == "held":
-        result = await client.call_tool("bench_release", {"instruments": ["supply"]})
-        assert not result.is_error, text(result)
-        await settle(app)
-    assert app.workers["supply"].state.remote == "local" and not sim.remote
-    return before
+# A setpoint above its limit: what the advice says, and what ends the warning.
 
 
 def excess(lines):
     return [n for n in lines if e.EXCESS in n]
 
 
-@pytest.mark.parametrize("start_live", [False, True])
-async def test_setpoint_after_a_release_has_neutral_advice(bench, start_live):
+@pytest.mark.parametrize("why", ["unreadable", "local", "released", "stop failed"])
+async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
+    """CH1, set to 1.2 A, is read off and then turned on at the panel. Once that
+    reading can't be trusted, no advice for an off output may stand."""
     async with bench(audit=True) as (app, sim, _, client):
-        if start_live:
-            assert not (await sim.approved_on(client, ON)).is_error
-        before = await released(app, sim, client)
         sim.panel_set(CH, amps=1.2)
-        if start_live:
-            sim.panel_press_output()
-        else:
-            sim.panel_enable(CH, True)
-            sim.panel_on(CH)
-        assert (CH in sim.live()) != start_live
-        result = await direct(client, "CURRENT?")
-        assert not result.is_error, text(result)
-        assert float(result.structured_content["reply"]) == 1.2
-        lines = await supply_notices(client)
-        fresh = await e.status(client)
-        live = CH in sim.live()
-        assert not (await client.call_tool("bench_safe", {})).is_error
-    assert not excess(before)
-    # The only output reading predates the hand-back: the advice is neutral.
-    assert excess(lines) == [e.NEUTRAL]
-    assert excess(fresh) == [LIVE_ADVICE if live else e.OFF_ADVICE]
+        sim.panel_enable(CH, True)
+        if why == "released":  # a write keeps the 2230 in remote mode
+            args = {"channels": {CH: {"volts": 1}}}
+            assert not (await client.call_tool("supply_configure", args)).is_error
+        assert excess(await e.status(client)) == [e.OFF_ADVICE]
+        if why == "released":
+            args = {"instruments": ["supply"]}
+            assert not (await client.call_tool("bench_release", args)).is_error
+            await settle(app)
+            assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        sim.panel_select(CH)
+        sim.panel_on(CH)
+        if why == "unreadable":
+            sim.garble_next("CHANNEL:OUTPUT?")
+            await e.status(client)
+        elif why == "local":  # neither query says anything about the output
+            sim.garble_next("CURRENT?")
+            for command in ("*IDN?", "CURRENT?"):
+                assert not (await direct(client, command)).is_error
+                assert excess(await supply_notices(client)) == [e.NEUTRAL], command
+        elif why == "stop failed":  # neither attempt gets past its first command
+            for _ in range(2):
+                sim.error_on_next("*CLS", -200, "Execution error")
+            assert (await client.call_tool(e.OFF, {})).is_error
+        assert excess(await supply_notices(client)) == [e.NEUTRAL]
+        assert sim.live() == {CH}
+        assert await e.query(client, "CHANNEL:OUTPUT?") == 1
+        assert excess(await supply_notices(client)) == [LIVE_ADVICE]
+        # A stop reads no setpoint, even as the first call on a new connection.
+        sim.gone = True
+        sim.gone = False
+        assert not (await client.call_tool(e.OFF, {})).is_error
+        assert excess(await supply_notices(client)) == [e.OFF_ADVICE]
+        assert excess(await e.status(client)) == [e.OFF_ADVICE]
+        sim.panel_set(CH, amps=1)  # its limit
+        assert await e.query(client, "CURRENT?") == 1
+        assert not excess(await supply_notices(client))
+
+
+def warned(lines):
+    """The units of CH1's setpoints that are said to be above their limits."""
+    return {n.split(",")[1][-1] for n in lines if n.startswith("CH1's setpoint,")}
+
+
+APPLY = "APPLY CH1,2,0.5"
+LOWER_AMPS = {"channels": {CH: {"amps": 0.5}}}
+SET_LIVE = {
+    "channel": CH,
+    "amps": 0.5,
+    "expect_before": {"volts": 1, "amps": 1.2},
+    "timer_s": 60,
+}
 
 
 @pytest.mark.parametrize(
-    "reader", ["supply_status", "CHANNEL:OUTPUT?", "supply_output_off", "bench_safe"]
+    "tool, args, written, fault, ended",
+    [
+        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", None, {"A"}),
+        ("command_set", {"command": "VOLTAGE 4"}, "VOLTAGE 4", None, {"V"}),
+        ("command_set", {"command": APPLY}, APPLY, None, {"V", "A"}),
+        ("supply_set_live", SET_LIVE, "CURRENT 0.5", None, {"A"}),
+        # The 2230 reports an error: it may not have taken the write.
+        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "error", set()),
+        # The deadline passes before the write is sent.
+        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", "deadline", set()),
+    ],
 )
-async def test_output_reading_after_a_release_restores_advice(bench, reader):
-    async with bench(audit=True) as (app, sim, _, client):
-        await released(app, sim, client)
-        sim.panel_set(CH, amps=1.2)
-        sim.panel_enable(CH, True)
-        sim.panel_on(CH)
-        assert not (await direct(client, "CURRENT?")).is_error
-        assert excess(await supply_notices(client)) == [e.NEUTRAL]
-        if reader == "CHANNEL:OUTPUT?":
-            sim.panel_select(CH)
-            result = await direct(client, reader)
-            assert not result.is_error, text(result)
-            assert float(result.structured_content["reply"]) == 1
-        else:
-            result = await client.call_tool(reader, {})
-            assert not result.is_error, text(result)
-        lines = await supply_notices(client)
-        live = CH in sim.live()
-        fresh = await e.status(client)
-        assert not (await client.call_tool("bench_safe", {})).is_error
-    reads_only = reader in ("supply_status", "CHANNEL:OUTPUT?")
-    assert live == reads_only
-    assert excess(lines) == [LIVE_ADVICE if reads_only else e.OFF_ADVICE]
-    assert excess(fresh) == excess(lines)
-
-
-@pytest.mark.parametrize("was_on", [False, True])
-@pytest.mark.parametrize("query", [e.VALUE, "*IDN?", "CURRENT?", "CHANNEL:OUTPUT?"])
-async def test_unrelated_read_after_hand_back(bench, was_on, query):
-    async with bench(audit=True) as (_, sim, _, client):
-        sim.panel_set(CH, amps=1.2)
-        sim.panel_enable(CH, True)
-        if was_on:
-            sim.panel_on(CH)
-        assert excess(await e.status(client)) == [
-            LIVE_ADVICE if was_on else e.OFF_ADVICE
-        ]
-        assert not sim.remote
-        if was_on:
-            sim.panel_press_output()
-        else:
-            sim.panel_on(CH)
-        if query in ("CURRENT?", "CHANNEL:OUTPUT?"):
-            sim.panel_select("CH2")
-        for _ in range(2):
-            mark = len(sim.sent)
-            result = await direct(client, query)
-            assert not result.is_error, text(result)
-            wire = [(m.text, m.channel) for m in sim.sent[mark:]]
-            assert (query, sim.selected) in wire and ("CHANNEL:OUTPUT?", CH) not in wire
-            assert excess(await supply_notices(client)) == [e.NEUTRAL]
-        assert excess(await e.status(client)) == [
-            e.OFF_ADVICE if was_on else LIVE_ADVICE
-        ]
-        assert not (await client.call_tool("bench_safe", {})).is_error
-
-
-@pytest.mark.parametrize("live", [False, True])
-async def test_refused_write_returns_its_own_advice(bench, live):
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set(CH, amps=1.2)
-        sim.panel_enable(CH, True)
+async def test_only_a_setting_that_was_written_ends_its_warning(
+    bench, monkeypatch, tool, args, written, fault, ended
+):
+    """Neither setpoint can be read after the write. After an error, the readings
+    stop even before them."""
+    async with bench(audit=True, managed=False) as (_, sim, _, client):
+        live = tool == "supply_set_live"
+        # A cap of 30 V lets the panel set 6 V, above the 5 V limit.
+        sim.panel_set_vlimit(CH, 30, True)
+        sim.panel_set(CH, volts=1 if live else 6, amps=1.2)
+        sim.panel_select("CH2" if written == APPLY else CH)
         if live:
+            sim.panel_enable(CH, True)
             sim.panel_on(CH)
-        assert excess(await e.status(client)) == [LIVE_ADVICE if live else e.OFF_ADVICE]
-        mark = len(sim.received)
-        result = await client.call_tool("supply_output_on", e.ON)
-        assert result.is_error
-        await settle(app)
-        wire = sim.received[mark:]
-        assert ("CHANNEL:OUTPUT?" in wire) != live
-        assert "OUTPUT ON" not in wire and "SYSTEM:LOCAL" in wire
-        assert excess(await supply_notices(client)) == [
-            e.NEUTRAL if live else e.OFF_ADVICE
-        ]
-        assert not (await direct(client, "*IDN?")).is_error
-        assert excess(await supply_notices(client)) == [e.NEUTRAL]
-        assert not (await client.call_tool("bench_safe", {})).is_error
+        before = {"A"} if live else {"V", "A"}
+        assert warned(await e.status(client)) == before
+        handle, deadline = sim.handle, SequenceContext._io_deadline
+        unread = ["VOLTAGE?", "CURRENT?"]
+        if fault == "error":
+            unread = ["INSTRUMENT:SELECT?"]
 
+        def unreadable_after(message):
+            handle(message)
+            if sim.received[-1] == written:
+                for query in unread:
+                    sim.garble_next(query)
 
-@pytest.mark.parametrize("route", ["release", "refusal", "unproven", "proof"])
-async def test_standing_advice_after_a_hold(bench, route):
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set(CH, amps=1.2)
-        args = {"channels": {CH: {"enabled": True}}}
-        assert not (await client.call_tool("supply_configure", args)).is_error
-        assert excess(await e.status(client)) == [e.OFF_ADVICE]
-        state = app.workers["supply"].state
-        assert state.remote == "held"
-        mark = len(sim.received)
-        if route == "release":
-            result = await client.call_tool(
-                "bench_release", {"instruments": ["supply"]}
-            )
-            assert not result.is_error
-            await settle(app)
-            assert state.remote == "local"
-        else:
-            if route == "proof":
-                sim.error_on_next("*CLS", -200, "Execution error")
-            else:
-                sim.press_menu()
-            if route == "unproven":
-                state.remote = "unknown"
-                assert not (await direct(client, "*IDN?")).is_error
-            else:
-                result = await client.call_tool("supply_output_on", e.ON)
-                assert result.is_error and state.remote != "held"
-        assert "CHANNEL:OUTPUT?" not in sim.received[mark:]
-        assert "OUTPUT ON" not in sim.received[mark:]
-        assert excess(await supply_notices(client)) == [e.NEUTRAL]
-        sim.panel_on(CH)
-        assert excess(await e.status(client)) == [LIVE_ADVICE]
+        def expire(ctx, command):
+            if command == written and fault == "deadline":
+                ctx.deadline = ctx.clock()
+            return deadline(ctx, command)
+
+        monkeypatch.setattr(sim, "handle", unreadable_after)
+        monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
+        if fault == "error":
+            sim.error_on_next(written, -222, "Data out of range")
+        if tool == "command_set":
+            args = args | {"instrument": "supply"}
+        result = await client.call_tool(tool, args)
+        assert result.is_error == (fault == "deadline"), text(result)
+        assert (written in sim.received) == (fault != "deadline")
+        lines = await supply_notices(client)
         assert not (await client.call_tool(e.OFF, {})).is_error
-        assert excess(await supply_notices(client)) == [e.OFF_ADVICE]
+        assert warned(lines) == before - ended
 
 
 @pytest.mark.parametrize("move", [False, True])
