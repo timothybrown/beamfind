@@ -23,11 +23,7 @@ NOTE = (
     "or a Single that completed while a channel was being transferred, would look "
     "the same as this trigger."
 )
-LINES_REUSED = (
-    "The digital lines' labels and thresholds were read now too. Beamfind can't see a "
-    "line turned on at the panel, so if one was turned on after this record was taken, "
-    "the digital data may be older than the record."
-)
+LINES_REUSED = "The digital lines' labels and thresholds were read now too."
 # The result's notes the oracle judges, in its own words.
 NOTES = {NOTE: PANEL_NOTE, LINES_REUSED: LINES_NOTE}
 

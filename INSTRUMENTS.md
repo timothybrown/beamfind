@@ -94,7 +94,7 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 **In a capture of digital lines:**
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
-- **An on-screen record can hold older digital data.** If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read. Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. After Beamfind restarts, it no longer knows about one it turned on itself, either.
+- **You can turn a line on after the record was taken.** The scope records all sixteen lines with every acquisition, on or off, so reading the record on screen gives that record's own data for the line.
 
 #### The digital record's files
 
@@ -259,6 +259,7 @@ These come from test scripts on an MSO2024B with firmware v1.56 on 2026-12-21.
 - **Restoring a setup with a state trigger is untested.** It may come back as a pattern trigger. The result warns if the clock line reads back different.
 - **No digital record half as long as the analog one has been fetched.** With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
 - **D0 and D8 are the only bits told apart.** The others follow the programmer manual (p. 2-131).
+- **Every acquisition records all sixteen lines, on or off** (2026-12-22). A Single was taken with every line off, and D0 was turned on at the panel after it. The record on screen held D0's real signal, and those of D7, D8 and D15, which were still off.
 - **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
 - **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322).
 - **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Whether the timing caused it isn't known. A power cycle loses the record on screen.

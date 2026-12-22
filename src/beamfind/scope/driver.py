@@ -569,7 +569,6 @@ _CLASS_LAYER = (
     "fetch",
     "screenshot",
     "_channels_check",
-    "change_line",
     "_prune",
     "setup_snapshot",
     "setup_list",
@@ -644,20 +643,10 @@ def unchanged(ctx: SequenceContext) -> str:
 #   (the stricter guess). The restore watch, from the count read after it if
 #   that read began a settle interval after the write, else from the first
 #   settled read: channels it turned on (or may have) and, if it found the
-#   scope running or couldn't read its run state, every channel. If every
-#   digital line read off before it and it turned one on (or may have), all the
-#   lines. A Single it stopped is a stop record as above.
-# - A digital line turned on by a tool while all of them read off (change_line).
-#   Establishes: the restore watch, for every line, from the count read just
-#   before the write if it has settled, else from the first settled read. That
-#   count is first the standing watch's, so it can still end a restore's. A new
-#   record with the same count is refused. Toggling a line kept the record and the
-#   count (bench 2026-12-21). What the scope sends for a record taken with no line
-#   on hasn't been seen, and the simulator guesses an older collection, or zeros.
-#   All lines off and then one back on refuses a record that did hold them (the
-#   stricter guess). Doesn't: a line turned on at the panel or by a direct
-#   command, which nothing here sees, nor one turned on with another line's state
-#   unread. Every on-screen read of lines says their data may be older.
+#   scope running or couldn't read its run state, every channel and digital
+#   line. A Single it stopped is a stop record as above.
+# - A digital line turned on, by a restore or anything else. Establishes nothing:
+#   every acquisition records all sixteen, on or off (bench, 2026-12-22).
 # - A reconnect. The same maker, model and serial can still have the stopped
 #   record. A different scope, a recovery probe or a power-on report ends it.
 #   Exception: recovery from an unread watch count keeps the record on the
@@ -784,9 +773,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # a positive count.
         self._restored_channels: dict[str, str] = {}
         self._restore_since: _Since | None = None
-        # Whether this write sequence has turned a digital line on, and so looked
-        # at all of them first (change_line).
-        self._lines_checked = False
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
@@ -1079,7 +1065,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
         self._count_checked = False
-        self._lines_checked = False
         self.readback_reserve_s = 0.0
         return []
 
@@ -1556,8 +1541,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         label: str | None = None,
         threshold_v: float | None = None,
     ) -> LineSettings:
-        """Set a line or its shared threshold, then read the settings back. Tools
-        turn a line on through ``change_line``."""
+        """Set a line or its shared threshold, then read the settings back."""
         raise Unsupported("This scope has no digital lines")
 
     def digital_lines(self, ctx: SequenceContext) -> list[Line]:
@@ -1566,52 +1550,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         assert identity is not None and isinstance(identity.row, ScopeModelRow)
         row = identity.row
         return [n for n in get_args(Line) if row.source_number(n) is not None]
-
-    def change_line(
-        self,
-        ctx: SequenceContext,
-        line: Line,
-        *,
-        enabled: bool | None = None,
-        label: str | None = None,
-    ) -> LineSettings:
-        """``line_set``, for every tool that turns a line on. The first line a call
-        turns on while all of them read off leaves a mark: the record on screen was
-        taken with no line on, so none is read from it until a later acquisition
-        completes (the evidence table above _Since). With a line's state unread they
-        didn't all read off, so there's no mark."""
-        since = None
-        if enabled and not self._lines_checked:
-            self._lines_checked = True
-            lines = self.digital_lines(ctx)
-            if all(self.line_on(ctx, other) is False for other in lines):
-                count = self._settled_count(ctx)
-                since = _Since() if count is None else _Since((0, count))
-        try:
-            return self.line_set(ctx, line, enabled=enabled, label=label)
-        finally:
-            # Marked even if the read-back failed, but not if nothing was sent.
-            if since is not None and ctx.wrote:
-                why = (
-                    f"every digital line was off until Beamfind turned on {line}, and"
-                    " no later acquisition has been observed, so the record on screen"
-                    " may hold no digital data of its own. Its channels can still be"
-                    " read, and a new capture overwrites it"
-                )
-                self._restored_channels.update(dict.fromkeys(lines, why))
-                self._restore_since = since
-
-    def _settled_count(self, ctx: SequenceContext) -> int | None:
-        """The acquisition count, which its reply also offers to the standing watches
-        (``observe_reply``). None if it can't be read or hasn't settled."""
-        self._settle_counts(ctx)
-        if self._settle_until is not None or not self.supports("acquisition_counter"):
-            return None
-        try:
-            return self.acquisition_counter(ctx)
-        except ContractViolation, Refused:
-            # As before a write: a bad reply read whole, or a query not sent.
-            return None
 
     def level_channel(self, ctx: SequenceContext) -> str:
         """The channel whose level a change without a source would set."""
@@ -2971,41 +2909,34 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         count: int | None,
     ) -> None:
         """A newly selected channel can return a waveform from an older
-        record (bench, 2026-12-13). Another restore needn't replace it. A
-        restore that stops a running acquisition can leave any channel's
-        waveform from an earlier one, so it refuses every channel; so does
-        one whose run state before the write is unread. One transfer carries
-        every digital line, so if all of them read off before and the restore may
-        have turned one on, it refuses them all, as change_line does. The restore
-        watch starts from ``count``, the count it kept read settled, if any."""
+        record (bench, 2026-12-13). Another restore needn't replace it. A newly
+        selected digital line can't: the record holds every line, on or off
+        (bench, 2026-12-22). A restore that stops a running acquisition can
+        leave any input's data from an earlier one, so it refuses every channel
+        and line; so does one whose run state before the write is unread. The
+        restore watch starts from ``count``, the count it kept read settled, if
+        any."""
         unseen = " and no later acquisition has been observed"
-        turned_on = {}
         current = after.inputs() if after is not None else {}
         for ch, channel in before.inputs().items():
             enabled = current[ch].enabled if ch in current else None
-            if channel.enabled is not True and enabled is not False:
+            if (
+                ch in before.channels
+                and channel.enabled is not True
+                and enabled is not False
+            ):
                 action = (
                     "turned on"
                     if channel.enabled is False and enabled is True
                     else "may have turned on"
                 )
-                turned_on[ch] = f"a setup restore {action} {ch}"
-                self._restored_channels[ch] = turned_on[ch] + unseen
+                self._restored_channels[ch] = f"a setup restore {action} {ch}{unseen}"
             elif at_stop.running is not False:
                 stopped = "stopped" if at_stop.running else "may have stopped"
                 self._restored_channels[ch] = (
                     f"a setup restore {stopped} a running acquisition, so {ch} may"
                     f" hold an earlier record's data,{unseen}"
                 )
-        lines = before.digital.lines if before.digital is not None else {}
-        first = next((line for line in lines if line in turned_on), None)
-        if first is not None and all(read.enabled is False for read in lines.values()):
-            why = (
-                f"every digital line was off until {turned_on[first]},{unseen}. The"
-                " record's channels can still be read, unless the restore affected them"
-                " too, and a new capture overwrites it"
-            )
-            self._restored_channels.update(dict.fromkeys(lines, why))
         self._restore_since = _Since() if count is None else _Since((0, count))
 
     def check_restored_channel(self, ch: str) -> None:
