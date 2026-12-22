@@ -1115,7 +1115,14 @@ class ScopeBench(RuleBasedStateMachine):
     @precondition(lambda self: self.sim.record is not None)
     @rule(channels=ON_SCREEN)
     def on_screen(self, channels=("CH4",)):
-        self._call("scope_capture", channels=list(channels), record="on_screen")
+        read = {"channels": list(channels), "record": "on_screen"}
+        refusal = srv.text(self._call("scope_capture", **read))
+        off = LINE_OFF.search(refusal)
+        if (off or NO_LINE in refusal) and self._panel_available():
+            # Steps drawn at random seldom turn a line on between a record and its read.
+            self.safety()
+            self.sim.turn(f"SELect:{off[1] if off else 'D8'}", "ON")
+            self._call("scope_capture", **read)
 
     @precondition(_can_start_run)
     @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
