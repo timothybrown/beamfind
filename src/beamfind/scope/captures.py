@@ -10,7 +10,7 @@ import stat
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
@@ -37,6 +37,9 @@ log = logging.getLogger(__name__)
 _CAPTURE_ID = re.compile(r"c-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}")
 _STAGING = ".staging"
 _TRASH = ".trash"
+_LINES = frozenset(f"D{i}" for i in range(16))
+_CHANGE_PIECE = 65_536
+MAX_CHANGE_ROWS = 250_000
 
 
 class CaptureRefused(StoreRefused):
@@ -44,10 +47,47 @@ class CaptureRefused(StoreRefused):
 
 
 @dataclass(frozen=True)
+class DigitalLines:
+    asked: tuple[str, ...]
+    on: tuple[str, ...]
+
+    @property
+    def mask(self) -> int:
+        return sum(1 << int(line[1:]) for line in self.asked)
+
+
+@dataclass(frozen=True)
+class DigitalFiles:
+    samples: Literal["digital.bin"]
+    changes: Literal["digital-changes.csv"] | None
+
+
+@dataclass(frozen=True)
+class DigitalChanges:
+    state: Literal["written", "too busy"]
+    rows: int
+
+
+@dataclass(frozen=True)
+class DigitalRecord:
+    lines: DigitalLines
+    labels: dict[str, str]
+    thresholds_v: dict[Literal["D0-D7", "D8-D15"], float]
+    t0_s: float
+    dt_s: float
+    points: int
+    record_length: int
+    trigger: dict
+    raw: dict[str, str]
+    files: DigitalFiles
+    changes: DigitalChanges
+
+
+@dataclass(frozen=True)
 class CaptureChannel:
     name: str
     preamble: dict[str, str]
-    dtype: Literal["int8", ">i2"]
+    dtype: Literal["int8", ">i2", "<u2"]
     points: int
     filter_hz: float | None
     settings: dict
@@ -73,15 +113,47 @@ class CaptureRecord:
     notes: list[str]
     warnings: list[str]
     job_id: str | None = None
+    digital: DigitalRecord | None = None
 
 
 _RECORD = TypeAdapter(CaptureRecord)
+
+
+def _check_dtype(name: str, dtype: str) -> None:
+    allowed = ("<u2",) if name == "digital" else ("int8", ">i2")
+    if dtype not in allowed:
+        raise CaptureRefused(f"unsupported sample dtype {dtype!r} for {name}")
+
+
+def _check_lines(lines: DigitalLines, labels: dict[str, str]) -> None:
+    for line in (*lines.asked, *lines.on, *labels):
+        if not isinstance(line, str) or line not in _LINES:
+            raise CaptureRefused("Digital line names must be D0 to D15.")
+    if not lines.asked:
+        raise CaptureRefused("Ask for at least one digital line.")
+    if len(set(lines.asked)) != len(lines.asked):
+        raise CaptureRefused("Ask for each digital line only once.")
+    for line in lines.asked:
+        if line not in lines.on:
+            raise CaptureRefused(f"Digital line {line} must be on to record it.")
 
 
 def _decode_manifest(capture_id: str, data: bytes) -> CaptureRecord:
     record = _RECORD.validate_json(data, strict=True)
     if record.id != capture_id:
         raise ValueError("capture ID differs from its directory name")
+    for name, channel in record.channels.items():
+        _check_dtype(name, channel.dtype)
+        if name != channel.name and "digital" in (name, channel.name):
+            raise ValueError("the digital channel name differs from its key")
+    channel = record.channels.get("digital")
+    digital = record.digital
+    if digital is not None and channel is not None:
+        _check_lines(digital.lines, digital.labels)
+        if channel.file != digital.files.samples or channel.points != digital.points:
+            raise ValueError("the digital sample file or point count differs")
+    elif digital is not None or channel is not None:
+        raise ValueError("the digital samples and their details must be saved together")
     try:
         datetime.fromtimestamp(record.taken_wall, UTC)
     except (OSError, ValueError, OverflowError) as error:
@@ -107,6 +179,24 @@ def _real_directory(path: Path, what: str) -> bool:
     return True
 
 
+def digital_changes(words: numpy.ndarray, mask: int) -> Iterator[tuple[int, int, int]]:
+    """Yield (index, masked word, changed bits) for the first sample and each
+    change. Indices start at zero, also when given a slice of a record."""
+    import numpy
+
+    if len(words) == 0:
+        return
+    yield 0, int(words[0]) & mask, 0
+    # Overlap by one sample so each piece compares its first word with the
+    # last word of the previous piece.
+    for start in range(0, len(words) - 1, _CHANGE_PIECE):
+        piece = words[start : start + _CHANGE_PIECE + 1]
+        changed = (piece[1:] ^ piece[:-1]) & mask
+        for offset in numpy.flatnonzero(changed):
+            index = start + int(offset) + 1
+            yield index, int(words[index]) & mask, int(changed[offset])
+
+
 class CaptureStaging:
     """One unpublished capture. Exiting the context discards any staging files."""
 
@@ -114,6 +204,7 @@ class CaptureStaging:
         self._staging = staging
         self._lock = lock
         self._channels: dict[str, CaptureChannel] = {}
+        self._digital: DigitalRecord | None = None
 
     def __enter__(self) -> Self:
         return self
@@ -136,12 +227,16 @@ class CaptureStaging:
             raise CaptureRefused(f"invalid capture channel name {name!r}")
         if name in self._channels:
             raise CaptureRefused(f"capture already has channel {name}")
-        if dtype not in ("int8", ">i2"):
-            raise CaptureRefused(f"unsupported sample dtype {dtype!r}")
+        _check_dtype(name, dtype)
         if not isinstance(data, bytes):
             raise TypeError("capture samples must be bytes")
         width = 1 if dtype == "int8" else 2
         if type(points) is not int or points < 0 or len(data) != points * width:
+            if name == "digital":
+                raise CaptureRefused(
+                    f"The digital data has {len(data)} bytes for {points} points."
+                    " It needs two bytes per point."
+                )
             raise CaptureRefused(
                 f"{name}: {len(data)} bytes do not hold {points} {dtype} points"
             )
@@ -158,12 +253,82 @@ class CaptureStaging:
             sha256=hashlib.sha256(data).hexdigest(),
         )
 
+    def add_digital(
+        self,
+        data: bytes,
+        *,
+        asked: Sequence[str],
+        on: Sequence[str],
+        labels: dict[str, str],
+        thresholds_v: dict[str, float],
+        t0_s: float,
+        dt_s: float,
+        points: int,
+        record_length: int,
+        trigger: dict,
+        raw: dict[str, str],
+    ) -> None:
+        """Stage the exact little-endian words and the requested lines' changes."""
+        import numpy
+
+        lines = DigitalLines(tuple(asked), tuple(on))
+        _check_lines(lines, labels)
+        if type(points) is not int or points < 1:
+            raise CaptureRefused("A digital record needs at least one sample.")
+        if record_length != points:
+            raise CaptureRefused(
+                f"The digital record length is {record_length} but there are {points} points."
+            )
+        self.add_channel(
+            "digital",
+            data,
+            dtype="<u2",
+            preamble=raw,
+            points=points,
+            filter_hz=None,
+            settings={},
+        )
+        # Both passes view the very same bytes written to digital.bin.
+        words = numpy.frombuffer(data, dtype="<u2")
+        mask = lines.mask
+        rows = sum(1 for _ in digital_changes(words, mask))
+        if rows <= MAX_CHANGE_ROWS:
+            filename = "digital-changes.csv"
+            files = DigitalFiles("digital.bin", filename)
+            changes = DigitalChanges("written", rows)
+            with (self._staging.path / filename).open("w", encoding="ascii") as file:
+                file.write("index,time_s,word,changed\n")
+                for index, word, changed in digital_changes(words, mask):
+                    when = t0_s + index * dt_s
+                    file.write(f"{index},{when:.12g},0x{word:04x},0x{changed:04x}\n")
+        else:
+            files = DigitalFiles("digital.bin", None)
+            changes = DigitalChanges("too busy", rows)
+        self._digital = DigitalRecord(
+            lines=lines,
+            labels=dict(labels),
+            thresholds_v=dict(thresholds_v),
+            t0_s=t0_s,
+            dt_s=dt_s,
+            points=points,
+            record_length=record_length,
+            trigger=dict(trigger),
+            raw=dict(raw),
+            files=files,
+            changes=changes,
+        )
+
     def publish(self, **record_fields) -> CaptureRecord:
         record = CaptureRecord(
-            id=self._staging.record_id, channels=dict(self._channels), **record_fields
+            id=self._staging.record_id,
+            channels=dict(self._channels),
+            digital=self._digital,
+            **record_fields,
         )
         try:
             manifest = asdict(record) | {"created_wall": record.taken_wall}
+            if record.digital is None:
+                del manifest["digital"]
         except (TypeError, ValueError, RecursionError) as error:
             raise CaptureRefused(
                 f"invalid manifest for capture {record.id}: {error}"
@@ -335,10 +500,7 @@ class CaptureStore:
                 raise CaptureRefused(
                     f"cannot read capture {capture_id} channel {channel}: {detail}"
                 ) from error
-            if info.dtype not in ("int8", ">i2"):
-                raise CaptureRefused(
-                    f"capture {capture_id} has an unsupported dtype {info.dtype!r}"
-                )
+            _check_dtype(channel, info.dtype)
             dtype = numpy.dtype(info.dtype)
             if len(data) != info.points * dtype.itemsize:
                 raise CaptureRefused(
