@@ -437,7 +437,6 @@ class BenchStatus(ToolResult):
             " for one journaled before intents recorded it)"
         )
     )
-    jobs: list[dict[str, Any]]
     journal_diagnostics: list[str]
     notices: list[str] = Field(description="The service's own problems")
 
@@ -1003,7 +1002,6 @@ async def _bench_status(call: CallContext, args: NoArgs) -> BenchStatus:
         incomplete=incomplete,
         recent_operations=recent,
         last_approvals=approvals,
-        jobs=[],
         journal_diagnostics=diagnostics,
         notices=notices,
     )
@@ -1434,13 +1432,9 @@ def _envelope_problems(
     (``taken_back``, the lease manager's snapshot). Each channel's entry must be
     the kind its driver resolves: volts and amps for a supply, a signed range for
     a generator, inside its signed limits, bounds included. With no clock that
-    counts time asleep, no signed range is granted at all."""
+    counts time asleep, nothing is granted at all."""
     problems = []
-    if not app.arming.counts_sleep and any(
-        isinstance(limit, LevelRange)
-        for channels in envelope.values()
-        for limit in channels.values()
-    ):
+    if not app.arming.counts_sleep:
         problems.append(NO_SLEEP_CLOCK)
     if not (
         isinstance(minutes, (int, float))
@@ -2008,8 +2002,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " preview. Stay within the bench limits. This session can then use"
             " bench_armed_call within those bounds without another prompt."
             " At approval the grant allows timer_s up to the number of seconds"
-            " it has left. Sleep counts toward expiry for grants covering a"
-            " generator. A new bench_arm ends this session's grant first, even"
+            " it has left. The grant's time keeps running while the lab"
+            " machine sleeps."
+            " A new bench_arm ends this session's grant first, even"
             " if refused, unless a load hasn't been identified yet."
             " The grant also ends on expiry, bench_safe, session end or service"
             " restart, when a covered instrument reconnects, and when a call or a"

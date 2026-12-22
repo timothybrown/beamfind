@@ -60,7 +60,7 @@ explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
 ### On GitHub
 
-Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
+Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. The demo's test also runs on macOS. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
 
 ### Checking a meter change
 
@@ -73,7 +73,7 @@ Check current path decisions with `tests/meter/test_effects.py` and the family t
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_generator_bridge.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
 
-With [`--simulate` and the example bench](README.md#the-simulator), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
+With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
 
 Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read `SIM_ASSUMPTIONS` before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
 
@@ -89,14 +89,14 @@ The simulator models settling and shutoff times, the fault message a shutoff sen
 
 ### Clocks and other tools
 
-**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
+**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` or arm anything pass `boot=` themselves.
 
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
 - `uv run python tools/build_index.py [--layout NAME] <manual.pdf> <out.index.json>` regenerates a command index (header, group and page) from your own copy of the programmer manual. The default layout reads Keithley's Series 2200 manual. Use `--layout tek2000` for Tektronix's MSO2000B/DPO2000B manual or `--layout tekafg` for the AFG2021 manual. It needs `pdftotext` from poppler (`poppler-utils` on Debian, Ubuntu and Fedora; `poppler` on Arch and Homebrew).
 - `tools/probe_2230.py` checks which exact catalog queries a Keithley 2220 or 2230 answers, with its outputs off. `--config PATH` defaults to `~/.config/beamfind/bench.toml`. `--unit NAME` defaults to the file's only instrument using `keithley2230`. `--firmware VERSION` adds an annotation alongside the version read from `*IDN?`. `--dry-run` prints the plan without opening a device. It uses the bench file's layout when you give `--config` or `--unit`, and shows the three-channel plan otherwise. The JSON report goes to stdout and to a file. Use `--report PATH` to set the file path. The default is `probe-2230-<UTC time>.json` in the working directory. The report and progress blank serials by default, and show the home directory as `~`. `--keep-serials` includes the serials for local use.
 
-For a live probe, read its docstring, [turn the outputs off](README.md#bench-safety-rules) and leave the panel alone. Stop the service first with `systemctl --user stop beamfind.socket beamfind.service`. Run `systemctl --user start beamfind.socket` afterwards.
+For a live probe, read its docstring, [turn the outputs off](guide/safety.md#bench-safety-rules) and leave the panel alone. Stop the service first with `systemctl --user stop beamfind.socket beamfind.service`. Run `systemctl --user start beamfind.socket` afterwards.
 
 ### The mutation check
 
@@ -133,10 +133,10 @@ git push lab main                        # or HEAD:main from a branch
 ```
 
 - **The hook** builds whatever `main` points at, smoke-tests it, points `pending` at it and runs `beamfind restart`, which promotes it only if the bench is idle.
-- **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
+- **After a deploy that changes a tool's arguments, results or description,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
-- **An instrument with outputs switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first. An unplugged instrument with no outputs doesn't keep the bench busy.
+- **An instrument that's switched off or unplugged** keeps the bench busy only if one of its outputs last read on, a turn-on or live change began with no reading since, or a timer is pending. Then check at the instrument that its outputs are off, and do the whole-bench checks before [forcing the restart](guide/install.md#forcing-a-restart) with `beamfind restart --force`. Without any of those, the restart goes ahead and names the instrument.
 - **Pushing an unchanged `main`** runs nothing. To rebuild, run `sh deploy/install.sh` in the lab clone, then `beamfind restart`.
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
@@ -148,7 +148,7 @@ A release is a version tag on `main` that passed all four checks at full.
 
 **What you do:**
 
-1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and the README's introduction, then run `uv lock`.
+1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and `README.md`, under "Is my instrument supported?", then run `uv lock`.
 2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
 3. Merge to `main`, push it, and wait for its checks to pass.
 4. Tag that commit and push the tag:
@@ -174,11 +174,21 @@ Never move or reuse a tag once its release is published. Fix the problem in a ne
 
 A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every switchable output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
 
+A change of `instrument_serial`, or a removal with `without_reading_outputs`, reads no outputs. It needs `_check_never_controlled` in `src/beamfind/setup_tools.py` to find that Beamfind never controlled the instrument. That check runs first and again just before the rename. There `App.retire_unidentified` retires the instrument under the worker's lock, unless it has passed identity (`UnitState.ever_identified`). One that passes later finds itself retired, so it only reads and turns off until the restart. An operation without a serial is judged by its name's entry.
+
 The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
 
-See [supported instruments](INSTRUMENTS.md) for model coverage and [the setup instructions](README.md#5-set-up-the-bench-with-claude) for applying edits with `bench_restart`.
+See [supported instruments](INSTRUMENTS.md) for model coverage and [the setup instructions](guide/install.md#5-set-up-the-bench-with-claude) for applying edits with `bench_restart`.
 
 ## Writing a driver
 
 Follow [Writing a Beamfind driver](DRIVERS.md) from the first bench check
 through the tests, limits and pull request.
+
+## Sources and acknowledgments
+
+**Instrument documentation.** The catalogs' facts (command headers, syntax, ranges, page numbers and error codes) come from Keithley's *Series 2200 Programming Technical Reference* (2220S-907-01 Rev B), Tektronix's *MSO2000B and DPO2000B Series Programmer Manual* (077-0738-00), the *AFG2021 Programmer Manual* (077-0587-01), the *DMM4020 Users Manual* (077-0364-02), the *Fluke 45 Users Manual* (PN 855981 Rev 4) and tests on a 2230, MSO2024B, AFG2021 and DMM4020. The repository doesn't copy the manual's prose: the catalog's descriptions, the comments and the test fixtures paraphrase it in the project's own words, citing the page, and `tools/build_index.py` builds the supply, scope and generator indexes from your own manuals. The [meter index](DRIVERS.md#5-write-the-catalog-and-verify-the-queries) was checked by hand. Command syntax and headers, the instrument's error messages and the manual's title appear as they are.
+
+The load catalog's facts come from OWON's *OEL15/30/60 Series Programming Manual* (V1.0.2), *OEL15/30/60 Series User Manual* (V1.0.5) and *OEL85 Series User Manual* (V1.1.0), and from tests on an OEL1520. Its index was checked by hand.
+
+**Acknowledgments.** Beamfind is built on the official [MCP Python SDK](https://github.com/modelcontextprotocol/python-sdk) and [Pydantic](https://docs.pydantic.dev/), managed with [uv](https://docs.astral.sh/uv/), and tested with [pytest](https://pytest.org/) and [Hypothesis](https://hypothesis.readthedocs.io/).

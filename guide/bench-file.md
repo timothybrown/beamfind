@@ -1,0 +1,156 @@
+# The bench file
+
+The service reads `~/.config/beamfind/bench.toml` at start-up. The limits tools update the file and the running service without a restart. You can also [edit it yourself](#editing-the-file-by-hand). Unknown keys are errors.
+
+```toml
+# Optional. The default holds the journal, audit log, leases and bench history.
+# state_dir = "~/.local/state/beamfind"
+
+[units.supply]
+driver = "keithley2230"
+usb_serial = "1234567"          # the USB device's serial number
+instrument_serial = "1234567"   # the third field of *IDN?
+fixture_revision = 1            # your own record of which setup this describes
+timer_default_s = 3600          # the output timer the preview proposes, 1 to 60000 s
+wiring_date = 2026-12-09        # when you declared the wiring below (required)
+
+[units.supply.limits]
+CH1 = { volts = 5.5, amps = 0.5 }
+CH2 = { volts = "none", amps = "none" }
+CH3 = { volts = 3.6, amps = 0.3, supply_volts_cap = true }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
+
+[units.supply.wiring]
+CH1 = "10 Ω load through the DMM's A input; DMM V across the load"
+CH2 = "nothing"
+CH3 = "nothing"
+```
+
+- **Names.** Each instrument takes its name from its table key. Use 2 to 16 lowercase letters and digits, starting with a letter, and not `bench`, `capture`, `command` or `job`. Its tools are named `<instrument>_<tool>`, so the supply's are `supply_status`, `supply_output_on` and so on.
+- **Serials.** `usb_serial` is what the USB device reports. `instrument_serial` is the third field of the instrument's `*IDN?` reply. Use `bench_scan` to find the USB serial. The two serials can differ. To find the USB serial for either layout, run `for d in /sys/bus/usb/devices/*; do case "$(cat "$d/idVendor" 2>/dev/null):$(cat "$d/idProduct" 2>/dev/null)" in 05e6:2220|05e6:2230) cat "$d/serial" ;; esac; done`.
+- **Meter.** The [five-instrument example](../deploy/bench.example.toml)'s `[units.meter]` uses `driver = "fluke45"`. Take `usb_vid`, `usb_pid` and `usb_serial` from the cable and `instrument_serial` from the meter. Match `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control` to the meter. Set `flow_control = "none"`. A meter takes no output limits or timer.
+- **Scope.** The same example adds `[units.scope]` with `driver = "tek_mso2000"`, placeholder serials and a dated wiring table. The scope takes no limits. Before connecting the supply to scope CH2, set safe supply limits and update both wiring tables.
+- **Generator.** The same example's `[units.afg]` uses `driver = "tek_afg"`. Check [both connections and the declared load](#generator-wiring-and-limits).
+- **Load.** The same example's `[units.load]` uses `driver = "owon_oel"` and `usb_port` in place of `usb_serial`. See [load limits and USB port](#load-limits-and-usb-port).
+- **Supply channels.** List all three channels for a 2230. For a 2220, keep CH1 and CH2 and remove CH3 from both limits and wiring.
+- **Combined outputs.** Both layouts require the quoted `V1+V2` and `I1+I2` limits rows. They accept no hardware cap. Use `supply_limits_raise` to raise their limits.
+- **Supply high-voltage line.** Each supply row's optional `high_voltage_v` defaults to 30 V. Set it to a number at least zero or to `"none"` for the row's rated voltage. Lower it with `supply_limits_lower` to require [confirmation](supply.md#the-high-voltage-line) more often. Raising it or setting it to `"none"` needs approval through `supply_limits_raise`.
+- **Supply limits.** Give both `volts` and `amps` for each channel. Each can be a number from zero through the channel's rating or the exact string `"none"`. Beamfind checks setpoints against these limits. The supply's current setpoint is separate from the bench limit on what you can set.
+- **Wiring** is your description of each channel's connections, in your own words. `fixture_revision` and `wiring_date` are your record of which setup the limits and wiring describe. For a meter, `current_jack` and `wiring_date` determine whether a saved wiring mismatch still applies. Update all of them, and the limits, whenever you rewire.
+- **`socket_path`** (optional, top level) is used only when the service runs without socket activation, as with the simulator.
+
+## Generator wiring and limits
+
+Replace both serials below. Take `usb_serial` from `bench_scan` and `instrument_serial` from the generator's label or menus. Record the actual destination of each output, even if it's disconnected.
+
+```toml
+[units.afg]
+driver = "tek_afg"
+usb_serial = "1234567"
+instrument_serial = "7654321"
+wiring_date = 2026-12-20
+
+[units.afg.limits]
+CH1 = { high = 1, low = -1, load = "high_z" }
+
+[units.afg.wiring]
+CH1 = "scope CH1"
+TRIGGER_OUT = "scope CH3"
+```
+
+**Use `load = "high_z"` unless you've confirmed a 50 Ω termination at the receiving end.** For that termination use `load = 50`. The AFG2021 has a 50 Ω source. The load setting scales the displayed voltage without changing the circuit. Declaring 50 Ω for a high-impedance input can put twice the displayed voltage on it. Connect Trigger Out only to an input that can take 3.5 V.
+
+Set `low` and `high` to the lowest and highest safe peak voltages at the declared load. The table above gives **CH1 −1 V to +1 V at High Z**. The [example bench](../deploy/bench.example.toml) uses a narrower range, **CH1 −0.5 V to +1 V at High Z**. Each `"none"` allows that end of the full rated window. With both ends set to `"none"`, that's ±10 V at High Z or ±5 V at 50 Ω (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 21 and 59).
+
+When adding the generator, have Claude pass the driver and limits to `bench_file_read` in `proposed`, then copy its `shown` list into `bench_file_edit` alongside `after`. Check both signs and the load in the prompt. For later changes use the [limits tools](#changing-limits-through-beamfind).
+
+## Load limits and USB port
+
+```toml
+[units.load]
+driver = "owon_oel"
+usb_port = "1-2"                # the USB port the load is plugged in to
+usb_vid = "1a86"
+usb_pid = "7523"
+instrument_serial = "1234567"   # the load's own serial number
+baud = 115200
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"
+wiring_date = 2026-12-21        # the date you checked the wiring below
+
+[units.load.limits]
+INPUT = { volts = 30, amps = 2, watts = 30 }
+
+[units.load.wiring]
+INPUT = "supply CH1"
+```
+
+**The port.** Copy `usb_path`, `vid` and `pid` from `bench_scan` into `usb_port`, `usb_vid` and `usb_pid`. Use the line settings above. If you move the cable to another USB port, the load reads as not plugged in. The simplest fix is to put it back. To keep the new port, run `bench_scan` to see which one it is and change `usb_port` with `bench_file_edit`. Then call `bench_restart`, which says that it couldn't reach the load at the old port. If the input last read on or a timer is pending, it refuses. Check at the load's panel that its input is off, then do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
+
+**The limits.** All three are required. Each is a number above 0, or `"none"` for the model's own rating.
+
+- `volts` is the most the source may show at the load's input.
+- `amps` is the highest current you can approve, and the highest the load's current shutoff is set to. **It isn't a ceiling on the current itself:** more can flow before the load shuts off, so limit the source too.
+- `watts` is the same for power.
+
+Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. Shutoff settings are rounded down to whole millivolts, milliamps and milliwatts, and each must be at least one step. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
+
+## Optional limits and voltage caps
+
+**With `"none"`, only the channel rating bounds that quantity in the bench file.** In the supply example at the top of this page, CH2 has no volts or amps limit below 30 V and 1.5 A. `bench_status` and `supply_status` warn which limits are missing and give the ratings. The output-on preview warns too if that channel would go live. A warning alone doesn't block a turn-on.
+
+On CH1, Beamfind enforces 5.5 V and 0.5 A in software. On CH3 it also manages the supply's own voltage cap because `supply_volts_cap = true`. The flag takes a boolean and defaults to `false`. Requesting a cap requires a numeric voltage. This family has no corresponding current cap and rejects `supply_amps_cap`.
+
+Check `supply_status` for the actual cap value (`vlimit`) and whether it's active (`vlimit_on`). An active cap the file doesn't request appears as `found, not managed by Beamfind`. Beamfind leaves it alone and respects it when checking voltage, even with `volts = "none"`.
+
+## Changing the bench with Claude
+
+Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the running bench. The second shows the file as Beamfind last loaded or wrote it, any edits waiting for a restart and whether the file changed on disk.
+
+- **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
+- **Wiring, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
+- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. Removal reads the outputs once more, so keep the instrument connected and switched on. If you took its panel back, approve `bench_reclaim` first. An instrument that can't be read has to be [removed by hand](#editing-the-file-by-hand), unless Beamfind never controlled it (below). A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change the USB serial, cable IDs or driver, or the serial of an instrument that Beamfind has identified, remove the instrument and add it again.
+- **To correct an instrument serial that was wrong from the start**, approve a `bench_file_edit` with the old and new `instrument_serial`. To drop the entry instead, approve a removal with `without_reading_outputs: true`. The prompt shows both serials, or that setting. Beamfind goes ahead only if its records show that it never controlled the instrument:
+  - The instrument hasn't passed its identity check since the service started.
+  - No timer stands for it.
+  - The journal can be read whole, with no damaged line.
+  - The journal has no energizing operation, even a failed one, under the instrument's name, or its old or new serial. One that recorded no serial counts too, unless the bench file now uses that name for a different instrument.
+
+  The edit doesn't read the outputs, so they could be on. Look at the instrument. If Beamfind refuses and can't read the instrument either, check that its outputs are off and [edit the file by hand](#editing-the-file-by-hand).
+
+Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every switchable output is confirmed off, all reservations and arming grants have ended, and no other tool is running. An instrument that Beamfind can't reach [has a rule of its own](install.md#updating). Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](install.md#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
+
+## Changing limits through Beamfind
+
+**Generator.** Use `afg_limits_lower` to reduce `high` or increase `low`. Give just the changed bounds. Unless CH1 reads off, its peaks must fit the new range. Widening the range or changing the load counts as a raise. CH1 must read off for a load change. Tightening the limits or changing the load ends grants covering this generator.
+
+If you change the load and tighten either endpoint, split this mixed change into two calls. Use `afg_limits_lower` for the tighter bounds and `afg_limits_raise` for the load, in either order. Choose an order that keeps the intermediate limits valid. For the raise alone, give `afg_status` the proposed `after` table. Copy its `change` line into `afg_limits_raise` with complete, current `before` and proposed `after` tables. Every raise prompts.
+
+**Supply.** Start with the channel's `limits` in `bench_status` or `supply_status`. The tools keep file comments and save the previous file in `bench-history/` in the state directory. Split changes that tighten one field and loosen another into two calls.
+
+**Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with all three shutoff settings already inside the new limits. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. Neither tool changes the load: its shutoff settings change at the next `load_input_on`.
+
+**Lower without a safety prompt.** Give `supply_limits_lower` just the fields to change. Reduce a number, replace `"none"` with a number or request a voltage cap. For example, with CH1 set to 5 V and 0.2 A or less, you can tighten the example's limits and request a cap in one call.
+
+```text
+supply_limits_lower(limits={"CH1": {"volts": 5.0, "amps": 0.2, "supply_volts_cap": true}})
+```
+
+Beamfind checks the output state and both setpoints when you change volts, amps or the cap on a physical channel. Changes to combined rows or `high_voltage_v` alone write nothing to the supply. If a setpoint is too high, turn the channel off and lower the setpoint with `supply_configure` first. On an off channel, Beamfind tries to install the requested cap as part of the lower. On a live channel whose setpoints fit, the software limits can take effect immediately. Once the channel reads off, connection setup or a later output-on can install the cap. Check the result's notices and verify the cap in `supply_status`. A call can fail after the file has changed, so check the limits too if you get an error.
+
+**Raise only with your approval.** Use `supply_limits_raise` to increase a number, change it to `"none"` or drop a managed cap. Claude Code asks every time, even with an arming grant. Compare the complete `before` and `after` values for all rows, including `volts`, `amps`, `high_voltage_v` and, for physical channels, `supply_volts_cap`. The old values must match the limits in force. To change `volts` to `"none"` on a managed channel, include `supply_volts_cap` set to `false` in `after`.
+
+A raise writes nothing to a live channel's cap. On an off channel it may raise or remove a managed cap only if the active cap is at or above the old voltage limit, whoever set it. Beamfind keeps and reports a tighter one. For example, if the old limit is 5 V, a 5 V cap can move up with an approved raise, but a 4 V cap stays.
+
+**While CH1 and CH2 are paired**, a lower or raise that changes a physical channel's volts, amps or cap leaves the member caps alone. Check `bench_status` for each managed member's pending target and the reason it has to wait. Beamfind can verify the member caps only once the mode reads `NONE` (independent).
+
+**Clearing a cap the bench file doesn't ask for.** Check the load, turn the channel off and verify it. If the file no longer requests the cap, you can clear it at the panel under **Max Volt Set**. Or use `supply_limits_lower` to set the voltage limit to the existing cap's value and `supply_volts_cap` to `true`, then approve `supply_limits_raise` with `supply_volts_cap` set to `false`. Use this route only when the first step doesn't raise the voltage limit and the setpoints fit.
+
+## Editing the file by hand
+
+You can still edit the file yourself. Avoid saving while a limits tool or `bench_file_edit` is writing. A save in the instant between the final file check and replacement can be lost. If the file's contents (even a comment) or resolved path differ from what Beamfind loaded or last wrote, it refuses tool edits. The running service keeps its current limits. Claude should report the conflict to you. Handle any edits and the restart yourself, even when a tool error gives the commands. Run `beamfindd --check` to check the file, drivers and catalogs. It opens no instrument and writes nothing, but it runs the Python code of every driver in your `instruments` folder, so review a new driver first. Review the tool count and warnings about limits set to `"none"` even if the check succeeds. Then run `beamfind restart` when the bench is idle.
+
+At start-up Beamfind compares the loaded limits with its record in `limits-written.json` in the state directory. The first run establishes a baseline. For a looser field, including a dropped cap request, look for a **raised by hand** notice with the old and new values in `bench_status`. It stays until Beamfind next changes that instrument's limits. Raising a number or deleting a cap request by hand doesn't loosen an active cap on the supply.

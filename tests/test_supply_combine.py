@@ -12,10 +12,10 @@ def test_usable_outputs_by_mode():
 
 
 def test_refusals_name_the_way_on():
-    assert 'combine="series"' in refusal("V1+V2", LAYOUT_2230, "NONE")
-    assert "use CH1" in refusal("CH2", LAYOUT_2230, "SERIES")
-    assert refusal("CH1", LAYOUT_2230, "SERIES") is None
-    assert refusal("CH3", LAYOUT_2230, "SERIES") is None
+    assert 'combine="series"' in refusal("V1+V2", LAYOUT_2230, "NONE", "supply")
+    assert "use CH1" in refusal("CH2", LAYOUT_2230, "SERIES", "supply")
+    assert refusal("CH1", LAYOUT_2230, "SERIES", "supply") is None
+    assert refusal("CH3", LAYOUT_2230, "SERIES", "supply") is None
 
 
 def test_ch1_maps_to_the_combined_output():

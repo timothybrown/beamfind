@@ -1,12 +1,105 @@
 # Writing a Beamfind driver
 
-Open an issue before starting a new family. Read the [safety model](README.md#the-safety-model)
-and [bench safety rules](README.md#bench-safety-rules). A person at the bench checks the hardware.
-An agent works from the reports and simulator. Use uv. Write each test first and see it fail
-before changing the code.
+This guide is for the agent that writes a driver and the person who checks it at the bench. Both
+start with the [safety model](guide/safety.md#the-safety-model) and
+[bench safety rules](guide/safety.md#bench-safety-rules).
 
-Follow the Keithley 2220/2230 example for switchable outputs and the Tek MSO2000 example for
-scopes.
+**A driver has full control of its instrument.** It's trusted code that runs inside the service, and
+it can reach the other instruments too. **Don't turn anything on with a new driver before the
+[checks at the bench](#the-checks-at-the-bench).** Its first turn-on is one of them.
+
+**On every path, before the first step:**
+
+- **The agent** writes code and uses simulators only. It never touches a real instrument.
+- **The person** reviews the driver, runs every live probe and check, edits the bench file, restarts the
+  service and answers every prompt ([section 11](#11-leave-hardware-and-approvals-to-the-person-at-the-bench)).
+
+## Which path is yours?
+
+- **Your model is missing from [INSTRUMENTS.md](INSTRUMENTS.md), but its family is there:**
+  [a new model in a family we support](#a-new-model-in-a-family-we-support).
+- **You want a driver for yourself, and don't mean to share it:**
+  [a private driver, just for you](#a-private-driver-just-for-you).
+- **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
+
+The instrument has to connect through Linux's `usbtmc` driver or a serial port. For loads, generators,
+scopes and meters, a shared equipment class holds most of the safety rules. Supplies have none yet, so
+a new family of supplies is a bigger job.
+
+### A new model in a family we support
+
+Take this path only if the model speaks the family's commands **and** behaves the same: its replies,
+setting steps, limits, shutoffs, remote mode and panel keys. If not, it's a new family.
+
+- **The agent** compares the model's manual with the family's catalog and with what
+  [section 3](#3-split-the-code-by-equipment-class-family-and-model) says about its kind. Then it adds the
+  model's row and the changes that go with it ([fill the model table](#fill-the-model-table)), with
+  `bench_checked` empty, runs the family's tests and commits.
+- **The person** reviews the commit, [deploys it](DEVELOPMENT.md#trying-a-change-on-the-bench), adds the
+  instrument to the bench file and does the [checks at the bench](#the-checks-at-the-bench).
+- **Before it's trusted,** the person's checks have to pass. Until then each connection shows the untested
+  notice, **which doesn't block a turn-on.** Afterwards, add the firmware
+  ([section 10](#10-keep-the-untested-notice-accurate)).
+
+### A private driver, just for you
+
+- **The agent** follows sections 1 to 5, 8, 10 and 11, and section 9 if the instrument has outputs. It writes
+  the driver, its catalog and its index as [files of your own](#files-for-a-private-driver). Build on the
+  closest family's class, or on the equipment class. With a [simulator](#6-build-the-simulator), you can
+  try the driver with no instrument.
+- **The person** runs the agent's probe ([section 2](#2-check-the-instrument-before-designing-the-driver))
+  and gives it the report. Then:
+  1. Review the driver before Beamfind loads it. Even `--check` runs its code.
+  2. Put the files in `~/.config/beamfind/instruments/` on the lab machine.
+  3. Add the instrument to the bench file, with the driver's `model` name as `driver`. The files in
+     [deploy/examples](deploy/examples) show the settings for each kind.
+  4. Run `beamfindd --check --config ~/.config/beamfind/bench.toml`. It opens no instrument. See that it
+     lists yours: a driver that isn't in the bench file isn't built, and its catalog isn't read.
+  5. Restart Beamfind when the bench is idle, and do the [checks at the bench](#the-checks-at-the-bench).
+- **Before it's trusted,** `--check` and the checks at the bench both have to pass. `--check` can't tell
+  whether a command is right, a limit holds or a turn-off works. Only the bench can.
+
+**One bad file in that folder stops the service from starting,** and every other instrument with it, so
+run the check before each restart.
+
+### A new family to contribute
+
+- **The agent** follows this whole guide, in order, and works from the bench reports and the simulator.
+  Use uv. Write each test first and see it fail before changing the code. Follow the Keithley 2220/2230
+  example for switchable outputs and the Tek MSO2000 example for scopes.
+- **The person** opens an issue before the work starts, runs the probe with the outputs off
+  ([section 2](#2-check-the-instrument-before-designing-the-driver)), and does the
+  [checks at the bench](#the-checks-at-the-bench).
+- **Before it's trusted,** the bench has to verify the exact text of every query it sends, and the tests
+  and the pull request have to meet sections [7](#7-test-the-driver-and-the-safety-checks) and
+  [13](#13-submit-the-pull-request). Models nobody has checked keep the untested notice.
+
+### The checks at the bench
+
+A person does these checks at the instrument, asking Claude for each call and answering every prompt.
+
+**If a check fails, or an output's state is unknown, treat the output as on.** Stop it at the panel,
+isolate it from its circuit and see that it's off. Only then look for the cause. Don't go on to the
+next check.
+
+1. **Learn the panel's stop action** and how to tell that it worked. Many output keys toggle.
+2. **With the outputs off and nothing connected,** compare the model, firmware and every reading with the
+   instrument itself.
+3. **Still with nothing connected, ask for a turn-on preview above a bench limit,** and see it refused. If
+   the driver has no preview, ask for a setting above the limit. (A generator accepts such a setting while
+   it's off, and refuses only the turn-on.) Approve nothing for this check.
+4. **Turn on once,** at low limits and with a short timer, into something that can take the instrument's
+   full output. Wire it with the power off and isolated. For a load, limit its source too. Stay within
+   reach of the stop action. Compare the readings with the display.
+5. **Let the timer run out,** and check at the instrument that the output is off.
+6. **Turn on again and turn off** with the instrument's own tool, then once more with `bench_safe`. Check at
+   the instrument each time.
+7. **With the outputs off, unplug USB and plug it back in.** Check that Beamfind finds the instrument.
+
+A scope or meter has no output to turn off, so only 2 and 7 apply. **They show that Beamfind identifies
+and finds it, and no more.** Compare each reading you'll rely on with a known signal. For a meter, check
+the leads before any call, and check each way into and out of current measurement separately, on a
+circuit that can take being closed or opened. Until then, don't trust its current switching.
 
 ## 1. Research the family
 
@@ -34,7 +127,7 @@ separate list of questions for the bench.
 
 Have a person at the bench check the wiring, identify the stop action and verify all switchable
 outputs off. Keep them off throughout the probe. The person stops the service and socket first so
-the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#trying-a-change-on-the-bench) for the service steps.
+the probe has sole access. See [DEVELOPMENT.md](DEVELOPMENT.md#clocks-and-other-tools) for the service steps.
 
 Match the USB IDs and USB serial to the intended device. Check the maker, model, instrument serial
 and firmware in `*IDN?` before any settings change. Record the exact queries and replies,
@@ -42,17 +135,14 @@ including panel mode and any errors. Record line endings separately where they m
 replies drop a trailing LF (`src/beamfind/transports/usbtmc.py`). Check how control returns to the panel. Stop on
 a mismatch or uncertain output state. Never assume a clear is safe after a missing reply.
 
-Read the probe docstrings. Both tools support `--dry-run` without opening a device. Use their
-checks as examples when writing a probe for another family.
+That probe talks only to a Keithley 2220 or 2230. For another family, write one for the person to review
+and run, and wait for its report before you mark any query verified, `*IDN?` included. Read the docstring
+of `tools/probe_2230.py`, and use its checks as examples. `--dry-run` prints its plan without opening a device. It checks the master and
+measured channel voltages. It tries catalog queries in their exact wire forms. It also selects
+channels, enters and leaves remote and can write back selected settings it just read. It never
+enables a channel.
 
-- `tools/probe_2230.py` checks the master and measured channel voltages. It tries catalog queries
-  in their exact wire forms. It also selects channels, enters and leaves remote and can write back
-  selected settings it just read. It never enables a channel.
-- `tools/probe_mso2000.py` checks only `DATa:ENCdg?` and each analog channel's `CH<n>:POSition?`
-  after identity (Tek programmer manual 077-0738-00, pp. 2-127 and 2-102). It leaves settings
-  alone and stops on a bad reply without retrying or clearing the scope.
-
-Both mask serials by default. Inspect the report and any logs before sharing. Blank every serial,
+It masks serials by default. Inspect the report and any logs before sharing. Blank every serial,
 including the one inside the identity reply. Keep reports made with `--keep-serials` private.
 
 ## 3. Split the code by equipment class, family and model
@@ -90,7 +180,39 @@ For other names the bench file can use, declare a tuple of unique driver names i
   `tek_mso2000`. It translates the shared hooks into Tek commands and decodes the replies.
 - `src/beamfind/instruments/fluke45.py` defines `Fluke45Family(MeterDriver)`, model `fluke45`.
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
-  serial protocol and picks the command profile from the identified `MeterModelRow`.
+  serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
+  family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
+  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
+
+### Files for a private driver
+
+A driver that isn't part of Beamfind goes in `~/.config/beamfind/instruments/`, beside the bench file. For
+a meter called `my_meter`, use:
+
+- **`my_meter.py`,** the driver. Give it a `model` name that no other driver has, and `models` of its own,
+  with `bench_checked` empty and `checked_text = None`: a subclass otherwise inherits the bench
+  checks of its family. The file's name has to be a valid Python name. Every `.py` file in the folder has to define a
+  driver, unless its name starts with a dot.
+- **`my_meter.json`,** the catalog. Set `catalog_file` to its name. Beamfind looks for it in its own
+  `catalogs/` folder, so also override the classmethod `catalog_path` to return the path beside the
+  driver.
+- **`my_meter.index.json`,** the command index, which `command_search` reads. Its name comes from the
+  catalog's.
+
+An instrument on `usbtmc` that Beamfind doesn't know also needs a line in the udev rule
+([section 10](#10-keep-the-untested-notice-accurate)).
+
+### Meter families
+
+Subclass `MeterDriver`. Use a `MeterModelRow` for each model, naming its `profile`. Declare `current_jacks`,
+the words the bench file's `current_jack` may say. A meter on a serial cable also needs what
+[Find a serial instrument](#find-a-serial-instrument) says.
+
+**The current-path rules know two profiles, `dmm4020` and `fluke45`.** A new one passes the class's
+check, but `judge` in `src/beamfind/meter/effects.py` then treats every change as needing approval, and
+`meter_current_path` can't name the profile. So a new profile needs rules of its own in that file and in
+the tool's arguments (`src/beamfind/meter/driver.py`), with tests. Until it has them, refuse every change of
+setting and only read. Never borrow another meter's 10 A exceptions.
 
 ### Generator families
 
@@ -108,7 +230,7 @@ The configured channels select the first matching row even before identification
 The class checks the identified row against that selection.
 Specialize `load_problem`, `minimum_amplitude`, `displayed_levels`
 and `readback_errors` for the model's display and rounding. Verify that the settled peaks of
-every supported mode fit the class's [peak calculation](README.md#using-the-generator).
+every supported mode fit the class's [peak calculation](guide/generator.md#using-the-generator).
 
 Implement the synchronous `GeneratorHooks` in `generator/hooks.py`. Keep command spellings,
 reply formats and recovery procedures in the family and its transport. For example,
@@ -285,6 +407,16 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
 - Subclass the row for model differences. `SupplyRow` adds `layout`. `ScopeModelRow` includes
   analog channel count, bandwidth and record lengths.
 
+**When you add a model to a family Beamfind has,** change these with it:
+
+- its table in [INSTRUMENTS.md](INSTRUMENTS.md);
+- the models in `src/beamfind/guides/setup.md`, if it lists the family's. For a load it does, and setup
+  turns away any model it doesn't name;
+- the family's tests of its ratings and its notice, first. Some count the rows:
+  `tests/instruments/test_owon_oel.py` expects 21;
+- for a new USBTMC product ID, the udev rule ([section 10](#10-keep-the-untested-notice-accurate)). A
+  serial instrument has no `pid`: check the USB IDs of its cable or port, and that the service can open it.
+
 ### Find a serial instrument
 
 For `transport_kind = "serial"` the Fluke family leaves the driver `vid` and row `pid` unset
@@ -298,6 +430,10 @@ matches, even two ports on one adapter. Never remember the node number between o
 and read/write access when it can check them. Only the instrument can supply its identity.
 Use `line_settings_for(unit)` and the family's `line_framing` in `open_transport`. Provide a
 `SimLineDevice` for the same serial path in simulation (section 6).
+
+**For a new serial family, set `clear_byte=None` in `line_framing`.** The default sends Ctrl-C on each open,
+before `*IDN?`, and only the Fluke 45 family may do that. `LineFraming`'s other defaults are the Fluke's
+too, so check the line ending, prompts and longest line.
 
 **A cable with no USB serial number** can be found by the USB port it's plugged in to. Set
 `allow_usb_port = True`, and the bench file then takes `usb_port`, such as `1-2`, in place of
@@ -355,6 +491,19 @@ snapshot, or `None` if it didn't read, for instance because a turn-off is waitin
 false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
 as off as unknown.
 
+The snapshot goes when the instrument can't be reached. Without more, a driver with outputs then
+keeps the bench busy. To let a restart go ahead, do both of these:
+
+- Give `ctx.unit.read_outputs({name: "on" | "off" | "unknown"})` each fresh reading of an output as
+  you store it. A reading of on counts at once. A reading of off counts when the call ends, unless
+  you have reported that output unknown by then, so report one whose reply is in doubt as unknown.
+  Report a reading of on that you don't store too. A commit that can energize counts as on by itself.
+- While `state.unreachable`, leave the outputs and the health out of `busy_reasons`. Keep the timer's
+  reasons.
+
+The idle check then refuses for each output in `state.maybe_on`, and otherwise says that the
+instrument's outputs are unknown.
+
 ### Decide what turn-off must do
 
 Set `output_bearing=True` if the instrument has outputs to switch off. In
@@ -385,7 +534,7 @@ It bypasses leases, drain and quarantine. Keep identity checks in place.
 Meters have `output_bearing=False`. They have no output-off tool and `bench_safe` skips them.
 Keep the meter's current path checks in `src/beamfind/meter/effects.py`. Resistance,
 continuity and diode measuring current is CONFIGURE. Use the marked current path tool for
-entering or leaving current except where the [10 A rules](README.md#using-the-meter) apply.
+entering or leaving current except where the [10 A rules](guide/meter.md#using-the-meter) apply.
 
 Scopes require `output_bearing=False`. Describe fixed signals through `outputs_inventory()`. The
 Tek PROBE COMP signal stays on even after `bench_safe` (Tek user manual 077-0724-00, p. 38). A
@@ -620,7 +769,8 @@ to rebind, add or delete class attributes.
 Test invalid classes too. See `tests/instruments/test_base.py` and
 `tests/scope/test_driver_layer.py`. To check a test configuration, run
 `uv run beamfindd --check --config PATH`. This builds the app, including drivers, catalogs and
-registry, without opening a device (`src/beamfind/daemon.py`).
+registry, without opening a device (`src/beamfind/daemon.py`). It runs each driver's code, so review a new
+driver first.
 
 ## 9. Handle limits for families that have them
 
@@ -718,7 +868,7 @@ and layout in the table. Add or correct rows for different names or product IDs.
 Seeing the name establishes only `name_seen`. For example, in `KEITHLEY_ROWS` the 2230G-30-1 name
 has been seen but its firmware remains unchecked. Add a version to `bench_checked` only after
 bench verification. List every checked model and firmware combination in `checked_text`, or use
-`None` if there are none.
+`None` if there are none. The two have to agree, so change them and the notice tests together.
 
 ## 11. Leave hardware and approvals to the person at the bench
 
@@ -740,7 +890,7 @@ examples and tests.
 
 ## 13. Submit the pull request
 
-- Link the issue you opened first (see [Contributing](README.md#contributing)).
+- Link the issue you opened first (see [Contributing](CONTRIBUTING.md#contributing)).
 - Include the output of all four checks and the probe report with serials blanked.
 - List the catalog forms verified, the model and firmware and what remains refused.
 - Include the `SIM_ASSUMPTIONS` entries and identify what still needs a bench check.

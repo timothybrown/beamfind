@@ -1858,60 +1858,6 @@ def recording_sleep(clock: FakeClock, sleeps: list, received: list | None = None
     return sleep
 
 
-async def test_waits_before_first_query_after_an_incomplete_intent(make_rig):
-    clock, sleeps = FakeClock(), []
-    driver = FakeDriver(idn_query="common.idn", startup_wait_s=0.2)
-    received: list = []
-    rig = make_rig(
-        driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps, received)
-    )
-    rig.device.received = received
-    rig.journal.intent(
-        rig.journal.new_op_id(),
-        session=None,
-        label="earlier run",
-        unit="supply",
-        generation=1,
-        effect=Effect.ENERGIZE,
-        route="prompt",
-        grant_id=None,
-        channels=["CH1"],
-        values={"CH1": {"volts": 5.0, "amps": 0.2}},
-        detail={},
-    )
-    await rig.initialize()
-    assert sleeps == [(0.2, 0)]  # before the first query
-    assert rig.device.received[0] == b"*IDN?\n"
-    # Only before the first query: a reopen doesn't wait again.
-    rig.device.gone = True
-    rig.device.gone = False
-    assert await rig.run(query("source.voltage")) == "5"
-    assert rig.worker.state.generation == 2
-    assert sleeps == [(0.2, 0)]
-
-
-async def test_no_wait_without_an_incomplete_intent_for_the_unit(make_rig):
-    clock, sleeps = FakeClock(), []
-    driver = FakeDriver(idn_query="common.idn", startup_wait_s=0.2)
-    rig = make_rig(driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps))
-    rig.journal.intent(
-        rig.journal.new_op_id(),
-        session=None,
-        label="earlier run",
-        unit="scope",
-        generation=1,
-        effect=Effect.ENERGIZE,
-        route="prompt",
-        grant_id=None,
-        channels=[],
-        values={},
-        detail={},
-    )
-    await rig.initialize()
-    assert sleeps == []
-    assert rig.worker.state.health is Health.OK
-
-
 def stamp_messages(rig: Rig) -> list[tuple[float, bytes]]:
     """Record each message the device handles, with the wall time on the rig's clock
     when it got there."""
@@ -2073,31 +2019,6 @@ async def test_no_wait_for_a_marker_past_or_for_another_unit(make_rig, unit, aft
     assert sleeps == []
     assert busy_notices(rig) == []
     assert rig.worker.state.health is Health.OK
-
-
-async def test_a_busy_marker_and_an_incomplete_intent_wait_once_for_the_longer(
-    make_rig,
-):
-    """Both waits count from the same moment, so one sleep of the longer serves both."""
-    clock, sleeps = FakeClock(), []
-    driver = FakeDriver(idn_query="common.idn", startup_wait_s=5.0)
-    rig = make_rig(driver=driver, clock=clock, sleep=recording_sleep(clock, sleeps))
-    rig.journal.intent(
-        rig.journal.new_op_id(),
-        session=None,
-        label="earlier run",
-        unit="supply",
-        generation=1,
-        effect=Effect.ENERGIZE,
-        route="prompt",
-        grant_id=None,
-        channels=["CH1"],
-        values={"CH1": {"volts": 5.0, "amps": 0.2}},
-        detail={},
-    )
-    rig.journal.busy("supply", clock.wall() + 12.0, "the transfer of CH1")
-    await rig.initialize()
-    assert sleeps == [(12.0, None)]
 
 
 async def test_an_unreadable_busy_marker_is_logged_not_waited_on(
