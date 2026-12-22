@@ -1,8 +1,8 @@
 # Contributing
 
-**Tell us how it goes.** Issues are welcome: bugs, questions, and [reports of how it behaves on your instruments](https://github.com/timothybrown/beamfind/issues/new/choose). Remove serial numbers first.
+**Report a safety or security problem privately,** never in a public issue. See [SECURITY.md](SECURITY.md).
 
-**Report a safety problem privately.** See [SECURITY.md](SECURITY.md).
+**Tell us how it goes.** Issues are welcome for anything else: bugs, questions, and [reports of how it behaves on your instruments](https://github.com/timothybrown/beamfind/issues/new/choose). Remove serial numbers first.
 
 **Open an issue before a pull request.** Beamfind is built around one bench and its safety model is strict, so a change is easier to agree on before it's written. For a new instrument, start with [DRIVERS.md](DRIVERS.md).
 
