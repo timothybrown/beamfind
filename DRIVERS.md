@@ -182,7 +182,8 @@ For other names the bench file can use, declare a tuple of unique driver names i
   The class in `src/beamfind/meter/driver.py` owns the four tools. The family implements the
   serial protocol and picks the command profile from the identified `MeterModelRow`. Every meter
   family must have the five hooks the tools call: `read_sample`, `status_details`, `jack_status`,
-  `configure_in` and `current_path_in`. `MeterDriver.check_class` refuses a family without one.
+  `configure_in` and `current_path_in`, as `MeterDriver` declares them. `check_driver` refuses a
+  family without one.
 
 ### Files for a private driver
 
@@ -758,13 +759,14 @@ run all four checks in [CLAUDE.md](CLAUDE.md) and read the results.
 
 Call `check_driver` on the family class in tests. The loader checks every driver before use and
 `Driver.__init__` checks again. See `src/beamfind/instruments/base.py` for the checks on
-attributes, rows, hook signatures, tools and their models. Leave `tool_specs` and `write_sequence`
-to the base.
+attributes, rows, hook signatures, tools and their models. Each hook must be callable as `Driver`
+or its equipment class declares it, so read its signature there. For a generator or a load, that's
+its `hooks.py`. If a mixin supplies hooks, list it before the equipment class. Leave `tool_specs`
+and `write_sequence` to the base.
 
 For family rules, define `check_class(cls)` as a `@classmethod`. Raise `TypeError` naming the
 problem. Each layer's check runs, families first, then the framework and equipment classes. A
-family cannot skip scope checks. Only inspect the class. The framework rejects and undoes attempts
-to rebind, add or delete class attributes.
+family cannot skip scope checks. Only inspect the class in `check_class`; don't change it.
 
 Test invalid classes too. See `tests/instruments/test_base.py` and
 `tests/scope/test_driver_layer.py`. To check a test configuration, run

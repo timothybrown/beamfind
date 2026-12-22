@@ -459,6 +459,19 @@ def _read_setting(reply: str) -> tuple[float | None, Bounds | None]:
     return value, _reading_bounds(reply) if value else None
 
 
+def _reads_as(saved: float, read: float | None, bounds: Bounds | None) -> bool:
+    """Whether a reading can be the setup's ``saved`` value. SET? can retain digits
+    that the individual query rounds away. The bounds are magnitudes, with unequal
+    steps at powers of 1000."""
+    if read is None or saved == read:
+        return saved == read
+    return (
+        bounds is not None
+        and (saved < 0) == (read < 0)
+        and bounds[0] <= abs(Fraction(str(saved))) <= bounds[1]
+    )
+
+
 def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | None:
     """Project the possible input scales onto each reading's interval."""
     sl, sh = scale_bounds
@@ -2075,12 +2088,34 @@ class TekMSO2000Family(ScopeDriver):
         come once, and the run state must come, or there's nothing to force."""
         return _learn_check(text, learn_headers(self.catalog_path()))
 
+    def _resend_offsets(
+        self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
+    ) -> list[str]:
+        # The saved text sends OFFS before SCA, so the scope clips it to the reset
+        # scale's limit (1.5 V became 1 V on 2026-12-22).
+        targets = dict(check.targets)
+        sent = []
+        for ch, channel in after.channels.items():
+            saved, read = targets.get(f":{ch}:OFFS"), channel.offset_v
+            if saved is None or read is None:
+                continue
+            if _reads_as(saved, read, channel.reported_offset):
+                continue
+            try:
+                self._check_live_offset(ctx, ch, saved)
+                ctx.send(
+                    "channel.offset", {"x": self._channel(ctx, ch), "volts": saved}
+                )
+            except ToolError:
+                continue  # Refused before it went. The warning still says what differs.
+            sent.append(ch)
+        return sent
+
     def _restore_warnings(
         self, ctx: SequenceContext, check: LearnCheck, after: ScopeStatus
     ) -> list[str]:
-        # A restore can silently clip OFFS before applying gain and scale
-        # (20 V became 2 V on 2026-12-19). Compare with SET?, even when
-        # before and after agree. Each channel keeps its own trigger level.
+        # Compare with SET?, even when before and after agree. Each channel
+        # keeps its own trigger level.
         targets = dict(check.targets)
         warnings = []
 
@@ -2092,16 +2127,7 @@ class TekMSO2000Family(ScopeDriver):
             unit: str = "",
         ) -> None:
             saved = targets.get(path)
-            if saved is None or saved == read:
-                return
-            # SET? can retain digits that the individual query rounds away.
-            # The bounds are magnitudes, with unequal steps at powers of 1000.
-            if (
-                read is not None
-                and bounds is not None
-                and (saved < 0) == (read < 0)
-                and bounds[0] <= abs(Fraction(str(saved))) <= bounds[1]
-            ):
+            if saved is None or _reads_as(saved, read, bounds):
                 return
 
             def display(value: float) -> str:

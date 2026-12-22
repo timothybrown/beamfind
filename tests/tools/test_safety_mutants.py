@@ -615,7 +615,9 @@ def _asserts_in(node: str) -> str:
     check = re.split(r"[][]", test)[1]
     texts = [p.read_text() for p in (safety_mutants.REPO / "tests").rglob("*.py")]
     [found] = [
-        t for t in texts if re.search(rf"^(async )?def {check}\(", t, re.MULTILINE)
+        t
+        for t in texts
+        if re.search(rf"^(async )?def (check_)?{check}\(", t, re.MULTILINE)
     ]
     return found
 

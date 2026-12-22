@@ -88,8 +88,8 @@ def test_check_class_refuses_a_concrete_model_or_outputs():
         # The bench file's current_jack is checked against the family's words.
         ({"current_jacks": frozenset()}, "current_jacks must be a non-empty"),
         # The tools call these, so a family without one never loads.
-        ({"read_sample": None}, "must implement read_sample"),
-        ({"configure_in": None}, "must implement configure_in"),
+        ({"read_sample": MeterDriver.read_sample}, "must implement read_sample"),
+        ({"configure_in": lambda self, ctx: None}, "configure_in must take"),
         # The class's own policy stays the class's.
         ({"validate_unit": lambda self, unit: None}, "overrides validate_unit"),
     ):
