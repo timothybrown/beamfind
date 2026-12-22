@@ -43,6 +43,7 @@ class ExampleFamily(LoadDriver):
     line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
     trip_time = "a second"
     trips_at_level = frozenset({"volts", "amps"})
+    off_lag_s = 1.0
     cc_margin_steps = 1
 
     @classmethod
@@ -259,11 +260,11 @@ def test_opening_sentences_fit_and_never_say_unit(load_unit):
             assert "timer" in words and "shut itself off" in words
             assert words.index("keep drawing") < words.index("input_off")
             assert words.index("input_off") < words.index("bench_safe")
-            assert words.index("bench_safe") < words.index("shutoff warning")
+            assert words.index("bench_safe") < words.index("shut itself off")
             assert (
-                words.index("shutoff warning")
+                words.index("shut itself off")
+                < words.index("power switch")
                 < words.index("input_on")
-                < words.index("prompt")
             )
 
 
@@ -445,20 +446,6 @@ FREELY = "With the input on, this session may set"
             f"{FREELY} up to 1.5 W without asking.",
             1,
         ),
-        ({"tripped": ["ocp"]}, "The load previously shut off for high current.", 1),
-        ({"tripped": ["ocp"]}, "Turning it on clears that warning.", 2),
-        ({"tripped": ["ovp", "opp"]}, "Turning it on clears those warnings.", 2),
-        ({"unread": ["ocp"]}, "Beamfind couldn't read the high-current warning.", 1),
-        (
-            {"unread": ["ocp"]},
-            "Turning the input on clears that warning if present.",
-            2,
-        ),
-        (
-            {"unread": ["ovp", "ocp"]},
-            "Beamfind couldn't read the high-voltage and high-current warnings.",
-            1,
-        ),
         (
             {"policy": LIMITS, "levels": Levels(150.0, 20.0, 300.0)},
             "The bench uses the L1's 300 W rating.",
@@ -475,8 +462,6 @@ def test_the_notes_are_written_by_the_server(changes, line, place):
         "levels": Levels(6.0, 0.25, 1.5),
         "allowed": (0, 0.249),
         "timer_s": 60.0,
-        "tripped": [],
-        "unread": [],
         "trip_time": "a second",
         "at_level": {"volts", "amps"},
     }

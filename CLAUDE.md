@@ -36,7 +36,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 We're controlling bench test equipment, not a nuclear reactor. Perfect is the enemy of done. These tenets are the maintainer's: suggest a change to them, but don't make one.
 
 1. **Test what would hurt:** power let out without approval, a blocked turn-off, unknown reported as off, a valid request refused, or wrong data.
-2. **Keep each test narrow and specific:** one test for each kind of mistake. Another example of the same mistake is another set of inputs to that test, not more steps in it.
+2. **Keep each test narrow and specific:** one test for each kind of mistake. Another example of the same mistake is another set of inputs to that test, not more steps in it. Before you add a test, plant its mistake and check that nothing already there catches it. Before you remove one, plant its mistake and check that a test that stays does.
 3. **A review finding doesn't need a new test by itself.** Add one only when the first tenet applies.
 4. **Test shared behavior once,** in the shared tests or the class's conformance checks, not again for each instrument.
 5. **Give every task a test budget,** counted in test functions and set before the task starts. Going over it means merging tests, or saying why in one line. A longer test doesn't save budget: one over about 45 lines needs a reason too.

@@ -13,9 +13,9 @@ Nothing here talks to a load or knows a family's commands.
 """
 
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
 from typing import Final
 
 from beamfind.config import ChannelLimit
@@ -32,7 +32,7 @@ from beamfind.load.limits import (
     rating_problems,
     with_symbol,
 )
-from beamfind.load.types import Mode
+from beamfind.load.types import TRIPS, Mode
 
 # The timer a preview proposes when none is asked for.
 DEFAULT_TIMER_S: Final = 600
@@ -175,15 +175,53 @@ def proposed_volts(volts: float) -> Decimal | None:
     return _with_margin(read, "volts") if read >= SOURCE_V else None
 
 
-def proposed_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
-    """The most amps to propose, from the current the mode implies at this voltage.
-    None where nothing implies one: the bench limit then."""
+def _implied_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
+    """The current that the setting implies at this voltage, or None if it implies
+    none."""
     value, read = _decimal(setpoint), _decimal(volts)
     if mode == "cc" or (mode == "cp" and not value):  # no power is no current
-        return _with_margin(value, "amps")
+        return value
     if mode == "cv" or read < SOURCE_V:
         return None
-    return _with_margin(read / value if mode == "cr" else value / read, "amps")
+    return read / value if mode == "cr" else value / read
+
+
+def _to_step(row: LoadModelRow, amps: Decimal, rounding: str) -> float:
+    tick = _decimal(step_of(row, "amps"))
+    return float((amps / tick).to_integral_value(rounding) * tick)
+
+
+def proposed_amps(
+    row: LoadModelRow, mode: Mode, setpoint: float, volts: float
+) -> float | None:
+    """The most amps to propose, from the current the mode implies at this voltage. It
+    is rounded up to the load's step, which keeps the whole margin. None where nothing
+    implies one: the bench limit then."""
+    implied = _implied_amps(mode, setpoint, volts)
+    if implied is None:
+        return None
+    return _to_step(row, _with_margin(implied, "amps"), ROUND_CEILING)
+
+
+def tight_amps_note(
+    row: LoadModelRow, mode: Mode, setpoint: float, volts: float, max_amps: float
+) -> str | None:
+    """A warning if ``max_amps`` is under a tenth above the current that the setting
+    implies, or None. The current can pass a level that close as it rises. The
+    preview's own proposal warns only if a bench limit or a grant holds it lower."""
+    implied = _implied_amps(mode, setpoint, volts)
+    if implied is None:
+        return None
+    least = implied * (1 + _MARGIN)
+    if _decimal(max_amps) >= least:
+        return None
+    shown = with_symbol("amps", _to_step(row, implied, ROUND_HALF_EVEN))
+    room = with_symbol("amps", _to_step(row, least, ROUND_CEILING))
+    return (
+        "The load may shut itself off as it turns on: max_amps is"
+        f" {with_symbol('amps', max_amps)}, less than {_MARGIN:.0%} above the {shown}"
+        f" that this setting implies. At least {room} leaves more room."
+    )
 
 
 def clipped(row: LoadModelRow, quantity: str, *bounds: float | Decimal | None) -> float:
@@ -203,6 +241,25 @@ def _listed(words: Collection[str], join: str = "and") -> str:
 def high(flags: Collection[str]) -> str:
     """What these warnings report: "high current and high voltage"."""
     return _listed([f"high {_HIGH[flag]}" for flag in flags])
+
+
+def trips_in(flags: Mapping[str, bool | None]) -> list[str]:
+    """The trip flags that read set."""
+    return [flag for flag, state in flags.items() if state]
+
+
+def shutoff_problem(flags: Mapping[str, bool | None]) -> str | None:
+    """Why these trip flags don't allow a turn-on, or None if all three read clear. A
+    turn-on seldom clears a trip but it can, so a flag that wasn't read is refused
+    too: a load that shut itself off never starts again unseen."""
+    if tripped := trips_in(flags):
+        return (
+            f"The load shut itself off for {high(tripped)}. Switch it off and on at its"
+            " power switch, then try again."
+        )
+    if any(flags.get(flag) is None for flag in TRIPS):
+        return "Beamfind couldn't read whether the load had shut itself off. Try again."
+    return None
 
 
 def _shuts_off(levels: Levels, at_level: Collection[str]) -> str:
@@ -250,26 +307,6 @@ def _turns_on(mode: Mode, setpoint: float) -> str:
     }[mode]
 
 
-def _warnings(tripped: Collection[str], unread: Collection[str]) -> list[str]:
-    """What turning on would clear: only the user's own approval does that."""
-    notes = []
-    if tripped:
-        those = "that warning" if len(tripped) == 1 else "those warnings"
-        notes += [
-            f"The load previously shut off for {high(tripped)}.",
-            f"Turning it on clears {those}.",
-        ]
-    if unread:
-        names = _listed([f"high-{_HIGH[flag]}" for flag in unread])
-        one = len(unread) == 1
-        those = "that warning if" if one else "any of those warnings that are"
-        notes += [
-            f"Beamfind couldn't read the {names} warning{'' if one else 's'}.",
-            f"Turning the input on clears {those} present.",
-        ]
-    return notes
-
-
 def _may_set(mode: Mode, allowed: tuple[float, float]) -> list[str]:
     """What the session may change while the input is on. In cv and cr the setting
     doesn't bound the current, so a second note says what can."""
@@ -307,8 +344,6 @@ def input_on_notes(
     timer_s: float | str,
     *,
     allowed: tuple[float, float],
-    tripped: Collection[str],
-    unread: Collection[str],
     trip_time: str,
     at_level: Collection[str],
 ) -> list[str]:
@@ -316,7 +351,6 @@ def input_on_notes(
     first. ``allowed`` is what a live change is checked against."""
     return [
         _turns_on(mode, setpoint),
-        *_warnings(tripped, unread),
         *_may_set(mode, allowed),
         _shuts_off(levels, at_level),
         f"Shutoff can take {trip_time}.",

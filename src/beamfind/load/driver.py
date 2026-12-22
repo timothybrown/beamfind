@@ -55,9 +55,12 @@ from beamfind.load.approval import (
     input_on_notes,
     proposed_amps,
     proposed_volts,
+    shutoff_problem,
     source_problem,
     step_of,
+    tight_amps_note,
     trip_levels,
+    trips_in,
 )
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
@@ -145,6 +148,13 @@ PANEL_HAS_CONTROL = (
 NOT_SENT = "Beamfind didn't send the turn-on."
 AFTER_STOP = "try again once the turn-off has finished"
 CHECK_IT = "Check it at the panel."
+# How often the class reads an input that should read off soon (``_wait_for_off``). A
+# tripped load took 0.5 to 1.2 s to answer off (the bench, 2026-12-22), so this is soon
+# enough, and it leaves few reads for a turn-off to find under way.
+OFF_READ_S = 0.2
+# How often it looks for a waiting turn-off between those reads, so that none waits
+# longer for the wait than for a read (2026-12-22).
+STOP_LOOK_S = 0.05
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -173,13 +183,6 @@ class Unconfirmed(ToolError):
     """The turn-on went out and then the link failed, so the input is unknown."""
 
 
-def _latched(flags: Mapping[str, bool | None]) -> tuple[list[str], list[str]]:
-    """The trip flags that read set, and those that couldn't be read. Turning the
-    input on clears a trip, so with either only the user's own approval does it."""
-    tripped = [flag for flag, state in flags.items() if state]
-    return tripped, [flag for flag, state in flags.items() if state is None]
-
-
 @dataclass(frozen=True)
 class TurnOn:
     """A turn-on that passed every check, as its commit approves it."""
@@ -189,8 +192,6 @@ class TurnOn:
     step: float  # the setpoint's
     levels: Levels
     plan: TimerPlan
-    clears: list[str]  # the trip flags that turning on clears
-    unread: list[str]  # those that couldn't be read
 
 
 @equipment_class
@@ -257,11 +258,13 @@ class LoadDriver(LoadHooks, Driver):
         if (
             not getattr(cls, "trip_time", "")
             or not isinstance(getattr(cls, "trips_at_level", None), frozenset)
+            or getattr(cls, "off_lag_s", 0) <= 0
             or getattr(cls, "cc_margin_steps", 0) < 1
         ):
             raise TypeError(
-                "set trip_time in words, trips_at_level, and cc_margin_steps to 1 or"
-                " more, since a load may trip at its current level"
+                "set trip_time in words, trips_at_level, off_lag_s in seconds, and"
+                " cc_margin_steps to 1 or more, since a load may trip at its current"
+                " level"
             )
         for name in LoadHooks.__abstractmethods__:
             method = inspect.getattr_static(cls, name)
@@ -404,14 +407,34 @@ class LoadDriver(LoadHooks, Driver):
     def _record_trips(
         self, ctx: SequenceContext, flags: dict[str, bool | None]
     ) -> None:
+        """Every reading of the trip flags comes here. One that is set ends the cover,
+        whatever the input reads: the load has shut itself off, or will read off soon."""
+        if trips_in(flags):
+            self._end_cover()
         for flag, active in flags.items():
             if active is None:
                 continue
             self._notice(
                 ctx,
                 self._reported(flag),
-                ". Turning the input on again clears the warning." if active else None,
+                ". Switch the load off and on at its power switch before you turn its"
+                " input on again."
+                if active
+                else None,
             )
+
+    def _note_trips(
+        self, ctx: SequenceContext, sample: Measurements | None, when: str = ""
+    ) -> list[str]:
+        """Record what a turn-on or a change did to the trip flags, and return those
+        set. The way back from a trip is said here, before anything that can fail."""
+        if sample is None:
+            return []
+        self._record_trips(ctx, sample.trip_flags)
+        if tripped := trips_in(sample.trip_flags):
+            again = f"To use it again, {self._way_back_on(ctx)}."
+            ctx.note(f"The load reported {high(tripped)}{when}. {again}")
+        return tripped
 
     def _reported(self, flag: str) -> str:
         """How the notice about one of the load's warnings begins, with the panel's
@@ -1300,7 +1323,7 @@ class LoadDriver(LoadHooks, Driver):
                 "watts": sample.watts,
             }
             result.trip_flags = sample.trip_flags
-        if result.input == "on" and _latched(result.trip_flags)[0]:
+        if result.input == "on" and trips_in(result.trip_flags):
             # It can have shut off since its first reading.
             result.input, local = self._ask(ctx)
             if local:
@@ -1521,8 +1544,16 @@ class LoadDriver(LoadHooks, Driver):
             " new grant with bench_arm",
         )
 
-    def _way_back_on(self) -> str:
+    def _way_back_on(self, ctx: SequenceContext | None = None) -> str:
+        """The way to a new approval. With ``ctx``, and a trip on record, that takes the
+        load's power switch first: nothing sent to it is sure to clear a trip."""
         unit = self.unit.name
+        trips = tuple(self._reported(flag) for flag in TRIPS)
+        if ctx is not None and any(n.startswith(trips) for n in ctx.unit.notices):
+            return (
+                f"turn {INPUT} off with {unit}_input_off, switch the load off and on at"
+                f" its power switch, then start again with {unit}_preview_input_on"
+            )
         return (
             f"turn it off with {unit}_input_off, then get a new approval with"
             f" {unit}_preview_input_on and {unit}_input_on"
@@ -1534,7 +1565,7 @@ class LoadDriver(LoadHooks, Driver):
             raise ToolError(
                 f"{self.unit.name} {INPUT} is on and {why}, so nothing was changed.",
                 unit=self.unit.name,
-                next_step=self._way_back_on(),
+                next_step=self._way_back_on(ctx),
             )
         return cover.envelope
 
@@ -1558,6 +1589,8 @@ class LoadDriver(LoadHooks, Driver):
             return " ".join(problems)
         if sample := self.read_measurements(ctx):
             self._record_trips(ctx, sample.trip_flags)
+            if tripped := trips_in(sample.trip_flags):
+                return f"The load reported {high(tripped)}."
         return None
 
     def _change_live(
@@ -1604,7 +1637,7 @@ class LoadDriver(LoadHooks, Driver):
             raise ToolError(
                 f"{surprise} No setting was sent, and the approval has ended.",
                 unit=unit,
-                next_step=self._way_back_on(),
+                next_step=self._way_back_on(ctx),
             )
         self._require_cover(ctx, arming)  # it can have ended during those reads
         if ctx.turn_off_waiting:
@@ -1617,21 +1650,21 @@ class LoadDriver(LoadHooks, Driver):
             live = self._confirm_change(ctx)
         except BaseException as error:
             self._end_cover()
-            error.add_note(f"The approval has ended: {self._way_back_on()}.")
+            error.add_note(f"The approval has ended: {self._way_back_on(ctx)}.")
             raise
         return ConfigureResult(mode=approved.mode, setpoint=readback, input=live)
 
     def _confirm_change(self, ctx: SequenceContext) -> OutputState:
         """Read what a live change did. The cover stands only if the input reads on and
-        no shutoff warning is set. A waiting turn-off comes before these reads."""
+        no shutoff warning is set. A waiting turn-off comes before each of these reads."""
         live: OutputState = "unknown"
         local, waiting, tripped = False, False, []
         try:
             with ctx.optional_io([]):
-                if sample := self.read_measurements(ctx):
-                    self._record_trips(ctx, sample.trip_flags)
-                    tripped, _ = _latched(sample.trip_flags)
+                tripped = self._note_trips(ctx, self.read_measurements(ctx))
                 live, local = self._ask(ctx)
+                if tripped:
+                    live, local = self._wait_for_off(ctx, live, local)
         except TurnOffFirst:
             waiting = True
             self._record(ctx, live)
@@ -1643,19 +1676,16 @@ class LoadDriver(LoadHooks, Driver):
         if live == "on" and not tripped:
             return live
         self._end_cover()
-        if tripped:
-            ctx.note(f"The load reported {high(tripped)}.")
         if waiting:
             ctx.note(
                 "A turn-off is waiting, so the input wasn't read after the change."
             )
         else:
-            self._note_unless_on(ctx, live, "change", tripped=bool(tripped))
-        way = {
-            "on": f": {self._way_back_on()}",
-            "off": f". To turn it on again, start with {self.unit.name}_preview_input_on",
-        }
-        ctx.note(f"The approval has ended{way.get(live, '')}.")
+            self._note_reading(ctx, live, "change", tripped=bool(tripped))
+        way = ""
+        if live == "off" and not tripped:
+            way = f" To turn it on again, start with {self.unit.name}_preview_input_on."
+        ctx.note(f"The approval has ended.{way}")
         return live
 
     def _configure(
@@ -1772,9 +1802,7 @@ class LoadDriver(LoadHooks, Driver):
         setpoint: float,
         levels: Levels,
         timer_s: float | str,
-        flags: Mapping[str, bool | None],
     ) -> list[str]:
-        tripped, unread = _latched(flags)
         return input_on_notes(
             self._rated(),
             self.policy(INPUT),
@@ -1783,8 +1811,6 @@ class LoadDriver(LoadHooks, Driver):
             levels,
             timer_s,
             allowed=self._allowed(mode, levels),
-            tripped=tripped,
-            unread=unread,
             trip_time=self.trip_time,
             at_level=self.trips_at_level,
         )
@@ -1804,24 +1830,13 @@ class LoadDriver(LoadHooks, Driver):
         if sample is None:
             raise ToolError(NO_VOLTAGE, unit=unit, next_step=self._check())
         self._record_trips(ctx, sample.trip_flags)
-        clears, unread = _latched(sample.trip_flags)
-        if (clears or unread) and ctx.authority.route != "prompt":
-            raise ToolError(
-                "No turn-on was sent. A shutoff warning is present or unreadable."
-                " Clearing a possible warning needs the user's approval.",
-                unit=unit,
-                next_step=(
-                    f"run {unit}_preview_input_on again and use its arguments with"
-                    f" {unit}_input_on directly"
-                ),
-            )
+        if problem := shutoff_problem(sample.trip_flags):
+            raise ToolError(problem, unit=unit)
         if problem := source_problem(self._rated(), levels, sample.volts):
             raise ToolError(
                 problem, unit=unit, next_step=f"{unit}_preview_input_on proposes one"
             )
-        notes = self._notes_for(
-            args.mode, setpoint, levels, args.timer_s, sample.trip_flags
-        )
+        notes = self._notes_for(args.mode, setpoint, levels, args.timer_s)
         shown = json.dumps(notes, ensure_ascii=False)
         mismatch = (
             "notes must be these lines, word for word and in this order, which the"
@@ -1845,7 +1860,7 @@ class LoadDriver(LoadHooks, Driver):
             plan = self.timer.plan([INPUT], args.timer_s)
         except TimerStopped:
             raise ToolError(self._timer_problem(), unit=unit) from None
-        return TurnOn(args.mode, setpoint, step, levels, plan, clears, unread)
+        return TurnOn(args.mode, setpoint, step, levels, plan)
 
     def _refuse_not_off(self, live: OutputState | None) -> None:
         if live == "on":
@@ -1946,16 +1961,17 @@ class LoadDriver(LoadHooks, Driver):
         levels: Levels,
         op_id: str,
         epoch: int,
-    ) -> InputOnResult:
-        """Read what the turn-on did. Only a reading of on leaves a cover."""
+    ) -> tuple[InputOnResult, Literal["done", "unknown"]]:
+        """Read what the turn-on did, and say how it settles. Only a reading of on
+        leaves a cover and is done, and not beside a trip flag: a change to a tripped
+        load has crashed one (the bench), and its earlier timers still stand."""
         ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
         self._on_for = ctx.authority.session
         try:
             live, local = self._ask(ctx)
             sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
-            tripped, _ = _latched(sample.trip_flags) if sample is not None else ([], [])
-            if tripped:  # after that reading, so only a new one counts
-                live, local = self._ask(ctx)
+            if tripped := self._note_trips(ctx, sample, " at turn-on"):
+                live, local = self._wait_for_off(ctx, live, local)
         except TransportError as error:
             raise self._lost_after_on(error) from error
         if local:
@@ -1974,10 +1990,8 @@ class LoadDriver(LoadHooks, Driver):
         )
         if sample is not None:
             result.readings = sample.values()
-            self._record_trips(ctx, sample.trip_flags)
-        if tripped:
-            ctx.note(f"The load reported {high(tripped)} at turn-on.")
-        if live == "on":
+        done = live == "on" and not tripped
+        if done:
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
                 channel=INPUT,
@@ -1989,21 +2003,45 @@ class LoadDriver(LoadHooks, Driver):
                 envelope=Approved(on.mode, levels),
                 grant_id=grant,
             )
-        self._note_unless_on(ctx, live, "turn-on", tripped=bool(tripped))
-        return result
+        self._note_reading(ctx, live, "turn-on", tripped=bool(tripped))
+        if tripped:
+            ctx.note("The approval has ended.")
+        # Done would drop an earlier timer, and with it a turn-off it has queued.
+        return result, "done" if done and not ctx.turn_off_waiting else "unknown"
 
-    def _note_unless_on(
+    def _wait_for_off(
+        self, ctx: SequenceContext, live: OutputState, local: bool
+    ) -> tuple[OutputState, bool]:
+        """After a trip flag has read set, read the input again until it reads off, for
+        up to ``off_lag_s``: by then the current has stopped, but the load goes on
+        answering on. Return what ``_ask`` last did. A waiting turn-off ends this,
+        between two readings too."""
+        end = ctx.clock() + self.off_lag_s
+        while live != "off" and not local and ctx.clock() < end:
+            due = min(ctx.clock() + OFF_READ_S, end)
+            while (left := due - ctx.clock()) > 0:
+                if ctx.turn_off_waiting:
+                    return live, local
+                self.sleep(min(STOP_LOOK_S, left))
+            try:
+                with ctx.optional_io([]):
+                    live, local = self._ask(ctx)
+            except TurnOffFirst:
+                self._record(ctx, live)
+                break
+        return live, local
+
+    def _note_reading(
         self, ctx: SequenceContext, live: OutputState, after: str, *, tripped: bool
     ) -> None:
-        """Say that the input doesn't read on after a turn-on or a change."""
+        """Say what the input reads after a turn-on or a change, unless it is on as it
+        should be."""
         unit = self.unit.name
-        if live == "off" and not tripped:
-            ctx.note(
-                f"{INPUT} reads off after the {after}. The load may have shut itself off"
-                f" at once: check {unit}_status."
-            )
-        elif live == "off":
-            ctx.note(f"{INPUT} reads off after the {after}.")
+        if live == "off":
+            maybe = f" The load may have shut itself off at once: check {unit}_status."
+            ctx.note(f"{INPUT} reads off after the {after}.{'' if tripped else maybe}")
+        elif live == "on" and tripped:
+            ctx.note(f"{INPUT} still reads on after the {after}.")
         elif live == "unknown":
             ctx.note(
                 f"{INPUT} is unknown after the {after} and may be on. Turn it off with"
@@ -2039,8 +2077,6 @@ class LoadDriver(LoadHooks, Driver):
                     "mode": on.mode,
                     "setpoint": on.setpoint,
                     "levels": asdict(on.levels),
-                    "clears": on.clears,
-                    "unread": on.unread,
                     "timer_s": args.timer_s,
                     "serial": identity.serial,
                     **on.plan.detail(),
@@ -2055,8 +2091,7 @@ class LoadDriver(LoadHooks, Driver):
                 if isinstance(levels, FailedRaise):
                     status, result = "failed", levels
                 else:
-                    result = self._confirm_on(ctx, on, levels, op_id, epoch)
-                    status = "done" if result.outputs[INPUT] == "on" else "unknown"
+                    result, status = self._confirm_on(ctx, on, levels, op_id, epoch)
                     ctx.set_outcome(status, {"outputs": result.outputs})
             return result
         except BaseException:
@@ -2082,19 +2117,11 @@ class LoadDriver(LoadHooks, Driver):
         self,
         call: CallContext,
         args: PreviewInputOnArgs,
-        flags: Mapping[str, bool | None],
         notes: list[str],
         blocked: list[str],
     ) -> tuple[ChannelLimit | None, float | str]:
-        """What a grant leaves for the proposal: its volts and amps, and its time. A
-        call that can clear a trip goes through the prompt, so no grant bounds it."""
+        """What a grant leaves for the proposal: its volts and amps, and its time."""
         timer_s = DEFAULT_TIMER_S if args.timer_s is None else args.timer_s
-        if any(_latched(flags)):
-            notes.append(
-                "A shutoff warning is present or unreadable. Turning on needs the user's"
-                " approval, even with a grant."
-            )
-            return None, timer_s
         grant = self._session_grant(call)
         if grant is None:
             notes.append(
@@ -2132,7 +2159,7 @@ class LoadDriver(LoadHooks, Driver):
         row, limits = self._rated(), self.ceilings(INPUT)
         implied = {
             "volts": proposed_volts(source),
-            "amps": proposed_amps(mode, value, source),
+            "amps": proposed_amps(row, mode, value, source),
         }
         if args.max_volts is None and implied["volts"] is None:
             # The amps too, where nothing implies them. A grant that holds them has its
@@ -2167,8 +2194,7 @@ class LoadDriver(LoadHooks, Driver):
     ) -> InputOnArgs:
         """The call to make for these readings, each value at the load's step. Raise
         for one that ``input_on`` would refuse."""
-        flags = sample.trip_flags
-        grant, timer_s = self._preview_terms(call, args, flags, notes, blocked)
+        grant, timer_s = self._preview_terms(call, args, notes, blocked)
         if sample.volts is None:
             raise ToolError(NO_VOLTAGE)
         value, _ = self._checked_setpoint(mode, setpoint)
@@ -2176,13 +2202,17 @@ class LoadDriver(LoadHooks, Driver):
         self._approved_setpoint(mode, value, levels, grant=grant)
         if problem := source_problem(self._rated(), levels, sample.volts):
             raise ToolError(problem)
+        if tight := tight_amps_note(
+            self._rated(), mode, value, sample.volts, levels.amps
+        ):
+            notes.append(tight)
         return InputOnArgs(
             mode=mode,
             setpoint=value,
             max_volts=levels.volts,
             max_amps=levels.amps,
             timer_s=timer_s,
-            notes=self._notes_for(mode, value, levels, timer_s, flags),
+            notes=self._notes_for(mode, value, levels, timer_s),
         )
 
     def _preview(
@@ -2232,6 +2262,7 @@ class LoadDriver(LoadHooks, Driver):
             return result
         result.readings = sample.values()
         self._record_trips(ctx, sample.trip_flags)
+        blocked.extend(filter(None, [shutoff_problem(sample.trip_flags)]))
         if mode is None or setpoint is None:
             return result
         try:
@@ -2288,7 +2319,8 @@ class LoadDriver(LoadHooks, Driver):
     @tool(name="input_on", title="Turn on the load's input", effect=Effect.ENERGIZE)
     async def input_on(self, call: CallContext, args: InputOnArgs) -> InputOnResult:
         """Turn on the load and allow this session to change its setting within the approved range.
-        Copy every argument from preview_input_on. The input must read off. max_volts
+        Copy every argument from preview_input_on. The input must read off. A load that
+        shut itself off must be switched off and on at its power switch first. max_volts
         and max_amps become the load's own shutoff settings, and so does their product
         in watts, or the bench limit if that is lower. Current can rise higher before
         the load shuts off. Beamfind starts any timer before setup and tries to turn

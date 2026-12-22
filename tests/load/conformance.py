@@ -85,6 +85,7 @@ class Adapter:
     refused: bytes
     switch_short: Callable
     trip_reply: bytes
+    trips_reply: bytes  # the same, with the voltage and the power flags set
     clear_reply: bytes
     unread_flag: bytes  # the same, with one trip flag that is neither on nor off
     zero_level: bytes

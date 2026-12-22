@@ -5,6 +5,7 @@ import pytest
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.owon_oel import OwonOELFamily
 from beamfind.sim.owon_oel import SimOwonOEL
+from beamfind.transports.base import TransportError
 from tests.load.conformance import CHECKS, Adapter, load_rig, run_conformance
 from tests.test_server import text
 
@@ -52,6 +53,7 @@ ADAPTER = Adapter(
     refused=b"ERR\n",
     switch_short=lambda sim: sim.panel_short(),
     trip_reply=b"5.000,0.100,0.500,OFF,ON,OFF\n",
+    trips_reply=b"5.000,0.000,0.000,ON,OFF,ON\n",
     clear_reply=b"5.000,0.000,0.000,OFF,OFF,OFF\n",
     unread_flag=b"5.000,0.000,0.000,OFF,?,OFF\n",
     zero_level=b"0.000\n",
@@ -181,6 +183,27 @@ async def test_a_strange_inp_reply_is_unknown(tmp_path):
             assert not status.is_error, text(status)
             assert status.structured_content["input"] == r.live == "unknown"
             assert r.worker.takeovers() == 0
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "identity, live",
+    [(None, "off"), (b"OWON,OEL1520,1234567,FV:V1.5.0\nOFF\n", "unknown")],
+    ids=["before the identity", "after it too"],
+)
+async def test_only_a_line_from_after_the_identity_casts_doubt(
+    tmp_path, identity, live
+):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        ADAPTER.switch_off(r.sim)
+        with pytest.raises(TransportError):
+            await r.read()
+        # The next call opens the port while the load is still starting.
+        ADAPTER.switch_on(r.sim)
+        r.tap.answers["*IDN?"] = [identity]
+        status = (await r.tool("load_status")).structured_content
+        assert "The load sent 'z' unasked." in status["notes"]
+        assert status["input"] == r.live == live
 
 
 @pytest.mark.anyio

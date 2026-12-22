@@ -1182,6 +1182,7 @@ async def test_digital_restore_changes_in_both_directions(bench):
         edge = await snapshot(client)
         sim.trigger_type = "LOG"
         sim.logic_inputs["D11"] = "LOW"
+        sim.logic_when = "LESST"
         sim.lines["D11"].on = True
         sim.lines["D11"].label = "data"
         sim.turn("D8:THRE", "2")
@@ -1197,24 +1198,34 @@ async def test_digital_restore_changes_in_both_directions(bench):
             assert edge_side["trigger.pattern"] == DOESNT_APPLY
             assert fields["trigger.type"] == "pattern"
             assert fields["trigger.pattern"] == "D11=low"
-            assert fields["trigger.when"] == "true"
+            assert fields["trigger.when"] == "shorter_than 8e-09"
             assert fields["D11.enabled"] is True and fields["D11.label"] == "data"
             assert fields["D11.threshold_v"] == 2
             assert "trigger.clock" not in fields
             assert not any("clock source" in n for n in out["notes"])
-        assert any("hasn't yet been seen to fire" in n for n in second["notes"])
+        for out, warned in ((first, False), (second, True)):
+            assert warned == any("yet been seen to fire" in n for n in out["notes"])
 
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])
 async def test_logic_restore_warns_about_a_lost_clock(bench, active):
-    async with bench() as (client, sim, *_):
+    async with bench() as (client, sim, tap, *_):
         sim.trigger_type = "LOG" if active else "EDG"
         sim.logic_clock = "D8"
         if active:
             sim.logic_inputs["D11"] = "HIGH"
-        out = await restored(client, await snapshot(client))
+        saved = await snapshot(client)
+        out = await restored(client, saved)
+        assert sim.logic_clock == "D8"
+        assert not [n for n in out["notes"] if "clock source" in n]
+
+        def lose_clock(wire):
+            if wire.startswith("*RST"):
+                sim.logic_clock = "NON"
+
+        tap.after = lose_clock
+        out = await restored(client, saved)
         assert sim.trigger_type == ("LOG" if active else "EDG")
-        assert sim.logic_clock == "NON"
         [warning] = [n for n in out["notes"] if "clock source" in n]
         assert "D8" in warning and "NONE" in warning
         if active:

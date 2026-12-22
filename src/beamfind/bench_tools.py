@@ -2031,8 +2031,8 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " For a generator the entire approved range must fit the grant at the"
             " same load. For a supply Beamfind checks the larger of each value"
             " requested and the value the supply will hold. For a load the shutoff"
-            " settings must fit the grant, and one with a shutoff warning needs the"
-            " user's own approval instead. Beamfind checks the"
+            " settings must fit the grant. One that shut itself off is refused until the"
+            " user switches it off and on at its power switch. Beamfind checks the"
             " grant again before sending the change. At approval timer_s must fit"
             ' the remaining time ("none" is refused). Returns the tool name,'
             " grant ID and the tool's own result.",

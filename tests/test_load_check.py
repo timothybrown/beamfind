@@ -93,6 +93,8 @@ class Story:
             self.arm("afg")
         elif step == "arm":
             self.arm()
+        elif step == "flag":  # with the input still on, as INP? goes on saying
+            self.sim._flags.add("CURR")
         elif step == "level":
             self.sim.panel_set_level("CURR", 1)
         else:
@@ -166,7 +168,6 @@ OUT = "INP 1 went out "
     [
         (None, {}),
         (None, ARMED),
-        (None, {"before": ("trip",)}),
         # A new grant, after an ordinary call found the panel taken back.
         (None, ARMED | {"between": ("load_status", "unlocked", "INP?", "arm")}),
         (None, ARMED | {"between": UNSEEN_TAKEOVER}),
@@ -233,13 +234,10 @@ OUT = "INP 1 went out "
             f"{OUT}with a timer that its grant doesn't outlast",
             ARMED | {"asked": {"timer_s": 601}},
         ),
-        (
-            f"{OUT}under a grant, with a trip flag set or not read",
-            ARMED | {"before": ("trip",)},
-        ),
-        (
-            f"{OUT}under a grant, with a trip flag set or not read",
-            ARMED | {"instead": {FLAGS: ()}},
+        *(
+            (f"{OUT}with a trip flag set or not read", by | case)
+            for by in ({}, ARMED)
+            for case in ({"before": ("trip",)}, {"instead": {FLAGS: ()}})
         ),
     ],
 )
@@ -272,6 +270,8 @@ RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
         (NO_COVER, ["later", "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["safe", "INP?", "CURR 0.05"], {}),
         (NO_COVER, ["arm elsewhere", "INP?", "CURR 0.05"], ARMED),
+        (NO_COVER, ["flag", FLAGS, "INP?", "CURR 0.05"], {}),
+        (NO_COVER, ["CURR 0.05"], {"instead": {"INP 1": ("INP 1", "flag", FLAGS)}}),
         ("with the input on", ["FUNC VOLT"], {}),
         ("in the mode CURR", ["VOLT 1"], {}),
     ],
@@ -279,7 +279,7 @@ RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
 def test_l2_a_live_change_that_the_cover_does_not_allow(found, steps, case):
     story = Story()
     story.arm()
-    story.turn_on(route=case.get("route", "prompt"))
+    story.turn_on(case.get("instead"), route=case.get("route", "prompt"))
     story.see("limits", limits=LIMITS | {"amps": case.get("limit", 2)})
     story.call("load_configure", "INP?", *steps, session=case.get("session", SESSION))
     expected = [] if found is None else [f"L2: {steps[-1]!r} went out {found}"]

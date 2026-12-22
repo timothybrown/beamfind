@@ -2,7 +2,7 @@
 
 Beamfind drives instruments by class, then by model family. Each family below has one driver, named by the `driver` key in the bench file.
 
-- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind, or with test scripts where the table says so. Neither gets the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
+- **Bench-checked** means a person ran that model and firmware on a real bench with Beamfind. It doesn't get the untested notice. Every other listed combination is accepted, but each connection's first result, `bench_status` and the instrument's status show an untested notice until someone reports it working.
 - **To report a model,** working or not, use **Works on my model** or **Bug report** on the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose). Blank serial numbers in anything you share.
 - **For a model missing from this list**, choose [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml). Use `bench_scan` to list connected USB instruments without sending them anything. Copy just the USB vendor and product IDs and the manufacturer and product names. Remove all serial numbers.
 - **To add a family,** see [DRIVERS.md](DRIVERS.md).
@@ -75,7 +75,7 @@ On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose)
 
 #### Digital lines on the MSO models
 
-The nine MSO models have sixteen digital lines, `D0` to `D15`, on the P6316 probe. The DPO models have none, and Beamfind refuses a line on them. The commands were tried on an MSO2024B with firmware v1.56. Beamfind's own digital captures have run only against the simulator so far ([what the bench has shown](#what-the-bench-has-shown)).
+The nine MSO models have sixteen digital lines, `D0` to `D15`, on the P6316 probe. The DPO models have none, and Beamfind refuses a line on them. Beamfind's own digital captures ran on an MSO2024B with firmware v1.56 ([what the bench has shown](#what-the-bench-has-shown)).
 
 The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0724-00, p. 6). Its ground leads connect to the circuit's ground (p. 59).
 
@@ -84,17 +84,17 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 | Turn lines on or off, or name them | `scope_configure(digital={"lines": {"D8": {"enabled": true, "label": "DAV"}}})`. Set `enabled` to `false` to turn a line off. A label holds up to 31 printable ASCII characters, without `"` or `;`. |
 | Set the voltage between low and high | `digital.thresholds`, from -20 to 20 V, or `"ttl"` (1.4 V) or `"ecl"` (-1.3 V). D0 to D7 share one threshold and D8 to D15 another (programmer manual, p. 2-317). The scope rounds to 20 mV steps, and `accepted` shows what it kept. |
 | Trigger on one line's edge | `trigger.source`, such as `"D8"`. `trigger.level_v` then sets the threshold of all eight lines in that group. In one call, give a group's threshold there or in `digital.thresholds`, not both. |
-| Trigger on a pattern | `trigger.type` `"pattern"`, with each line that must be `"high"` or `"low"`. Other lines are ignored. `when` is `"true"` by default. To limit how long the pattern must match, use `{"longer_than_s": 1e-6}` or `{"shorter_than_s": 1e-6}`, from 2 ns to 4 s. |
-| Trigger on a clocked state | `trigger.type` `"state"`, with a pattern and a `clock`: a line outside the pattern, and its `"rising"` or `"falling"` edge. |
+| Trigger on a pattern | `trigger.type` `"pattern"`, with each line that must be `"high"` or `"low"`. Other lines are ignored. `when` is `"true"` by default, which triggers as the pattern starts. `{"longer_than_s": 1e-6}` triggers when the pattern ends, if it lasted longer than that, not when the time runs out. So the sample just after the trigger no longer matches. `{"shorter_than_s": 1e-6}` is accepted but hasn't yet been seen to trigger. Times go from 2 ns to 4 s. |
+| Trigger on a clocked state | `trigger.type` `"state"`, with a pattern and a `clock`: a line outside the pattern, and its `"rising"` or `"falling"` edge. It triggers on that edge if the pattern matches. |
 | Save a record | `scope_capture`, or `scope_arm` then `scope_fetch`. Name lines and analog channels together, such as `["D0", "D8", "CH1"]`. Lines you name are turned on. `"digital"` means every line that is on when the call starts. |
-| Save the record on screen | `scope_capture` with `record="on_screen"`. The scope must be stopped and the lines already on. |
+| Save the record on screen | `scope_capture` with `record="on_screen"`. The scope must be stopped and the lines on now, even if they were off when the record was taken. |
 | Read the settings | `scope_status`: each line's state, label and threshold, and the digital record length and sample rate |
 | Read a saved record | `capture_info` for statistics, and `capture_window` with `channel="digital"` for part of the record |
 
 **In a capture of digital lines:**
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
-- **An on-screen record can hold older digital data.** If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read. Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. After Beamfind restarts, it no longer knows about one it turned on itself, either.
+- **You can turn a line on after the record was taken.** The scope records all sixteen lines with every acquisition, on or off, so reading the record on screen gives that record's own data for the line. Its times are proven only if the time/div hasn't changed since the record.
 
 #### The digital record's files
 
@@ -147,7 +147,9 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 
 **Lining up with an analog channel.** Match samples by time, never by sample number: the two records can differ in length and sample interval. In the same manifest, `channels.CH1.preamble` has that channel's start time (`XZERO`) and sample interval (`XINCR`), as text in seconds. Its sample *i* is at `XZERO + i × XINCR`.
 
-**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step. No capture with both has been checked on the bench.
+**How exact the times are.** The scope sends a start time with four decimals, such as `-5.0000E-3`. So a start in milliseconds may be up to about 50 ns off. That is worked out from the format, not measured. It shifts a whole record, so times between two rows of one record aren't affected. For those, multiply the difference in `index` by `dt_s`. An analog channel's start is rounded too, so the two records can be up to about 100 ns out of step.
+
+The probes add a little more. On the bench, D0 trailed the same signal on a channel by a steady 8 ns, put down to the logic probe's lead against a BNC cable. Beside that rounding and one sample interval of each record, allow about 10 ns between a line and a channel.
 
 **In `capture_window`:**
 
@@ -157,6 +159,8 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 - No changes after the record's end doesn't mean the lines were quiet. The result notes when a window runs outside the record.
 
 #### Decoding GPIB from a digital record
+
+No GPIB transfer has been decoded this way on the bench yet. The steps rest on captures of other signals.
 
 **Wire** the probe like this, with its grounds on the bus ground:
 
@@ -183,7 +187,7 @@ scope_configure(
     trigger={"type": "state", "pattern": {"D11": "low"}, "clock": {"line": "D8", "edge": "falling"}})
 ```
 
-**Turn the lines on in an earlier call,** with `digital={"lines": {"D0": {"enabled": true}, …}}` for D0 to D15, and wait a few seconds before you arm. The scope [hung once](#what-the-bench-has-shown) when a Single started right after all sixteen were turned on. Whether the timing caused it isn't known.
+**Turn the lines on in an earlier call,** with `digital={"lines": {"D0": {"enabled": true}, …}}` for D0 to D15, and wait a few seconds before you arm. The scope [hung once](#what-the-bench-has-shown) when a Single started right after all sixteen were turned on. Three later tries of the same went well, so the cause isn't known.
 
 **Arm first, then start the transfer on the bus, then fetch.** Ask for all sixteen lines. GPIB signals are true when low, so a line you didn't ask for would look true.
 
@@ -194,7 +198,7 @@ scope_arm(channels=["D0", "D1", "D2", "D3", "D4", "D5", "D6", "D7",
 scope_fetch()
 ```
 
-- **No trigger?** State triggers haven't yet been seen to fire. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
+- **No trigger?** A state trigger has fired on the bench, but not yet on a GPIB bus. If `scope_fetch` reports no trigger, that arm has ended. Call `scope_configure` with `trigger={"type": "edge", "source": "D8", "slope": "falling"}`, arm again and repeat the transfer. This edge trigger takes the first byte of any kind.
 - **Transfer cut short?** The record ends 5 ms after the trigger. If the last byte printed below isn't marked `last byte`, the transfer may have run past it. Use a longer `seconds_per_div`. The samples are then further apart.
 
 **Copy the capture's folder** from the machine running Beamfind. It is the folder that holds `digital.bin` in the result's paths. Copy it soon: Beamfind deletes captures after 7 days, or sooner when they pass 2 GiB in total.
@@ -248,20 +252,24 @@ Check your first decode against bytes you know were sent, such as the instrument
 
 #### What isn't supported yet
 
-Beamfind can't trigger on a bus, or on setup-and-hold, pulse width or runts on a digital line. A pattern or state trigger takes digital lines only, needs all its conditions to hold at once, and a pattern can't wait for a match to end or to last an exact time. Beamfind doesn't save the analog channels' logic states or read the scope's own bus decoding. `"digital"` needs at least one line on.
+Beamfind can't trigger on a bus, or on setup-and-hold, pulse width or runts on a digital line. A pattern or state trigger takes digital lines only, needs all its conditions to hold at once, and a pattern can't wait for a match that lasts an exact time. Beamfind doesn't save the analog channels' logic states or read the scope's own bus decoding. `"digital"` needs at least one line on.
 
 #### What the bench has shown
 
-These come from test scripts on an MSO2024B with firmware v1.56 on 2026-12-21.
+These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and Beamfind itself on 2026-12-22.
 
-- **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took about 9 s to transfer.
-- **Pattern and state triggers haven't yet been seen to fire.** The scope accepted their settings.
-- **Restoring a setup with a state trigger is untested.** It may come back as a pattern trigger. The result warns if the clock line reads back different.
-- **No digital record half as long as the analog one has been fetched.** With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
+- **Seen to work:** line, label and threshold settings, edge triggers on D0 and D8, and reading a digital record of 125,000 or 1,250,000 samples. The longest took 7.5 to 9 s to transfer.
+- **Pattern and state triggers fire.** `"true"` triggered 4 ns after the edge that started the pattern, and a state trigger 2 ns after its clock's edge. `"longer_than_s"` with 200 µs triggered 2 ns after the edge that ended the pattern, and didn't trigger with 1 ms, longer than the pattern lasted. `"shorter_than_s"` hasn't been seen to trigger.
+- **A setup with a state trigger restores exactly,** its clock included. The result warns if the clock line reads back different.
+- **A digital record can be half as long as the analog one.** 500,000 samples came beside a channel's 1,000,000. With all sixteen lines on, the scope's settings gave half the length and rate at 10 ns/div and 1 µs/div. With `record_length` `"1m"` that also happened at 100 µs/div, but not at 1 ms/div.
 - **D0 and D8 are the only bits told apart.** The others follow the programmer manual (p. 2-131).
+- **Every acquisition records all sixteen lines, on or off** (2026-12-22). A Single was taken with every line off, and D0 was turned on at the panel after it. The record on screen held D0's real signal, and those of D7, D8 and D15, which were still off.
 - **An edge can sit a sample away from time 0.** In one record triggered on D0, its rising edge was one sample before the trigger.
-- **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322).
-- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Whether the timing caused it isn't known. A power cycle loses the record on screen.
+- **The time limits for a pattern** come from the bench. The scope changed 1 ns to 2 ns and 20 s to 4 s without an error. The manual gives 39.6 ns to 10 s (p. 2-322). Limits of 11, 25 and 125 ns read back as asked. `holdoff_s` has 4 ns steps: 25 ns read back as 24, and 125 as 124.
+- **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
+- **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample, Beamfind may not refuse it, and that hasn't been tried. Don't trust a channel read that way.
+- **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
+- **Not tried yet:** decoding GPIB, a Single cut short by the panel's Run/Stop, and a channel of a cut Average after a change to Sample.
 
 ## Meters
 
@@ -308,7 +316,7 @@ The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 mode
 | Model | Volts | Amps | Watts | Driven | Catalog profile | Bench-checked firmware |
 |---|---:|---:|---:|---|---|---|
 | `OEL1515` | 150 | 15 | 150 | Yes | `compact` | — |
-| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0`, tested with scripts |
+| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0` |
 | `OEL1530` | 150 | 30 | 300 | Yes | `compact` | — |
 | `OEL3015` | 300 | 15 | 150 | Yes | `compact` | — |
 | `OEL3020` | 300 | 20 | 300 | Yes | `compact` | — |
@@ -323,14 +331,14 @@ The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 mode
 
 The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) and *OEL85 Series User Manual* (V1.1.0, pp. 3 and 47 to 54). Each has one input, named `INPUT`.
 
-**What the OEL1520's bench check covers.** A person ran test scripts on it, not Beamfind. They checked its commands, replies, automatic shutoff and panel lock, on a 5 V supply limited to 0.2 A. Beamfind itself hasn't run a real load yet. On an OEL1520 with V1.5.0 it shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
+**What the OEL1520's bench check covers.** Test scripts checked its commands, replies, automatic shutoff and panel lock. Then Beamfind drove it in all four modes. [Tested setup](README.md#tested-setup-and-roadmap) lists what was tried and what wasn't. Its source was a 5 V supply limited to 0.2 A, so nothing higher has been tried. On an OEL1520 with V1.5.0 Beamfind shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
 
 **An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](README.md#updating). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 **What to know about the supported models**
 
 - **The panel.** Remote control locks the keys. Every time Beamfind takes control, the panel goes to its home screen and an edit is lost. The panel's own lock (SHIFT, then On/Off) is the same state as remote, and handing the panel back clears it. See [the load's panel](README.md#the-loads-panel).
-- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
+- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. Afterwards you have to switch the load off and on before Beamfind turns its input on again. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
 - **SHORT** has its own key on the OEL1520 we tested. While it's on, that load ignores a mode change, and Beamfind won't turn the input on.
 - **USB port.** The load's port reports no USB serial number, so [`usb_port`](README.md#load-limits-and-usb-port) says where it's plugged in. Beamfind accepts only the USB IDs `1a86:7523` at 115200 baud, 8 data bits, no parity, 1 stop bit and no flow control. The rear port isn't supported.
 - **If the load doesn't answer,** check at the panel that its protocol is SCPI and its baud rate is 115200 (the first manual above, p. 19).

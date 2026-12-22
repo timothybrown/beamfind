@@ -54,6 +54,7 @@ REPLY_GAP_S = 0.020
 # Wait longer than the gap between parts of a split fault message.
 # On the bench that gap was about 21 ms or less.
 FAULT_QUIET_S = 0.050
+_IDENTIFY = "*IDN?"
 _FAULT = b"CH1 Output_Fault_Code"
 # A startup line names its source and line number, such as "main.c(1016): " or
 # "Task_machine(29): ", or is a bare "enter rtos ". One can follow part of a reply
@@ -64,7 +65,7 @@ RESTART_QUIET_S = 1.5
 RESTART_WAIT_S = 4.0
 _HANG_UP = "device reports readiness to read but returned no data"
 
-type SetAside = Literal["line", "refusal", "tail", "spoiled", "startup"]
+type SetAside = Literal["line", "refusal", "tail", "spoiled", "startup", "early"]
 
 
 class LoadRestarted(DeviceGone):
@@ -123,6 +124,7 @@ class OwonOELTransport(Transport):
         self._pending = bytearray()  # received, and no part of a returned reply
         self._quiet_due = False
         self._written = False  # whether a write began on this connection
+        self._introduced = False  # whether *IDN? was answered on this connection
         self._starting = False  # a startup line came, and its wait isn't over
         # A startup line came on this connection. The driver clears it once used.
         self.restarted = False
@@ -149,7 +151,7 @@ class OwonOELTransport(Transport):
         self._next_send = self._clock() + WRITE_GAP_S
         self._pending.clear()
         self._quiet_due = False
-        self._written = False
+        self._written = self._introduced = False
         self._starting = False
         self.restarted = False
         self._aside.clear()
@@ -250,6 +252,9 @@ class OwonOELTransport(Transport):
             raise ContractViolation(f"reply is over its {contract.max_bytes}-byte cap")
         if not line.isascii():
             raise ContractViolation(f"reply isn't ASCII: {line[:32]!r}")
+        if self._command == _IDENTIFY and not self._introduced:
+            self._introduced = True
+            self._set_apart_early_lines()
         return line
 
     def _read_line(self, port: SerialPort, end: float) -> bytes:
@@ -351,6 +356,18 @@ class OwonOELTransport(Transport):
             raise LoadRestarted("the load restarted: it sent its startup lines")
         self._starting = False
 
+    def _set_apart_early_lines(self) -> None:
+        """Mark each line set aside before the load first said who it is on this
+        connection: it answers nothing that is asked after that. The driver checks the
+        reply, and one that it refuses ends the connection. A line received behind the
+        reply is still pending, and isn't marked."""
+        early = [
+            ("early" if kind in ("line", "refusal") else kind, text)
+            for kind, text in self._aside
+        ]
+        self._aside.clear()
+        self._aside.extend(early)
+
     def _set_aside_lines(self) -> None:
         """Set aside each complete line that came after a reply. No I/O."""
         while (lf := self._pending.find(b"\n")) >= 0:
@@ -369,7 +386,7 @@ class OwonOELTransport(Transport):
     def take_unsolicited(self) -> list[tuple[SetAside, str]]:
         """Take the lines, refusals and unterminated tails set aside since last time,
         with any whole line already received after the last reply. Nothing is read
-        from the port.
+        from the port. An "early" line came before the load first answered *IDN?.
 
         A spoiled reply is kept whole. Its digits cannot identify a fault code.
         """
