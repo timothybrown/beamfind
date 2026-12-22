@@ -26,6 +26,7 @@ import subprocess
 import sys
 import threading
 import time
+import tomllib
 import uuid
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager, suppress
@@ -1299,6 +1300,8 @@ async def test_the_idle_check_never_waits_on_the_leases_lock(
 
 
 def test_the_release_is_read_beside_the_catalogs(tmp_path, monkeypatch):
+    project = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]
+    assert daemon.__version__ == project["version"]
     assert daemon.RELEASE_FILE.parent == daemon.CATALOG_DIR.parent
     monkeypatch.setattr(daemon, "RELEASE_FILE", tmp_path / "RELEASE")
     assert daemon.read_release() == "dev"  # a working tree has none
