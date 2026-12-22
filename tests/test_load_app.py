@@ -520,22 +520,38 @@ UNCONFIRMED = [
 ]
 
 
-@pytest.mark.parametrize("meets", LEFT_ALONE + UNCONFIRMED)
-async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone_and_names_what_it_could_not_confirm(
+@pytest.mark.parametrize("meets", LEFT_ALONE)
+async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone(
     bench, caplog, meets
 ):
     caplog.set_level(logging.INFO, "beamfind.app")
-    r = bench()
-    async with serving(r):
+    async with serving(bench()) as r:
         if meets == "a panel turn-on":
             r.turn_on()
-        elif meets != "an unplugged load":
-            op_id = await r.input_on("none" if meets == "a none timer" else 600)
+        elif meets == "a none timer":
+            await r.input_on("none")
+        else:
+            await r.unplug()
+            r.sim.gone = True
+        r.mark()
+        assert await stop(r) is True, r.app.unfinished
+        # At most the hand-back of a load that Beamfind had kept in remote.
+        assert r.sent == ([ASK, LOCAL] if meets == "a none timer" else [])
+        assert r.sim.input_on == (meets != "an unplugged load")
+        assert r.last_unasked() is None and "still pending" not in caplog.text
+        assert ("had no timer pending" in caplog.text) == r.sim.gone
+
+
+@pytest.mark.parametrize("meets", UNCONFIRMED)
+async def test_a_clean_stop_names_what_it_could_not_confirm(bench, meets):
+    r = bench()
+    async with serving(r):
+        op_id = await r.input_on(600)
         if meets == "a lost turn-off":
             r.tap.answers[OFF] = [b""]
         elif meets == "a doubtful reply":
             r.tap.answers[ASK] = [ADAPTER.not_off[0]]
-        elif meets in ("an unplugged load", "no load", "another load"):
+        elif meets in ("no load", "another load"):
             await r.unplug()
             r.sim.gone = meets != "another load"
             r.sim.serial = "7654321"
@@ -546,14 +562,7 @@ async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone_and_na
         else:
             stopped = await stop(r)
 
-        assert stopped == (meets in LEFT_ALONE), r.app.unfinished
-        if stopped:
-            # At most the hand-back of a load that Beamfind had kept in remote.
-            assert r.sent == ([ASK, LOCAL] if meets == "a none timer" else [])
-            assert r.sim.input_on == (meets != "an unplugged load")
-            assert r.last_unasked() is None and "still pending" not in caplog.text
-            assert ("had no timer pending" in caplog.text) == r.sim.gone
-            return
+        assert not stopped
         [(name, why)] = r.app.unfinished.items()
         assert name == "load" and "INPUT" in why and "may still be on" in why
         assert ADAPTER.panel_stop in why and "bench_safe" in why
