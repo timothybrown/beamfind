@@ -525,8 +525,9 @@ class Unwritten(Driver):
 
 
 def test_neutral_instructions_within_budget():
-    """Task 13b: the instrument-neutral text keeps to its budget of 1,500
-    characters, so four families' paragraphs fit beside it."""
+    """The instrument-neutral text keeps to its budget of 1,500 characters, which
+    leaves room beside it for four families' paragraphs at their full length, or for
+    the five the package ships, which are shorter."""
     assert INSTRUCTIONS_NEUTRAL_LIMIT == 1500
     assert len(INSTRUCTIONS) <= INSTRUCTIONS_NEUTRAL_LIMIT
 
@@ -565,11 +566,13 @@ def test_every_driver_paragraph_within_budget():
     assert over == {}
 
 
-def test_four_family_bench_fits():
-    """Task 13b: the neutral text and four families' paragraphs, each at the full
-    600 characters and each different, joined as the server joins them, stay
-    under Claude Code's cut; so does the budget itself, with the neutral text at
-    its full 1,500."""
+def test_four_full_length_paragraphs_fit():
+    """The neutral text and four families' paragraphs, each at the full 600
+    characters and each different, joined as the server joins them, stay under
+    Claude Code's cut; so does the budget itself, with the neutral text at its full
+    1,500. A fifth at full length wouldn't fit. The package ships five families,
+    whose own paragraphs together do
+    (test_instructions_join_driver_paragraphs_under_budget)."""
     families = [
         type(
             f"Family{n}",

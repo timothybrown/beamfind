@@ -136,6 +136,8 @@ PANEL_HAS_CONTROL = (
     " again or bench_safe to turn it off."
 )
 AFTER_STOP = "try again once the turn-off has finished"
+# How the notice goes on when a turn-off reached the load but wasn't confirmed.
+AFTER_TURN_OFF = " after a turn-off."
 
 # What a sequence is for, which decides how it takes and leaves remote control.
 type Purpose = Literal["stop", "write", "change", "read", "query"]
@@ -284,7 +286,12 @@ class LoadDriver(LoadHooks, Driver):
         if self.row is None:
             return None
         before = self.policy(INPUT)
-        problems = rating_problems(policy, self.row, before=before)
+        problems = rating_problems(
+            policy,
+            self.row,
+            before=before,
+            lower_tool=f"{self.unit.name}_limits_lower",
+        )
         problems.extend(step_problems(policy, self.row, before=before))
         if problems:
             return "limits are out of range. " + " ".join(problems)
@@ -552,8 +559,12 @@ class LoadDriver(LoadHooks, Driver):
             if any(restarted):
                 # Finding it in local is no takeover then.
                 ctx.record_remote("local")
-        # The panel's stop in it may have been for another model than this one's.
-        self._notice(ctx, self._unconfirmed(), None)
+        # A turn-off that wasn't confirmed still isn't, but the panel's stop in its
+        # notice may have been for another model than this one's.
+        start = self._unconfirmed()
+        stands = any(n.startswith(start + AFTER_TURN_OFF) for n in ctx.unit.notices)
+        detail = f"{AFTER_TURN_OFF} {self.panel_stop()}" if stands else None
+        self._notice(ctx, start, detail)
         return identity
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -574,21 +585,52 @@ class LoadDriver(LoadHooks, Driver):
             return []
         return [f"{INPUT} reads {live}" + ("" if live == "on" else " (not read off)")]
 
-    def busy_reasons(self, state: UnitState) -> list[str]:
+    def idle_read(self) -> Callable[[SequenceContext], dict | None]:
+        return self._idle_snapshot
+
+    def _idle_snapshot(self, ctx: SequenceContext) -> dict | None:
+        """The input for the check before a restart. The load answers only in remote,
+        so each check takes the panel once, for under a second, and hands it back.
+        A user at the panel then can lose an edit, which is accepted. One who took the
+        panel back keeps it (``_read_now``)."""
+        return None if ctx.turn_off_waiting else self.snapshot(ctx)
+
+    def busy_reasons(self, state: UnitState, *, trust_off: bool = True) -> list[str]:
+        """The input unless it is off, with the way out. Without ``trust_off``
+        (``idle_read``) an off counts as unknown."""
         unit = self.unit.name
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         entry = (snapshot.get("channels") or {}).get(INPUT)
         live = entry.get("live") if isinstance(entry, dict) else None
         reasons = super().busy_reasons(state)
+        found = None
         if live == "on":
-            reasons.append(
-                f"{unit} {INPUT} last read on: {unit}_status reads it again, and"
-                f" {unit}_input_off turns it off"
-            )
+            found = "last read on"
         elif live != "off":
+            found = "last read unknown"
+        elif not trust_off:
+            found = (
+                "unknown, since its panel could have turned it on after the last read"
+            )
+        if found is not None and (problem := self.read_problem()):
             reasons.append(
-                f"{unit} {INPUT} last read unknown: {unit}_status reads it again, and"
-                f" {unit}_input_off turns it off"
+                f"{unit} {INPUT} {found}. {problem} Once the input is off at the panel,"
+                " the user can run beamfind restart --force on the lab machine"
+            )
+        elif found is not None and state.health in (Health.QUARANTINED, Health.WEDGED):
+            reasons.append(
+                f"{unit} {INPUT} {found}: the load is set aside after a fault, so only"
+                " bench_safe turns it off and reads it again"
+            )
+        elif found is not None:
+            when = ""
+            if state.health is Health.ABSENT:
+                when = " once it is plugged in and switched on"
+            elif not trust_off:
+                when = " (after bench_reclaim, if the user has the panel)"
+            reasons.append(
+                f"{unit} {INPUT} {found}: {unit}_status reads it again{when}, and"
+                f" {unit}_input_off (or bench_safe, if that is refused) turns it off"
             )
         if self.timer is not None:
             reasons.extend(self.timer.busy_reasons())
@@ -924,7 +966,7 @@ class LoadDriver(LoadHooks, Driver):
         finally:
             if live != "off":
                 self._notice(
-                    ctx, self._unconfirmed(), f" after a turn-off. {self.panel_stop()}"
+                    ctx, self._unconfirmed(), f"{AFTER_TURN_OFF} {self.panel_stop()}"
                 )
 
     def _switch_off(
@@ -2054,7 +2096,8 @@ class LoadDriver(LoadHooks, Driver):
                     levels = self.read_levels(ctx)
         except TurnOffFirst:
             raise ToolError(
-                "A turn-off is waiting. The limits are unchanged."
+                "A turn-off is waiting. The limits are unchanged.",
+                next_step=AFTER_STOP,
             ) from None
         except TransportError as e:
             e.add_note(
