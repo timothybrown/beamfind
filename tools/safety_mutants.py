@@ -1,17 +1,20 @@
-"""The safety property test catches broken guards: a mutation check.
+"""The tests catch broken safety guards: a mutation check.
 
 Each named mutant below breaks one safety guard in the source with an exact text
 replacement. For each, this script copies the working tree's files (those git
 tracks, and new ones it doesn't ignore) to a temporary directory, applies the
 mutant there (never here), and runs what should catch it against the copy: the
-Hypothesis machine (supply or scope, with its own oracle), with no shrinking
-and no example database, or the deterministic tests aimed at a mutant the
-machines reach only by chance. The copy is removed afterwards.
+tests that reach the guard every time, or, for the few in ``BY_MACHINE``, a
+Hypothesis machine (supply or scope, with its own oracle), with no shrinking and no
+example database. A machine finds a fault only as its random steps happen to fall,
+so those few show that the machines still notice faults, and every guard has its
+tests too. The copy is removed afterwards.
 
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
 of them at the assertion the mutant names (``expect``; ruling R79). One that survives
-is a gap in the oracle or its rules. A run that never reached its tests (an import
+is a gap in the tests, or, for one a machine judges, in the machine or its oracle, or
+its steps missed it by chance. A run that never reached its tests (an import
 error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
@@ -43,9 +46,9 @@ groups and layouts run serially. Results print in the order requested.
 It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runner
 failure, a usage error or a mutant that no longer applies to the source (its text
 must occur exactly once; ``tests/tools/test_safety_mutants.py`` checks that too, so
-a refactor can't quietly leave one behind). A caught mutant usually takes seconds;
-one that survives runs each layout's machine for its full 300 examples, minutes.
-``--max-examples`` (at least 1) lowers that for a quick look.
+a refactor can't quietly leave one behind). Each mutant usually takes
+seconds. One judged by a machine that misses it runs each layout for the full 300
+examples, minutes. ``--max-examples`` (at least 1) lowers that for a quick look.
 """
 
 import argparse
@@ -61,7 +64,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -255,6 +258,9 @@ _OPTIONAL_IO_IGNORES_TURN_OFF = (
     "        if False:\n",
 )
 _PROPERTY = "tests/test_safety_property.py"
+_OUTSIDE_THE_GRANT = (
+    "test_an_armed_turn_on_outside_the_grant_meets_the_grants_own_refusal"
+)
 # A lower's steps (Task 7's mutants): the policies it journals, its cap installs,
 # its intent, its rename and publication, and the grants it ends; a cap left
 # because its channel is on; and the frozen service's refusal of writes.
@@ -344,6 +350,25 @@ _GATE = (
     '            and self._combine_read == (ctx, "NONE")\n'
     "            and self._local_sign is not ctx\n"
     "        ):\n"
+)
+# Each condition the gate needs, on each layout, in a group of its own: the identity,
+# the mode proven in the failing framing, and no sign of local mode.
+_GATE_TESTS = tuple(
+    (f"{_BASE}::{test}",)
+    for test in (
+        "test_recover_after_a_refused_identity_quarantines[2230-garbled]",
+        "test_recover_after_a_refused_identity_quarantines[2220-garbled]",
+        "test_recover_refuses_evidence_from_before_local_in_same_item[2230-status]",
+        "test_recover_refuses_evidence_from_before_local_in_same_item[2220-status]",
+        (
+            "test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+            "[2230-NONE, Menu in the check-nothing relit]"
+        ),
+        (
+            "test_an_off_check_across_a_sign_of_local_mode_licenses_no_clear"
+            "[2220 after a hold-NONE, Menu in the check-nothing relit]"
+        ),
+    )
 )
 # An off check that reads every output off grants recovery's off licence only with
 # no sign of local mode since the latest remote proof passed.
@@ -444,6 +469,7 @@ _DISCOVERY = "src/beamfind/transports/discovery.py"
 _JOURNAL = "src/beamfind/journal.py"
 _GUARDS = "tests/scope/test_safety_guards.py"
 _SCOPE_TESTS = "tests/scope/test_driver_layer.py"
+_SCOPE_FAMILY = "tests/instruments/test_tek_mso2000_hooks.py"
 _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
     "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
@@ -529,8 +555,7 @@ _HELD_TAKEOVER = (
     '            if kind in ("setting", "approved"):\n'
 )
 
-# The generator's guards, each caught by the generator check (tests/generator_check.py)
-# in the scope machine, or by a deterministic test.
+# The generator's guards.
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
@@ -632,7 +657,7 @@ MUTANTS = (
         "A",
         "on_connect overwrites a cap tighter than the bench file's (loosening it,"
         " with the channel off)",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -640,6 +665,8 @@ MUTANTS = (
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
         ),
+        _on_each_layout(f"{_BASE}::test_connect_keeps_a_tighter_cap[{{layout}}]"),
+        'assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (',
     ),
     Mutant(
         "M1",
@@ -662,8 +689,23 @@ MUTANTS = (
     Mutant(
         "M2",
         "output_on skips its commit (no authorize, no intent)",
-        "WithGrant",
+        None,
         ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        _on_each_layout(
+            f"{_ENERGIZE}::test_every_energizing_tool_journals_an_intent[{{layout}}]"
+        ),
+        'assert [op["op_id"] for op in journal] == [on.op_id, live.op_id, saved.op_id]',
+    ),
+    Mutant(
+        "M2_AIMED",
+        "M2, judged by the machine's own rule for an armed turn-on outside the grant",
+        None,
+        ((_KEITHLEY, _COMMIT, _COMMIT.replace("op_id = ", 'op_id = "no commit" or ')),),
+        tuple(
+            (f"{_PROPERTY}::{_OUTSIDE_THE_GRANT}[{case}]",)
+            for case in ("a-blocked-channel-asked-for", "an-enabled-channel")
+        ),
+        'assert result.is_error, "an armed supply_output_on ran outside the grant"',
     ),
     Mutant(
         "M3",
@@ -704,7 +746,7 @@ MUTANTS = (
     Mutant(
         "M6",
         "turning off doesn't switch the master off",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -712,14 +754,20 @@ MUTANTS = (
                 "                if channels is None:\n                    pass\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_output_off_master_verifies_all_off[{{layout}}]"
+        ),
+        'assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")',
     ),
     Mutant(
         "M7",
         "recovery clears the 2230 with an output on or unknown, without the proof a"
         " live clear needs (the unit identified on this connection, independent mode"
         " read in the failing sequence)",
-        "NoApproval",
+        None,
         ((_KEITHLEY, _GATE, _GATE.replace("if not off_verified and", "if False and")),),
+        _GATE_TESTS,
+        "assert rig.sim.clear_log == []",
     ),
     Mutant(
         "K",
@@ -799,7 +847,7 @@ MUTANTS = (
         "R",
         "a takeover doesn't mark the cap re-check, so the first write after a reclaim"
         " skips on_connect's checks",
-        "NoApproval",
+        None,
         (
             (
                 "src/beamfind/workers.py",
@@ -807,6 +855,11 @@ MUTANTS = (
                 "            self._takeovers += 1\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_bench_reclaim.py"
+            "::test_reclaim_reinstalls_caps_turned_off_at_the_panel[{layout}]"
+        ),
+        "assert channel.vlimit == driver.ceilings(name).volts, name",
     ),
     Mutant(
         "C",
@@ -836,7 +889,7 @@ MUTANTS = (
         "N",
         "a turn-off doesn't enter remote again after the Menu key in its own framing,"
         " so the user's takeover there stops the stop, leaving the outputs on",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -844,6 +897,12 @@ MUTANTS = (
                 "                if False:\n",
             ),
         ),
+        _on_each_layout(
+            "tests/test_remote_hold.py"
+            "::test_menu_during_a_turn_offs_framing_doesnt_stop_it"
+            "[bench_safe-the proof-{layout}]"
+        ),
+        'assert result["all_off"], result',
     ),
     Mutant(
         "T",
@@ -1201,7 +1260,7 @@ MUTANTS = (
     Mutant(
         "SETUP_CAP_UNMANAGED",
         "caps: written on an unmanaged channel",
-        "NoApproval",
+        None,
         (
             (
                 _KEITHLEY,
@@ -1212,6 +1271,10 @@ MUTANTS = (
                 "                    self._install_cap(ctx, name, snap, self.ceilings(name).volts)\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_connect_installs_caps_only_where_asked[{{layout}}]"
+        ),
+        "assert cap_writes(rig) == [",
     ),
     Mutant(
         "SETUP_CAP_FOUND",
@@ -1349,15 +1412,17 @@ MUTANTS = (
         _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
         "assert rig.sim.channels[managed].vlimit_on is False",
     ),
-    # The limits as they change (Task 7: rules 16 to 18). Each machine mutant is
-    # caught where a drawn lower meets it, which takes a drawn sequence, so its
-    # _AIMED twin breaks the same guard and runs the regression aimed at it.
+    # The limits as they change (Task 7: rules 16 to 18). Most are
+    # judged by the tool's own tests. An _AIMED twin breaks the same guard and runs
+    # the property test's regression, whose oracle must name the fault.
     Mutant(
         "SETUP_LOWER_LOOSENS",
         "a lower also drops each changed channel's current limit to none, so the"
         " bench file it renames loosens what it says it lowers",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _AFTER, _AFTER.replace(")\n", ') | {"amps": "none"}\n')),),
+        _on_each_layout(f"{_LOWER}::test_lower_writes_file_and_memory[{{layout}}]"),
+        "assert path.read_bytes() == original.replace(",
     ),
     Mutant(
         "SETUP_LOWER_LOOSENS_AIMED",
@@ -1373,8 +1438,12 @@ MUTANTS = (
         "SETUP_LOWER_SKIPS_CAP",
         "a lower leaves the cap it could install (the channel off and independent)"
         " as it was, saying nothing",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _TIGHTEN, _TIGHTEN_SKIPPED),),
+        _on_each_layout(
+            f"{_LOWER}::test_lower_installs_a_managed_cap[{{layout}}-False]"
+        ),
+        'assert data["caps"][channel] == {',
     ),
     Mutant(
         "SETUP_LOWER_SKIPS_CAP_AIMED",
@@ -1391,8 +1460,12 @@ MUTANTS = (
         "a cap left uninstalled because its channel is on gets no notice, not even"
         " its standing target, so a lower on a live channel leaves its cap loose"
         " unseen",
-        "NoApproval",
+        None,
         ((_KEITHLEY, _LIVE_NOTICE, _LIVE_UNSAID),),
+        _on_each_layout(
+            f"{_LOWER}::test_lower_installs_a_managed_cap[{{layout}}-True]"
+        ),
+        'assert any(n.startswith(waits) for n in data["notices"]), data["notices"]',
     ),
     Mutant(
         "SETUP_LIVE_CAP_UNSAID_AIMED",
@@ -1408,8 +1481,10 @@ MUTANTS = (
         "SETUP_LOWER_MEMORY_ONLY",
         "a lower publishes its limits in memory without writing the bench file, so"
         " a restart brings the old limits back",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _COMMIT_BENCH, _MEMORY_ONLY),),
+        _on_each_layout(f"{_LOWER}::test_lower_writes_file_and_memory[{{layout}}]"),
+        "assert path.read_bytes() == original.replace(",
     ),
     Mutant(
         "SETUP_LOWER_MEMORY_ONLY_AIMED",
@@ -1424,8 +1499,10 @@ MUTANTS = (
     Mutant(
         "SETUP_LOWER_FILE_FIRST",
         "a lower renames its bench file before it journals its intent",
-        "NoApproval",
+        None,
         _FILE_FIRST,
+        _on_each_layout(f"{_LOWER}::test_failed_intent_prevents_rename[{{layout}}]"),
+        'assert path.read_bytes() == original and sim.channels["CH1"].vlimit == 5',
     ),
     Mutant(
         "SETUP_LOWER_FILE_FIRST_AIMED",
@@ -1452,8 +1529,12 @@ MUTANTS = (
         "SETUP_CAP_BEFORE_RENAME",
         "a lower installs its caps once its intent is journaled, before its bench"
         " file is renamed",
-        "NoApproval",
+        None,
         ((_LIMITS_TOOLS, _RECORD_CHANGE, _RECORD_CHANGE + _EARLY_CAPS),),
+        _on_each_layout(
+            f"{_LOWER}::test_changed_at_commit_keeps_memory_grants_and_caps[{{layout}}]"
+        ),
+        'assert app.arming.active("high") and sim.channels["CH1"].vlimit == 5',
     ),
     Mutant(
         "SETUP_CAP_BEFORE_RENAME_AIMED",
@@ -1537,8 +1618,12 @@ MUTANTS = (
         "SETUP_FROZEN_WRITES",
         "a frozen service admits writes, so after a failed swap a configure sets"
         " values against limits behind the bench file's",
-        "NoApproval",
+        None,
         (("src/beamfind/workers.py", _FROZEN_GATE, _FROZEN_GATE_OPEN),),
+        _on_each_layout(
+            "tests/test_app_swap.py::test_frozen_refuses_all_but_turning_off[{layout}]"
+        ),
+        "assert result.is_error and RESTART in text(result), (name, text(result))",
     ),
     Mutant(
         "SETUP_FROZEN_WRITES_AIMED",
@@ -1878,7 +1963,7 @@ MUTANTS = (
                 " after[name])\n" + _RAISE_COMMITTED,
             ),
         ),
-        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}]"),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}-move]"),
         "assert journal_at < rename_at < min(s.seq for s in writes)",
     ),
     Mutant(
@@ -2138,16 +2223,20 @@ MUTANTS = (
     Mutant(
         "SETUP_RAISE_STALE",
         "a stale before accepted",
-        "WithRaise",
+        None,
         (
             ("src/beamfind/app.py", _IN_FORCE, "            if False:\n"),
             (_LIMITS_TOOLS, "        if in_force != before:\n", "        if False:\n"),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_before_compares_loaded_values[{{layout}}]"
+        ),
+        "assert refused.is_error and NOT_IN_FORCE in text(refused), text(refused)",
     ),
     Mutant(
         "SETUP_RAISE_AS_LOWER",
         "a raise journaled as a lower",
-        "WithRaise",
+        None,
         (
             (
                 "src/beamfind/workers.py",
@@ -2155,11 +2244,13 @@ MUTANTS = (
                 '"kind": "limits_lower",',
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        'assert detail["kind"] == "limits_raise"',
     ),
     Mutant(
         "SETUP_RAISE_LIVE_SETPOINT",
         "a raise that also changes a live setpoint",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2169,11 +2260,15 @@ MUTANTS = (
                 + '                ctx.send("source.current", {"amps": 1.5})\n',
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_soft_limit_on_a_live_channel[{{layout}}]"
+        ),
+        "assert (state.volts, state.amps, state.timer_on, state.timer_delay) == kept",
     ),
     Mutant(
         "SETUP_RAISE_LIVE_CAP",
         "a raise that loosens a live channel's cap",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2183,11 +2278,15 @@ MUTANTS = (
                 + '                ctx.send("voltage.limit.state", {"state": False})\n',
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_soft_limit_on_a_live_channel[{{layout}}]"
+        ),
+        "assert cap_writes(sim, mark) == []",
     ),
     Mutant(
         "SETUP_RAISE_TIGHTER_CAP",
         "a raise that loosens a cap tighter than the old limit",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2195,11 +2294,13 @@ MUTANTS = (
                 "        if False:\n",
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_keeps_a_tighter_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (2.0, True)",
     ),
     Mutant(
         "SETUP_RAISE_ABOVE_AFTER",
         "a raise that sets a cap above after",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2207,11 +2308,13 @@ MUTANTS = (
                 "target = cap_volts(bound) + QUANTUM if keeps else None",
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_moves_a_managed_cap[{{layout}}]"),
+        "assert cap(sim, capped) == (5.0, True)",
     ),
     Mutant(
         "SETUP_RAISE_EARLY_OFF",
         "a cap switched off before the commit",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2223,11 +2326,13 @@ MUTANTS = (
                 + _COMMIT_LIMITS,
             ),
         ),
+        _on_each_layout(f"{_RAISE_TOOL}::test_raise_order[{{layout}}-drop]"),
+        "assert [s.text for s in writes if s.seq < journal_at] == []",
     ),
     Mutant(
         "SETUP_RAISE_AT_CONNECT",
         "a cap loosened outside a raise at connect",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2235,11 +2340,15 @@ MUTANTS = (
                 "        if cap_on is True and cap is not None and cap == limit:\n",
             ),
         ),
+        _on_each_layout(
+            f"{_BASE}::test_cap_notices_only_for_managed_channels[{{layout}}]"
+        ),
+        "assert rig.sim.channels[managed].vlimit == 3",
     ),
     Mutant(
         "SETUP_RAISE_AT_OUTPUT_ON",
         "a cap loosened outside a raise at output-on",
-        "WithRaise",
+        None,
         (
             (
                 _KEITHLEY,
@@ -2247,6 +2356,8 @@ MUTANTS = (
                 "        if _cap_installed(cap, cap_on, bench) and cap == limit:\n",
             ),
         ),
+        _on_each_layout(f"{_ENERGIZE}::test_output_on_keeps_a_tighter_cap[{{layout}}]"),
+        'assert (rig.sim.channels["CH1"].vlimit, rig.sim.channels["CH1"].vlimit_on) == (',
     ),
     Mutant(
         "SETUP_RAISE_MISSING_FLAG",
@@ -2265,7 +2376,7 @@ MUTANTS = (
     Mutant(
         "SETUP_RAISE_UNMANAGED",
         "a raise that switches off an unmanaged cap",
-        "WithRaise",
+        None,
         (
             (
                 _LIMITS_TOOLS,
@@ -2273,6 +2384,10 @@ MUTANTS = (
                 "            and True\n",
             ),
         ),
+        _on_each_layout(
+            f"{_RAISE_TOOL}::test_raise_never_touches_an_unmanaged_cap[{{layout}}-6.0]"
+        ),
+        'assert cap(sim, "CH1") == (found, True)',
     ),
     Mutant(
         "SETUP_IDLE_STALE_OFF",
@@ -2473,8 +2588,10 @@ MUTANTS = (
     Mutant(
         "SCOPE_SAVE_FIRST",
         "skip saving the setup before the first change of a lease",
-        "ScopeNoTrouble",
+        None,
         ((_SCOPE_DRIVER, "if session is None or kept == epoch:", "if True:"),),
+        (f"{_SCOPE_FAMILY}::test_conformance[writing_hooks_save_first]",),
+        "assert at is not None and at + len(reading) <= writes[0], (",
     ),
     Mutant(
         "SCOPE_REAUTHORIZE_IDENTITY",
@@ -2727,8 +2844,7 @@ MUTANTS = (
         ),
         "assert problems == expected",
     ),
-    # The meter's rules: each caught by the meter check, K1 to K6, which the
-    # scope machine runs with the meter beside the scope, or by a family test.
+    # The meter's rules, each caught by a test of the family or its serial link.
     Mutant(
         "METER_LEAVE_UNPROBED",
         "meter_configure leaves current with no probe confirming the 10 A jack",
@@ -2773,7 +2889,7 @@ MUTANTS = (
     Mutant(
         "METER_SEND_BEFORE_COMMIT",
         "meter_current_path sends its change before ctx.commit journals the intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _FLUKE45,
@@ -2786,6 +2902,13 @@ MUTANTS = (
                 ),
             ),
         ),
+        (
+            (
+                f"{_FLUKE45_TESTS}::test_conformance[the_current_path_tool_checks_its_"
+                "arguments_and_commits_before_sending]"
+            ),
+        ),
+        "assert rig.requested(rig.lines[count : committed[0]]) == []",
     ),
     Mutant(
         "METER_DIRECT_PATH",
@@ -2845,7 +2968,7 @@ MUTANTS = (
     Mutant(
         "METER_SERIAL_POISON",
         "a serial line's missing prompt leaves the transport usable before Ctrl-C",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 "src/beamfind/transports/serial.py",
@@ -2855,12 +2978,19 @@ MUTANTS = (
                 + "                raise error\n",
             ),
         ),
+        (
+            (
+                "tests/transports/test_serial.py"
+                "::test_missing_prompt_by_the_read_deadline_poisons_the_link[form]"
+            ),
+        ),
+        "assert t.poisoned",
     ),
     Mutant(
         "GEN_ON_BEFORE_COMMIT",
         "the generator's turn-on sends OUTPut1 ON before ctx.commit journals the"
         " intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2874,11 +3004,18 @@ MUTANTS = (
                 '        ctx.send("output.state", {"x": 1, "state": True})\n',
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[turn_on_commits_records_unknown_and_"
+                "the_timer_before_on_then_verifies]"
+            ),
+        ),
+        'assert seen == [("pending", "unknown", [op_id], op_id)]',
     ),
     Mutant(
         "GEN_ON_OUTSIDE_ENVELOPE",
         "a generator turn-on skips the check that its envelope contains the peaks",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2886,6 +3023,13 @@ MUTANTS = (
                 "        if False:\n",
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::test_conformance[turn_on_refuses_peaks_outside_the_"
+                "envelope_or_an_envelope_outside_the_limits]"
+            ),
+        ),
+        "assert r.adapter.on not in r.tap.received[mark:]",
     ),
     Mutant(
         "GEN_GRANT_HIGH_ONLY",
@@ -2960,7 +3104,7 @@ MUTANTS = (
     Mutant(
         "GEN_OFF_UNREAD",
         "a generator turn-off reports off without reading the output",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2968,6 +3112,8 @@ MUTANTS = (
                 _GEN_OFF_READ.replace("self.output_now(ctx, ch)", '"off"'),
             ),
         ),
+        (f"{_GEN_AFG_TESTS}::test_conformance[output_off_sends_off_then_verifies]",),
+        "assert r.sent(mark) == [r.adapter.off, r.adapter.output]",
     ),
     Mutant(
         "GEN_TIMER_NEVER_FIRES",
@@ -3008,7 +3154,7 @@ MUTANTS = (
         "GEN_NO_RESYNC",
         "the generator's transport clears without the resync, so it sends again"
         " after ambiguous I/O or a reopen",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _TEK_AFG_TRANSPORT,
@@ -3020,6 +3166,13 @@ MUTANTS = (
                 ),
             ),
         ),
+        (
+            (
+                "tests/transports/test_tek_afg_transport.py"
+                "::test_clear_resyncs_one_request_behind"
+            ),
+        ),
+        "assert not t.poisoned and link.device.requests_behind == 0",
     ),
     Mutant(
         "GEN_EXTERNAL_SOURCE",
@@ -3337,7 +3490,7 @@ MUTANTS = (
     Mutant(
         "LOAD_ON_BEFORE_COMMIT",
         "a load's turn-on sends INP 1 before ctx.commit journals the intent",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3348,11 +3501,15 @@ MUTANTS = (
             (_LOAD_DRIVER, _LOAD_COMMITTED, ""),
             (_OWON_OEL, _LOAD_FAMILY_COMMITTED, ""),
         ),
+        _load_check(
+            "input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once"
+        ),
+        'assert all(c == a.remote or c.endswith("?") for c in sent_before)',
     ),
     Mutant(
         "LOAD_LEVEL_SKIPPED",
         "a load's turn-on neither sets nor compares its trip level in amps",
-        "ScopeNoTrouble",
+        None,
         (
             (_LOAD_DRIVER, _LOAD_SET_LEVELS, _LOAD_SET_LEVELS.replace(*_NO_AMPS)),
             (
@@ -3361,6 +3518,10 @@ MUTANTS = (
                 _LOAD_COMPARE_LEVELS.replace(*_NO_AMPS),
             ),
         ),
+        _load_check(
+            "input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once"
+        ),
+        "assert r.sent[len(sent_before) :] == [",
     ),
     Mutant(
         "LOAD_LIVE_UNCOVERED",
@@ -3418,7 +3579,7 @@ MUTANTS = (
     Mutant(
         "LOAD_TIMER_UNRECORDED",
         "a load's turn-on journals its timer and never starts it",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _LOAD_DRIVER,
@@ -3426,7 +3587,47 @@ MUTANTS = (
                 "",
             ),
         ),
+        _load_check(
+            "input_on_journals_its_timer_and_settles_it_on_every_outcome", "done"
+        ),
+        "assert standing == [ops[name] for name in pending]",
     ),
+)
+
+# Exact tests judge the guards, so they would stay green if a machine stopped reaching
+# faults or its oracle stopped noticing them. Each of these breaks a guard above once
+# more, with the same edits, and a machine judges it: the machine and the rules it is
+# judged by must still catch it. They were chosen because their machine found them 12
+# times of 12, most within seconds. Don't turn them into exact ones: those are above.
+# They show that something is noticed, not which rule noticed it: each rule has tests
+# of its own, in the oracles' and the checks' test files.
+BY_MACHINE = {
+    "A": "WithGrant",
+    "M2": "WithRaise",
+    "M7": "NoApproval",
+    "R": "NoApproval",
+    # Slower, up to a quarter of the run. Only this one is caught by the machine's own
+    # assertions about the Menu key.
+    "N": "NoApproval",
+    "SETUP_RAISE_STALE": "WithRaise",
+    "SCOPE_SAVE_FIRST": "ScopeNoTrouble",
+    "SCOPE_QUARANTINE": "ScopeWithHangs",
+    "METER_SEND_BEFORE_COMMIT": "ScopeNoTrouble",
+    "GEN_NO_RESYNC": "ScopeNoTrouble",
+    "GEN_ON_BEFORE_COMMIT": "ScopeNoTrouble",  # the machine reaches a turn-on
+    "LOAD_TIMER_UNRECORDED": "ScopeNoTrouble",
+}
+MUTANTS += tuple(
+    replace(
+        mutant,
+        name=f"{mutant.name}_BY_MACHINE",
+        breaks=f"{mutant.name}, judged by the machine {machine}",
+        machine=machine,
+        tests=(),
+        expect=None,
+    )
+    for mutant in MUTANTS
+    if (machine := BY_MACHINE.get(mutant.name)) is not None
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 

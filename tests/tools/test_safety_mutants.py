@@ -80,10 +80,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
     for name in scope:
         mutant = safety_mutants.BY_NAME[name]
         assert len(mutant.edits) == 1
-        if name == "SCOPE_SAVE_FIRST":
-            assert mutant.machine == "ScopeNoTrouble"
-        else:
-            assert mutant.tests and mutant.expect, name
+        assert mutant.tests and mutant.expect, name
     kept |= {"C1", "C2", "C3", "C4", "C5"}
     kept |= scope
     assert kept <= set(names)
@@ -114,10 +111,10 @@ def test_mutant_e1_keeps_what_was_turned_on_across_a_new_connection():
 
 
 def test_mutant_r_removes_the_takeovers_re_check_mark():
-    """Backlog 1 (Task 32 M5): the machines' aimed write after a reclaim checks that
-    the caps were re-checked; R removes the mark a takeover sets for it."""
+    """Backlog 1 (Task 32 M5): the first write after a reclaim re-checks the caps. R
+    removes the mark a takeover sets for it."""
     mutant = safety_mutants.BY_NAME["R"]
-    assert mutant.machine == "NoApproval" and not mutant.tests
+    assert mutant.machine is None and len(mutant.groups) == 2
     [(path, old, new)] = mutant.edits
     assert path == "src/beamfind/workers.py"
     assert "self._recheck_due = True" in old and "_recheck_due" not in new
@@ -142,10 +139,10 @@ def test_mutant_c_lets_on_connect_set_up_a_unit_taken_back():
 
 def test_mutant_n_removes_a_turn_offs_re_entry():
     """Backlog 4 (the re-review's N3): a turn-off whose own framing meets the Menu
-    key enters remote once more and finishes; the machines' aimed rule checks that
-    the first call turns every output off. N removes the re-entry."""
+    key enters remote once more and finishes, so the first call turns every output
+    off. N removes the re-entry."""
     mutant = safety_mutants.BY_NAME["N"]
-    assert mutant.machine == "NoApproval" and not mutant.tests
+    assert mutant.machine is None and len(mutant.groups) == 2
     [(path, old, new)] = mutant.edits
     assert path == SUPPLY_DRIVER
     assert "_turning_off is ctx" in old and "_turning_off" not in new
@@ -246,14 +243,14 @@ def test_mutants_d_and_f_are_judged_by_set_lives_timer_regressions():
 def test_mutants_m7_and_k_break_recoverys_gate():
     """Recovery's live clear (R67) needs an identity accepted on this connection,
     independent mode proven in the failing framing, and no sign of local mode. M7
-    drops the whole gate, and the machines catch it on each layout; K drops only
-    the identity condition, which the machines reach only in one draw of a
-    live-recovery rule (a later direct *IDN? whose reply is lost), so the driver's
-    regression judges it on each layout, at its first assertion: no clear."""
+    drops the whole gate, so one test for each condition judges it on each layout. K
+    drops only the identity condition. Both are judged at the assertion that nothing
+    was cleared."""
     m7, k = safety_mutants.BY_NAME["M7"], safety_mutants.BY_NAME["K"]
     [(path, gate, whole)] = m7.edits
-    assert path == SUPPLY_DRIVER and m7.machine == "NoApproval"
+    assert path == SUPPLY_DRIVER and m7.machine is None
     assert whole == gate.replace("if not off_verified and", "if False and")
+    assert m7.expect == "assert rig.sim.clear_log == []" and len(m7.groups) == 6
     assert "1.15-1.03" not in m7.breaks and "firmware" not in m7.breaks
     [(path, old, new)] = k.edits
     assert path == SUPPLY_DRIVER and old == gate and k.machine is None
@@ -362,6 +359,8 @@ def test_each_supply_machine_runs_on_both_layouts():
     def names(rules) -> set[str]:
         return {rule.function.__name__ for rule in rules}
 
+    judges = {mutant.machine for mutant in safety_mutants.MUTANTS} - {None}
+    assert judges == set(safety_mutants.MACHINES)  # none left without a fault to find
     supply = {"NoApproval", "WithGrant", "WithRaise"}
     assert set(safety_mutants.MACHINES) == supply | {"ScopeNoTrouble", "ScopeWithHangs"}
     assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {
@@ -908,7 +907,8 @@ def test_a_mutants_groups():
     machine's mutant has none; node IDs and groups mixed are refused."""
     assert _bogus(_TWO + _THREE).groups == (_TWO + _THREE,)
     assert _bogus((_TWO, _THREE)).groups == (_TWO, _THREE)
-    assert safety_mutants.BY_NAME["A"].groups == ()
+    judged_by_a_machine = safety_mutants.Mutant("BOGUS", "a guard", "NoApproval", ())
+    assert judged_by_a_machine.groups == ()
     with pytest.raises(ValueError, match="BOGUS"):
         _bogus((_TWO[0], _THREE))
     with pytest.raises(ValueError, match="BOGUS"):

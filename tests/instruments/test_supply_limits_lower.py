@@ -368,7 +368,11 @@ async def test_lower_installs_a_managed_cap(bench, layout, live):
         }
         if live:
             assert state.vlimit == 5
-            assert any(channel in n and "3" in n and "on" in n for n in data["notices"])
+            waits = (
+                f"{channel} is on: its cap isn't installed until it's off."
+                f" The target for {channel} is 3 V"
+            )
+            assert any(n.startswith(waits) for n in data["notices"]), data["notices"]
             assert not any(s.text.startswith("VOLTAGE:LIMIT ") for s in sim.sent[mark:])
             off = await client.call_tool("supply_output_off", {})
             check_stop(sim, off)
@@ -683,8 +687,8 @@ async def test_failed_intent_prevents_rename(bench, monkeypatch):
 
         monkeypatch.setattr(app.journal, "intent", fail)
         result = await lower(client)
-        assert result.is_error and "intent sync failed" in text(result)
         assert path.read_bytes() == original and sim.channels["CH1"].vlimit == 5
+        assert result.is_error and "intent sync failed" in text(result)
 
 
 async def test_changed_at_commit_keeps_memory_grants_and_caps(bench, monkeypatch):
