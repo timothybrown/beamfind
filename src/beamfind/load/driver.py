@@ -95,6 +95,8 @@ NOT_ANSWERING = (
 )
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
 AFTER_STOP = "try again once the turn-off has finished"
+# How the notice goes on when a turn-off reached the load but wasn't confirmed.
+AFTER_TURN_OFF = " after a turn-off."
 
 # What a sequence is for, which decides how it takes and leaves remote control.
 type Purpose = Literal["stop", "write", "read", "query"]
@@ -417,8 +419,12 @@ class LoadDriver(LoadHooks, Driver):
             if any(restarted):
                 # Finding it in local is no takeover then.
                 ctx.record_remote("local")
-        # The panel's stop in it may have been for another model than this one's.
-        self._notice(ctx, self._unconfirmed(), None)
+        # A turn-off that wasn't confirmed still isn't, but the panel's stop in its
+        # notice may have been for another model than this one's.
+        start = self._unconfirmed()
+        stands = any(n.startswith(start + AFTER_TURN_OFF) for n in ctx.unit.notices)
+        detail = f"{AFTER_TURN_OFF} {self.panel_stop()}" if stands else None
+        self._notice(ctx, start, detail)
         return identity
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -804,7 +810,7 @@ class LoadDriver(LoadHooks, Driver):
         finally:
             if live != "off":
                 self._notice(
-                    ctx, self._unconfirmed(), f" after a turn-off. {self.panel_stop()}"
+                    ctx, self._unconfirmed(), f"{AFTER_TURN_OFF} {self.panel_stop()}"
                 )
 
     def _switch_off(
