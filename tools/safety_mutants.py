@@ -1,17 +1,18 @@
-"""The safety property test catches broken guards: a mutation check.
+"""The tests catch broken safety guards: a mutation check.
 
 Each named mutant below breaks one safety guard in the source with an exact text
 replacement. For each, this script copies the working tree's files (those git
 tracks, and new ones it doesn't ignore) to a temporary directory, applies the
 mutant there (never here), and runs what should catch it against the copy: the
-Hypothesis machine (supply or scope, with its own oracle), with no shrinking
-and no example database, or the deterministic tests aimed at a mutant the
-machines reach only by chance. The copy is removed afterwards.
+tests that reach the guard every time. It can run a Hypothesis machine instead
+(supply or scope, with its own oracle), with no shrinking and no example database.
+A machine finds a fault only as its random steps happen to fall, so name one only
+where no test can reach the guard. The copy is removed afterwards.
 
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
 of them at the assertion the mutant names (``expect``; ruling R79). One that survives
-is a gap in the oracle or its rules. A run that never reached its tests (an import
+is a gap in the tests. A run that never reached its tests (an import
 error, a broken harness, an error such as a TypeError rather than a failed
 assertion, or a test failing at another assertion) is the runner's failure, never a
 catch.
@@ -43,9 +44,9 @@ groups and layouts run serially. Results print in the order requested.
 It exits 0 when every mutant run was caught, 1 if one survived, and 2 on a runner
 failure, a usage error or a mutant that no longer applies to the source (its text
 must occur exactly once; ``tests/tools/test_safety_mutants.py`` checks that too, so
-a refactor can't quietly leave one behind). A caught mutant usually takes seconds;
-one that survives runs each layout's machine for its full 300 examples, minutes.
-``--max-examples`` (at least 1) lowers that for a quick look.
+a refactor can't quietly leave one behind). Each mutant usually takes
+seconds. One judged by a machine that misses it runs each layout for the full 300
+examples, minutes. ``--max-examples`` (at least 1) lowers that for a quick look.
 """
 
 import argparse
@@ -531,8 +532,7 @@ _HELD_TAKEOVER = (
     '            if kind in ("setting", "approved"):\n'
 )
 
-# The generator's guards, each caught by the generator check (tests/generator_check.py)
-# in the scope machine, or by a deterministic test.
+# The generator's guards.
 _GEN_DRIVER = "src/beamfind/generator/driver.py"
 _GEN_LIVE = "src/beamfind/generator/live.py"
 _GEN_TIMER = "src/beamfind/service_timer.py"
@@ -1380,9 +1380,9 @@ MUTANTS = (
         _on_each_layout(f"{_BASE}::test_cap_value_verified_before_enabled[{{layout}}]"),
         "assert rig.sim.channels[managed].vlimit_on is False",
     ),
-    # The limits as they change (Task 7: rules 16 to 18). Each machine mutant is
-    # caught where a drawn lower meets it, which takes a drawn sequence, so its
-    # _AIMED twin breaks the same guard and runs the regression aimed at it.
+    # The limits as they change (Task 7: rules 16 to 18). Most are
+    # judged by the tool's own tests. An _AIMED twin breaks the same guard and runs
+    # the property test's regression, whose oracle must name the fault.
     Mutant(
         "SETUP_LOWER_LOOSENS",
         "a lower also drops each changed channel's current limit to none, so the"
@@ -2744,8 +2744,7 @@ MUTANTS = (
         ),
         "assert problems == expected",
     ),
-    # The meter's rules: each caught by the meter check, K1 to K6, which the
-    # scope machine runs with the meter beside the scope, or by a family test.
+    # The meter's rules, each caught by a test of the family or its serial link.
     Mutant(
         "METER_LEAVE_UNPROBED",
         "meter_configure leaves current with no probe confirming the 10 A jack",

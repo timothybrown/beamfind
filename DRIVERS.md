@@ -728,8 +728,8 @@ hardware or use real bench state.
   and recovery. Extend the relevant tests to exercise the new family.
 - `tools/safety_mutants.py` breaks one guard at a time in temporary copies. A test must catch each
   mutant with an assertion. A crash or import error does not count. The `MUTANTS` list is
-  **append-only**. Add a mutant for a new guard and a deterministic test if random steps rarely
-  reach it. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
+  **append-only**. Add a mutant for a new guard, judged by a test that reaches it every
+  time. See [The mutation check](DEVELOPMENT.md#the-mutation-check).
 
 Budget 100 to 190 test functions for a new family's own tests.
 
