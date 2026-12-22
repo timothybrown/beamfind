@@ -672,6 +672,44 @@ def test_digital_keeps_unrequested_bits_only_in_the_binary(tmp_path):
     ]
 
 
+@pytest.mark.parametrize(
+    ("asked", "rows"),
+    [
+        (["D0"], ["0,0,0x0000,0x0000", "2,0.5,0x0001,0x0001"]),
+        (
+            ["D7"],
+            [
+                "0,0,0x0000,0x0000",
+                "1,0.25,0x0080,0x0080",
+                "2,0.5,0x0000,0x0080",
+                "3,0.75,0x0080,0x0080",
+            ],
+        ),
+        (
+            [f"D{i}" for i in range(16)],
+            [
+                "0,0,0x8100,0x0000",
+                "1,0.25,0x8180,0x0080",
+                "2,0.5,0x7e7f,0xffff",
+                "3,0.75,0xffff,0x8180",
+            ],
+        ),
+    ],
+    ids=["D0", "D7", "all"],
+)
+def test_digital_changes_for_selected_lines(tmp_path, asked, rows):
+    clock = FakeClock()
+    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
+    data = b"\x00\x81\x80\x81\x7f\x7e\xff\xff"
+    with store.stage() as stage:
+        add_digital(stage, data, asked=asked, on=asked, t0_s=0.0, dt_s=0.25)
+        record = publish(stage, clock)
+    path = store.root / record.id / "digital-changes.csv"
+    assert path.read_text().splitlines() == ["index,time_s,word,changed", *rows]
+    assert record.digital.changes.rows == len(rows)
+    assert (path.parent / "digital.bin").read_bytes() == data
+
+
 @pytest.mark.parametrize("points", [1, 100_000])
 def test_digital_constant_record_has_only_the_first_row(tmp_path, points):
     clock = FakeClock()
