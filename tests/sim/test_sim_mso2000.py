@@ -1698,6 +1698,7 @@ def test_average_with_a_continuous_source_completes_quickly(scope):
         "SELect:CH2 ON",
         "CH1:SCAle 1.0",
         "HORizontal:SCAle 2.0E-3",
+        "ACQuire:MODe AVErage",  # 2026-12-22, within about a second
         # The sim's, not yet settled on the bench:
         "TRIGger:A:LEVel:CH1 1.0",
         "CH1:OFFSet 0.1",
@@ -2275,7 +2276,7 @@ SETTLED_BY = {
     "Trigger states:": None,
     "Auto and roll:": "2026-12-13 12:55Z",
     "Forces:": "2026-12-13 13:06Z and 13:29Z",
-    "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z",
+    "Stopped changes:": "2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22",
     "Stop in READY:": None,
     "USB replug:": "2026-12-19",
     "Records as acquired:": "2026-12-13 13:29Z and 13:41Z",
@@ -2283,6 +2284,7 @@ SETTLED_BY = {
     "Acquisition timing:": None,
     "Triggering:": None,
     "Logic settings:": "2026-12-21 and 2026-12-22",
+    "Logic firing:": "2026-12-22",
     "Logic triggering:": None,
     "Other changes:": None,
     "Stops and runs:": None,
@@ -2945,9 +2947,16 @@ def test_logic_trigger_settings_read_back(scope):
     ):
         scope.send(f"{header} {value}")
         assert [scope.ask(h + "?") for h in limits] == [expected] * 3
-    # A line made the clock keeps its input. A write of it then leaves it X
-    # (bench, 2026-12-21 and 2026-12-22). The panel clears the clock instead
-    # (user manual p. 68).
+    # Bench, 2026-12-22: these limits read back as asked, and the holdoff has 4 ns steps.
+    for value in ("11", "25", "125"):
+        scope.send(f"{limits[0]} {value}e-9")
+        assert scope.ask(limits[0] + "?") == f"{value}.0000E-9"
+    for value, step in (("25", "24"), ("125", "124"), ("20", "20")):
+        scope.send(f"TRIGger:A:HOLDoff:TIMe {value}e-9")
+        assert scope.ask("TRIGger:A:HOLDoff:TIMe?") == f"{step}.0000E-9"
+    # A line made the clock keeps its input (bench, 2026-12-21). A write of it then
+    # leaves it X, as the bench read it once the clock was gone (2026-12-22). The
+    # panel clears the clock instead (user manual p. 68).
     source, line = logic + "INPut:CLOCk:SOUrce", logic + "INPut:D0"
     scope.send(source + " D0")
     assert scope.ask(line + "?") == "HIGH"
@@ -2987,6 +2996,19 @@ def test_logic_trigger_waits_for_a_scripted_sample_even_in_auto(scope):
     assert record.trigger_t == pytest.approx(start + 1.7 + 12500 * 3.2e-6, abs=1e-10)
     assert_d0_pulse_at_trigger(scope)
     assert not record.forced and not record.untriggered
+    # "longer than" fires as the pattern ends, 15 samples or 48 us after its start
+    # (bench, 2026-12-22), and never if it ends sooner than the limit.
+    scope.send("TRIGger:A:LOGIc:PATtern:WHEn MOREThan;DELTatime 40e-6")
+    sim.script_logic_trigger(12500)
+    assert row_at(scope, run(scope), 3) == ("0", "SAV", "1")
+    late = 15 * 3.2e-6
+    record, before = sim.record, record
+    assert record.trigger_t - record.start_t == pytest.approx(
+        before.trigger_t - before.start_t + late, abs=1e-10
+    )
+    scope.send("TRIGger:A:LOGIc:PATtern:DELTatime 60e-6")
+    sim.script_logic_trigger(12500)
+    assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
     scope.send("ACQ:STOPA RUNST")
     assert row_at(scope, run(scope), 4) == ("1", "READY", "0")
 
@@ -3079,7 +3101,8 @@ def test_a_setup_replay_restores_the_digital_settings(scope):
         ("TRIG:A:LOGI:PAT:WHE?", "MORET"),
         ("TRIG:A:LOGI:PAT:DELT?", "70.0000E-9"),
         ("TRIG:A:LOGI:INP:CLOC:EDGE?", "FALL"),
-        # D8's own X follows the clock in the setup (bench, 2026-12-22).
+        # D8's own X follows the clock in the setup, and doesn't clear it (bench,
+        # 2026-12-22).
         ("TRIG:A:LOGI:INP:D8?", "X"),
         ("TRIG:A:LOGI:INP:CLOC:SOU?", "D8"),
         ("DAT:SOU?", "DIG"),

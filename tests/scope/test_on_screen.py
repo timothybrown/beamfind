@@ -416,6 +416,11 @@ async def test_partial_average_requires_stopped_warning(bench, by, count):
             data = await screen(r)
             assert stop_warning(r) in data["warnings"] and ZERO not in data["warnings"]
             assert r.store.get(data["capture_id"]).averages == 4
+            # The lines hold real data (bench, 2026-12-22).
+            r.sim.turn("SELect:D0", "ON")
+            data = await screen(r, "D0")
+            assert stop_warning(r) in data["warnings"]
+            assert data["digital"]["summary"]["lines"][0]["transitions"] > 0
 
 
 async def test_completed_average_retires_stop(bench):
@@ -1208,7 +1213,8 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         await tool(r, "scope_configure", acquisition=change, run=False)
         r.clock.sleep(3)
         record = r.sim.record
-        assert not r.sim.running and not record.complete and r.sim.numacq == 2
+        assert not r.sim.running and not record.complete
+        assert r.sim.numacq == (0 if "mode" in change else 2)
         data = await screen(r, "CH4")
         assert r.sim.record is record
         assert stop_warning(r) in data["warnings"]

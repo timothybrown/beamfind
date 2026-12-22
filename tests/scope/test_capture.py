@@ -1178,6 +1178,11 @@ async def test_capture_lines_alone_under_each_trigger(bench, trigger, read, said
         digital = r.store.get(data["capture_id"]).digital
         assert digital.trigger == read
         assert digital.lines.asked == ("D9", "D0") and digital.lines.on == ("D0", "D9")
+        # Time 0 is D0's rise, or with "longer_than" D9's, which ends the pattern.
+        changes = data["digital"]["summary"]["first_changes"]
+        [at_zero] = [c["changed"] for c in changes if c["time_s"] == 0]
+        d9 = said == [ENDED] or trigger.get("source") == "D9"
+        assert at_zero == ("0x0200" if d9 else "0x0001")
         assert [n for n in data["notes"] if n in (SHORTER, ENDED)] == said
         assert r.sent.count(WAVE) == 1 and "DATa:SOUrce DIGITAL" in r.sent
         r.stopped()
