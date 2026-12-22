@@ -125,8 +125,9 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
         await load.tool("load_limits_lower", limits={"INPUT": {"watts": limit}})
     notes = (await load.preview(grant=GRANT))["grant_notes"]
     assert notes[0] == (
-        "load INPUT up to 6 V and 0.2 A, so at most 1.2 W. It covers every mode and"
-        f" setpoint inside those volts and amps.{watts}"
+        "load INPUT up to 6 V and 0.2 A, so at most 1.2 W. It covers every mode. In"
+        " constant voltage (cv) and constant resistance (cr) any setpoint is allowed,"
+        f" and only the load's own trips limit the current.{watts}"
     )
     refused = await arm(load, notes[1:])
     assert refused.is_error and notes[0] in text(refused)
