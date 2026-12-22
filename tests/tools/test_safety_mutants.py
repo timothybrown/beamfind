@@ -359,6 +359,8 @@ def test_each_supply_machine_runs_on_both_layouts():
     def names(rules) -> set[str]:
         return {rule.function.__name__ for rule in rules}
 
+    judges = {mutant.machine for mutant in safety_mutants.MUTANTS} - {None}
+    assert judges == set(safety_mutants.MACHINES)  # none left without a fault to find
     supply = {"NoApproval", "WithGrant", "WithRaise"}
     assert set(safety_mutants.MACHINES) == supply | {"ScopeNoTrouble", "ScopeWithHangs"}
     assert {k for k in vars(t.UncheckedClears) if not k.startswith("_")} == {

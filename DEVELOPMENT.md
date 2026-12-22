@@ -25,7 +25,7 @@ BEAMFIND_PROPERTY=full uv run pytest -W error    # before a merge or a release (
 
 - **While you work,** and at a task's own check, the light setting is enough. Every machine still runs, with the same 40 steps.
 - **Before a merge or a release,** run all four checks with `BEAMFIND_PROPERTY=full`, and check that pytest prints `property machines: full`. It prints the setting at the start of the run and again at the end, so `-q` still shows it. Any value other than `full` or `light` stops the run.
-- **Never change `SETTINGS`.** If a mutant names a machine, the mutation check builds its run from it, so the setting never changes what the mutation check runs.
+- **Never change `SETTINGS`.** The mutation check builds its machine runs from it, so the setting never changes what the mutation check runs.
 
 Pytest uses pytest-xdist with up to four workers by default, one for each
 full-length safety machine. Set `PYTEST_XDIST_AUTO_NUM_WORKERS` to choose
@@ -104,6 +104,7 @@ Each mutant in `tools/safety_mutants.py` breaks one safety guard. Make sure the 
 
 - In a rule aimed at a refusal, arrange inputs that pass the earlier checks. Assert both that the call failed and that the message contains the reason specific to the guard under test. An error flag alone can't tell you which guard fired.
 - Judge a mutant by a test that reaches the guard every time. A property machine finds a fault only if Hypothesis draws the right examples, and one full run can miss it. Set `machine=None`, put its pytest node IDs in `tests=` and set `expect=` to the text of the plain `assert` that catches the mutant. Use `_on_each_layout(...)` for tests parametrized by layout.
+- A few mutants, listed in `BY_MACHINE`, repeat a guard's fault for a property machine to find. They show that every machine still reaches a fault and that its safety checks still notice it. Keep them judged by the machine. To replace one, measure the new one first: 12 finds of 12, the slowest within about a tenth of the machine's full run.
 - Before adding a refusal ahead of existing checks, find every existing aimed rule it could intercept. Run each one, verify which refusal it reaches and name the rules you rechecked in the change description.
 
 ## Trying a change on the bench

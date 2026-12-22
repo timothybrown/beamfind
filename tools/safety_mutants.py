@@ -4,10 +4,11 @@ Each named mutant below breaks one safety guard in the source with an exact text
 replacement. For each, this script copies the working tree's files (those git
 tracks, and new ones it doesn't ignore) to a temporary directory, applies the
 mutant there (never here), and runs what should catch it against the copy: the
-tests that reach the guard every time. It can run a Hypothesis machine instead
-(supply or scope, with its own oracle), with no shrinking and no example database.
-A machine finds a fault only as its random steps happen to fall, so name one only
-where no test can reach the guard. The copy is removed afterwards.
+tests that reach the guard every time, or, for the few in ``BY_MACHINE``, a
+Hypothesis machine (supply or scope, with its own oracle), with no shrinking and no
+example database. A machine finds a fault only as its random steps happen to fall,
+so those few show that the machines still notice faults, and every guard has its
+tests too. The copy is removed afterwards.
 
 A mutant is CAUGHT only when its run prints its own verdict: the machine failed on an
 assertion (the oracle's, or a rule's), or the tests failed on assertions alone, one
@@ -62,7 +63,7 @@ import time
 import traceback
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -3502,6 +3503,39 @@ MUTANTS = (
         ),
         "assert standing == [ops[name] for name in pending]",
     ),
+)
+
+# Exact tests judge the guards, so they would stay green if a machine stopped reaching
+# faults or its oracle stopped noticing them. Each of these breaks a guard above once
+# more, with the same edits, and a machine judges it: the machine and the rules it is
+# judged by must still catch it. They were chosen because their machine found them 12
+# times of 12, most within seconds. Don't turn them into exact ones: those are above.
+BY_MACHINE = {
+    "A": "WithGrant",
+    "M2": "WithRaise",
+    "M7": "NoApproval",
+    "R": "NoApproval",
+    # Slower, up to a quarter of the run. Only this one is caught by the machine's own
+    # assertions about the Menu key.
+    "N": "NoApproval",
+    "SETUP_RAISE_STALE": "WithRaise",
+    "SCOPE_SAVE_FIRST": "ScopeNoTrouble",
+    "SCOPE_QUARANTINE": "ScopeWithHangs",
+    "METER_SEND_BEFORE_COMMIT": "ScopeNoTrouble",
+    "GEN_NO_RESYNC": "ScopeNoTrouble",
+    "LOAD_TIMER_UNRECORDED": "ScopeNoTrouble",
+}
+MUTANTS += tuple(
+    replace(
+        mutant,
+        name=f"{mutant.name}_BY_MACHINE",
+        breaks=f"{mutant.name}, judged by the machine {machine}",
+        machine=machine,
+        tests=(),
+        expect=None,
+    )
+    for mutant in MUTANTS
+    if (machine := BY_MACHINE.get(mutant.name)) is not None
 )
 BY_NAME = {mutant.name: mutant for mutant in MUTANTS}
 
