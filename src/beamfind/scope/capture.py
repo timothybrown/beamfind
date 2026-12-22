@@ -695,7 +695,10 @@ def _asked(driver: ScopeDriver, ctx: SequenceContext, names: list[Source]) -> _A
         raise ToolError(
             "no digital line is on",
             unit=ctx.unit.name,
-            next_step="name the lines to record, such as D0",
+            next_step=(
+                "for a new capture or arm, name the lines to record, such as D0. An"
+                " on-screen read needs lines that were already on"
+            ),
         )
     at = names.index("digital")
     return _Asked((*names[:at], *on, *names[at + 1 :]))
@@ -2024,8 +2027,11 @@ def _check_lines_unchanged(
         if changed:
             raise ToolError(
                 f"{NOT_NEW}: {line}'s {' and '.join(changed)} changed since the arm,"
-                " so the panel was used while it waited",
+                " so the panel was used while the scope waited",
                 unit=unit,
+                next_step=(
+                    "arm again, and leave the panel's settings alone until the fetch finishes"
+                ),
             )
 
 
