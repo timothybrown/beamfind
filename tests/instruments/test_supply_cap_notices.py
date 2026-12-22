@@ -475,12 +475,13 @@ async def test_setup_snapshot_cannot_retire_a_later_live_warning(bench, monkeypa
         assert any("wasn't enabled because the channel reads on" in n for n in lines)
 
 
-@pytest.mark.parametrize("change", ["lower", "reconnect"])
+@pytest.mark.parametrize("change", ["lower", "reconnect", "unread"])
 async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
     bench, monkeypatch, change
 ):
     """A channel turned on at the panel just after its cap's value is written: a cap
-    switched on there could drop its live voltage, so it stays off."""
+    switched on there could drop its live voltage, so it stays off. That holds
+    too for a lower that can't read whether the channel is on ("unread")."""
     async with bench(audit=True) as (_, sim, _, client):
         sim.panel_set_vlimit("CH1", 6, False)
         send = SequenceContext.send
@@ -490,14 +491,16 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
             if entry == "voltage.limit":
                 sim.panel_enable("CH1", True)
                 sim.panel_on("CH1")
+                if change == "unread":
+                    sim.garble_next("CHANNEL:OUTPUT?")
 
         monkeypatch.setattr(SequenceContext, "send", on_after_the_value)
-        if change == "lower":
-            result, value = await lower(client, {"CH1": {"volts": 2}}), 2
-        else:
+        if change == "reconnect":
             sim.gone = True
             sim.gone = False
             result, value = await client.call_tool("supply_status", {}), 5
+        else:
+            result, value = await lower(client, {"CH1": {"volts": 2}}), 2
         assert not result.is_error, text(result)
         assert sim.live() == {"CH1"}
         assert sim.channels["CH1"].vlimit == value  # its value was written first
