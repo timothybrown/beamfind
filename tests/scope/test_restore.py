@@ -1239,6 +1239,18 @@ async def test_logic_restore_with_unsupported_readback(bench):
         sim.logic_inputs["D0"] = "HIGH"
         saved = await snapshot(client)
         sim.trigger_type = "EDG"
+        supported = await restored(client, saved)
+        assert {
+            "setting": "trigger.type",
+            "before": "edge",
+            "after": "pattern",
+        } in supported["changed"]
+        assert {
+            "setting": "trigger.pattern",
+            "before": DOESNT_APPLY,
+            "after": "D0=high",
+        } in supported["changed"]
+        sim.trigger_type = "EDG"
 
         def panel(wire):
             if wire.startswith("*RST"):

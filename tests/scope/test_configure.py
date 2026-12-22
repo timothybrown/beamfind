@@ -1626,6 +1626,9 @@ async def test_digital_capture_and_arm_stay_analog(bench):
             for source in ("D0", "digital"):
                 assert (await client.call_tool(tool, {"channels": [source]})).is_error
         assert not tap.received
+        result = await configure(client, digital={"lines": {"D0": {"enabled": True}}})
+        assert result["digital"]["lines"]["D0"]["enabled"]["accepted"] is True
+        assert "SELect:D0 ON" in tap.received
 
 
 LOGIC = "TRIGger:A:LOGIc:"
