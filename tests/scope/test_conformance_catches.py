@@ -155,14 +155,6 @@ class NoStop(TekMSO2000Family):
         pass
 
 
-class AbsentHookAsks(TekMSO2000Family):
-    """An absent optional hook that queries the scope before raising Unsupported."""
-
-    def record_triggered(self, ctx):
-        ctx.query("acquire.state")
-        return super().record_triggered(ctx)
-
-
 class WritesBeforeSaving(TekMSO2000Family):
     """Sets the stop-after mode inside a framing, which the class's save
     (``before_write``) never sees, before its own writes: the user's setup is
@@ -472,11 +464,6 @@ class SendsTheLinesUnmarked(TekMSO2000Family):
         (NoRunStop, "run_and_stop_take_effect", "run, but reads as stopped"),
         (NoRun, "run_and_stop_take_effect", "run, but reads as stopped"),
         (NoStop, "run_and_stop_take_effect", "stopped, but reads as running"),
-        (
-            AbsentHookAsks,
-            "optional_hooks_follow_their_flags",
-            "record_triggered is absent, but sent ['ACQuire:STATE?'] first",
-        ),
         (
             SwapsThePods,
             "digital_capture_returns_the_lines",

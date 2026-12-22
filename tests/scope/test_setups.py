@@ -1224,25 +1224,6 @@ async def test_a_snapshot_carries_the_workers_notes(tmp_path, monkeypatch):
         assert [r.id for r in saved(app)] == [out.setup.id]
 
 
-class NoSetups(TekMSO2000Family):
-    """The family with its setup flag off: nothing to keep."""
-
-    capabilities = dataclasses.replace(
-        TekMSO2000Family.capabilities, supports_setups=False
-    )
-
-
-async def test_a_family_without_setups_keeps_none(tmp_path):
-    async with scope_rig(NoSetups, make_sim, tmp_path) as r:
-        r.epoch = 1
-        await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
-        assert SAVE not in r.traffic
-        assert r.kept == 0
-        with pytest.raises(ToolError, match="can't read its setup"):
-            await r.driver.setup_snapshot(None, SetupSnapshotArgs())
-        assert SAVE not in r.received
-
-
 # --- Round 2: cancellation, the lease file, refusal texts ----------------------------
 
 

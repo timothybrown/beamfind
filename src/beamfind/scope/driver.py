@@ -14,10 +14,9 @@ as Tek's MSO/DPO2000, subclasses it, names its model, gives its model table (one
 implements the hooks.
 
 - **Hooks** are plain sync methods. Those that talk to the scope take the
-  ``SequenceContext`` first. The required ones are abstract. Each optional one is
-  paired with a capability flag (``supports``) and by default raises
-  ``Unsupported``: the class checks the flag and never calls an absent hook, and a
-  flag that says a hook is there needs the family's own.
+  ``SequenceContext`` first. Those every family needs are abstract. The digital
+  lines' hooks raise ``Unsupported`` by default: only a model with digital lines
+  needs them.
 - **Read-backs never guess.** A hook returns None (or ``"unknown"``) for a reply in
   none of the family's known forms: "not read". Where a wait loop reads the run
   state, the trigger state or the acquisition counter (``poll_running``,
@@ -25,10 +24,10 @@ implements the hooks.
   I/O instead: the class poisons the transport, so nothing more is sent before
   recovery.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
-  until a power cycle (bench), so the class refuses a family whose capabilities say
-  a clear is safe while busy, and one that would poll the status byte (READ_STB is
-  a class control request too). Whatever a hook asks, the App bars the transport
-  a scope unit's worker uses, so that neither request reaches the device
+  until a power cycle (bench), so the class never clears a scope, and
+  refuses a family that would poll the status byte (READ_STB is a class control
+  request too). Whatever a hook asks, the App bars the transport a scope unit's
+  worker uses, so that neither request reaches the device
   (``bar_class_requests``); a family's own ``open_transport`` must return a
   UsbtmcTransport over the real node's port, or the unit fails closed. A scope has
   no outputs, so its quarantine ends by re-enumeration (a quarantine incident,
@@ -79,7 +78,7 @@ implements the hooks.
   (``<unit>_configure`` with ``{"run": false}`` alone) ends it, ``begin_write``
   refuses every write sequence without an arm permit. ``end_arm`` ends it, with no
   I/O; ``<unit>_status`` shows it (``ArmView``), and why it is lost, if it is.
-- **The class's own methods** (``attach``, ``supports``, the polls,
+- **The class's own methods** (``attach``, the polls,
   ``before_write``, the sequence wrapper, status, configure, capture, the arm and
   fetch, the screenshot and the setup tools) are the class's policy: a family
   doesn't override them.
@@ -117,7 +116,6 @@ from beamfind.instruments.base import (
     check_hooks,
     check_kept,
     equipment_class,
-    inherits,
     tool,
 )
 from beamfind.journal import public_id
@@ -220,7 +218,7 @@ DOESNT_APPLY = "doesn't apply"
 
 
 class Unsupported(Exception):
-    """An optional hook the family doesn't have; its capability flag says so."""
+    """A digital hook, on a family with no digital lines."""
 
 
 def _real(value: object) -> bool:
@@ -307,51 +305,18 @@ class ScopeModelRow(ModelRow):
 # What each choice-valued capability may be.
 _CHOICES: dict[str, tuple[str, ...]] = {
     "header_mode": ("off_command", "none"),
-    "error_model": ("queue", "esr_only", "status_per_command", "none"),
-    "single_style": ("stopafter_sequence", "single_command"),
-    "done_check": ("acq_state", "trigger_status"),
-    "preamble_kind": ("tek_wfmoutpre", "ieee_preamble"),
     "probe_convention": ("gain", "attenuation"),
-    "panel_lock": ("query_and_release", "unknown"),
 }
-_FLAGS = (
-    "clear_safe_when_busy",
-    "acq_counter",
-    "counter_resets_on_single",
-    "force_needs_ready",
-    "record_length_actual_differs",
-    "supports_setups",
-    "supports_screenshots",
-)
 
 
 @dataclass(frozen=True)
 class ScopeCapabilities:
     """What a scope family can and can't do: data, never a brand.
 
-    - ``clear_safe_when_busy``: whether a USBTMC clear is safe while the scope is
-      busy. The class requires False: it never clears a scope.
     - ``header_mode``: how replies' headers are turned off (``"off_command"``, the
       Tek's ``HEADer OFF``), or ``"none"`` for a family whose replies carry none.
-    - ``error_model``: how errors are read: a queue, the event status register
-      only, a status after each command, or ``"none"`` (``read_errors`` absent).
-    - ``single_style``: how a single acquisition is armed: Tek's stop-after-sequence
-      then run, or one single command.
-    - ``done_check``: how a finished single shows: the acquisition state reads
-      stopped (``"acq_state"``), or the trigger status does (``"trigger_status"``).
-    - ``acq_counter``: whether the scope counts acquisitions (Tek's ``NUMACq``);
-      without one, ``done_check`` must be ``"trigger_status"``.
-    - ``counter_resets_on_single``: whether a single resets that count first.
-    - ``force_needs_ready``: whether a forced trigger needs the trigger ready.
-    - ``preamble_kind``: the waveform preamble's layout.
     - ``probe_convention``: whether the scope gives a probe's gain (output over
       input: a 10× probe is 0.1) or its attenuation (10).
-    - ``record_length_actual_differs``: whether the record acquired can differ from
-      the length set.
-    - ``max_points_per_read``: the most points one transfer may carry, or None for
-      no limit.
-    - ``panel_lock``: whether the panel lock can be read and released
-      (``"query_and_release"``; ``panel_release`` absent otherwise).
     - ``sentinels``: the family's sentinel values and what each means, for
       ``parse_nr3``.
     - ``offset_ranges``: (largest V/div, offset limit in V) pairs at the probe tip
@@ -359,48 +324,22 @@ class ScopeCapabilities:
     - ``average_counts``: the average counts the family takes, ascending.
     - ``bw_limits``: the family's bandwidth limit words, such as ``"20mhz"`` and
       ``"full"``.
-    - ``supports_setups``, ``supports_screenshots``: whether the setup hooks and
-      ``screen_image`` are present.
     """
 
-    clear_safe_when_busy: bool
     header_mode: Literal["off_command", "none"]
-    error_model: Literal["queue", "esr_only", "status_per_command", "none"]
-    single_style: Literal["stopafter_sequence", "single_command"]
-    done_check: Literal["acq_state", "trigger_status"]
-    acq_counter: bool
-    counter_resets_on_single: bool
-    force_needs_ready: bool
-    preamble_kind: Literal["tek_wfmoutpre", "ieee_preamble"]
     probe_convention: Literal["gain", "attenuation"]
-    record_length_actual_differs: bool
-    max_points_per_read: int | None
-    panel_lock: Literal["query_and_release", "unknown"]
     sentinels: Mapping[float, str]
     offset_ranges: tuple[tuple[float, float], ...]
     average_counts: tuple[int, ...]
     bw_limits: tuple[str, ...]
-    supports_setups: bool
-    supports_screenshots: bool
 
     def __post_init__(self) -> None:
-        for name in _FLAGS:
-            if not isinstance(getattr(self, name), bool):
-                raise TypeError(
-                    f"{name} must be True or False, not {getattr(self, name)!r}"
-                )
         for name, choices in _CHOICES.items():
             if getattr(self, name) not in choices:
                 raise ValueError(
                     f"{name} must be one of {', '.join(map(repr, choices))}, not"
                     f" {getattr(self, name)!r}"
                 )
-        most = self.max_points_per_read
-        if most is not None and not (_whole(most) and most > 0):
-            raise ValueError(
-                f"max_points_per_read must be a whole number above 0, or None, not"
-                f" {most!r}"
-            )
         if not isinstance(self.sentinels, Mapping):
             raise TypeError(f"sentinels must be a mapping, not {self.sentinels!r}")
         # Copied once, and only the copy is checked and kept: the keys as given,
@@ -469,39 +408,10 @@ class ScopeCapabilities:
             )
 
 
-# Each optional hook, with the flag that says the family has it.
-_OPTIONAL: dict[str, tuple[str, Callable[[ScopeCapabilities], bool]]] = {
-    "read_errors": ('error_model != "none"', lambda c: c.error_model != "none"),
-    "panel_release": (
-        'panel_lock == "query_and_release"',
-        lambda c: c.panel_lock == "query_and_release",
-    ),
-    "acquisition_counter": ("acq_counter", lambda c: c.acq_counter),
-    "record_triggered": ("not acq_counter", lambda c: not c.acq_counter),
-    "setup_text": ("supports_setups", lambda c: c.supports_setups),
-    "learn_check": ("supports_setups", lambda c: c.supports_setups),
-    "setup_send": ("supports_setups", lambda c: c.supports_setups),
-    "screen_image": ("supports_screenshots", lambda c: c.supports_screenshots),
-}
-# The optional hooks a family whose flag says so must implement, with why where
-# it isn't plain.
-_NEEDED: dict[str, str] = {
-    "read_errors": "",
-    "panel_release": "",
-    "acquisition_counter": "",
-    "record_triggered": (
-        ", and a stop at the panel shows the same trigger status as a finished Single"
-    ),
-    "setup_text": "",
-    "learn_check": "",
-    "setup_send": "",
-    "screen_image": "",
-}
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = (
     "attach",
     "services",
-    "supports",
     "_poll_read",
     "poll_running",
     "poll_trigger_state",
@@ -748,10 +658,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @classmethod
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): no outputs;
-        capabilities given; never a clear, nor a status-byte poll; a done check a
-        stop at the panel can't pass for; no counter reset without a counter; a hook
-        behind each flag that says so; scope rows; each hook as the class declares
-        it; and the class's own methods left alone."""
+        capabilities given; never a status-byte poll; scope rows; each hook as the
+        class declares it; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
             raise TypeError(
@@ -764,37 +672,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             raise TypeError(
                 f"{name}.capabilities must be a ScopeCapabilities, not {capabilities!r}"
             )
-        if capabilities.clear_safe_when_busy:
-            raise TypeError(
-                f"{name}.capabilities.clear_safe_when_busy must be False: the class"
-                " never clears a scope (a clear sent while one was busy hung its"
-                " USB link until a power cycle)"
-            )
         if cls.stb_mode is not StbMode.NONE:
             raise TypeError(
                 f"{name}.stb_mode must be StbMode.NONE: polling the status byte"
                 " (READ_STB) is a class control request, which the class never"
                 " sends a scope"
             )
-        if not capabilities.acq_counter and capabilities.done_check != "trigger_status":
-            raise TypeError(
-                f"{name} has no acquisition counter, so its done_check must be"
-                ' "trigger_status": the acquisition state alone can\'t show a'
-                " Single finished rather than stopped"
-            )
-        if capabilities.counter_resets_on_single and not capabilities.acq_counter:
-            raise TypeError(
-                f"{name}.capabilities.counter_resets_on_single is True, but it has no"
-                " acquisition counter to reset"
-            )
-        for hook, why in _NEEDED.items():
-            flag, present = _OPTIONAL[hook]
-            if present(capabilities) and inherits(cls, ScopeDriver, hook):
-                raise TypeError(
-                    f"{name}'s capabilities say it has {hook} ({flag}),"
-                    f" so it must implement it: the class's own only raises"
-                    f" Unsupported{why}"
-                )
         rows = [row for row in cls.models if not isinstance(row, ScopeModelRow)]
         if rows:
             raise TypeError(
@@ -836,17 +719,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             )
         return self._services
 
-    @classmethod
-    def supports(cls, hook: str) -> bool:
-        """Whether the family has ``hook``: every required hook, and an optional one
-        whose capability flag says so. The class asks before calling an optional
-        hook. ValueError for a name that is no hook."""
-        if hook in _OPTIONAL:
-            return _OPTIONAL[hook][1](cls.capabilities)
-        if hook in _SCOPE_HOOKS:
-            return True
-        raise ValueError(f"{hook!r} isn't a scope hook")
-
     def _poll_read[T](
         self, ctx: SequenceContext, read: Callable[[], T], what: str
     ) -> T:
@@ -887,10 +759,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     def poll_acquisition_counter(self, ctx: SequenceContext) -> int:
         """``acquisition_counter`` for a wait loop: a reply in none of the known
-        forms is ambiguous I/O there, as in ``poll_running``. Unsupported, with
-        the hook never called, for a family without a counter."""
-        if not self.supports("acquisition_counter"):
-            raise Unsupported(self._absent("acquisition_counter"))
+        forms is ambiguous I/O there, as in ``poll_running``."""
         value = self._poll_read(
             ctx, lambda: self.acquisition_counter(ctx), "acquisition count"
         )
@@ -1236,12 +1105,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         It saves nothing in the lease-end clean-up (``arm_permit`` "cleanup",
         Task 22), which only stops the scope and puts its trigger mode back once
         the lease has ended, and records nothing then, so the next lease's first
-        change still saves; nor for a family without setups (``supports_setups``
-        False); nor for a write with no session (``ctx.authority.session`` None),
-        which neither saves nor marks the lease, so the session's first write in
-        it still saves. A save that fails refuses the write: ToolError, nothing changed. A
-        save stored whose folder couldn't be synced refuses it too, naming the
-        record; the next write in the lease syncs that record again instead of
+        change still saves; nor for a write with no session
+        (``ctx.authority.session`` None), which neither saves nor marks the lease, so
+        the session's first write in it still saves. A save that fails refuses the
+        write: ToolError, nothing changed. A save stored whose folder couldn't be
+        synced refuses it too, naming the record; the next write in the lease syncs that record again instead of
         keeping another."""
         saved = self._prepare_write(ctx)
         if self._stopping is not None:
@@ -1263,7 +1131,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             not ctx.cleaning
             and not self._count_checked
             and self.stopped_single(ctx.unit.generation)
-            and self.supports("acquisition_counter")
             and (form.internal is None or form.wire == "ACQuire:STOPAfter")
         ):
             # The first setting (direct or typed), or the mode write before
@@ -1338,7 +1205,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             ctx.check_cancelled()
         if session is None or kept == epoch:
             return False
-        if self._arm_permit == "cleanup" or not self.supports("setup_text"):
+        if self._arm_permit == "cleanup":
             return False
         record = self._confirm_uncertain(ctx, epoch)
         if record is None:
@@ -1429,29 +1296,21 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             reason=reason,
         )
 
-    def _absent(self, hook: str) -> str:
-        flag = _OPTIONAL[hook][0]
-        return (
-            f"{self.unit.name}: the {self.family_label} family has no {hook}: its"
-            f" capabilities say so ({flag} doesn't hold)"
-        )
-
     # Session
 
+    @abstractmethod
     def read_errors(self, ctx: SequenceContext) -> list[str]:
         """The scope's errors since the last read, each as ``"<code> <text>"``,
-        clearing them. Optional: flag ``error_model != "none"``."""
-        raise Unsupported(self._absent("read_errors"))
+        clearing them."""
 
     @abstractmethod
     def panel_lock_state(self, ctx: SequenceContext) -> PanelLock:
         """Whether the front panel is locked; ``"unknown"`` where it can't be read
-        (``panel_lock == "unknown"``) or the reply is in none of the known forms."""
+        or the reply is in none of the known forms."""
 
+    @abstractmethod
     def panel_release(self, ctx: SequenceContext) -> None:
-        """Release a locked front panel (the class never locks one). Optional: flag
-        ``panel_lock == "query_and_release"``."""
-        raise Unsupported(self._absent("panel_release"))
+        """Release a locked front panel (the class never locks one)."""
 
     # Channels
 
@@ -1558,8 +1417,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def force_trigger(self, ctx: SequenceContext) -> None:
-        """Force a trigger (where ``force_needs_ready``, the class waits for the
-        trigger to be ready first)."""
+        """Force a trigger (the class waits for the trigger to be ready first)."""
 
     # Acquisition
 
@@ -1591,8 +1449,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def arm_single(self, ctx: SequenceContext) -> None:
-        """Arm one acquisition, which stops the scope once done
-        (``single_style``)."""
+        """Arm one acquisition, which stops the scope once done."""
 
     @abstractmethod
     def running(self, ctx: SequenceContext) -> bool | None:
@@ -1607,21 +1464,11 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         until stopped (``"runstop"``), so a Run pressed at the panel shows; None:
         not read."""
 
+    @abstractmethod
     def acquisition_counter(self, ctx: SequenceContext) -> int | None:
         """The acquisition count. On a reply in none of the known forms, return None
         (not read) at once, sending nothing more: in a wait loop the class reads it
-        with ``poll_acquisition_counter``, which treats that as ambiguous I/O.
-        Optional: flag ``acq_counter``."""
-        raise Unsupported(self._absent("acquisition_counter"))
-
-    def record_triggered(self, ctx: SequenceContext) -> bool | None:
-        """Once a single has ended, whether the record the scope holds came from a
-        trigger (or a force), so a stop at the panel isn't taken for a finished
-        Single; None: not read. Optional: a family without an acquisition counter
-        has it (flag ``not acq_counter``), such as the Rigol DS1000Z, whose
-        ``:TRIGger:POSition?`` reads -2 with no trigger (its programming guide,
-        p. 2-166)."""
-        raise Unsupported(self._absent("record_triggered"))
+        with ``poll_acquisition_counter``, which treats that as ambiguous I/O."""
 
     # Waveform
 
@@ -1654,27 +1501,23 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     # Setups
 
+    @abstractmethod
     def setup_text(self, ctx: SequenceContext) -> str:
-        """The scope's setup as text, to store. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("setup_text"))
+        """The scope's setup as text, to store."""
 
+    @abstractmethod
     def learn_check(self, text: str) -> LearnCheck:
-        """Check a stored setup before it is sent back. No I/O. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("learn_check"))
+        """Check a stored setup before it is sent back. No I/O."""
 
+    @abstractmethod
     def setup_send(self, ctx: SequenceContext, body: str) -> None:
-        """Send a setup ``learn_check`` passed. Optional: flag
-        ``supports_setups``."""
-        raise Unsupported(self._absent("setup_send"))
+        """Send a setup ``learn_check`` passed."""
 
     # Screen
 
+    @abstractmethod
     def screen_image(self, ctx: SequenceContext) -> TimedScreenImage:
-        """The screen as a PNG, putting back what it changed. Optional: flag
-        ``supports_screenshots``."""
-        raise Unsupported(self._absent("screen_image"))
+        """The screen as a PNG, putting back what it changed."""
 
     # Outputs
 
@@ -2599,8 +2442,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         state can be stale and means nothing while stopped. Temporarily select
         PNG and turn off the ink saver if needed. put_back lists each verified
         change as [original, temporary]. The image isn't saved."""
-        if not self.supports("screen_image"):
-            raise ToolError(self._absent("screen_image"), unit=self.unit.name)
 
         def take(ctx: SequenceContext) -> ScreenshotOut:
             with ctx.report_writes_on_error():
@@ -2647,7 +2488,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         scope's own setup slots. Beamfind also saves the setup automatically
         before the first change in each lease. <instrument>_setup_list lists
         the saved setups."""
-        self._needs_setups()
         # The result is built in the sequence, so the worker's notes reach it.
         return await self.sequence_call(
             call,
@@ -2678,14 +2518,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         except StoreRefused as e:
             raise ToolError(f"couldn't list {unit}'s setups: {e}", unit=unit) from e
         return SetupListOut(unit=unit, setups=[SetupInfo.of(r) for r in records])
-
-    def _needs_setups(self) -> None:
-        if not self.supports("setup_text"):
-            raise ToolError(
-                f"{self.unit.name} ({self.family_label}) can't read its setup:"
-                f" {self._absent('setup_text')}",
-                unit=self.unit.name,
-            )
 
     def _snapshot(self, ctx: SequenceContext) -> SetupSnapshotOut:
         try:
@@ -2734,7 +2566,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         that differs, or that wasn't read, as read before and after ("not read",
         or "doesn't apply" for a setting with no value on that side, such as
         an edge trigger's level on LINE)."""
-        self._needs_setups()
         unit = self.unit.name
         setup_id = args.setup_id
 
@@ -2969,7 +2800,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 _SCOPE_HOOKS = frozenset(
     {
         *ScopeDriver.__abstractmethods__,
-        *_OPTIONAL,
         "level_channel",
         "require_probe_ratio",
         "scale_for_offset",

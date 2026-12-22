@@ -24,12 +24,11 @@ clock, answering ``*IDN?`` with that serial; the family's ``on_connect`` sets it
 up as each connection opens.
 ``channel_off(device, ch)`` turns a channel off at that device's front panel.
 ``error_read`` is the family's error read as its error model sends it (the
-messages of ``collect_errors``, which the worker sends after every call's hook,
-empty for ``error_model`` ``"none"``): a call's whole traffic is checked against
-the hook's own messages and exactly these. ``learn_add(text, unit)`` is the
-family's setup text ``text`` with one more message unit, ``unit``, added where the
-family's learn string takes one (for a family without setups, it is never
-called). Run without ``only``, a check that skips ends only itself.
+messages of ``collect_errors``, which the worker sends after every call's hook):
+a call's whole traffic is checked against the hook's own messages and exactly
+these. ``learn_add(text, unit)`` is the family's setup text ``text`` with one more
+message unit, ``unit``, added where the family's learn string takes one. Run
+without ``only``, a check that skips ends only itself.
 
 What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 
@@ -43,10 +42,8 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
   rounds). An edge setting goes with the type set to edge, since the scope may
   have been left on another type; where it was, the fields not given may read
   differently under edge, and only the fields given are checked.
-- ``optional_hooks_follow_their_flags``: an optional hook whose flag says it's
-  absent raises ``Unsupported`` having sent nothing; one whose flag says it's there
-  answers. The setup hooks and ``screen_image`` are staged for later tasks:
-  ``setups`` and ``screen_image`` skip while they still raise ``Unsupported``.
+- ``plain_hooks_answer``: ``read_errors``, ``panel_release`` and
+  ``acquisition_counter``, which take only the context, answer and raise nothing.
 - ``learn_check_refuses_unknown_headers_and_queries``: the family's own setup text
   passes ``learn_check``; with a header added that no family defines
   (``UNKNOWN_HEADER``), and separately with a query added (``channel_on``'s own,
@@ -55,8 +52,7 @@ What it checks, from the hooks' contracts (``beamfind.scope.driver``):
 - ``writing_hooks_save_first``: each hook that writes the scope's settings keeps
   the setup first (the class's ``before_write``): in a new lease epoch, the
   setup read (``setup_text``'s messages) comes before the hook's first write and
-  the store keeps one setup more; in the same epoch it isn't read again. A family
-  without setups has nothing to keep.
+  the store keeps one setup more; in the same epoch it isn't read again.
 - ``arm_single_then_running_turns_false``: a Single, forced once the trigger is
   ready where the family needs that, ends: ``running`` turns False, the counter
   (if any) counts it, and ``trigger_state`` reads only ``TriggerState`` values.
@@ -220,7 +216,6 @@ from beamfind.scope.driver import (
     ScopeDriver,
     ScopeModelRow,
     SetupRestoreArgs,
-    Unsupported,
 )
 from beamfind.scope.types import (
     TRIGGER_STATES,
@@ -243,18 +238,6 @@ SERIAL = "C000000"  # a scope's placeholder serial (CLAUDE.md)
 READER = Authority("token-a", "session A", "none")
 WAIT_S = 5.0  # real seconds to wait for the worker's thread at teardown
 GARBLED = b"?GARBLED?\n"
-# The hooks whose flag a family may set before their task implements them.
-STAGED = ("screen_image",)
-# The setup hooks, all three present or absent with ``supports_setups``.
-SETUP_HOOKS = ("setup_text", "learn_check", "setup_send")
-# The optional hooks that take only the context, which a check can call as they are.
-CALLABLE_OPTIONAL = (
-    "read_errors",
-    "panel_release",
-    "acquisition_counter",
-    "record_triggered",
-)
-
 # A header no family defines, for the learn-string check.
 UNKNOWN_HEADER = ":BEAMFIND:NOTAHEADER"
 # The hooks that take a channel, with the rest of their arguments.
@@ -600,17 +583,6 @@ class ScopeRig:
         value, sent = await self.counted(hook, *args)
         return value, [message for message in sent if "?" not in message]
 
-    async def refused(self, hook: str, *args: Any) -> list[str]:
-        """What ``hook`` sent before it raised ``Unsupported``, which it must."""
-
-        def sequence(ctx) -> list[str]:
-            mark = len(self.received)
-            with pytest.raises(Unsupported):
-                getattr(self.driver, hook)(ctx, *args)
-            return self.received[mark:]
-
-        return await self.in_sequence(sequence)
-
     async def stop(self) -> None:
         await self.worker.stop(drain_s=WAIT_S)
         thread = self.worker._thread
@@ -820,34 +792,14 @@ def _one_write_a_field(writes: list[str], fields: int) -> None:
     )
 
 
-async def check_optional_hooks_follow_their_flags(
-    family, make_sim, tmp_path, **_
-) -> None:
+async def check_plain_hooks_answer(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        for hook in CALLABLE_OPTIONAL:
-            if family.supports(hook):
-                await rig.counted(hook)  # answers, raising nothing
-            else:
-                sent = await rig.refused(hook)
-                assert sent == [], f"{hook} is absent, but sent {sent} first"
-                assert rig.health is Health.OK
-        absent = [hook for hook in (*SETUP_HOOKS, *STAGED) if not family.supports(hook)]
-        for hook in absent:
-            if hook == "learn_check":
-                with pytest.raises(Unsupported):
-                    rig.driver.learn_check("text")
-                continue
-            args = ("body",) if hook == "setup_send" else ()
-            sent = await rig.refused(hook, *args)
-            assert sent == [], f"{hook} is absent, but sent {sent} first"
+        for hook in ("read_errors", "panel_release", "acquisition_counter"):
+            await rig.counted(hook)  # answers, raising nothing
 
 
 async def check_setups(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        if not family.supports("setup_text"):
-            with pytest.raises(Unsupported):
-                await rig.call("setup_text")
-            return
         text = await rig.call("setup_text")
         check = rig.driver.learn_check(text)
         assert check.ok, check.problem
@@ -857,8 +809,6 @@ async def check_learn_check_refuses_unknown_headers_and_queries(
     family, make_sim, tmp_path, *, learn_add: LearnAdd, **_
 ) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        if not family.supports("learn_check"):
-            return  # optional_hooks_follow_their_flags checks it refuses
         text = await rig.call("setup_text")
         check = rig.driver.learn_check(text)
         assert check.ok, f"the family's own setup text is refused: {check.problem}"
@@ -941,8 +891,6 @@ def _find(messages: list[str], run: list[str]) -> int | None:
 
 async def check_writing_hooks_save_first(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        if not family.supports("setup_text"):
-            return
         _, reading = await rig.counted("setup_text")
         assert reading, "setup_text sent nothing"
         store = rig.driver.setups
@@ -968,14 +916,7 @@ async def check_writing_hooks_save_first(family, make_sim, tmp_path, **_) -> Non
 
 async def check_screen_image(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        if not family.supports("screen_image"):
-            with pytest.raises(Unsupported):
-                await rig.call("screen_image")
-            return
-        try:
-            image = await rig.call("screen_image")
-        except Unsupported:
-            pytest.skip("screen_image is staged for a later task")
+        image = await rig.call("screen_image")
         assert image.png
 
 
@@ -1001,21 +942,19 @@ async def check_arm_single_then_running_turns_false(
                 clock.sleep(0.05)
                 running = driver.running(ctx)
             counted = None
-            if family.supports("acquisition_counter"):
-                end = clock.monotonic() + 5.0
-                while clock.monotonic() < end:
-                    counted = driver.acquisition_counter(ctx)
-                    if counted:
-                        break
-                    clock.sleep(0.05)
+            end = clock.monotonic() + 5.0
+            while clock.monotonic() < end:
+                counted = driver.acquisition_counter(ctx)
+                if counted:
+                    break
+                clock.sleep(0.05)
             states.append(driver.trigger_state(ctx))
             return states, running, counted
 
         states, running, counted = await rig.in_sequence(single)
         assert running is False, "the Single never ended"
         assert set(states) <= set(TRIGGER_STATES), states
-        if family.supports("acquisition_counter"):
-            assert counted is not None and counted >= 1
+        assert counted is not None and counted >= 1
 
 
 async def check_run_and_stop_take_effect(family, make_sim, tmp_path, **_) -> None:
@@ -1035,10 +974,7 @@ async def check_run_and_stop_take_effect(family, make_sim, tmp_path, **_) -> Non
 
 async def check_poll_hooks_send_one_query(family, make_sim, tmp_path, **_) -> None:
     async with scope_rig(family, make_sim, tmp_path) as rig:
-        polls = ["running", "trigger_state"]
-        if family.supports("acquisition_counter"):
-            polls.append("acquisition_counter")
-        for hook in polls:
+        for hook in ("running", "trigger_state", "acquisition_counter"):
             value, sent, waits = await _poll(rig, hook)
             assert len(sent) == 1, (hook, sent)
             assert waits == [], f"{hook} waited {waits}"
@@ -1066,9 +1002,11 @@ async def check_readbacks_never_invent_values(family, make_sim, tmp_path, **_) -
             with pytest.raises(ToolError):
                 await rig.call("channel_on", ch)
             assert await rig.call("probe_ratio_settable", ch) is False
-            polls = {"running": None, "trigger_state": "unknown"}
-            if family.supports("acquisition_counter"):
-                polls["acquisition_counter"] = None
+            polls = {
+                "running": None,
+                "trigger_state": "unknown",
+                "acquisition_counter": None,
+            }
             for hook, unread in polls.items():
                 # One query, and back at once: no retry, no wait (the class's
                 # poll_* wrappers treat the unknown as ambiguous I/O).
@@ -1912,7 +1850,7 @@ CHECKS: dict[str, Callable[..., Awaitable[None]]] = {
     "identity": check_identity,
     "refuses_limits_in_the_bench_file": check_refuses_limits_in_the_bench_file,
     "setters_return_the_readback": check_setters_return_the_readback,
-    "optional_hooks_follow_their_flags": check_optional_hooks_follow_their_flags,
+    "plain_hooks_answer": check_plain_hooks_answer,
     "setups": check_setups,
     "learn_check_refuses_unknown_headers_and_queries": (
         check_learn_check_refuses_unknown_headers_and_queries
@@ -1954,8 +1892,9 @@ async def run_conformance(
     turns a channel off at the simulated device's front panel, ``error_read``
     is the family's error read and ``learn_add(text, unit)`` adds a unit to its
     setup text (the module docstring). Each check's state stays under
-    ``tmp_path``. A check that skips (a staged hook) ends only itself: the rest
-    still run, and the skips are reported together once they have."""
+    ``tmp_path``. A check that skips (one for digital lines, on a family with
+    none) ends only itself: the rest still run, and the skips are reported
+    together once they have."""
     options = {
         "channel_off": channel_off,
         "error_read": error_read,
