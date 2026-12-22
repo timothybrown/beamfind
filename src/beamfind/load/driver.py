@@ -44,6 +44,7 @@ from beamfind.load.limits import (
     limit_line,
     matches,
     rating_problems,
+    step_problems,
 )
 from beamfind.load.types import (
     MODES,
@@ -184,9 +185,15 @@ class LoadDriver(LoadHooks, Driver):
                 f" {INPUT}. You supplied {given}."
             )
         try:
-            self._read_policy(unit, INPUT)
+            policy = self._read_policy(unit, INPUT)
         except LimitsError as e:
             raise ConfigError(f"units.{unit.name}.limits: {e}") from None
+        # The model is unknown on initial load. Once identified, check new
+        # values in a replacement file without blocking repair of old ones.
+        if self.row is not None:
+            problems = step_problems(policy, self.row, before=self.policy(INPUT))
+            if problems:
+                raise ConfigError(f"units.{unit.name}.limits: {' '.join(problems)}")
         problem = self.unit_problem(unit)
         if problem is not None:
             raise ConfigError(f"Load {unit.name}: {problem}")
@@ -194,8 +201,13 @@ class LoadDriver(LoadHooks, Driver):
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         if channel != INPUT:
             return f"{self.unit.name} has no input {channel}, only {INPUT}"
-        if self.row is not None and (problems := rating_problems(policy, self.row)):
-            return " ".join(problems)
+        if self.row is None:
+            return None
+        before = self.policy(INPUT)
+        problems = rating_problems(policy, self.row, before=before)
+        problems.extend(step_problems(policy, self.row, before=before))
+        if problems:
+            return "limits are out of range. " + " ".join(problems)
         return None
 
     def _rated(self) -> LoadModelRow:
@@ -250,7 +262,7 @@ class LoadDriver(LoadHooks, Driver):
         except LimitsError as e:
             raise ToolError(str(e)) from e
         if problem := self.check_policy(INPUT, proposed[INPUT]):
-            raise ToolError(problem)
+            raise ToolError(f"Proposed {problem}")
         return self._change_line(before, proposed)
 
     # What is known of the input

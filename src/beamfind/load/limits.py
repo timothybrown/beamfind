@@ -150,16 +150,47 @@ def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
     return f"{INPUT} up to {volts}, {amps} and {watts}"
 
 
-def rating_problems(policy: ChannelPolicy, row: LoadModelRow) -> list[str]:
+def rating_problems(
+    policy: ChannelPolicy, row: LoadModelRow, *, before: ChannelPolicy | None = None
+) -> list[str]:
     """Excessive limits may already be in the file, but a change must fit."""
     problems = []
     for field, symbol in _FIELDS:
         allowed = getattr(row, field)
         value = bound(policy, field, row)
         if value > allowed:
-            problems.append(
-                f"The bench limit of {_exact(value)} {symbol} exceeds the"
+            problem = (
+                f"A limit of {_exact(value)} {symbol} is above the"
                 f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
+            )
+            if (
+                before is not None
+                and before[field] == value
+                and any(
+                    LOAD_LIMITS.direction(key, old, policy[key]) == "tighter"
+                    for key, old in before.items()
+                )
+            ):
+                problem += " Lower it in the same call."
+            problems.append(problem)
+    return problems
+
+
+def step_problems(
+    policy: ChannelPolicy, row: LoadModelRow, *, before: ChannelPolicy | None = None
+) -> list[str]:
+    """Protection rounds down. An existing low limit can be repaired separately."""
+    problems = []
+    for field, symbol in _FIELDS:
+        value = policy[field]
+        if value == NONE or (before is not None and before[field] == value):
+            continue
+        step = getattr(row, f"{field}_step")
+        if step is not None and value < step:
+            problems.append(
+                f"A limit of {_exact(value)} {symbol} is below the {row.idn_model}'s"
+                f" step of {_exact(step)} {symbol}. The load would hold it as 0,"
+                " which may mean no protection."
             )
     return problems
 
@@ -173,5 +204,9 @@ def limit_warnings(
         for problem in rating_problems(policy, row):
             warnings.append(
                 f"{problem} Use {name}_limits_lower before turning the input on."
+            )
+        for problem in step_problems(policy, row):
+            warnings.append(
+                f"{problem} Use {name}_limits_raise before turning the input on."
             )
     return warnings
