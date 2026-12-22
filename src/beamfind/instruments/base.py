@@ -929,11 +929,14 @@ class Driver:
         volts and amps show as they are). No I/O."""
         return []
 
-    def grant_notes(self, ranges: Mapping[str, LevelRange]) -> list[str]:
+    def grant_notes(
+        self, ranges: Mapping[str, LevelRange] | Mapping[str, ChannelLimit]
+    ) -> list[str]:
         """The lines ``bench_arm`` requires, word for word, for a grant of
-        ``ranges`` on this instrument: what the user must see, since an armed call
+        ``ranges`` on this instrument, signed ranges or the most volts and amps,
+        whichever ``resolve`` gives: what the user must see, since an armed call
         is never prompted. Empty when a grant needs none (the base, and a supply).
-        No I/O."""
+        A ToolError says why the instrument can't use such a grant. No I/O."""
         return []
 
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
