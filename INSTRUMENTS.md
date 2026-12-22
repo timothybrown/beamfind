@@ -108,32 +108,32 @@ The [generator tools](README.md#using-the-generator) use USBTMC. The driver read
 
 The [load tools](README.md#using-the-load) drive the OEL15, OEL30 and OEL60 models over the USB port on the front panel. Read the model on the panel before you add a load.
 
-| Model | Volts | Amps | Watts | Driven | Bench-checked firmware |
-|---|---:|---:|---:|---|---|
-| `OEL1515` | 150 | 15 | 150 | Yes | — |
-| `OEL1520` | 150 | 20 | 300 | Yes | `V1.5.0` (commands only) |
-| `OEL1530` | 150 | 30 | 300 | Yes | — |
-| `OEL3015` | 300 | 15 | 150 | Yes | — |
-| `OEL3020` | 300 | 20 | 300 | Yes | — |
-| `OEL3030` | 300 | 30 | 300 | Yes | — |
-| `OEL6015` | 600 | 15 | 150 | Yes | — |
-| `OEL6020` | 600 | 20 | 300 | Yes | — |
-| `OEL6030` | 600 | 30 | 300 | Yes | — |
-| `OEL8511`, `OEL8511B`, `OEL8511C` | 150, 300, 600 | 20 | 200 | No | — |
-| `OEL8512`, `OEL8512B`, `OEL8512C` | 150, 300, 600 | 40 | 400 | No | — |
-| `OEL8513`, `OEL8513B`, `OEL8513C` | 150, 300, 600 | 40 | 500 | No | — |
-| `OEL8514`, `OEL8514B`, `OEL8514C` | 150, 300, 600 | 80 | 1,000 | No | — |
+| Model | Volts | Amps | Watts | Driven | Catalog profile | Bench-checked firmware |
+|---|---:|---:|---:|---|---|---|
+| `OEL1515` | 150 | 15 | 150 | Yes | `compact` | — |
+| `OEL1520` | 150 | 20 | 300 | Yes | `compact` | `V1.5.0`, tested with scripts |
+| `OEL1530` | 150 | 30 | 300 | Yes | `compact` | — |
+| `OEL3015` | 300 | 15 | 150 | Yes | `compact` | — |
+| `OEL3020` | 300 | 20 | 300 | Yes | `compact` | — |
+| `OEL3030` | 300 | 30 | 300 | Yes | `compact` | — |
+| `OEL6015` | 600 | 15 | 150 | Yes | `compact` | — |
+| `OEL6020` | 600 | 20 | 300 | Yes | `compact` | — |
+| `OEL6030` | 600 | 30 | 300 | Yes | `compact` | — |
+| `OEL8511`, `OEL8511B`, `OEL8511C` | 150, 300, 600 | 20 | 200 | No | `oel85` | — |
+| `OEL8512`, `OEL8512B`, `OEL8512C` | 150, 300, 600 | 40 | 400 | No | `oel85` | — |
+| `OEL8513`, `OEL8513B`, `OEL8513C` | 150, 300, 600 | 40 | 500 | No | `oel85` | — |
+| `OEL8514`, `OEL8514B`, `OEL8514C` | 150, 300, 600 | 80 | 1,000 | No | `oel85` | — |
 
 The ratings come from the OWON *OEL15/30/60 Series User Manual* (V1.0.5, p. 3) and *OEL85 Series User Manual* (V1.1.0, pp. 3 and 47 to 54). Each has one input, named `INPUT`.
 
-**What the OEL1520's bench check covers.** A person ran test scripts on it, not Beamfind. They checked its commands, replies, trips and panel lock, with the input drawing up to 0.2 A. Beamfind itself hasn't run a real load yet. On an OEL1520 with V1.5.0 it shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
+**What the OEL1520's bench check covers.** A person ran test scripts on it, not Beamfind. They checked its commands, replies, automatic shutoff and panel lock, on a 5 V supply limited to 0.2 A. Beamfind itself hasn't run a real load yet. On an OEL1520 with V1.5.0 it shows no untested notice, so watch the first turn-on anyway. Every other model and firmware gets the notice.
 
-**An OEL85 isn't supported yet.** Beamfind can identify one, but reads and changes nothing on it. It shows the input as unknown and refuses to turn it on. `load_input_off` and `bench_safe` still send a turn-off but can't confirm it. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once if the screen shows **ON** (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`. To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
+**An OEL85 isn't supported yet.** Beamfind can identify one and send it a turn-off, but can't confirm the turn-off or do anything else with it. It shows the input as unknown and refuses to turn it on. To stop it at the panel, hold **LOCK** until the panel unlocks, then press **On/Off** once, but only if the screen shows **ON**. If you're unsure, disconnect the source (OWON *OEL85 Series User Manual*, V1.1.0, p. 13). If one is in your bench file, remove it by hand: `bench_file_edit` can't, because the input never reads off. Restarting then needs `beamfind restart --force`, so [check the whole bench first](README.md#updating). To help add support, use the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose).
 
 **What to know about the supported models**
 
 - **The panel.** Remote control locks the keys. Every time Beamfind takes control, the panel goes to its home screen and an edit is lost. The panel's own lock (SHIFT, then On/Off) is the same state as remote, and handing the panel back clears it. See [the load's panel](README.md#the-loads-panel).
-- **Trips.** On the OEL1520, voltage and current tripped at their level, and the input went off within about half a second. See [trips](README.md#trips).
+- **Automatic shutoff.** The load turns its own input off at settings that Beamfind sets before each turn-on. More current can flow first. See [what the OEL1520 did](README.md#if-the-load-shuts-itself-off).
 - **SHORT** has its own key on the OEL1520 we tested. While it's on, that load ignores a mode change, and Beamfind won't turn the input on.
 - **USB port.** The load's port reports no USB serial number, so [`usb_port`](README.md#load-limits-and-usb-port) says where it's plugged in. Beamfind accepts only the USB IDs `1a86:7523` at 115200 baud, 8 data bits, no parity, 1 stop bit and no flow control. The rear port isn't supported.
 - **If the load doesn't answer,** check at the panel that its protocol is SCPI and its baud rate is 115200 (the first manual above, p. 19).

@@ -11,7 +11,7 @@ It's an MCP (Model Context Protocol) server. A service on the lab machine owns t
 
 To turn on an output or change a live supply setting, approve the call in Claude Code's permission prompt or grant approval once for a bounded range of values and time. For a [generator](#using-the-generator), the range you approve also lets that session change the live signal within it. Editing the bench with `bench_file_edit`, raising a bench limit or dropping a managed voltage cap always needs a separate approval.
 
-An electronic load makes no voltage, but with its input on it draws current from whatever it's connected to. So [turning on a load's input](#using-the-load) needs your approval too. That approval also lets the session change the setpoint later without asking, as the prompt says.
+An electronic load makes no voltage, but with its input on it draws current from whatever it's connected to. So [turning on a load's input](#using-the-load) needs your approval too. That approval also lets the session change the load's setting later without asking, as the prompt says.
 
 Version 0.1.0 is a preview. It supports Keithley 2220/2230 power supplies, Tektronix MSO/DPO2000 and 2000B oscilloscopes, the Tektronix AFG2021 generator, and Tektronix DMM4020, Fluke 8808A and Fluke 45 meters.
 
@@ -28,7 +28,7 @@ It also supports OWON OEL15, OEL30 and OEL60 electronic loads.
 - **Check meter leads before any call.** Never connect both current jacks. Resistance, continuity and diode tests pass current. A current function can open or close the circuit. `bench_safe` skips the meter, which has no output-off tool.
 - **Know your instrument's stop action before you turn anything on.** On a Keithley supply, if the display shows **REM** (remote mode, where a computer has control and the panel ignores every key except **Menu**), press **Menu** first to return control to the panel. Then press **Output** once, but only if some channel's display shows readings rather than **OFF**: with the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16). The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once.
 - **To stop the AFG2021**, press **Cancel** twice if the panel is locked. Press **Channel On/Off** only if CH1 shows on. The key toggles. If you're unsure, switch off the generator (Tektronix *AFG2021 Quick Start User Manual*, 071-2926-00, pp. 23 and 33). **Trigger Out can still drive 3.5 V with CH1 off.**
-- **To stop an OWON OEL load**, look for the lock icon on its screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. Then press **On/Off** once, but only if the screen shows **ON**. That key toggles, and turning the input on with it can also clear a trip. If no lock icon shows, skip SHIFT: SHIFT then On/Off would lock the panel (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17). If you're unsure, disconnect the source. **The input can keep drawing if Beamfind crashes, the lab machine sleeps or the USB link drops.**
+- **To stop an OWON OEL15, OEL30 or OEL60 load**, look for the lock icon on its screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. Then press **On/Off** once, but only if the screen shows **ON**. That key toggles, and also turns the input on. If no lock icon shows, skip SHIFT: SHIFT then On/Off would lock the panel (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17). If you're unsure, disconnect the source. **The input can keep drawing if Beamfind crashes, the lab machine sleeps or the USB link drops.** An [OEL85 stops differently](INSTRUMENTS.md#owon-oel-owon_oel-driver).
 - **No warranty.** Beamfind is provided "as is", under the Apache-2.0 license (sections 7 and 8), with no warranty of any kind and no liability for damage to equipment or anything else.
 
 Keep Output Recall off and verify the output state after every power cycle. See the Keithley Series 2200 user manual, p. 20, for the setting.
@@ -71,7 +71,7 @@ Beamfind drives power supplies, generators, oscilloscopes and meters. [INSTRUMEN
 - **Supply** — Keithley 2230-30-1, firmware 1.15-1.03, on a USB 2.0 hub.
 - **Scope** — Tektronix MSO2024B, firmware v1.56.
 - **Meter** — Tektronix DMM4020, firmware 2.5 D2.0.
-- **Load** — OWON OEL1520, firmware V1.5.0. Test scripts checked its commands, replies and trips on the bench. Beamfind itself has only run a simulated load so far.
+- **Load** — OWON OEL1520, firmware V1.5.0. Test scripts checked its commands, replies and automatic shutoff on the bench. Beamfind itself has only run a simulated load so far.
 - **Start-up**, from launching the ssh command to the tool list: about 1 s with the service stopped, 0.3 s with it running.
 
 The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions; the parts that differ between distributions are the groups and lingering (see [Requirements](#requirements)).
@@ -96,7 +96,7 @@ Every tool, and every form of every instrument command, has one effect class. It
 | DESTRUCTIVE | Overwrites or resets something, such as a saved setup slot | Only through a marked tool: you approve every call |
 | FORBIDDEN | Calibration, firmware, remote key presses, front-panel lockout and similar | Never sent |
 
-**For an electronic load**, turning its input on and raising its limits are ENERGIZE. Turning it off is CONFIGURE. So is changing its setpoint while it's on, but only [inside what you approved](#what-a-loads-approval-allows) when you turned it on.
+**For an electronic load**, turning its input on and raising its limits are ENERGIZE. Turning it off is CONFIGURE. So is changing its setting while it's on, but only [inside what you approved](#what-a-loads-approval-allows) when you turned it on.
 
 ### The trust boundary: Claude Code's approval prompt
 
@@ -111,9 +111,9 @@ So **the human approval prompt is the trust boundary.** Check the wiring yoursel
 
 - **Approval never comes from the chat.** Typing "yes" in the conversation approves nothing, and Claude is told not to ask you to.
 - **Read the tool name and arguments in the prompt.** For a supply, check the channels, volts, amps and timer. For a generator, check the waveform, voltage range, load, timer and Trigger Out wiring. For a raise, compare the old and new limits, including the generator load or any supply cap. Inputs refuse unknown keys, so what you see is what the server acts on.
-- **For a load,** check the mode, setpoint, `max_volts`, `max_amps` and timer, and read every line of `notes`. They say what the session may change later without asking you.
+- **For a load,** check the mode, `setpoint`, `max_volts`, `max_amps` and timer, and read every line of `notes`. They say what the session may change later without asking you.
 - **Before turning on a supply, the server checks again** under the instrument's lock. In the same sequence it checks the instrument's identity, every channel's real setpoints and enables, the combine mode and the limits. If anything differs from what you approved, the call is refused with the values that hold now. You are never shown 5 V and given 25 V.
-- **Before turning on a load,** the server reads the input, the test program, SHORT, remote sense, the trip flags and the source's voltage in the same sequence. It refuses the call if any of them rules it out. After your approval is journaled, it sets the mode, the setpoint and the load's three trip levels with the input still off, and reads each one back. If one differs, the input stays off.
+- **Before turning on a load,** the server reads the input, test program, SHORT, remote sense, earlier shutoffs and source voltage in the same sequence, and refuses the call if any of them rules it out. Once your approval is journaled, it sets the load up and reads each setting back. If one differs, Beamfind doesn't send the turn-on.
 - **An intent is journaled before the write.** Every energizing or destructive call writes and syncs an intent record before the command goes out, and its outcome after.
 
 **Other clients.** An MCP client that ignores the mark would run every marked tool without asking. Applications built on the Claude Agent SDK receive these calls in their `canUseTool` callback and can approve them in code; Beamfind relies on such an application showing each one to a person. Use Claude Code.
@@ -122,9 +122,11 @@ So **the human approval prompt is the trust boundary.** Check the wiring yoursel
 
 For work that needs many energizing calls, `bench_arm` asks you once for a grant. Choose the instruments, channels and bounds for 1 to 60 minutes. Give maximum volts and amps for a supply or a signed [voltage range at the declared load](#using-the-generator) for a generator. Stay within the bench limits. `bench_arm` is itself a marked tool. Inside the grant, `bench_armed_call` runs an armable energizing tool with no prompt of its own, after the same checks, and refuses anything outside the envelope. At commit, `timer_s` must be at most the number of seconds left on the grant. A grant never covers turning a timer off (`timer_s` `"none"`).
 
-A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when an instrument covered by the grant reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again. Lowering supply limits ends any grant that exceeds the new bounds. Tightening generator limits or changing the declared load ends every grant covering that generator. Time asleep counts against any grant that includes a generator. A grant can never authorize `meter_current_path`, `bench_file_edit`, `supply_limits_raise`, `afg_limits_raise`, `afg_arb_save` or a supply turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
+A grant belongs to the session that asked for it and lives only in memory. It ends when it expires, on `bench_safe`, when an instrument covered by the grant reconnects, when the session ends, when the service restarts, and when the same session calls `bench_arm` again (unless that call names a load Beamfind hasn't identified yet). Lowering supply limits ends any grant that exceeds the new bounds. Tightening generator limits or changing the declared load ends every grant covering that generator. Time asleep counts against any grant that includes a generator. A grant can never authorize `meter_current_path`, `bench_file_edit`, `supply_limits_raise`, `afg_limits_raise`, `afg_arb_save` or a supply turn-on or live change above an output's [high-voltage line](#the-high-voltage-line).
 
-**A grant on a load** gives the most volts and amps for `INPUT`. It covers every mode and setpoint inside them. Copy `grant_notes` from the load's preview into `notes`. It never covers a turn-on while the load shows a trip, or while its trip flags can't be read, and never `load_limits_raise`. Lowering the load's limits ends every grant that covers it. Time asleep doesn't count against a grant on a load unless the grant also covers a generator. It does count toward the load's own timer.
+**Turning an output or a load's input off doesn't end a grant.** That's true of the turn-off tools, a timer and a panel key that Beamfind hasn't locked. The session can turn it on again without asking. **Before you touch the wiring, run `bench_safe`,** which ends every grant, and check that everything reads off. Taking back a panel that Beamfind had locked also ends any grant on that instrument, once Beamfind notices at its next call.
+
+**A grant on a load** lets the session turn its input on again and again, in any of the four modes. It bounds the shutoff settings, not the current that can flow before the load reacts. In `cv` and `cr`, only the load's own shutoff holds the current down. [Grant repeated turn-ons](#grant-repeated-turn-ons) has the steps. A grant never covers a turn-on that could clear an earlier shutoff, nor `load_limits_raise`. Lowering the load's bench limits ends the grant. Raising its `watts` limit doesn't, and can increase the power that the grant allows. Time asleep doesn't count against a grant on a load unless the grant also covers a generator.
 
 ### Protections the instrument enforces itself
 
@@ -134,7 +136,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
   - **Before switching the master on**, `supply_output_on` checks every requested cap, installs any it needs and keeps tighter active caps. If it can't verify the requested protection, it refuses to turn on.
 - **The supply has a built-in timer.** Each turn-on arms the 2230's own output timer for each channel it turns on, 1 to 60,000 s, and reads it back before the master switch goes on. The direct turn-on prompt shows it. At commit, Beamfind refuses an armed turn-on if `timer_s` exceeds the time left on the grant. The countdown starts when the master turns on, so the timer can run past the grant's expiry. If the service crashes, the connection drops or a session forgets an output, the 2230 turns the output off itself when the timer runs out. `timer_s` `"none"` turns the channels' timers off instead, so they stay on until something turns them off. It's spelled out in the prompt, only a prompt can approve it (never an arming grant), and `bench_status` lists under `no_timer` each output its last reading found on with its timer off.
 - **A generator relies on the [service timer](#the-generator-timer).** A crash or dropped connection can leave CH1 on past its deadline. Neither instrument turns off just because Beamfind lost contact.
-- **A load trips by itself, but has no timer of its own.** Before each turn-on, Beamfind sets the load's voltage, current and power trip levels to what you approved. The load then turns its own input off within about half a second of reaching or passing one. **More current can flow until then, so limit the source too.** Its timer is [Beamfind's](#the-loads-timer), so a crash, a sleeping computer or a dropped link can leave the input on past its deadline.
+- **A load can shut itself off, but has no timer of its own.** Before each turn-on, Beamfind sets the load's own [shutoff settings](#if-the-load-shuts-itself-off). Its timer is [Beamfind's](#the-loads-timer), and it can miss its deadline.
 
 ### Turning off is never blocked
 
@@ -159,7 +161,7 @@ A grant belongs to the session that asked for it and lives only in memory. It en
 - **Identity before settings.** On a Fluke 45-family meter the only write before the identity query is a single audited Ctrl-C to request a fresh prompt (Fluke 45 *Users Manual*, p. 5-20). On each new connection, `*IDN?` must give a listed maker and model, the bench file's instrument serial, and a firmware version. The model's layout must match the configured channels. A supply replug or detected power cycle invalidates the supply's cached state and arming grants. See [meter power cycles](#using-the-meter) for the meter's behavior. A call that needs no approval can reopen a dead connection once and try again if none of its sends completed. `bench_safe` can also reopen after a send. A call approved by a prompt or an arming grant never reopens.
 - **After a lost supply reply,** Beamfind can clear the USB connection if it verified all outputs off in the failed sequence and still had control of the panel. With outputs possibly on, it needs an accepted identity on that connection and an independent-mode reading confirmed in remote mode in that sequence, with no sign of a panel takeover. If it found CH1 and CH2 combined in series or parallel and outputs may be on, it sets the instrument aside. In series or parallel it sets the instrument aside even when every output was verified off, since the supply ignores the off check's CH2 selection there, which Beamfind counts as a possible panel takeover. `bench_safe` can still clear it and turn the outputs off. A clear left live outputs on during the bench checks. Another model or firmware might turn them off, so Beamfind reads the outputs again after an automatic clear.
 - **The intent journal and audit log** live in the state directory (`~/.local/state/beamfind/`). `intents.jsonl` records intents and outcomes for limit changes through Beamfind as well as energizing and destructive calls. `audit.jsonl` records commands sent to instruments with their sessions, replies and errors. Session tokens are never written.
-- **After a restart** the service reads the journal and the instruments, reports outputs it finds on that it didn't turn on, and reports any intent left without an outcome. Beamfind never repeats a turn-on. It restores pending [generator timers](#the-generator-timer).
+- **After a restart** the service reads the journal and the instruments, reports outputs it finds on that it didn't turn on, and reports any intent left without an outcome. Beamfind never repeats a turn-on. It restores pending timers for a [generator](#the-generator-timer) or a [load](#the-loads-timer).
 
 ### Direct commands
 
@@ -187,10 +189,10 @@ These are the rules the project is developed under. Adapt them to your bench.
 
 - **Know the stop action before you turn anything on.** On a Keithley supply, if the display shows REM, press Menu first to return the panel to local. Then press Output once, but only if some channel's display shows readings rather than OFF; with the outputs off, every channel's display shows OFF. The key toggles, so pressed with the outputs off it turns every enabled channel on. If you aren't sure what's on, use the power switch, which cuts every output at once. With Output Recall on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut. Keep Output Recall off and check the outputs after power-up (Keithley Series 2200 user manual, pp. 7, 16 and 20).
 - **On the AFG2021**, follow the [panel stop instructions](#read-this-first). Treat Trigger Out as live even with CH1 off.
-- **On an OWON OEL load**, follow the [panel stop instructions](#read-this-first). Check the lock icon and the screen before pressing On/Off.
-- **Limit the source as well as the load.** A load takes about half a second to trip, and until then the source decides how much current flows.
+- **On an OWON OEL load**, follow the [panel stop instructions](#read-this-first).
+- **Limit the source as well as the load.** More current can flow before [the load shuts itself off](#if-the-load-shuts-itself-off).
 - **Keep the load's cable in its USB port.** That port reports no serial number, so Beamfind finds the load by where it's plugged in. It opens whatever has the same USB IDs there and asks who it is. If you move the cable, [change `usb_port`](#load-limits-and-usb-port).
-- **Don't leave a battery on the load unattended.** Beamfind doesn't stop a discharge at a low voltage, and the load's timer can't act after a crash, while the computer sleeps or over a lost link.
+- **Don't leave a battery on the load unattended.** Beamfind doesn't stop a discharge at a low voltage, and [the load's timer](#the-loads-timer) can miss its deadline.
 - **Let only Beamfind talk to an instrument while the service holds it.** On the AFG2021, another client's pipelined queries or small read requests can leave the USB link in a state Beamfind's resync can't clear.
 - **Leave the panel alone during configuration.** On the AFG2021, as on the 2230, switching a channel on between Beamfind's last off reading and a configure write can let that write change a live output's level.
 - **Approve turn-ons yourself, at the bench or within reach of it.** Check the channels, levels and timer in the turn-on prompt. For a generator, check the entire envelope at the declared load. If you approve an arming grant instead, check its channels, limits and duration. Armed calls within those bounds run without another prompt. A grant never covers `meter_current_path`, which always prompts.
@@ -199,7 +201,7 @@ These are the rules the project is developed under. Adapt them to your bench.
 - **Use the [limits tools](#changing-limits-through-beamfind) for changes through Claude.** For a generator, use `afg_limits_lower` or `afg_limits_raise`. For a supply, tighten limits with `supply_limits_lower`. Check the load and the proposed changes before approving `supply_limits_raise`, including any cap it would loosen or remove. Never ask Claude to edit the file or restart the service to change limits.
 - **When you rewire,** turn the outputs off and verify them. Update the wiring, limits, `fixture_revision` and `wiring_date` before using the new setup. [Review the changes with Claude](#changing-the-bench-with-claude) or [edit the file yourself](#editing-the-file-by-hand).
 - **Check what's connected before you approve.** Something left on a channel from an earlier job gets powered too. The supply's master switch turns on every enabled channel, and the prompt lists them all.
-- **Choose a timer for the job.** To stop CH1 on time, the generator timer needs the service running, the computer awake and USB connected. Approve `"none"` only when you'll be there to turn the output off.
+- **Choose a timer for the job.** To stop CH1 or a load on time, Beamfind's timer needs the service running, the computer awake and USB connected. Approve `"none"` only when you'll be there to turn the output off.
 - **Start a stimulus, confirm it's running, then capture or measure.** Never launch them in parallel: a capture can land before the stimulus starts and suggest a fault that isn't there.
 - **When something looks wrong, stop first.** Use `bench_safe` from Claude, `beamfind safe` on the lab machine or the stop action at the panel. Both software stops skip the meter and leave Trigger Out live. Check the summary and isolate the circuit from its sources yourself.
 - **On the 2230, REM means software has control.** Press Menu to take the panel back; Beamfind then refuses writes until you approve `bench_reclaim`.
@@ -361,7 +363,7 @@ For a **Tektronix AFG2021**, give Claude the generator's serial and trace both C
 
 For a meter, trace the cable yourself. `bench_scan` lists cables under `serial_ports` without opening them. `can_open` reports read and write access. A null value means the node couldn't be inspected. Check [serial permissions](#2-prepare-the-machine-once-with-sudo), then scan again. Have the meter's RS-232 menu and [wiring details](#using-the-meter) handy.
 
-For an **OWON OEL load**, read the model on its front panel first. Beamfind supports the OEL15, OEL30 and OEL60 models. An [OEL85 isn't supported yet](INSTRUMENTS.md#owon-oel-owon_oel-driver), so don't add one. Plug the load in to the USB port it will stay in, and use the USB port on its front. The rear port isn't supported. Give Claude the load's own serial number, and check the [three limits](#load-limits-and-usb-port) against the source.
+For an **OWON OEL load**, read the model on its front panel first. Beamfind supports only the [nine OEL15, OEL30 and OEL60 models listed](INSTRUMENTS.md#owon-oel-owon_oel-driver). An OEL85 isn't supported yet, so don't add one. Connect a USB-C data cable from the load's front port to the USB port it will stay in. The rear port isn't supported. Give Claude the load's own serial number, and check the [three bench limits](#load-limits-and-usb-port) against the source. Make sure [user lingering](#2-prepare-the-machine-once-with-sudo) is enabled, so the load's timer keeps running after you log out.
 
 Describe what's connected to each channel. For a supply, check the proposed limits against the wiring and load. A requested voltage cap also restricts the front panel. **Read every value in Claude Code's `bench_file_edit` prompt before approving.** An approval in chat doesn't count.
 
@@ -391,7 +393,7 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, every switchable output confirmed off and no call running. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output keeps the bench busy. An instrument with outputs, such as a supply, that's switched off or unplugged is never idle, so `restart` then needs `--force`; check the bench first. An unplugged instrument with no outputs, such as a scope, doesn't keep the bench busy.
 
-**With a load on the bench,** the idle check reads its input if nobody holds it. `beamfind status --idle` and `bench_restart` do the same. That takes the load's panel for under a second, sends it to its home screen and cancels an edit there. A load that's switched off or unplugged blocks the restart until Beamfind reads it again, so switch it on and call `load_status`. [If the load is switched off](#if-the-load-is-switched-off) covers the cases that need one more step. If it has to stay off, check the bench and use `beamfind restart --force`.
+**With a load on the bench,** the idle check reads its input if nobody holds it. `beamfind status --idle` and `bench_restart` do the same. That takes the load's panel for under a second, sends it to its home screen and cancels an edit there. A load that's switched off or unplugged blocks the restart until Beamfind reads it again, so switch it on and call `load_status`. [If the load is switched off](#if-the-load-is-switched-off) covers the cases that need one more step. If it has to stay off, check the whole bench first. `--force` skips the check on every instrument, so finish other calls, release every hold and verify that every other output reads off. Then run `beamfind restart --force` and check the bench again.
 
 If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
@@ -492,7 +494,7 @@ data_bits = 8
 parity = "none"
 stop_bits = 1
 flow_control = "none"
-wiring_date = 2026-12-21
+wiring_date = 2026-12-21        # the date you checked the wiring below
 
 [units.load.limits]
 INPUT = { volts = 30, amps = 2, watts = 30 }
@@ -501,7 +503,7 @@ INPUT = { volts = 30, amps = 2, watts = 30 }
 INPUT = "supply CH1"
 ```
 
-**The port.** Copy `usb_path`, `vid` and `pid` from `bench_scan` into `usb_port`, `usb_vid` and `usb_pid`. Use the line settings above. If you move the cable to another USB port, the load reads as not plugged in. The simplest fix is to put it back. To keep the new port, run `bench_scan` to see which one it is and change `usb_port` with `bench_file_edit`. `bench_restart` then refuses, because it can't read the load at the old port. Check at the load's panel that its input is off, then run `beamfind restart --force` on the lab machine.
+**The port.** Copy `usb_path`, `vid` and `pid` from `bench_scan` into `usb_port`, `usb_vid` and `usb_pid`. Use the line settings above. If you move the cable to another USB port, the load reads as not plugged in. The simplest fix is to put it back. To keep the new port, run `bench_scan` to see which one it is and change `usb_port` with `bench_file_edit`. `bench_restart` then refuses, because it can't read the load at the old port. Check at the load's panel that its input is off, then [force the restart](#updating) with the same care.
 
 **The limits.** All three are required. Each is a number above 0, or `"none"` for the model's own rating.
 
@@ -509,7 +511,7 @@ INPUT = "supply CH1"
 - `amps` is the most the load may draw.
 - `watts` is the most power it may take in.
 
-Beamfind refuses to turn the input on beyond these, and never sets the load's trip levels above them. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
+Beamfind refuses to turn the input on beyond these, and never sets the load's shutoff settings above them. The bench limits alone don't change anything on the load. A `"none"` becomes a number once Beamfind has identified the load. If a number is above the model's rating, Beamfind warns you and won't turn the input on until you lower it with `load_limits_lower`.
 
 ### Optional limits and voltage caps
 
@@ -525,7 +527,7 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
 
 - **Limits** change live through the [limits tools](#changing-limits-through-beamfind). Finish any pending restart first.
 - **Wiring, wiring date, current jack, serial line settings, setup version and default output timer** change through `bench_file_edit`. Check the old and new values in the prompt. Beamfind saves the previous file in `bench-history/`.
-- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change a serial, cable IDs or driver, remove the instrument and add it again.
+- **To remove an instrument**, check that `before` matches its entire entry in `bench_file_read`. Turn off and verify its switchable outputs first. Until the restart, you can still read the instrument and switch those outputs off. Removal reads the outputs once more, so keep the instrument connected and switched on. If you took its panel back, approve `bench_reclaim` first. An instrument that can't be read has to be [removed by hand](#editing-the-file-by-hand). A meter has no outputs. Removing it neither turns it off nor checks it. Its function and the circuit stay as they were. To change a serial, cable IDs or driver, remove the instrument and add it again.
 
 Each `bench_file_edit` call needs its own approval. Apply edits with `bench_restart` once every switchable output is confirmed off, all reservations and arming grants have ended, and no other tool is running. Claude can release its own reservations with `bench_release`. Check the result and refresh the tools as in [setup](#5-set-up-the-bench-with-claude). If the file changed by hand, Claude should report that to you and leave the restart to you.
 
@@ -537,7 +539,7 @@ If you change the load and tighten either endpoint, split this mixed change into
 
 **Supply.** Start with the channel's `limits` in `bench_status` or `supply_status`. The tools keep file comments and save the previous file in `bench-history/` in the state directory. Split changes that tighten one field and loosen another into two calls.
 
-**Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with all three trip levels already inside the new limits. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. Neither tool sends the load a setting: the trip levels change at the next `load_input_on`.
+**Load.** Use `load_limits_lower` for the fields to tighten, for example `load_limits_lower(limits={"INPUT": {"amps": 1}})`. It needs no approval. The input must read off, or read on with all three shutoff settings already inside the new limits. Use `load_limits_raise` to increase a number or change it to `"none"`. Give `load_status` the proposed `after` table and copy its `change` line, with complete `before` and `after` tables. Every raise prompts. Neither tool changes the load: its shutoff settings change at the next `load_input_on`.
 
 **Lower without a safety prompt.** Give `supply_limits_lower` just the fields to change. Reduce a number, replace `"none"` with a number or request a voltage cap. For example, with CH1 set to 5 V and 0.2 A or less, you can tighten the example's limits and request a cap in one call.
 
@@ -701,28 +703,35 @@ Turn off print-only mode and close the meter's menus. Beamfind sends `PRINT 0` d
 
 With its input on, an electronic load draws current from whatever it's connected to. These tools drive the four constant modes of an OWON OEL15, OEL30 or OEL60. [INSTRUMENTS.md](INSTRUMENTS.md#owon-oel-owon_oel-driver) lists the models and what isn't supported.
 
+- The **setting** (`setpoint`) is what the load aims for. A weak source may not reach it.
+- A **shutoff setting** (`max_volts`, `max_amps` and a power limit) is what makes the load turn itself off.
+- The **bench limit** is the most Beamfind lets you approve.
+
 | Tool | Effect | What it does |
 |---|---|---|
-| `load_status` | PASSIVE | Read the input, mode, setpoints, measurements, trip levels and flags, timer and this session's `cover`. Null or unknown means it wasn't read. |
-| `load_configure` | CONFIGURE | With the input off, change the mode, the setpoint or both. With it on, change only the setpoint, inside what you approved. |
+| `load_status` | PASSIVE | Read the input, mode, settings, measurements, shutoff settings (`levels`) and earlier shutoffs (`trip_flags`), timer and this session's approval (`cover`). |
+| `load_configure` | CONFIGURE | With the input off, change the mode, the setting or both. With it on, change only the setting, inside what you approved. |
 | `load_preview_input_on` | PASSIVE | Prepare the exact arguments for `load_input_on`, or say what blocks it |
 | `load_input_on` | ENERGIZE, marked | Set the load up and turn its input on, within the limits you approve |
 | `load_input_off` | CONFIGURE | Turn the input off and read it back |
-| `load_limits_lower` | CONFIGURE | Tighten the volts, amps or watts limit |
-| `load_limits_raise` | ENERGIZE, marked | Loosen a limit. Each call needs your approval, even under a grant. |
+| `load_limits_lower` | CONFIGURE | Tighten the volts, amps or watts bench limit |
+| `load_limits_raise` | ENERGIZE, marked | Loosen a bench limit. Each call needs your approval, even under a grant. |
+
+In `load_status`, a null reading wasn't read. A null `cover` means this session has no approval in force, and a null `timer` means Beamfind knows of no pending timer. **Off means the load reports its input off.** The source can still put voltage on the terminals.
 
 #### Turn the load on
 
-1. Wire the load to the source with everything off, and check the polarity. Take off any other load. Set a current limit on the source.
-2. Turn the source on first. The preview reads its voltage to propose limits.
-3. Ask for a preview. This one is for 0.1 A from a 5 V supply.
+1. With the source off, wire the load to it and check the polarity. Take off any other load. Set a current limit on the source.
+2. Switch the load on. Check on its screen that the input and SHORT are both off.
+3. Turn the source on. The preview reads its voltage to propose shutoff settings.
+4. Ask for a preview. This one is for 0.1 A from a 5 V supply.
 
    ```text
    load_preview_input_on(mode="cc", setpoint=0.1, timer_s=600)
    ```
 
    `setpoint` is in amps for constant current (`cc`), volts for constant voltage (`cv`), ohms for constant resistance (`cr`) and watts for constant power (`cp`). If `arguments` is null, follow `blocked` and preview again.
-4. Have Claude pass the returned `arguments` unchanged to `load_input_on`. With the example bench's limits, the prompt shows this:
+5. Have Claude pass the returned `arguments` unchanged to `load_input_on`. With the example bench's limits, the prompt shows this:
 
    ```json
    {
@@ -740,85 +749,91 @@ With its input on, an electronic load draws current from whatever it's connected
    }
    ```
 
-   Check that `max_volts` and `max_amps` are safe for the source and the wiring. Read every note. An extra note appears if turning the input on would clear a trip, or if the model's rating sets one of the trip levels.
-5. About a second later, call `load_status`. The load can trip just after `load_input_on` returns.
-6. When you've finished, call `load_input_off` and check that it reads off. Then turn the source off and release the load.
+   Check that `max_volts` and `max_amps` are safe for the source and the wiring, and read every note.
+6. About a second later, call `load_status`. The load can shut off just after `load_input_on` returns.
+7. When you've finished, call `load_input_off` and check that it reads off. Then turn the source off and release the load.
+
+**If a turn-on fails partway or the input reads unknown, treat it as on.** Beamfind doesn't turn it off for you. Call `load_input_off`, or `bench_safe` if that's refused. If you still can't confirm off, [stop it at the panel](#read-this-first) or disconnect the source.
 
 **Turning the source off doesn't turn the load off.** The input stays on, and draws again as soon as the source comes back.
 
-`max_volts` must be above the voltage the source shows now. If the preview reads less than 0.5 V, it finds no source and proposes the full bench limit for `max_volts`. It says so in its `notes`. Turn the source on and preview again for a closer limit.
+**Preview with the source on.** Below 0.5 V, the preview finds no source and proposes the full bench limit for `max_volts`, and in `cr` and `cp` for `max_amps` too. The preview says so. The prompt doesn't.
 
-Beamfind won't turn the input on while SHORT or remote sense is on, or while a test program is selected. It also refuses if it can't read one of them. Change them at the panel.
-
-**SHORT has its own key** on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change without saying so. Beamfind reads the mode back and tells you. **Don't press SHORT with the input on.** We haven't tested whether the load's trips act then.
+Beamfind won't turn the input on while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change them at the panel. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then.
 
 #### What a load's approval allows
 
-You approve a mode, a setpoint, the most volts and amps, and a timer. The power limit is `max_volts` × `max_amps`, or the bench file's `watts` if that's lower. While the input is on, `load_configure` can then change the setpoint without another prompt.
+You approve a mode, a setting, the shutoff settings and a timer. The power limit is `max_volts` × `max_amps`, or the bench file's `watts` if that's lower. While the input is on, the session can then change the setting with `load_configure`.
 
 | Mode | What the load does | What the session may change without asking |
 |---|---|---|
 | `cc` | Draws the set current | The current, up to 1 mA under `max_amps` |
 | `cv` | Pulls the source down toward the set voltage, and draws whatever current that takes | The voltage, from 0 to `max_volts` |
-| `cr` | Acts as a resistor | The resistance, anywhere from 0.05 to 7,500 Ω |
+| `cr` | Acts as a resistor, so a lower resistance draws more | The resistance, anywhere from 0.05 to 7,500 Ω |
 | `cp` | Draws the set power, so its current rises as the voltage falls | The power, up to the power limit |
 
-**In `cv` and `cr` the setpoint doesn't limit the current. Only the trips do.** For `cv` the preview proposes the full bench limit for `max_amps` unless you give a lower one, so choose one. In `cc` and `cp` the setpoint is what the load aims for. A weak source may not reach it.
+**In `cv` and `cr` the setting doesn't limit the current.** For `cv` the preview proposes the full bench limit for `max_amps`, so give a lower one yourself.
 
-The mode and the approved limits can't change while the input is on. Turn it off and approve a new turn-on.
+For example, `load_configure(setpoint=0.05)` halves the current above. Check that the result's `input` still says on. A change doesn't extend the timer. To change the mode or a shutoff setting, turn the input off and approve a new turn-on.
 
 `load_status` shows the approval as `cover`. It ends when:
 - the input reads off or unknown, or a read of it fails;
 - Beamfind starts to turn the input off, or runs `bench_safe`;
 - the timer's deadline passes, or the grant behind the approval ends;
 - the panel is taken back, the load reconnects, an identity check fails or the service restarts;
-- a setpoint change can't be confirmed, or finds something you didn't approve, such as another mode, a moved trip level or SHORT.
+- a change can't be confirmed, or finds something you didn't approve, such as another mode, another shutoff setting or SHORT.
 
-A request for a setpoint past the approved range is refused, and the approval stays.
+A request past the approved range is refused, and the approval stays. **The input can still be on after the approval ends.** Use `load_input_off`, then preview a new turn-on. If someone turns the input off and on again at the panel between two reads, Beamfind doesn't notice and the approval stays.
 
-**The input can still be on after the approval ends.** Use `load_input_off`, then preview a new turn-on. If someone turns the input off and on again at the panel between two reads, Beamfind doesn't notice and the approval stays.
+#### Grant repeated turn-ons
 
-#### Trips
+1. Preview with the grant you want, such as `load_preview_input_on(grant={"INPUT": {"volts": 6, "amps": 0.2}})`.
+2. Have Claude call `bench_arm` with those bounds under `load` in `envelope`, and with the returned `grant_notes` copied into `notes`. Check them in the prompt.
+3. Preview each turn-on again under the grant. The preview lowers the shutoff settings and the timer to fit it, and keeps 30 seconds spare.
+4. Pass the returned `arguments` to `bench_armed_call` with `load_input_on`.
 
-The load turns its own input off when it reaches a trip level. On the OEL1520 we tested, voltage and current tripped at the level itself. Power held at its level for 5 s in constant current, so expect a power trip only above it. The input went off within about half a second.
+**Turning the load off [doesn't end the grant](#arming-one-approval-for-a-bounded-envelope).** Run `bench_safe` before you touch the wiring.
 
-Beamfind doesn't watch the load between calls. It reports a trip when it next reads the flags, for example with `load_status`.
+#### If the load shuts itself off
 
-- **Turning the input on clears a trip.** The On/Off key at the panel does it too, and so does a power cycle. The bench tried those two on an over-current trip only.
+The panel calls this a trip: OVP for voltage, OCP for current and OPP for power. Beamfind sets all three before each turn-on. On the OEL1520 we tested, voltage and current shut the input off at the setting itself. Power held at its setting for 5 s in constant current, so Beamfind expects a shutoff only above it. **Shutting off took up to about half a second, and more current can flow until then.** So limit the source too.
+
+Beamfind doesn't watch the load between calls. It reports a shutoff when it next reads the load, for example with `load_status`. **Find the cause before you turn the input on again.**
+
+- **Turning the input on clears the warning.** Beamfind does that only through the `load_input_on` prompt, never under a grant, and a note there says so. If Beamfind can't read whether the load shut off, the note says that instead. Either way the preview ignores any grant, so check the shutoff settings and timer again.
+- **At the panel, On/Off clears it too, but turns the input on.** A power cycle also cleared it. The bench tried both once, after an OCP shutoff. The manual says ENTER clears it (p. 21), which we haven't tried.
 - **Turning the input off doesn't clear it.**
-- **Beamfind clears a trip only through the `load_input_on` prompt,** and a note there names the trip. An armed call is refused.
-
-Find out why it tripped before you turn it on again.
 
 #### The load's timer
 
-**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. The preview suggests 600. The countdown starts just before Beamfind commits the call, and setting the load up takes about two seconds of it. Only a direct prompt can approve `"none"`, which leaves you to turn the input off.
+**Beamfind runs this timer in software.** Choose `timer_s` from 10 to 60,000 seconds. The preview suggests 600. It starts before Beamfind sets the load up, which takes a second or two, sometimes longer. Only a direct prompt can approve `"none"`, which leaves you to turn the input off.
 
-Time asleep counts toward the deadline. But Beamfind can't turn the input off after a crash, while the lab machine sleeps or while the USB link is down. **The load can then draw past its deadline.** Beamfind tries again every 10 seconds, when the load reconnects and after a restart, until the input reads off.
+**The load can draw past its deadline.** Beamfind can't turn it off after a crash, while the lab machine sleeps or while the USB link is down. It tries again every 10 seconds, when the load reconnects and after a restart. If the timer itself stops, or can't be restored after a restart, a notice says so, as for [the generator's](#the-generator-timer). Turn the input off yourself then.
 
-A trip, or switching the input off at the panel, doesn't cancel the timer. Beamfind has to send a turn-off and read the input off. If you turn the input back on at the panel first, the old timer still turns it off.
+**Only a turn-off by Beamfind that reads off ends the timer,** or a confirmed new turn-on, which replaces it. After a shutoff, or a stop at the panel, call `load_input_off`. Until then the timer blocks a restart.
 
-**When the service stops,** it turns off a load whose timer is still running, without waiting for the deadline. This happens on an ordinary shutdown and on `beamfind restart --force`, but not after a crash. A load approved with `"none"` stays on, and so does one turned on at the panel with no timer pending. A generator is left on either way. If Beamfind can't confirm the load is off, the service log says so and gives the panel stop.
+**When the service stops,** it tries at once to turn off a load whose timer is pending. A load with no timer is left as it is, and so is a generator unless its own timer comes due first. If the service log says off wasn't confirmed, check the panel at once, then run `bench_safe` when the service is back.
 
 #### The load's panel
 
 The load answers readings only under remote control, which locks its keys. **Each time Beamfind takes control, the panel returns to its home screen and an edit in progress is lost.** No setting changes.
 
-- **Until a session holds the load and has changed something on it,** Beamfind takes control for each read and then hands the panel back. That includes `load_status`, a preview, start-up and the check before a restart. Finish what you're doing at the panel before asking Claude to read the load. `command_query` never takes control.
-- **After a write, while a session holds the load,** it stays in remote. `bench_release` hands the panel back.
-- **To take the panel back,** press SHIFT, then On/Off. Beamfind notices at its next call. The hold, any grant on the load and the approval to change the setpoint end. Writes wait until you approve `bench_reclaim`, and `load_status` shows the input as unknown. The input stays as it was, and turning it off still works. A turn-off takes control for a moment, then hands the panel back.
-- **Your own lock looks the same as Beamfind's.** If you lock the panel with SHIFT, then On/Off, the load is in remote. Beamfind unlocks it when it hands the panel back. If you take the panel, change something and lock it again between two calls, Beamfind doesn't see that you took it. It still reads the load again before it turns the input on or changes a live setpoint.
-- **A load that Beamfind left in remote and finds in local** was power-cycled, or someone took it back. Beamfind can't tell which. Either way, writes wait for `bench_reclaim`.
+- **Before a session holds the load and has changed something on it,** Beamfind takes control for each read, then hands the panel back. That includes `load_status`, a preview, start-up and the check before a restart. Finish what you're doing at the panel before asking Claude to read the load. `command_query` never takes control.
+- **After a change, while the session holds the load,** the panel stays locked. `bench_release` hands it back. A turn-off hands it back too, unless Beamfind already had control.
+- **To take the panel back,** press SHIFT, then On/Off. The input stays as it was. At its next call Beamfind ends the hold, any grant on the load and the approval to change its setting. Changes wait until you approve `bench_reclaim`, and `load_status` shows the input as unknown until then. Turning it off still works.
+- **Your own lock looks the same as Beamfind's.** Beamfind unlocks it when it hands the panel back. If you take the panel, change something and lock it again between two calls, Beamfind doesn't see that you took it. It still reads the load again before it turns the input on or changes its setting.
 
 #### If the load is switched off
 
-With its power off, the load's USB port stays up but nothing answers. Beamfind reports that the load isn't answering and the input as unknown. Switch the load on and call again.
+With its power off, the load's USB port stays up but nothing answers. Beamfind reports that the load isn't answering and its input as unknown. Switch it on and call again.
 
-- **If a session held the load,** approve `bench_reclaim` once after switching it on.
+- **If a change is then refused,** approve `bench_reclaim` once. Unless Beamfind saw the load start up, it can't tell a power cycle from someone taking the panel back.
 - **If `bench_safe` ran while it was off,** run `bench_safe` once more after switching it on.
-- **To restart Beamfind,** read the load again first with `load_status`. If the load has to stay off, use `beamfind restart --force` after checking the bench.
+- **To restart Beamfind,** read the load again first with `load_status`. If it has to stay off, [force the restart](#updating).
 
-After a power cycle with its input on, the OEL1520 we tested came back with the input off, the panel in local and its settings kept.
+After a power cycle with its input on, the OEL1520 we tested came back with the input off, the panel unlocked and its settings kept.
+
+To take the load off the bench, [remove its entry](#changing-the-bench-with-claude) and restart before you unplug it.
 
 ### Using the scope
 
@@ -945,7 +960,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **MSO2024B bench runs (firmware v1.56)** checked acquisition and trigger timing, waveform transfers, setup restore and screenshots. A hung scope stayed stuck after the USBTMC driver was rebound. Reauthorizing the USB device restored communication and kept the settings.
 - **DMM4020 bench runs (firmware 2.5 D2.0)** checked serial replies, triggers, both displays and current ranges with the lead in each jack in turn. For example, in DC current the meter accepted range 6 on the 10 A jack and refused it on the mA jack. With a panel menu open, the meter dropped commands without replying.
-- **OEL1520 bench runs (firmware V1.5.0)** used test scripts, not Beamfind. They checked the replies, settings, panel lock, trips, SHORT with the input off, and what a power cycle keeps. The input drew up to 0.2 A from a 5 V supply. Each trip and power cycle result comes from one or a few tries.
+- **OEL1520 bench runs (firmware V1.5.0)** used test scripts, not Beamfind. They checked the replies, settings, panel lock, automatic shutoff, SHORT with the input off, and what a power cycle keeps. The source was a 5 V supply limited to 0.2 A. Each shutoff and power cycle result comes from one or a few tries.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.
   - **The first approved output-on:** CH1 at 1 V and 0.2 A into a 10 Ω load with a 120 s timer read back 0.999 V and 97.5 mA, and a separate meter agreed. `supply_output_off` verified it off. A denied prompt sent nothing to the supply.
@@ -961,7 +976,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 
 - **Linux only** for the service. Development and tests run on macOS and Linux.
 - **Bench checks cover one model and firmware combination per family.** The other combinations show the untested notice described in [INSTRUMENTS.md](INSTRUMENTS.md).
-- **A load has constant modes only,** and nothing in the load itself ends a draw at a set time. [Its timer](#the-loads-timer) needs Beamfind running, the computer awake and the USB link up.
+- **A load has constant modes only,** and [its timer](#the-loads-timer) runs in Beamfind, not in the load.
 - **Built for one bench and one user,** with Claude Code on the lab machine itself or reaching it over trusted ssh. Anyone who can log in as the service's user can reach the instruments directly.
 - **Claude Code only,** for the approval prompts.
 - **Strict identity checks.** The instrument's maker and model must be listed, its layout and serial must match the bench file, and it must report a firmware version.
