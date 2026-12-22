@@ -1,6 +1,6 @@
 # The simulator
 
-**The [demo on the front page](../README.md#try-the-demo) is the quicker way to try Beamfind.** It starts five simulated instruments with one command. The steps on this page run the simulator by hand: first with one supply, then with all five instruments.
+**The [demo on the front page](../README.md#try-the-demo) is the quicker way to try Beamfind.** Claude Code starts it for you, with five simulated instruments wired to each other. The steps on this page run the simulator by hand: first with one supply, then with all five instruments.
 
 ## Run one supply by hand
 
