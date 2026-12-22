@@ -1024,14 +1024,14 @@ async def test_the_end_record_is_written_after_off_never_before(tmp_path):
     # couldn't be cleared, an OFF whose deadline passed before it was sent, or a
     # route that read off without sending OFF, which ends nothing.
     started = ("started", "afg", "service timer")
-    for reading in (
-        ("before", ConnectionError("no link")),
-        ("refused", DeadlineExceeded("deadline passed before sending")),
-        ("unsent", "off"),
+    for reading, result, detail in (
+        (("before", ConnectionError("no link")), "failed", "no link"),
+        (("refused", DeadlineExceeded("too late")), "failed", "too late"),
+        (("unsent", "off"), "unknown", "it read off, but no OFF was sent"),
     ):
         log.events.clear()
         [attempt] = (await fire(book, FakeCtx(), log, [reading]))[0]
-        assert attempt.result in ("failed", "unknown")
+        assert (attempt.result, attempt.detail) == (result, detail)
         assert log.events == [started, ("stimulus", "afg", "service timer", None)]
         assert standing(book) == ["op-1"]
         reconnect(book)
