@@ -87,7 +87,8 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 **In a capture of digital lines:**
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
-- **An on-screen record can hold older digital data.** Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read.
+- **An on-screen record can hold older digital data.** If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read. Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. After Beamfind restarts, it no longer knows about one it turned on itself, either.
+- **Leave the scope's panel alone between `scope_arm` and `scope_fetch`.** The fetch is refused if the trigger, the timebase or the settings of a channel or line you armed changed in between.
 
 #### The digital record's files
 
@@ -159,6 +160,12 @@ A record that needs more than 250,000 rows gets no change list. `changes.state` 
 | D8, D9, D10 | DAV, NRFD, NDAC |
 | D11, D12, D13 | ATN, IFC, SRQ |
 | D14, D15 | REN, EOI |
+
+**Reserve the scope first.** Without a reservation, Beamfind's hold on the scope ends 3 minutes after your last write to it. That ends the arm, and stops the scope if it hasn't triggered.
+
+```text
+bench_reserve(instruments=["scope"], minutes=30, purpose="GPIB capture", label="gpib")
+```
 
 **Set up the scope.** This gives 8 ns samples over 10 ms, half of it before the trigger. The state trigger waits for DAV to fall while ATN is low, which is a command byte.
 

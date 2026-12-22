@@ -1759,6 +1759,9 @@ LOGIC_TIMES = {
         pytest.param(
             PATTERN, "longer_than", 0.0002, b"200.1000E-6\n", 0.0002001, id="step"
         ),
+        pytest.param(
+            PATTERN, "longer_than", 25e-9, b"24.0000E-9\n", 24e-9, id="ns-step"
+        ),
         pytest.param(PATTERN, "shorter_than", 2e-9, None, 2e-9, id="shortest"),
         pytest.param(PATTERN, "shorter_than", 4, None, 4, id="longest"),
         pytest.param(
@@ -1767,6 +1770,9 @@ LOGIC_TIMES = {
         pytest.param(STATE, "holdoff", 0.00123456, None, 0.0012346, id="state-holdoff"),
         pytest.param(
             PATTERN, "holdoff", 0.0002, b"199.9000E-6\n", 0.0001999, id="holdoff-step"
+        ),
+        pytest.param(
+            STATE, "holdoff", 25e-9, b"27.0000E-9\n", 27e-9, id="holdoff-ns-step"
         ),
     ],
 )
@@ -1798,13 +1804,17 @@ async def test_rounded_logic_time_is_accepted_with_a_note(
 
 
 @pytest.mark.parametrize("kind", ["longer_than", "holdoff"])
-async def test_wrong_logic_time_is_refused_before_run(bench, kind):
+@pytest.mark.parametrize(
+    ("seconds", "reply", "read"),
+    [(0.0002, b"5.0000E-3\n", "0.005"), (25e-9, b"28.0000E-9\n", "2.8e-08")],
+)
+async def test_wrong_logic_time_is_refused_before_run(
+    bench, kind, seconds, reply, read
+):
     async with bench() as (client, sim, tap, *_):
-        tap.rewrite = lambda w: (
-            (lambda _: b"5.0000E-3\n") if w == LOGIC_TIMES[kind] else None
-        )
-        trigger = PATTERN | {"holdoff_s": 0.0002}
+        tap.rewrite = lambda w: (lambda _: reply) if w == LOGIC_TIMES[kind] else None
+        trigger = PATTERN | {"when": {"longer_than_s": seconds}, "holdoff_s": seconds}
         text = await refused(client, trigger=trigger, run=True)
         name = "holdoff_s" if kind == "holdoff" else "time limit"
-        assert f"{name} setting: the scope reported 0.005, not 0.0002 s" in text
+        assert f"{name} setting: the scope reported {read}, not {seconds} s" in text
         assert not sim.running and "ACQuire:STATE RUN" not in tap.received

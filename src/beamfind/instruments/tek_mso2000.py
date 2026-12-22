@@ -1188,12 +1188,13 @@ class TekMSO2000Family(ScopeDriver):
         self, name: str, reply: str, actual: float | None, expected: float
     ) -> None:
         if actual is not None:
-            # Allow half a last place of the reply, plus 0.1% of the request
-            # for a small instrument step. The step is unknown, so scale the
-            # allowance with time to keep it small even at nanosecond limits.
+            # Allow half a last place of the reply, plus the larger of 0.1% of the
+            # request and 2 ns for the scope's own step. That step isn't known. The
+            # only short times the bench has shown are 2, 8 and 70 ns, so 2 ns is a
+            # guess until it is tried there.
             low, high = _reading_bounds(reply)
             requested = Fraction(str(expected))
-            margin = requested / 1000
+            margin = max(requested / 1000, Fraction(2, 10**9))
             if low - margin <= requested <= high + margin:
                 return
         shown = actual if actual is not None else reply.strip() or "nothing readable"

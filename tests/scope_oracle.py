@@ -2153,6 +2153,8 @@ class _Transcript:
                 changes = [(unit.long or "", _arg(unit)) for unit in command.writes]
             else:
                 continue
+            # One restored setup can turn lines off before it turns another on.
+            all_off = not on
             for header, value in changes:
                 if header == "*RST":
                     on.clear()
@@ -2162,20 +2164,19 @@ class _Transcript:
                 if not _enabled(value):
                     on.discard(match[1])
                     continue
-                if not on and command is not None and self._tool_read_lines(command):
+                if all_off and command is not None and self._tool_read_lines(command):
                     return True
                 on.add(match[1])
         return False
 
     def _tool_read_lines(self, turn_on: _Command) -> bool:
-        """Whether a tool sent this line's turn-on, itself and not in a restored
-        setup, with every line's state it had asked for read as on or off."""
+        """Whether a tool sent this line's turn-on, itself or in a restored setup,
+        with every line's state it had asked for read as on or off."""
         owner = self.owners.get(turn_on.seq)
         sequence = self.observed.sequences.get(owner)
         return (
             sequence is not None
             and sequence.kind.startswith("scope_")
-            and len(turn_on.units) == 1
             and all(
                 _value(self.replies.get(check.seq)) in {"0", "1"}
                 for check in self._commands_for(owner)
@@ -2711,9 +2712,12 @@ class _Transcript:
             matches = (
                 outcome.count == 0 and COUNT_ZERO_WARNING in outcome.warnings
             ) or (
-                target is not None
-                and outcome.count is not None
-                and target <= outcome.count <= finished
+                outcome.count is not None
+                and outcome.count <= finished
+                and (
+                    (target is not None and target <= outcome.count)
+                    or self._lines_after_restore(outcome, commands, record)
+                )
             )
         else:
             matches = target is not None and outcome.count == target == finished
@@ -2722,6 +2726,42 @@ class _Transcript:
                 13,
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
+
+    def _lines_after_restore(
+        self,
+        outcome: ToolOutcome,
+        commands: list[_Command],
+        record: Acquisition | None,
+    ) -> bool:
+        """Whether a capture that asked for the record on screen needs no NUMAVG: it
+        published only digital lines, which are never averaged, as reused and with
+        the note on older data, and read only Sample, and a setup restore was sent
+        after the record completed. The restore can set Sample, and it keeps the
+        record and its count."""
+        call = self.observed.sequences[outcome.sequence]
+        modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
+        if (
+            call.kind != "scope_capture"
+            or call.arguments.get("record") != "on_screen"
+            or set(outcome.samples) != {_STORED}
+            or not modes
+            or not _SAMPLE.issuperset(modes)
+            or outcome.label != "reused"
+            or OLDER_LINES_NOTE not in outcome.notes
+            or record is None
+            or not record.complete
+            or record.id not in self.acquisitions
+        ):
+            return False
+        completed, _ = self.acquisitions[record.id]
+        return any(
+            command.has("*RST")
+            and not command.lost
+            and completed < command.index < commands[0].index
+            for name, sequence in self.observed.sequences.items()
+            if sequence.kind == "scope_setup_restore"
+            for command in self._commands_for(name)
+        )
 
     def _modes(
         self,
