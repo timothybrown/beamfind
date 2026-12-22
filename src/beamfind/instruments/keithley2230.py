@@ -7137,6 +7137,12 @@ class Keithley2230(SupplyLimitsTools, Driver):
             writes=True,
         )
 
+    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
+        # A combined name always reaches both members, even if the mode changed.
+        return isinstance(args, OutputOffArgs) and not COMBINED_OUTPUTS.isdisjoint(
+            args.channels or ()
+        )
+
     @tool(name="output_off", title="Turn off supply outputs", effect=Effect.CONFIGURE)
     async def output_off(self, call: CallContext, args: OutputOffArgs) -> SafeReport:
         """Turn off the requested supply outputs, which can also turn off other channels.

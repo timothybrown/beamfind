@@ -53,6 +53,10 @@ async def test_scan_edit_and_reload_add_a_load_found_by_port(tmp_path, monkeypat
                 },
             )
         )
+        cables.set_attribute("1-2", "serial", "7654321")  # its port still names it
+        cables.add_cable("ttyUSB1", "1-3", "1a86", "7523", serial=None)
+        ports = edited(await client.call_tool("bench_scan"))["serial_ports"]
+        assert [port["unit"] for port in ports] == ["load", None]
     async with served(path) as (app, client):
         await settle(app)
         assert app.drivers["load"].unit.usb_port == "1-2"

@@ -5106,6 +5106,9 @@ async def test_live_predicates(make_rig):
 
         return rig.run(fn)
 
+    # The last snapshot read CH1 off, and CH1 is still the selected channel.
+    assert rig.state.snapshot["channels"]["CH1"]["live"] == "off"
+    assert await predicates("APPLY CH1,5,0.1") == {"named_channel_live": True}
     assert await predicates("VOLTAGE 5") == {"selected_channel_live": True}
     rig.sim.panel_select("CH2")
     assert await predicates("CURRENT 0.05") == {"selected_channel_live": False}

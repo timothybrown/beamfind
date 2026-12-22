@@ -27,12 +27,12 @@ implements the hooks.
 - **Never clear.** A USBTMC clear sent while the MSO2024B was busy hung its USB link
   until a power cycle (bench), so the class refuses a family whose capabilities say
   a clear is safe while busy, and one that would poll the status byte (READ_STB is
-  a class control request too). Whatever a hook asks, the App wraps the transport
-  a scope unit's worker uses so that neither request reaches the device
-  (``NoClassRequests``); a family's own ``open_transport`` must return a
+  a class control request too). Whatever a hook asks, the App bars the transport
+  a scope unit's worker uses, so that neither request reaches the device
+  (``bar_class_requests``); a family's own ``open_transport`` must return a
   UsbtmcTransport over the real node's port, or the unit fails closed. A scope has
-  no outputs, so its quarantine ends by re-enumeration (the worker's quarantine
-  incident).
+  no outputs, so its quarantine ends by re-enumeration (a quarantine incident,
+  ``beamfind.scope.incident``).
 - **Services.** The App attaches the driver's ``DriverServices`` once as it starts
   (``attach``); until then ``services`` refuses, so nothing reaches the leases, the
   stimulus stamps or the background schedule without them. A scope whose attach
@@ -2896,9 +2896,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 warnings.insert(
                     0,
                     f"The saved offset of {', '.join(resent)} was sent again after the"
-                    " setup, with the gain and scale in place. Beamfind assumes this"
-                    " doesn't change the record on screen. The acquisition count may"
-                    " read 0 after it.",
+                    " setup, with the gain and scale in place. The record on screen"
+                    " stays, but the acquisition count may read 0 after it.",
                 )
             count = after.acquisition.numacq if settled else None
             self._record_stop(ctx, at_stop, after.running, count=count)

@@ -645,6 +645,8 @@ class Driver:
 
     model: ClassVar[str]
     aliases: ClassVar[tuple[str, ...]] = ()
+    # Which of those names is for each model ``*IDN?`` gives, for bench_scan's note.
+    aliases_by_model: ClassVar[Mapping[str, str]] = {}
     models: ClassVar[tuple[ModelRow, ...]]
     # None keeps str.strip()'s original whitespace rules for existing families.
     idn_padding: ClassVar[str | None] = None
@@ -933,6 +935,12 @@ class Driver:
         """How to stop the instrument without Beamfind, which bench_safe says when it
         couldn't reach it. Empty where the driver has no words for it (the base)."""
         return ""
+
+    def stops_on_safe_route(self, args: BaseModel, *, draining: bool) -> bool:
+        """Whether a call of the instrument's own turn-off with these arguments takes
+        bench_safe's route: past another session's lease, and while the service drains
+        (``draining``). The base never does."""
+        return False
 
     def _no_limits(self) -> str:
         return f"the {self.model} driver's instruments have no limits"

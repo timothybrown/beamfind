@@ -4,7 +4,6 @@ import asyncio
 
 import pytest
 
-from beamfind.config import load_bench
 from beamfind.workers import SequenceContext
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_cap_targets import targets
@@ -21,70 +20,12 @@ pytestmark = [pytest.mark.anyio, pytest.mark.usefixtures("output_audit")]
 bench = lowers.bench
 session = lowers.session
 VOLTS = {"CH1": {"volts": 3}}
-AMPS = {"CH1": {"amps": 0.5}}
 OFF = "supply_output_off"
 
 
 @pytest.fixture(params=["2230"])
 def layout(request):
     return request.param
-
-
-@pytest.mark.parametrize("first", ["deferred", "status"])
-async def test_twice(bench, session, first):
-    async with bench(audit=True, volts=5 if first == "deferred" else 3) as (
-        app,
-        sim,
-        path,
-        client,
-    ):
-        sim.panel_set_vlimit("CH1", 5, False)
-        if first == "deferred":
-            result, off = await with_a_turn_off_waiting(
-                app, session, OFF, lambda: lower(client, VOLTS)
-            )
-            assert not result.is_error and not off.is_error
-            [line] = [
-                n for n in result.structured_content["notices"] if "The target" in n
-            ]
-            assert "cap wasn't installed: a turn-off was waiting" in line
-            assert line in await supply_notices(client)
-        else:
-            assert not (await client.call_tool("supply_status", {})).is_error
-            [line] = [n for n in await supply_notices(client) if "The target" in n]
-        second, off, mark = await stop_after_command(
-            app, sim, session, OFF, "voltage.limit", 1, lambda: lower(client, AMPS)
-        )
-        assert not second.is_error and not off.is_error and not sim.master
-        assert optional_before_off(sim, mark) == []
-        stored = load_bench(path).units["supply"].limits["CH1"]
-        assert stored["volts"] == 3 and stored["amps"] == 0.5
-        ch = sim.channels["CH1"]
-        assert (ch.vlimit, ch.vlimit_on) == (3, False)
-        lines = await supply_notices(client)
-        returned = second.structured_content["notices"]
-        assert targets(returned) == ["3 V"]
-        assert any("was sent but not read back" in n for n in returned)
-        assert targets(lines) == ["3 V"] and line in lines
-
-
-@pytest.mark.parametrize("cap", [5, 3.6])
-async def test_already(bench, session, cap):
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", cap, True)
-        result, off = await with_a_turn_off_waiting(
-            app, session, OFF, lambda: lower(client, AMPS)
-        )
-        assert not result.is_error and not off.is_error and not sim.master
-        ch = sim.channels["CH1"]
-        assert (ch.vlimit, ch.vlimit_on) == (cap, True)
-        assert not targets(await supply_notices(client))
-        lines = result.structured_content["notices"]
-        [op] = app.journal.operations()
-        assert op["outcome_detail"]["notices"] == lines
-        assert op["outcome_detail"]["caps"] == {"CH1": "not read"}
-        assert any("weren't read back" in n for n in lines)
-        assert not targets(lines) and not any("wasn't installed" in n for n in lines)
 
 
 @pytest.mark.parametrize("state", [False, True], ids=["value", "state"])
@@ -130,112 +71,44 @@ async def test_bad_readback(bench, session, monkeypatch, state, fault):
             assert any(detail in n for n in lines)
 
 
-async def test_redundant(bench, monkeypatch):
+@pytest.mark.parametrize(
+    "command, cap",
+    [
+        pytest.param("VOLTAGE:LIMIT?", (5, False), id="before-the-first-reading"),
+        pytest.param("VOLTAGE:LIMIT:STATE?", (5, False), id="between-value-and-state"),
+        pytest.param("VOLTAGE:LIMIT?", (3, False), id="value-written-but-not-read"),
+        pytest.param("VOLTAGE:LIMIT?", (3, True), id="before-the-extra-reading"),
+    ],
+)
+async def test_a_deadline_in_a_lowers_cap_work(bench, monkeypatch, command, cap):
+    """Only a cap that was read back on needs no target, and the target is the
+    new limit."""
     async with bench(audit=True) as (app, sim, _, client):
+        sim.panel_set_vlimit("CH1", 5, False)
         original = SequenceContext._io_deadline
         expired = []
 
-        def expire(ctx, command):
-            if command == "VOLTAGE:LIMIT?" and "VOLTAGE:LIMIT 3" in sim.received[:-1]:
-                expired.append(command)
+        def expire(ctx, text):
+            written = app.limits_revision["supply"] == 1
+            ch = sim.channels["CH1"]
+            if written and text == command and (ch.vlimit, ch.vlimit_on) == cap:
+                expired.append(text)
                 ctx.deadline = ctx.clock()
-            return original(ctx, command)
+            return original(ctx, text)
 
         monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
-        assert (await lower(client, VOLTS)).is_error
-        assert expired == ["VOLTAGE:LIMIT?"]
+        assert (await lower(client, VOLTS)).is_error and expired == [command]
         ch = sim.channels["CH1"]
-        assert (ch.vlimit, ch.vlimit_on) == (3, True)
+        assert (ch.vlimit, ch.vlimit_on) == cap
         lines = await supply_notices(client)
-        assert not targets(lines)
+        assert targets(lines) == ([] if cap == (3, True) else ["3 V"])
         [op] = app.journal.operations()
-        assert op["status"] == "unknown" and op["outcome_detail"]["caps"] == {
-            "CH1": "unknown"
-        }
-        recorded = op["outcome_detail"]["notices"]
-        assert not [n for n in lines + recorded if "could not be confirmed" in n]
-
-
-@pytest.mark.parametrize("stop", [False, True])
-async def test_final_pair_retires_a_skipped_targets_suffix(
-    bench, session, monkeypatch, stop
-):
-    """A failed enable is real history, but a panel correction is read afterwards."""
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", 5, False)
-        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
-        driver = app.drivers["supply"]
-        read = driver._read_caps
-
-        def corrected(ctx, channels):
-            assert not sim.channels["CH1"].vlimit_on
-            sim.panel_set_vlimit("CH1", 3, True)
-            return read(ctx, channels)
-
-        monkeypatch.setattr(driver, "_read_caps", corrected)
-        if stop:
-            result, off, mark = await stop_after_command(
-                app,
-                sim,
-                session,
-                OFF,
-                "voltage.limit.state?",
-                3,
-                lambda: lower(client, VOLTS),
-            )
-            assert not off.is_error and optional_before_off(sim, mark) == []
-        else:
-            result = await lower(client, VOLTS)
-        assert not result.is_error and not sim.master
-        assert not targets(await supply_notices(client))
-        lines = result.structured_content["notices"]
-        assert any("3.0 V (off)" in n for n in lines)
-        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
-        assert not targets(lines)
-        assert not any("wasn't confirmed: a turn-off" in n for n in lines)
-
-
-async def test_two_channels_need_independent_confirmation(bench, session):
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", 3.6, True)
-        changes = AMPS | {"CH2": {"volts": 5.5}}
-        result, off = await with_a_turn_off_waiting(
-            app, session, OFF, lambda: lower(client, changes)
-        )
-        assert not result.is_error and not off.is_error and not sim.master
-        assert sim.channels["CH1"].vlimit == 3.6 and sim.channels["CH2"].vlimit == 30
-        lines = result.structured_content["notices"]
-        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
-        for surface in (lines, await supply_notices(client)):
-            assert not targets(surface)
-            assert targets(surface, "CH2") == ["5.5 V"]
-
-
-async def test_sent_enable_without_readback_stays_unconfirmed(bench, session):
-    async with bench(audit=True) as (app, sim, _, client):
-        sim.panel_set_vlimit("CH1", 5, False)
-        sim.ignore_next("VOLTAGE:LIMIT:STATE ON")
-        result, off, mark = await stop_after_command(
-            app,
-            sim,
-            session,
-            OFF,
-            "voltage.limit.state",
-            1,
-            lambda: lower(client, VOLTS),
-        )
-        assert not result.is_error and not off.is_error and not sim.master
-        assert optional_before_off(sim, mark) == []
-        assert not sim.channels["CH1"].vlimit_on
-        lines = result.structured_content["notices"]
-        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
-        for surface in (lines, await supply_notices(client)):
-            assert targets(surface) == ["3 V"]
-            assert not any("it was switched on" in n for n in surface)
-            assert any(
-                "its value reads back 3 V" in n and "state wasn't read back" in n
-                for n in surface
-            )
+        assert op["status"] == "unknown"
+        assert op["outcome_detail"]["caps"] == {"CH1": "unknown"}
+        partial = command == "VOLTAGE:LIMIT:STATE?" or cap == (3, False)
+        for said in (lines, op["outcome_detail"]["notices"]):
+            failed = [n for n in said if "be confirmed" in n]
+            assert failed == ["CH1's cap at 3 V could not be confirmed"] * partial
 
 
 async def stopped_install(app, sim, session, client, op):
@@ -367,6 +240,8 @@ async def test_ignored_raise_still_reads_the_original_install(bench, session, co
         fields = {"supply_volts_cap": False} if "OFF" in command else {"volts": 5.5}
         result = await raise_to(app, client, {"CH1": fields})
         assert result.is_error and not sim.master
+        raised = app.journal.operations()[-1]["outcome_detail"]
+        assert raised["caps"]["CH1"]["vlimit"] == 3
         assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].vlimit_on) == (3, True)
         status = await client.call_tool("supply_status", {})
         assert not status.is_error

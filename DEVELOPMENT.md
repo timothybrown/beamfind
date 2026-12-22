@@ -37,7 +37,7 @@ Under workers, `-x` may report multiple failures. Use `-n 0` to stop at the firs
 ```sh
 uv run pytest -n 0
 uv run pytest -n 0 tests/catalog/test_index.py
-uv run pytest -n 0 tests/test_cli.py::test_socket_resolution
+uv run pytest -n 0 tests/test_cli.py::test_usage_errors_exit_2
 ```
 
 Use `-n 0` for live output with `-s` or to populate the node ID cache for
@@ -64,14 +64,14 @@ Every pull request, and every push to `main`, runs the four checks at the light 
 
 ### Checking a meter change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
-The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test opts in with `meter=True`. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_example_bench.py`.
+The [conformance checks](DRIVERS.md#7-test-the-driver-and-the-safety-checks) exercise a worker over the serial simulator. The bridge test uses the example bench. For a manual trial, `--simulate` with the example bench adds a DMM4020. Its state lasts for the process.
 
 Check current path decisions with `tests/meter/test_effects.py` and the family tests. The scope property machine shares the example bench, meter included, and separates meter traffic from scope commands. One rule drives the meter there, in short random episodes of its calls and of changes at its panel, power switch, lead and link. `tests/meter_check.py` checks the meter's safety rules (K1 to K6) from the simulator's own log and a log of what crossed the link, without using the meter's code. It runs over the scope machine's meter at every step, and over each `meter_rig` and `meter_app` test in `tests/meter/` and `tests/instruments/test_fluke45.py` that finishes without an error. It knows only the Fluke 45 family's identities (DMM4020, 8808A, Fluke 45). `tests/test_meter_check.py` shows it failing each rule on hand-written logs.
 
 ### Checking a generator change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_generator_bridge.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_example_bench.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
 
 With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
 
@@ -79,7 +79,7 @@ Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` 
 
 ### Checking a load change
 
-Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_load_bridge.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover and the limits frame are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
+Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/load tests/test_load_*.py tests/instruments/test_owon_oel.py tests/instruments/test_owon_oel_catalog.py tests/sim/test_sim_owon_oel.py tests/transports/test_owon_oel_transport.py tests/e2e/test_example_bench.py`. The family tests run the [load conformance checks](DRIVERS.md#load-families). The service timer, the cover and the limits frame are shared with the generator, so a change to one also needs `tests/test_service_timer.py`, `tests/test_cover.py`, `tests/test_limit_changes.py` and [the generator's tests](#checking-a-generator-change).
 
 With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beamfind/sim/owon_oel.py`: an OEL1520 on firmware V1.5.0. The worker uses `OwonOELTransport` over a simulated serial port. The load starts fresh with each daemon, even with `--sim-state`, in local with its input off and nothing connected.
 
@@ -148,7 +148,7 @@ A release is a version tag on `main` that passed all four checks at full.
 
 **What you do:**
 
-1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and `README.md`, under "Is my instrument supported?", then run `uv lock`.
+1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py` and `README.md`, under "Is my instrument supported?", then run `uv lock`.
 2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
 3. Merge to `main`, push it, and wait for its checks to pass.
 4. Tag that commit and push the tag:

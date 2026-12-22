@@ -2,17 +2,16 @@
 the generator's words, under the names the generator and its tests use.
 
 What stays the generator's: its book (``TimerBook``), whose texts call the
-instrument a generator and name its output_off tool, and the clock that counts
-time spent in suspend, with the start-up refusal for a host that lacks it.
+instrument a generator and name its output_off tool.
 """
 
-import time
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
 
 from beamfind import service_timer
 from beamfind.service_timer import (
+    BOOTTIME_REQUIRED,
     END_RECORD,
     END_RECORDS,
     MAX_TIMER_S,
@@ -42,6 +41,7 @@ from beamfind.service_timer import (
     replay,
     run_due,
     run_timer,
+    suspend_counting_clock,
     sync_notices,
     timer_item,
 )
@@ -84,23 +84,6 @@ __all__ = [
     "timer_item",
     "write_json_atomic",
 ]
-
-BOOTTIME_REQUIRED = (
-    "Beamfind requires Linux CLOCK_BOOTTIME to count time spent in suspend"
-    " for arming grants and service timers."
-)
-
-
-def suspend_counting_clock() -> Callable[[], float]:
-    """The Linux clock that counts time spent in suspend."""
-    boottime = getattr(time, "CLOCK_BOOTTIME", None)
-    if boottime is None:
-        raise RuntimeError(BOOTTIME_REQUIRED)
-
-    def clock() -> float:
-        return time.clock_gettime(boottime)
-
-    return clock
 
 
 class TimerBook(service_timer.TimerBook):
