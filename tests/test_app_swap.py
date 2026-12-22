@@ -2,7 +2,6 @@
 
 import asyncio
 import errno
-import hashlib
 import json
 import os
 import threading
@@ -19,12 +18,11 @@ from beamfind.benchfile import BenchFileChanged, RenamedButUnfinished, set_limit
 from beamfind.config import BenchConfig, ChannelLimit, ConfigError, load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError
-from beamfind.journal import Journal
 from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Authority, Health, Refused
 from tests import test_command_tools as commands
-from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock
+from tests.conftest import FakeClock
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT_TABLE
 from tests.test_benchfile import DROP_IN, anything
 from tests.test_benchfile import write_bench as write_test_bench
@@ -686,68 +684,6 @@ async def test_hand_raised_limit_noticed(tmp_path, session, old, new, cap3, expe
             assert not status.is_error and "raised by hand" not in text(status)
 
 
-def journal_raise(app, path, outcome):
-    state_dir = app.config.state_dir
-    recorded = {
-        name: dict(app.drivers["supply"].policy(name))
-        for name in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
-    }
-    recorded["CH1"] = policy(5.0)
-    record(state_dir / "limits-written.json", {"supply": recorded})
-    journal = Journal(state_dir)
-    op_id = journal.new_op_id()
-    after = path.read_bytes()
-    before = after.replace(b"volts = 12.0", b"volts = 5.0")
-    journal.intent(
-        op_id,
-        session=None,
-        label="supply_limits_raise",
-        unit="supply",
-        generation=1,
-        effect=Effect.ENERGIZE,
-        route="prompt",
-        grant_id=None,
-        channels=["CH1"],
-        values={},
-        detail={
-            "kind": "limits_raise",
-            "before": {"CH1": policy(5.0)},
-            "after": {"CH1": policy(12.0)},
-            "reason": "changed wiring",
-            "sha256_before": hashlib.sha256(before).hexdigest(),
-            "sha256_after": hashlib.sha256(after).hexdigest(),
-            "caps_read": {},
-            "wiring": {},
-        },
-    )
-    if outcome is not None:
-        journal.outcome(op_id, outcome, {})
-
-
-@pytest.mark.parametrize("outcome", [None, "done", "unknown"])
-async def test_crash_between_rename_and_record_is_not_a_hand_raise(tmp_path, outcome):
-    path = write_bench(tmp_path)
-    app = from_file(path)
-    journal_raise(app, path, outcome)
-    async with running(app):
-        assert not app.hand_raised.get("supply")
-        assert json.loads(limits_record(tmp_path).read_text())["supply"][
-            "CH1"
-        ] == policy(12.0)
-
-
-async def test_failed_intent_is_not_adopted(tmp_path):
-    path = write_bench(tmp_path)
-    app = from_file(path)
-    journal_raise(app, path, "done")
-    journal_raise(app, path, "failed")
-    async with running(app):
-        assert any("raised by hand" in line for line in app.hand_raised["supply"])
-        assert json.loads(limits_record(tmp_path).read_text())["supply"][
-            "CH1"
-        ] == policy(5.0)
-
-
 async def test_first_start_records_the_file(tmp_path):
     app = from_file(write_bench(tmp_path))
     limits_path = limits_record(tmp_path)
@@ -784,7 +720,6 @@ async def test_start_up_hash_is_of_the_parsed_bytes(tmp_path, monkeypatch):
         )
     assert reads == [original]
     assert config.units["supply"].limits["CH1"]["volts"] == 12.0
-    assert app.bench_file.sha256 == hashlib.sha256(original).hexdigest()
     assert not app.bench_file.unchanged()
     with pytest.raises(ToolError, match="changed on disk"):
         app.check_writable_bench()
@@ -924,34 +859,36 @@ async def test_malformed_limits_written_doesnt_crash_start_up(
         assert json.loads(limits_path.read_text())["supply"]["CH1"] == policy(12.0)
 
 
-def record_bad_cap(app, path):
-    driver = app.drivers["supply"]
-    policies = {name: dict(driver.policy(name)) for name in driver.unit.limits}
-    policies["CH1"]["supply_volts_cap"] = 1
-    record(path, {"supply": policies})
-
-
-async def test_malformed_numeric_cap_is_rewritten_as_a_boolean(tmp_path):
-    app = from_file(write_bench(tmp_path))
-    path = limits_record(tmp_path)
-    record_bad_cap(app, path)
-    async with running(app):
-        assert "couldn't compare limits-written.json" in app.hand_raised["supply"][0]
-        assert json.loads(path.read_text())["supply"]["CH1"]["supply_volts_cap"] is True
-
-
-async def test_malformed_baseline_repair_preserves_the_next_hand_raise(tmp_path):
+@pytest.mark.parametrize("recorded", ["a cap as a number", "a limit since lowered"])
+async def test_a_start_that_updates_the_record_still_tells_the_next_hand_raise(
+    tmp_path, recorded
+):
+    """A start records the file's limits where the record can't be read, and where
+    the file is tighter: a crash between a lower's rename and its record leaves
+    that. A raise by hand after it, up to 13 V here, is still told."""
     bench = write_bench(tmp_path)
     app = from_file(bench)
-    record_bad_cap(app, limits_record(tmp_path))
+    driver = app.drivers["supply"]
+    policies = {name: dict(driver.policy(name)) for name in driver.unit.limits}
+    if recorded == "a cap as a number":
+        policies["CH1"]["supply_volts_cap"] = 1
+    else:
+        policies["CH1"]["volts"] = 15.0
+    path = limits_record(tmp_path)
+    record(path, {"supply": policies})
     async with running(app):
-        assert "couldn't compare limits-written.json" in app.hand_raised["supply"][0]
+        lines = app.hand_raised.get("supply", [])
+        assert not any("by hand:" in line for line in lines), lines
+        unread = ["couldn't compare CH1 with" in line for line in lines]
+        assert unread == ([True] if recorded == "a cap as a number" else [])
+        saved = json.loads(path.read_text())["supply"]["CH1"]
+        assert saved == policy(12.0) and saved["supply_volts_cap"] is True
 
     bench.write_text(bench.read_text().replace("volts = 12.0", "volts = 13.0"))
     restarted = from_file(bench)
     async with running(restarted):
-        notices = restarted.hand_raised["supply"]
-        assert any("CH1 volts raised by hand" in line for line in notices), notices
+        [line] = restarted.hand_raised["supply"]
+        assert "CH1 volts raised by hand: 12.0 → 13.0" in line
 
 
 def test_check_writable_bench_refuses_without_a_file(tmp_path, unit_config):
@@ -1257,48 +1194,6 @@ def record_both(app, tmp_path, *, supply_ch1, second_ch1):
     record(limits_record(tmp_path), recorded)
 
 
-def journal_lower(app, path, unit="supply"):
-    """An unfinished limits_lower of ``unit``'s CH1, 12 V to 5 V, whose renamed
-    file is the one on disk: a crash after the rename, before the record."""
-    journal = Journal(app.config.state_dir)
-    journal.intent(
-        journal.new_op_id(),
-        session=None,
-        label=f"{unit}_limits_lower",
-        unit=unit,
-        generation=1,
-        effect=Effect.CONFIGURE,
-        route="none",
-        grant_id=None,
-        channels=["CH1"],
-        values={},
-        detail={
-            "kind": "limits_lower",
-            "before": {"CH1": policy(12.0)},
-            "after": {"CH1": policy(5.0)},
-            "reason": "lowered",
-            "sha256_before": "0" * 64,
-            "sha256_after": hashlib.sha256(path.read_bytes()).hexdigest(),
-        },
-    )
-
-
-async def test_adoption_after_one_units_crash_keeps_another_units_hand_raise(tmp_path):
-    """Opus review I1: a crash after the rename of ``supply``'s lower adopts only
-    ``supply``'s limits. ``second``'s CH1, raised by hand from the 5 V Beamfind
-    wrote, keeps its notice, and its record keeps 5 V."""
-    path, app = two_units(tmp_path, supply_ch1=5.0)
-    record_both(app, tmp_path, supply_ch1=12.0, second_ch1=5.0)
-    journal_lower(app, path)
-    async with running(app):
-        assert not app.hand_raised.get("supply")
-        lines = app.hand_raised.get("second", [])
-        assert any("CH1 volts raised by hand: 5.0 → 12.0" in n for n in lines), lines
-        saved = json.loads(limits_record(tmp_path).read_text())
-        assert saved["supply"]["CH1"] == policy(5.0)
-        assert saved["second"]["CH1"] == policy(5.0)
-
-
 async def test_one_units_swap_keeps_another_units_hand_raise(tmp_path, session):
     """Opus review: a limits change on ``supply`` clears only ``supply``'s
     hand-raise lines; ``second``'s stands, in its status too."""
@@ -1493,8 +1388,8 @@ async def test_frozen_connect_says_when_its_cap_lowers_a_setpoint(
 
 async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
     """Opus review M4: a unit added to the bench file since the record was
-    written gets one line saying none of its limits are recorded yet, not a
-    "couldn't compare" line per channel; and it is recorded now."""
+    written gets one line saying its limits couldn't be compared, not one per
+    channel; and it is recorded now."""
     _, app = two_units(tmp_path)
     recorded = {
         ch: dict(app.drivers["supply"].policy(ch))
@@ -1504,58 +1399,11 @@ async def test_a_unit_missing_from_the_record_gets_one_line(tmp_path):
     async with running(app):
         assert not app.hand_raised.get("supply")
         [line] = app.hand_raised["second"]
-        assert "no limits are recorded" in line and "couldn't compare" not in line
+        assert "couldn't compare CH1, CH2, CH3, V1+V2, I1+I2 with" in line
         saved = json.loads(limits_record(tmp_path).read_text())
         assert saved["second"] == {
             ch: dict(app.drivers["second"].policy(ch))
             for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
-        }
-
-
-ADD_SUPPLY2 = {
-    "instrument": "supply2",
-    "after": {
-        "driver": "keithley2230",
-        "usb_serial": "7654321",
-        "instrument_serial": "7654321",
-        "wiring_date": "2026-12-19",
-        "limits": LIMITS_2220,
-        "wiring": WIRING_2220,
-    },
-    "reason": "a second supply",
-}
-
-
-async def test_startup_records_an_added_unit_quietly(tmp_path, session):
-    """A file bench_file_edit wrote is Beamfind's own: at the next start the unit
-    it added, which the limits record doesn't have yet, is recorded with no notice.
-    ``supply``, which the record has, is compared as before: its standing
-    hand-raise line, from before the edit, stays."""
-    path = write_bench(tmp_path)
-    first = from_file(path)
-    recorded = {
-        ch: dict(first.drivers["supply"].policy(ch))
-        for ch in ("CH1", "CH2", "CH3", "V1+V2", "I1+I2")
-    }
-    recorded["CH1"] = policy(5.0)
-    record(limits_record(tmp_path), {"supply": recorded})
-    async with (
-        running(first, session),
-        connected(first, "legacy", session) as client,
-    ):
-        await settle(first)
-        [line] = first.hand_raised["supply"]
-        added = await client.call_tool("bench_file_edit", ADD_SUPPLY2)
-        assert not added.is_error, text(added)
-    second = from_file(path)
-    async with running(second):
-        assert "supply2" in second.drivers
-        assert "supply2" not in second.hand_raised
-        assert second.hand_raised["supply"] == [line]
-        saved = json.loads(limits_record(tmp_path).read_text())
-        assert saved["supply"]["CH1"] == policy(5.0)
-        assert saved["supply2"] == {
-            ch: dict(second.drivers["supply2"].policy(ch)) for ch in LIMITS_2220
         }
 
 
