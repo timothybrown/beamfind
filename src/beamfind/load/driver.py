@@ -59,6 +59,7 @@ from beamfind.load.approval import (
     shutoff_problem,
     source_problem,
     step_of,
+    tight_amps_note,
     trip_levels,
     trips_in,
 )
@@ -2174,6 +2175,12 @@ class LoadDriver(LoadHooks, Driver):
         self._approved_setpoint(mode, value, levels, grant=grant)
         if problem := source_problem(self._rated(), levels, sample.volts):
             raise ToolError(problem)
+        if args.max_amps is not None and (  # one left out has what margin there is
+            tight := tight_amps_note(
+                self._rated(), mode, value, sample.volts, levels.amps
+            )
+        ):
+            notes.append(tight)
         return InputOnArgs(
             mode=mode,
             setpoint=value,

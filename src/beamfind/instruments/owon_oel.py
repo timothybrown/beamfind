@@ -183,9 +183,9 @@ class OwonOELFamily(LoadDriver):
     # On the bench (2026-12-22, an OEL1520 on V1.5.0) the current was 0 and the flag
     # set within 0.3 s of a trip, but INP? went on answering ON for 0.5 to 1.2 s.
     off_lag_s = 1.5
-    # One step may prove too small: with 0.100 A set, one reading about 0.3 s after
-    # the input turned on was 0.101 A (OEL1520, V1.5.0, 2026-12-21). Change it here
-    # alone if the bench shows that a turn-on trips.
+    # A turn-on this close can trip: with 0.100 A set, a level of 0.101 A did as the
+    # current rose, and 0.110 A didn't in six tries (OEL1520, V1.5.0, 2026-12-22). The
+    # preview warns under a tenth, and refuses only under this.
     cc_margin_steps = 1
     untested_sentence = (
         "Know how to stop the load at its panel, and watch it the first time its input"

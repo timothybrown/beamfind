@@ -140,6 +140,36 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
 
 
 @cases(
+    cc={
+        "asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.109},
+        "says": "max_amps is 0.109 A, less than 10% above the 0.1 A that this setting"
+        " implies. At least 0.11 A leaves more room.",
+    },
+    cr={
+        "asked": {"mode": "cr", "setpoint": 47, "max_amps": 0.116},
+        "says": "the 0.106 A that this setting implies. At least 0.117 A",
+    },
+    cp={
+        "asked": {"mode": "cp", "setpoint": 0.5, "max_amps": 0.101},
+        "says": "the 0.1 A that this setting implies. At least 0.11 A",
+    },
+    cv={"asked": {"mode": "cv", "setpoint": 4, "max_amps": 0.01}},
+    a_tenth={"asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.11}},
+    rounded_down={"asked": {"mode": "cc", "setpoint": 0.105, "max_amps": 0.115}},
+    left_out={"asked": {"mode": "cc", "setpoint": 0.105}},
+    left_out_under_a_grant={"asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT}},
+)
+async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
+    r, asked, says=None
+):
+    preview = await r.preview(**asked)
+    said = " ".join(preview["notes"])
+    assert preview["arguments"] is not None  # a warning, and no refusal
+    assert ("may shut itself off as it turns on" in said) == (says is not None), said
+    assert says is None or says in said, said
+
+
+@cases(
     its_envelope={
         "asked": {"mode": "cv", "setpoint": 5.6},
         "says": "These shutoff settings allow up to 5.5 V. Choose 5.5 V or less. For"
@@ -978,6 +1008,7 @@ CHECKS = {}
 for _check in (
     preview_proposes_every_argument_at_the_loads_step_and_writes_nothing,
     preview_names_what_stops_a_call_and_the_way_past_it,
+    preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth,
     input_on_refuses_notes_that_differ_naming_the_right_lines,
     a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread,
     input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope,

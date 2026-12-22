@@ -180,15 +180,42 @@ def proposed_volts(volts: float) -> Decimal | None:
     return _with_margin(read, "volts") if read >= SOURCE_V else None
 
 
+def _implied_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
+    """The current that the setting implies at this voltage, or None if it implies
+    none."""
+    value, read = _decimal(setpoint), _decimal(volts)
+    if mode == "cc" or (mode == "cp" and not value):  # no power is no current
+        return value
+    if mode == "cv" or read < SOURCE_V:
+        return None
+    return read / value if mode == "cr" else value / read
+
+
 def proposed_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
     """The most amps to propose, from the current the mode implies at this voltage.
     None where nothing implies one: the bench limit then."""
-    value, read = _decimal(setpoint), _decimal(volts)
-    if mode == "cc" or (mode == "cp" and not value):  # no power is no current
-        return _with_margin(value, "amps")
-    if mode == "cv" or read < SOURCE_V:
+    implied = _implied_amps(mode, setpoint, volts)
+    return None if implied is None else _with_margin(implied, "amps")
+
+
+def tight_amps_note(
+    row: LoadModelRow, mode: Mode, setpoint: float, volts: float, max_amps: float
+) -> str | None:
+    """A warning if ``max_amps`` is under a tenth above the current that the setting
+    implies, or None. The current can pass a level that close as it rises. The tenth
+    is rounded down to the load's step, as the preview's own proposal is."""
+    implied = _implied_amps(mode, setpoint, volts)
+    if implied is None:
         return None
-    return _with_margin(read / value if mode == "cr" else value / read, "amps")
+    least = clipped(row, "amps", implied * (1 + _MARGIN))
+    if max_amps >= least:
+        return None
+    return (
+        "The load may shut itself off as it turns on: max_amps is"
+        f" {with_symbol('amps', max_amps)}, less than {_MARGIN:.0%} above the"
+        f" {with_symbol('amps', clipped(row, 'amps', implied))} that this setting"
+        f" implies. At least {with_symbol('amps', least)} leaves more room."
+    )
 
 
 def clipped(row: LoadModelRow, quantity: str, *bounds: float | Decimal | None) -> float:
