@@ -137,6 +137,19 @@ async def read_on_by_a_direct_query(b, name):
     assert result.structured_content["reply"].strip() == "1", text(result)
 
 
+async def read_off_by_a_direct_query(b, name):
+    await read_on_by_a_direct_query(b, name)
+    b.sims[name].panel_enable("CH1", False)
+    result = await b.call("command_query", instrument=name, command="CHANNEL:OUTPUT?")
+    assert result.structured_content["reply"].strip() == "0", text(result)
+
+
+async def turned_off(b, name):
+    await read_on(b, name)
+    off = "input_off" if name == "load" else "output_off"
+    assert not (await b.call(f"{name}_{off}")).is_error
+
+
 async def read_on_by_a_refused_turn_on(b, name):
     """The panel turns CH1 on just before the turn-on puts its missing cap back."""
     b.sims[name].panel_set_vlimit("CH1", 12.0, False)
@@ -203,19 +216,26 @@ async def test_what_an_instrument_that_cannot_be_reached_still_refuses_for(
         said = "\n".join(answer["reasons"])
         assert answer["idle"] is False and not b.app.draining
         assert f"{name}: {reason}" in said, said
-        assert f"{name}: couldn't be reached at" in said and "--force" in said, said
+        assert f"{name}: hasn't been reached since" in said and "--force" in said, said
 
 
-@pytest.mark.parametrize("name", ["supply", "afg", "load", "scope"])
+@pytest.mark.parametrize(
+    ("name", "read_off"),
+    [
+        ("supply", turned_off),
+        ("supply", read_off_by_a_direct_query),
+        ("afg", turned_off),
+        ("load", turned_off),
+        ("scope", None),
+    ],
+)
 async def test_an_instrument_that_cannot_be_reached_is_let_through_and_named(
-    bench, name
+    bench, name, read_off
 ):
     bench.sims["scope"].gone = name == "scope"
     async with bench.serving() as b:
-        if name != "scope":
-            await read_on(b, name)
-            off = "input_off" if name == "load" else "output_off"
-            assert not (await b.call(f"{name}_{off}")).is_error
+        if read_off is not None:
+            await read_off(b, name)
             await b.call("bench_release", instruments=[name])
             await b.lose(name)
         restarted = await b.call("bench_restart")
@@ -230,6 +250,6 @@ async def test_an_instrument_that_cannot_be_reached_is_let_through_and_named(
             if name == "scope"
             else "Its outputs are unknown and may be on, so look at the instrument."
         )
-        line = f"{name}: couldn't be reached at {found} ({why}). This check doesn't"
+        line = f"{name}: hasn't been reached since {found} ({why}). This check doesn't"
         line += f" try again. {outputs}"
         assert restarted.structured_content["unreached"] == [line]

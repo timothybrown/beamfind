@@ -1599,8 +1599,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.control(_bit(reply))
         elif entry == "channel.output":
             bit = _bit(reply)
-            seen.output("unknown" if bit is None else "on" if bit else "off")
-            ctx.unit.read_outputs({name: "on"} if bit else {})
+            live = "unknown" if bit is None else "on" if bit else "off"
+            seen.output(live)
+            # An off read with the panel perhaps in use takes away no earlier on.
+            if live == "on" or self._local_sign is not ctx:
+                ctx.unit.read_outputs({name: live})
         else:
             return
         self._publish_explanations(ctx, name)

@@ -1281,7 +1281,7 @@ async def test_an_earlier_runs_unfinished_turn_on_is_unknown_not_busy(
         answer = await control(short_socket_path, "idle")
         assert answer["idle"] is True
         [line] = answer["unreached"]
-        assert "supply: couldn't be reached at" in line and "may be on" in line
+        assert "supply: hasn't been reached since" in line and "may be on" in line
         sim.gone = False
         async with client(short_socket_path, "reading") as c:
             status = await c.call_tool("supply_status", {})  # reads them: all off

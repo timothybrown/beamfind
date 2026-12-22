@@ -920,7 +920,7 @@ def _absence(app: App, name: str) -> str:
     state = app.workers[name].state
     found = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(state.health_since))
     why = " ".join((state.health_reason or "no reason was recorded").split())
-    line = f"couldn't be reached at {found} ({why}). This check doesn't try again."
+    line = f"hasn't been reached since {found} ({why}). This check doesn't try again."
     if not app.drivers[name].output_bearing:
         return f"{line} It has no outputs to turn off."
     return f"{line} Its outputs are unknown and may be on, so look at the instrument."
