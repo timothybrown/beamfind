@@ -256,7 +256,8 @@ def test_opening_sentences_fit_and_never_say_unit(load_unit):
         if issubclass(family, LoadDriver):
             words = family.instructions_paragraph
             assert "unit" not in words.lower()
-            assert words.index("keeps drawing") < words.index("input_off")
+            assert "timer" in words and "its own trips" in words
+            assert words.index("keep drawing") < words.index("input_off")
             assert words.index("input_off") < words.index("bench_safe")
             assert words.index("bench_safe") < words.index("latched trip")
             assert (
