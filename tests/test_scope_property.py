@@ -1017,9 +1017,17 @@ class ScopeBench(RuleBasedStateMachine):
         self._call("scope_capture", channels=list(channels), record="on_screen")
 
     @precondition(_can_start_run)
-    @rule(channels=CHANNELS)
-    def scope_arm(self, channels):
-        self._call("scope_arm", channels=channels)
+    @rule(channels=CHANNELS, fetch=st.sampled_from([None, None, "error", "force"]))
+    def scope_arm(self, channels, fetch=None):
+        result = self._call("scope_arm", channels=channels)
+        if fetch is None or result.is_error:
+            return
+        # Steps drawn at random seldom fetch an arm before another ends it.
+        self.safety()
+        if fetch == "error":
+            self.sim.signals["CH4"] = LINE
+        self._call("scope_fetch", timeout_s=4, if_no_trigger=fetch)
+        self.sim.signals["CH4"] = Signal()
 
     @rule(timeout=TIMEOUT, policy=POLICY)
     def scope_fetch(self, timeout, policy):
