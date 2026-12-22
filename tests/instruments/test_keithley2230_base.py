@@ -4302,8 +4302,8 @@ async def test_recover_refuses_evidence_from_before_local_in_same_item(
     mark = len(rig.sim.received)
     # The worker reports the lost error read separately from the completed call.
     if tool == "bench_safe":
-        all_off = dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
-        assert (await bench_safe_item(rig)).outputs == all_off
+        unknown = dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "unknown")
+        assert (await bench_safe_item(rig)).outputs == unknown
     else:
         result = await rig.call(tool, args)
         if tool == "status":
