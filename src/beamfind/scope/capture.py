@@ -695,7 +695,8 @@ def _asked(driver: ScopeDriver, ctx: SequenceContext, names: list[Source]) -> _A
             unit=ctx.unit.name,
             next_step=(
                 "for a new capture or arm, name the lines to record, such as D0. An"
-                " on-screen read needs lines that were already on"
+                " on-screen read needs a line that is on now. Turn one on, then read"
+                " the screen, with no new capture"
             ),
         )
     at = names.index("digital")
@@ -1197,11 +1198,16 @@ def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
 
 
 def _line_settings(
-    driver: ScopeDriver, ctx: SequenceContext, asked: _Asked
+    driver: ScopeDriver,
+    ctx: SequenceContext,
+    asked: _Asked,
+    *,
+    on_screen: bool = False,
 ) -> dict[str, LineSettings]:
     """Every digital line's settings, read once for all of them, or none if no line
     was asked for. Refuse unless each line asked for reads as on: the scope sends an
-    off line's samples too, but they aren't meant to be read."""
+    off line's samples too, but they aren't meant to be read. The record on screen
+    has every line, so one turned on now can be read from it."""
     if not asked.lines:
         return {}
     settings = driver.digital_get(ctx, timebase=False).lines
@@ -1213,7 +1219,9 @@ def _line_settings(
             raise ToolError(
                 f"{line} is off, so its samples can't be used",
                 unit=ctx.unit.name,
-                next_step=f"turn {line} on, then take a new capture",
+                next_step=f"turn {line} on, then read the screen again"
+                if on_screen
+                else f"turn {line} on, then take a new capture",
             )
     return settings
 
@@ -1605,7 +1613,7 @@ def capture_on_screen(
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
         driver.check_restored_channel(ch)
         channels[ch] = asdict(channel)
-    lines = _line_settings(driver, ctx, asked)
+    lines = _line_settings(driver, ctx, asked, on_screen=True)
     for line in asked.lines:
         driver.check_restored_channel(line)
     settings = {
