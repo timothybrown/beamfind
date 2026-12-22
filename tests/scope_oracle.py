@@ -11,7 +11,7 @@
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on, and only a noted on-screen one can be older.
+12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on. Only a noted on-screen one can be older, and not if a tool turned on the first line since. A capture holds what its call asked for, in order.
 13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
@@ -27,13 +27,13 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import lru_cache
 from itertools import pairwise
-from math import isclose, isfinite
+from math import isfinite
 from typing import Literal
 
 from beamfind.catalog import scpi
 from beamfind.catalog.model import Catalog, match_pattern
 from beamfind.instruments.tek_mso2000 import parse_events
-from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, parse
+from beamfind.sim._tek_mso2000_wire import NUMBER, Unit, nr3, parse
 from beamfind.sim.tek_mso2000 import AVERAGE_COUNTS, STALE_S, Acquisition, SimEvent
 from beamfind.transports.base import ReplyKind
 from beamfind.transports.discovery import serial_matches
@@ -872,7 +872,8 @@ class _Transcript:
             if outcome.sequence == owner
             for line in outcome.lines
         ]
-        wanted = dict.fromkeys([*self._named_lines(owner), *published])
+        asked = [n for n in self._asked_names(owner) or () if _LINE.fullmatch(n)]
+        wanted = dict.fromkeys([*asked, *published])
         if unproven := [line for line in wanted if line not in proven] or (
             [] if proven else ["D<x>"]
         ):
@@ -897,16 +898,26 @@ class _Transcript:
             lines = ", ".join(line for line in off if line not in excused)
             self.fail(2, f"command {command.seq} asked for {lines}, which was off")
 
-    def _named_lines(self, name: str | None) -> list[str]:
-        """The digital lines the call's arguments name, or its arm's for a fetch.
-        "digital" names none of its own."""
+    def _asked_names(self, name: str | None) -> list[str] | None:
+        """What the call asked for, in order, or its arm for a fetch. "digital" is the
+        lines that read on as it started: the first SELECT? reply for each. None
+        if its arguments weren't seen."""
         sequence = self.observed.sequences.get(name) if name is not None else None
         if sequence is not None and sequence.arm:
-            sequence = self.observed.sequences.get(sequence.arm)
-        if sequence is None:
-            return []
-        named = sequence.arguments.get("channels") or ()
-        return [line for line in named if _LINE.fullmatch(line)]
+            name, sequence = sequence.arm, self.observed.sequences.get(sequence.arm)
+        if sequence is None or not sequence.arguments.get("channels"):
+            return None
+        first: dict[str, str] = {}
+        for command in self._commands_for(name):
+            match = _LINE_CHECK.fullmatch(command.units[0].logged or "")
+            if match is not None and len(command.units) == 1:
+                first.setdefault(match[1], _value(self.replies.get(command.seq)))
+        on = [f"D{n}" for n in range(16) if first.get(f"D{n}") == "1"]
+        return [
+            name
+            for asked in sequence.arguments["channels"]
+            for name in (on if asked == _STORED else [asked])
+        ]
 
     def _preflight_reply(
         self, earlier: list[_Command], waveform: _Command, header: str
@@ -2007,6 +2018,7 @@ class _Transcript:
                 12,
                 f"capture {name!r} has incomplete or ambiguous per-channel transfer evidence",
             )
+        self._as_asked(outcome, [channel for channel, _ in rows])
         acquisition_ids: set[int] = set()
         transferred_records: list[tuple[int, int]] = []
         read_zero = any(
@@ -2101,6 +2113,74 @@ class _Transcript:
                 )
         return [self.records[record_id] for record_id in sorted(acquisition_ids)]
 
+    def _as_asked(self, outcome: ToolOutcome, transferred: list[str]) -> None:
+        """The capture holds just what the call asked for, in its order, with one
+        transfer for each channel and then one for all the lines."""
+        asked = self._asked_names(outcome.sequence)
+        if asked is None:
+            return
+        name = outcome.capture_id
+        lines = [n for n in asked if _LINE.fullmatch(n)]
+        channels = [n for n in asked if n not in lines]
+        published = [n for n in outcome.samples if n != _STORED]
+        sources = [*channels, _COLLECTION] if lines else channels
+        for did, found, wanted in (
+            ("published", [*published, *outcome.lines], [*channels, *lines]),
+            ("transferred", transferred, sources),
+        ):
+            if found != wanted:
+                self.fail(
+                    12,
+                    f"capture {name!r} {did} {', '.join(found)}, not"
+                    f" {', '.join(wanted)} as asked",
+                )
+
+    def _tool_knew_of_first_line(self, record: Acquisition, until: _Command) -> bool:
+        """Whether a tool turned a line on while every line was off, after ``record``
+        was taken with none on. One that had read a line's state as neither on nor
+        off couldn't know, and no tool sees a direct command or the panel."""
+        on: set[str] = set()
+        taken, _ = self.acquisitions[record.id]
+        for _, _, event in self.events[taken + 1 : until.index]:
+            if event.kind == "panel" and event.detail.get("action") == "turn":
+                changes = [(event.detail["setting"], event.detail["value"].upper())]
+                command = None
+            elif event.kind == "command" and not event.detail["lost"]:
+                command = self.commands[event.detail["seq"]]
+                changes = [(unit.long or "", _arg(unit)) for unit in command.writes]
+            else:
+                continue
+            for header, value in changes:
+                if header == "*RST":
+                    on.clear()
+                match = _LINE_CHECK.fullmatch(f"{header}?")
+                if match is None:
+                    continue
+                if not _enabled(value):
+                    on.discard(match[1])
+                    continue
+                if not on and command is not None and self._tool_read_lines(command):
+                    return True
+                on.add(match[1])
+        return False
+
+    def _tool_read_lines(self, turn_on: _Command) -> bool:
+        """Whether a tool sent this line's turn-on, itself and not in a restored
+        setup, with every line's state it had asked for read as on or off."""
+        owner = self.owners.get(turn_on.seq)
+        sequence = self.observed.sequences.get(owner)
+        return (
+            sequence is not None
+            and sequence.kind.startswith("scope_")
+            and len(turn_on.units) == 1
+            and all(
+                _value(self.replies.get(check.seq)) in {"0", "1"}
+                for check in self._commands_for(owner)
+                if check.index < turn_on.index
+                and _LINE_CHECK.fullmatch(check.units[0].logged or "")
+            )
+        )
+
     def _collection(
         self,
         outcome: ToolOutcome,
@@ -2123,6 +2203,12 @@ class _Transcript:
         source = current
         if older:
             source = self.records.get(int(acquisition)) if acquisition else None
+            if self._tool_knew_of_first_line(current, command):
+                self.fail(
+                    12,
+                    f"capture {name!r} kept older digital data, though a tool had"
+                    " turned on the first line since the record on screen",
+                )
         if source is None:
             misplaced = bool(acquisition)
         else:
@@ -2148,23 +2234,13 @@ class _Transcript:
                 12,
                 f"capture {name!r} published digital words different from the record's",
             )
-        named = self._named_lines(outcome.sequence)
         if not outcome.lines or outcome.line_times is None:
             self.fail(None, f"capture {name!r} has no published digital lines or times")
-        elif named and set(outcome.lines) != set(named):
-            self.fail(
-                12,
-                f"capture {name!r} published {', '.join(outcome.lines)}, not the"
-                " lines it named",
-            )
         if source is None or source.digital is None:
             return
-        # The preamble's times have five significant digits.
-        true = source.digital.xzero, source.digital.dt
-        if outcome.line_times is not None and not all(
-            isclose(a, b, rel_tol=1e-4)
-            for a, b in zip(outcome.line_times, true, strict=True)
-        ):
+        # The scope rounds both, so compare with what it sent, to the last digit.
+        sent = float(nr3(source.digital.xzero)), float(nr3(source.digital.dt))
+        if outcome.line_times is not None and outcome.line_times != sent:
             self.fail(
                 12,
                 f"capture {name!r} published digital times different from the record's",
