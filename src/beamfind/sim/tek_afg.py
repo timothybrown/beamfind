@@ -262,11 +262,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " Not yet settled on the bench."
     ),
     (
-        "Triggered burst: TRIGger[:SEQuence][:IMMediate] fires one burst within"
-        " the amplitude's bounds. With an external trigger source and nothing"
+        "Triggered burst: TRIGger[:SEQuence][:IMMediate] fires one burst at"
+        " about the set amplitude. With an external trigger source and nothing"
         " connected there, a 5-cycle burst of a 1 kHz, 0.5 Vpp sine gave 5 cycles,"
-        " with about 0 V before and after. The sim gives only the bounds. Settled"
-        " on the bench (2026-12-21, firmware 1.1.9) for that burst."
+        " 0.52 Vpp on the scope, with about 0 V before and after. The sim gives"
+        " only the bounds. Settled on the bench (2026-12-21, firmware 1.1.9) for"
+        " that burst."
     ),
     (
         "Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges."
@@ -284,7 +285,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " period (manual pp. 2-61 to 2-65). Not yet settled on the bench."
     ),
     (
-        "Pulse period and width: with DUTY held, both follow the frequency. At"
+        "Pulse period and width: on the pulse shape, with DUTY held, both follow"
+        " the frequency. At"
         " 33.333% a 10 kHz pulse reads 100 us and 33.333 us, and a 25 kHz one"
         " 40 us and 13.333 us. Settled on the bench (2026-12-21, firmware 1.1.9)."
     ),

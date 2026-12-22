@@ -1338,14 +1338,17 @@ class LoadDriver(LoadHooks, Driver):
     def _at_the_panel(self, ctx: SequenceContext, free: str, held: str) -> str:
         """What the user does at the panel: ``free`` as it is if nobody holds the load.
         While a session holds it the panel is locked, and unlocking it there would
-        count as taking it back. So ``held`` comes after a release, and after a
-        turn-off if the input is on, since a release leaves it on."""
+        count as taking it back. So ``held`` comes after a release by that session,
+        which can be another one than the caller's. Unless the input reads off, a
+        turn-off comes before that, since a release leaves the input as it is."""
         if ctx.remote_hold() != "held":
             return free
-        first = "release the load with bench_release"
-        if self._checked == "on":
+        first = "release it with bench_release"
+        if self._checked != "off":
             first = f"turn the input off with {self.unit.name}_input_off and {first}"
-        return _sentence(f"{first}, then {held} at the panel")
+        return (
+            f"Have the session that holds the load {first}, then {held} at the panel."
+        )
 
     def _short_advice(self, ctx: SequenceContext) -> str:
         """Report SHORT alongside a different read-back without assuming the cause."""

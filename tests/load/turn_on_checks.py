@@ -180,14 +180,24 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
         "says": "SHORT is on. Turn it off at the panel.",
         "short": True,
     },
+    short_on_a_held_load_whose_input_is_unread={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "says": "SHORT is on. Have the session that holds the load turn the input off with"
+        " load_input_off and release it with bench_release, then turn SHORT off",
+        "short": True,
+        "unread": True,
+    },
 )
 async def preview_names_what_stops_a_call_and_the_way_past_it(
-    r, asked, says, on=False, short=False
+    r, asked, says, on=False, short=False, unread=False
 ):
     if on:
         r.turn_on()
     if short:
-        r.adapter.switch_short(r.sim)
+        r.adapter.switch_short(r.sim)  # before a hold locks the panel
+    if unread:
+        await r.hold()
+        r.tap.answers[r.adapter.input] = [r.adapter.not_off[0]]
     preview = await r.preview(**asked)
     assert preview["arguments"] is None
     said = " ".join(preview["blocked"])
@@ -299,21 +309,21 @@ async def input_on_accepts_values_exactly_at_the_bounds(
     short={
         "what": "short",
         "reply": "on_reply",
-        "says": "SHORT is on. Release the load with bench_release, then turn SHORT off"
-        " at the panel.",
+        "says": "SHORT is on. Have the session that holds the load release it with"
+        " bench_release, then turn SHORT off at the panel.",
     },
     short_unread={"what": "short", "reply": "local_reply", "says": "SHORT couldn't"},
     sense={
         "what": "sense",
         "reply": "on_reply",
-        "says": "Remote sense is on. Release the load with bench_release, then turn"
-        " remote sense off at the panel.",
+        "says": "Remote sense is on. Have the session that holds the load release it with"
+        " bench_release, then turn remote sense off at the panel.",
     },
     program={
         "what": "program",
         "reply": "program_reply",
-        "says": "Release the load with bench_release, then select the normal mode at the"
-        " panel.",
+        "says": "Have the session that holds the load release it with bench_release, then"
+        " select the normal mode at the panel.",
     },
     program_unread={
         "what": "program",
@@ -636,8 +646,9 @@ async def _lower_the_limits(r):
     unread_level={"answers": lambda a: {a.levels["amps"]: [a.local_reply]}},
     short={
         "answers": lambda a: {a.short: [a.on_reply]},
-        "says": "SHORT is on. Turn the input off with load_input_off and release the"
-        " load with bench_release, then turn SHORT off at the panel.",
+        "says": "SHORT is on. Have the session that holds the load turn the input off with"
+        " load_input_off and release it with bench_release, then turn SHORT off at the"
+        " panel.",
     },
     sense={"answers": lambda a: {a.sense: [a.on_reply]}},
     program={"answers": lambda a: {a.program: [a.program_reply]}},
