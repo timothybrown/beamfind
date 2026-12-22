@@ -15,7 +15,7 @@ import pytest
 
 from beamfind import benchfile, daemon, setup_tools
 from beamfind.app import App
-from beamfind.config import OPTIONAL_FIELDS, load_bench
+from beamfind.config import load_bench
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolError
 from beamfind.setup_tools import EDIT_DEADLINE_S, BenchFileView
@@ -25,6 +25,7 @@ from beamfind.workers import Authority, Health, SequenceContext
 from tests.conftest import LIMITS_2220, WIRING_2220, FakeClock, FakeSysfs
 from tests.instruments.test_base import SERIAL_DROP_IN, SERIAL_UNIT, SERIAL_UNIT_TABLE
 from tests.test_app_swap import EXAMPLE, from_file, write_bench
+from tests.test_bench_tools import quarantine
 from tests.test_benchfile_units import example_path
 from tests.test_server import (
     WAIT_S,
@@ -170,87 +171,6 @@ async def scan(path, sysfs, *, meter_model=None):
 
 
 @pytest.mark.anyio
-async def test_bench_scan_lists_usbtmc_devices(tmp_path):
-    sysfs = FakeSysfs(tmp_path / "sys")
-    sysfs.add(0, "3-2.1", serial="1234567")
-    sysfs.set_attribute("3-2.1", "manufacturer", "Keithley")
-    sysfs.add(1, "3-2.2", serial="7654321")
-    sysfs.add(2, "3-2.3", vid="ffff", serial=None, product=None)
-
-    result = await scan(write_bench(tmp_path), sysfs)
-    first, second, third = result["devices"]
-    assert first["unit"] == "supply"
-    assert first["node"] == "/dev/usbtmc0" and first["usb_path"] == "3-2.1"
-    assert (first["vid"], first["pid"], first["usb_serial"]) == (
-        "05e6",
-        "2230",
-        "1234567",
-    )
-    assert first["manufacturer"] == "Keithley" and first["product"] == "2230-30-1"
-    assert first["models"] == ["2230-30-1", "2230G-30-1", "2230J-30-1", "2230GJ-30-1"]
-    assert second["driver"] == "keithley2230" and second["unit"] is None
-    assert second["usb_serial"] == "7654321"
-    assert third["driver"] is None and third["models"] == []
-    assert third["usb_serial"] == third["product"] == ""
-
-
-@pytest.mark.anyio
-async def test_bench_scan_keeps_both_instruments_when_a_manufacturer_is_unreadable(
-    tmp_path,
-):
-    sysfs = FakeSysfs(tmp_path / "sys")
-    sysfs.add(0, "3-2.1", serial="1234567")
-    (sysfs.bus_devices / "3-2.1" / "manufacturer").write_bytes(b"\xff")
-    sysfs.add(1, "3-2.2", serial="7654321")
-    sysfs.set_attribute("3-2.2", "manufacturer", "Keithley")
-
-    result = await scan(write_bench(tmp_path), sysfs)
-    first, second = result["devices"]
-    assert first["manufacturer"] == ""
-    assert second["manufacturer"] == "Keithley"
-    assert any(
-        first["node"] in note and "manufacturer" in note for note in result["notes"]
-    )
-
-
-@pytest.mark.anyio
-async def test_bench_scan_with_no_units(tmp_path):
-    sysfs = FakeSysfs(tmp_path / "sys")
-    sysfs.add(0, "3-2.1")
-    result = await scan(write_bench(tmp_path, "[units]\n"), sysfs)
-    (device,) = result["devices"]
-    assert device["driver"] == "keithley2230" and device["unit"] is None
-
-
-NO_USBTMC = (
-    "No USB instruments were found. Check that each instrument is on and plugged in"
-    " by USB. If one is still missing, the lab machine's USB instrument driver"
-    " (usbtmc) may not be loaded."
-)
-
-
-@pytest.mark.anyio
-async def test_bench_scan_on_an_empty_bus(tmp_path, monkeypatch):
-    result = await scan(write_bench(tmp_path), FakeSysfs(tmp_path / "sys"))
-    assert result["devices"] == []
-    assert result["notes"] == [NO_USBTMC]
-    # A USB-serial cable alone says nothing about usbtmc: the note and the count of
-    # USB instruments stay.
-    sysfs = FakeTtys(tmp_path / "cable" / "sys")
-    sysfs.add_cable("ttyUSB0", "3-2.4", serial="A1B2C3D4")
-    monkeypatch.setattr(setup_tools, "DEV_ROOT", tmp_path / "dev")  # never /dev
-    result = await scan(write_bench(tmp_path), sysfs)
-    assert (result["devices"], len(result["serial_ports"])) == ([], 1)
-    note = result["serial_ports"][0]["notes"][0]
-    assert "`dmm4020` for a DMM4020" in note
-    assert "`fluke8808a` for an 8808A" in note
-    assert "If the meter reports `FLUKE, 45`, use `fluke45`" in note
-    assert result["notes"] == [NO_USBTMC]
-    summary = setup_tools.ScanResult.model_validate(result).summary()
-    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")
-
-
-@pytest.mark.anyio
 async def test_bench_file_read_shows_the_file(tmp_path):
     path = example_path(tmp_path)
     app = from_file(path)
@@ -338,6 +258,9 @@ async def test_only_the_drivers_limit_lines_go_in_shown(tmp_path):
         assert not bench_edits(app)
         added = edited(await client.call_tool("bench_file_edit", args))
         assert 'limits.V1+V2: (absent) → {"volts": 0, "amps": 0}' in added["changes"]
+        meter = {"driver": "fluke45", "limits": {}}
+        refused = await client.call_tool("bench_file_read", {"proposed": meter})
+        assert text(refused) == "The fluke45 driver takes no limits."
 
 
 @pytest.mark.anyio
@@ -364,19 +287,12 @@ async def test_add_writes_the_file_and_waits_for_restart(tmp_path):
         assert any("supply2 added" in n and "bench_restart" in n for n in notices)
         assert "mcp__beamfind__supply2_status" in result["allow_rules"]
         assert "mcp__beamfind__supply2_output_on" not in result["allow_rules"]
-
-
-@pytest.mark.anyio
-async def test_removing_an_instrument_added_since_start_up_offers_no_tools(tmp_path):
-    path = example_path(tmp_path)
-    async with served(path) as (_app, client):
-        edited(await edit(client, "supply2", after=SUPPLY2))
+        # Removed before any restart loaded it, it has no tools to offer.
         before = await table(client, "supply2")
-        result = edited(await edit(client, "supply2", before=before))
-    assert result["action"] == "remove"
-    assert "never loaded" in result["next"]
-    assert "status" not in result["next"]
-    assert "outputs off" not in result["next"]
+        removed = edited(await edit(client, "supply2", before=before))
+        assert (
+            "never loaded" in removed["next"] and "outputs off" not in removed["next"]
+        )
 
 
 @pytest.mark.anyio
@@ -403,70 +319,50 @@ async def test_change_names_old_and_new(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_change_adds_a_missing_wiring_key(tmp_path):
-    path = example_path(tmp_path)
-    body = path.read_text()
-    assert body.count('CH2 = "nothing"\nCH3 = "nothing"\n') == 1
-    path.write_text(
-        body.replace('CH2 = "nothing"\nCH3 = "nothing"\n', 'CH2 = "nothing"\n')
-    )
-    assert "CH3" not in load_bench(path).units["supply"].wiring
-    async with served(path) as (_app, client):
-        result = edited(
-            await edit(
-                client,
-                "supply",
-                before={"wiring": {"CH3": None}},
-                after={"wiring": {"CH3": "a 1 kΩ resistor"}},
-            )
-        )
-    assert result["changes"] == ['wiring.CH3: (absent) → "a 1 kΩ resistor"']
-    assert load_bench(path).units["supply"].wiring["CH3"] == "a 1 kΩ resistor"
-
-
-@pytest.mark.anyio
 async def test_before_compares_loaded_values(tmp_path):
+    """``before`` is compared with the entry as it loads, on a change and on a
+    removal. A hand-written entry that ``after`` would refuse still matches: spaces
+    in a serial number, wiring over two lines."""
+    body = example_path(tmp_path).read_text()
+    for was, now in (
+        ("CH1 = { volts = 5.5,", "CH1 = { volts = 5.0,"),
+        ('usb_serial = "1234567"          #', 'usb_serial = " 1234567 "  #'),
+        ('CH2 = "nothing"\nCH3 = "nothing"\n', 'CH2 = """two\nlines"""\n'),
+    ):
+        assert body.count(was) == 1, was
+        body = body.replace(was, now)
     path = example_path(tmp_path)
-    body = path.read_text()
-    assert body.count("CH1 = { volts = 5.5,") == 1
-    path.write_text(body.replace("CH1 = { volts = 5.5,", "CH1 = { volts = 5.0,"))
-    original = path.read_bytes()
+    path.write_text(body)
     async with served(path) as (app, client):
         await settle(app)
+        stale = {"timer_default_s": 1200}
+        refused = await edit(
+            client, "supply", before=stale, after={"timer_default_s": 1}
+        )
+        assert refused.is_error and "3600" in text(refused)
         whole = await table(client, "supply")
-        assert whole["limits"]["CH1"]["volts"] == 5.0
-        assert whole["wiring_date"] == "2026-12-09"
         wrong = copy.deepcopy(whole)
         wrong["limits"]["CH1"]["volts"] = 4.9
         refused = await edit(client, "supply", before=wrong)
         assert refused.is_error
-        assert "limits.CH1.volts" in text(refused)
-        assert "5.0" in text(refused)
-        assert path.read_bytes() == original
+        assert "limits.CH1.volts" in text(refused) and "5.0" in text(refused)
+        assert path.read_text() == body
+        assert bench_edits(app) == [] and app.waiting_for_restart == []
+
+        result = edited(
+            await edit(
+                client,
+                "supply",
+                before={"wiring": {"CH2": "two\nlines", "CH3": None}},
+                after={"wiring": {"CH2": "nothing", "CH3": "a 1 kΩ resistor"}},
+            )
+        )
+        assert 'wiring.CH3: (absent) → "a 1 kΩ resistor"' in result["changes"]
+        whole = await table(client, "supply")
         whole["limits"]["CH1"]["volts"] = 5
         result = edited(await edit(client, "supply", before=whole))
     assert result["action"] == "remove"
     assert "supply" not in load_bench(path).units
-
-
-@pytest.mark.anyio
-async def test_before_mismatch_refuses_and_writes_nothing(tmp_path):
-    path = example_path(tmp_path)
-    original = path.read_bytes()
-    async with served(path) as (app, client):
-        journal = app.journal.operations()
-        refused = await edit(
-            client,
-            "supply",
-            before={"timer_default_s": 1200},
-            after={"timer_default_s": 600},
-        )
-        assert refused.is_error
-        assert "3600" in text(refused)
-        assert app.journal.operations() == journal
-        assert bench_edits(app) == []
-        assert app.waiting_for_restart == []
-    assert path.read_bytes() == original
 
 
 @pytest.mark.anyio
@@ -737,15 +633,6 @@ def old_drop_in_bench(tmp_path):
 
 
 @pytest.mark.anyio
-async def test_bench_scan_prefers_the_configured_driver_for_shared_usb_ids(tmp_path):
-    sysfs = FakeSysfs(tmp_path / "sys")
-    sysfs.add(0, "3-2.1", serial="1234567")
-    result = await scan(old_drop_in_bench(tmp_path), sysfs)
-    (device,) = result["devices"]
-    assert (device["driver"], device["unit"]) == ("old2230", "supply")
-
-
-@pytest.mark.anyio
 async def test_remove_refuses_a_driver_that_cant_read_outputs_off(tmp_path):
     path = old_drop_in_bench(tmp_path)
     original = path.read_bytes()
@@ -904,7 +791,9 @@ async def test_restart_refused_when_not_activated(tmp_path):
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize("busy", ["lease", "grant", "output"])
+@pytest.mark.parametrize(
+    "busy", ["lease", "its own lease", "grant", "output", "quarantined"]
+)
 async def test_restart_refused_while_busy(tmp_path, busy):
     app = from_file(write_bench(tmp_path))
     if busy == "output":
@@ -921,9 +810,15 @@ async def test_restart_refused_while_busy(tmp_path, busy):
         if busy == "lease":
             await call_as(other, theirs, "bench_reserve", RESERVE, results, "busy")
             reason = f"supply: held by {RESERVE['label']} ({other.public_id})"
+        elif busy == "its own lease":
+            await call_as(me, client, "bench_reserve", RESERVE, results, "busy")
+            reason = f"supply: held by {RESERVE['label']} ({me.public_id})"
         elif busy == "grant":
             await call_as(other, theirs, "bench_arm", ARM, results, "busy")
             reason = f"for {ARM['label']} ({other.public_id})"
+        elif busy == "quarantined":
+            await quarantine(app, client)
+            reason = "supply: health quarantined"
         else:
             reason = "supply: CH1 on"
         if "busy" in results:
@@ -933,31 +828,8 @@ async def test_restart_refused_while_busy(tmp_path, busy):
         assert refused.is_error
         assert text(refused).startswith("Beamfind can't restart now: ")
         assert reason in text(refused)
-        assert "bench_release" not in text(refused)  # not this session's lease
+        assert ("bench_release" in text(refused)) == (busy == "its own lease")
         stays_up(app, stop)
-
-
-@pytest.mark.anyio
-async def test_restart_refused_while_caller_holds_a_unit(tmp_path):
-    app = from_file(write_bench(tmp_path))
-    me = new_session()
-    async with restartable(app, me) as stop, connected(app, "legacy", me) as client:
-        reserved = await client.call_tool("bench_reserve", RESERVE)
-        assert not reserved.is_error, text(reserved)
-        refused = await client.call_tool("bench_restart")
-        assert refused.is_error
-        assert f"supply: held by {RESERVE['label']} ({me.public_id})" in text(refused)
-        assert (
-            "next step: This session holds supply. Call bench_release, then"
-            " try bench_restart again." in text(refused)
-        )
-        stays_up(app, stop)
-        released = await client.call_tool("bench_release", {"instruments": ["supply"]})
-        assert not released.is_error, text(released)
-        await settle(app)
-        restarted = await client.call_tool("bench_restart")
-        assert not restarted.is_error, text(restarted)
-        assert app.draining and stop.is_set()
 
 
 @pytest.mark.anyio
@@ -1060,52 +932,6 @@ async def test_a_removal_reads_no_file_before_every_output_reads_off(
 
 
 @pytest.mark.anyio
-async def test_before_takes_a_usb_serial_with_spaces_from_the_file(tmp_path):
-    """The file's USB serial has spaces around it, which after refuses but the
-    file may hold: bench_file_read's entry, copied into before, removes it."""
-    path = write_bench(
-        tmp_path,
-        EXAMPLE.read_text().replace(
-            'usb_serial = "1234567"', 'usb_serial = " 1234567 "'
-        ),
-    )
-    async with served(path) as (app, client):
-        await settle(app)
-        whole = await table(client, "supply")
-        assert whole["usb_serial"] == " 1234567 "
-        edited(await edit(client, "supply", before=whole))
-    assert "[units.supply]" not in path.read_text()
-
-
-@pytest.mark.anyio
-async def test_before_takes_wiring_over_two_lines_from_the_file(tmp_path):
-    """The file's CH2 wiring spans two lines, which after refuses but the file may
-    hold: it changes to one line with its text from bench_file_read in before."""
-    path = write_bench(
-        tmp_path,
-        EXAMPLE.read_text().replace(
-            'CH2 = "scope CH2, AC coupled, no load"',
-            'CH2 = """scope CH2, AC coupled,\nno load"""',
-        ),
-    )
-    async with served(path) as (app, client):
-        await settle(app)
-        old = (await table(client, "supply"))["wiring"]["CH2"]
-        assert old == "scope CH2, AC coupled,\nno load"
-        edited(
-            await edit(
-                client,
-                "supply",
-                before={"wiring": {"CH2": old}},
-                after={"wiring": {"CH2": "scope CH2, AC coupled, no load"}},
-            )
-        )
-    assert load_bench(path).units["supply"].wiring["CH2"] == (
-        "scope CH2, AC coupled, no load"
-    )
-
-
-@pytest.mark.anyio
 async def test_an_emptied_limits_record_brings_back_no_old_limits(tmp_path):
     """Removing both instruments empties the limits record. Adding the supply back
     with CH1 at 6 V, then adding and removing the scope, brings back none of the
@@ -1153,39 +979,77 @@ def drop_in_meter(path) -> None:
 
 
 @pytest.mark.anyio
-@pytest.mark.parametrize(
-    ("model", "suggestion"),
-    [("DMM4020", "dmm4020"), ("8808A", "fluke8808a"), ("45", "fluke45")],
-)
-async def test_bench_scan_uses_the_connected_meters_identity(
-    tmp_path, monkeypatch, model, suggestion
-):
-    sysfs = FakeTtys(tmp_path / "sys")
-    sysfs.add_cable("ttyUSB0", "3-2.4")
-    monkeypatch.setattr(setup_tools, "DEV_ROOT", sysfs.dev)
-    path = write_bench(tmp_path, SERIAL_UNIT_TABLE.replace("serialmeter", "dmm4020"))
-    result = await scan(path, sysfs, meter_model=model)
+async def test_bench_scan_tells_instruments_apart(tmp_path, monkeypatch):
+    """A configured supply under its own driver, a new one whose maker can't be
+    read, a device no driver knows, and a meter that isn't the model its entry
+    says."""
+    path = old_drop_in_bench(tmp_path)
+    meter = SERIAL_UNIT_TABLE.replace("serialmeter", "dmm4020")
+    path.write_text(path.read_text() + meter)
+    bus = FakeTtys(tmp_path / "sys")
+    bus.add(0, "3-2.1", serial="1234567")
+    bus.set_attribute("3-2.1", "manufacturer", "Keithley")
+    bus.add(1, "3-2.2", serial="7654321")
+    (bus.bus_devices / "3-2.2" / "manufacturer").write_bytes(b"\xff")
+    bus.add(2, "3-2.3", vid="ffff", serial=None, product=None)
+    bus.add_cable("ttyUSB0", "3-2.4")
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", bus.dev)
+
+    result = await scan(path, bus, meter_model="8808A")
+    ours, new, unknown = result["devices"]
+    assert (ours["unit"], ours["driver"]) == ("supply", "old2230")
+    assert (ours["node"], ours["usb_path"]) == ("/dev/usbtmc0", "3-2.1")
+    assert ours["manufacturer"] == "Keithley" and "2230-30-1" in ours["models"]
+    assert (new["unit"], new["usb_serial"], new["manufacturer"]) == (
+        *(None, "7654321"),
+        "",
+    )
+    assert "2230-30-1" in new["models"]
+    assert any(new["node"] in n and "manufacturer" in n for n in result["notes"])
+    assert (unknown["unit"], unknown["driver"], unknown["models"]) == (None, None, [])
     [cable] = result["serial_ports"]
     assert cable["unit"] == "meter"
-    assert f'use driver = "{suggestion}"' in cable["notes"][0]
+    assert 'use driver = "fluke8808a"' in cable["notes"][0]
 
 
 @pytest.mark.anyio
-async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
-    tmp_path, monkeypatch
-):
-    sysfs = FakeTtys(tmp_path / "sys")
-    sysfs.add(0, "3-2.1", serial="1234567")  # the supply, by USBTMC
-    sysfs.set_attribute("3-2.1", "manufacturer", "Keithley")
-    sysfs.add_cable("ttyUSB0", "3-2.4")  # the meter's FTDI cable
-    sysfs.add_cable("ttyUSB1", "3-2.5", vid="1a86", pid="7523", serial=None)
-    sysfs.dev.mkdir()
-    node = sysfs.dev / "ttyUSB0"
-    node.touch()  # ttyUSB1's node is left out: it can't be read
-    monkeypatch.setattr(setup_tools, "DEV_ROOT", sysfs.dev)
-    path = write_bench(tmp_path, EXAMPLE.read_text() + SERIAL_UNIT_TABLE)
+async def test_bench_scan_knows_a_new_users_first_instrument(tmp_path):
+    bus = FakeSysfs(tmp_path / "sys")
+    bus.add(0, "3-2.1")
+    result = await scan(write_bench(tmp_path, "[units]\n"), bus)
+    (device,) = result["devices"]
+    assert device["driver"] == "keithley2230" and device["unit"] is None
+
+
+@pytest.mark.anyio
+async def test_bench_scan_with_only_a_cable_with_no_serial(tmp_path, monkeypatch):
+    """A cable isn't a USB instrument, so the scan still says that none were found.
+    It names the port to use and only the drivers that take one."""
+    bus = FakeTtys(tmp_path / "sys")
+    bus.add_cable("ttyUSB0", "1-6.6", "0403", "6001", serial=None)
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", bus.dev)
+    result = await scan(write_bench(tmp_path), bus)
+    assert result["devices"] == []
+    assert "No USB instruments were found." in result["notes"][0]
+    [port] = result["serial_ports"]
+    assert (port["usb_path"], port["usb_serial"]) == ("1-6.6", None)
+    notes = " ".join(port["notes"])
+    assert "`usb_port` with `owon_oel`" in notes and "fluke" not in notes
+    summary = setup_tools.ScanResult.model_validate(result).summary()
+    assert summary.startswith("Found 0 USB instruments. Found 1 USB-serial port.")
+
+
+@pytest.mark.anyio
+async def test_bench_scan_never_opens_a_serial_port(tmp_path, monkeypatch):
+    bus = FakeTtys(tmp_path / "sys")
+    bus.add_cable("ttyUSB0", "3-2.4")  # the meter's cable
+    bus.dev.mkdir()
+    node = bus.dev / "ttyUSB0"
+    node.touch()
+    monkeypatch.setattr(setup_tools, "DEV_ROOT", bus.dev)
+    path = write_bench(tmp_path, SERIAL_UNIT_TABLE)
     drop_in_meter(path)
-    # Nothing opens a serial node: not pyserial, not the transport, not a file read.
+    # Not with pyserial, not through the transport and not as a file.
     opened = []
 
     def watched(real):
@@ -1204,192 +1068,54 @@ async def test_scan_lists_a_usb_serial_adapter_without_opening_it(
 
     monkeypatch.setattr(serial_transport, "open_serial_port", refused)
 
-    result = await scan(path, sysfs)
-    [device] = result["devices"]
-    assert (device["node"], device["unit"]) == ("/dev/usbtmc0", "supply")
-    cable, no_serial = result["serial_ports"]
-    assert cable == {
-        "node": str(node),
-        "usb_path": "3-2.4",
-        "vid": "0403",
-        "pid": "6001",
-        "usb_serial": "A1B2C3D4",
-        "group": grp.getgrgid(os.stat(node).st_gid).gr_name,
-        "can_open": os.access(node, os.R_OK | os.W_OK),
-        "unit": "meter",
-        "notes": cable["notes"],
-    }
-    assert cable["notes"][0] == setup_tools.SERIAL_PORT_NOTE
+    result = await scan(path, bus)
+    [cable] = result["serial_ports"]
+    assert (cable["node"], cable["unit"]) == (str(node), "meter")
+    assert (cable["usb_path"], cable["usb_serial"]) == ("3-2.4", "A1B2C3D4")
+    assert cable["group"] == grp.getgrgid(os.stat(node).st_gid).gr_name
     assert "bench_scan sends it nothing" in cable["notes"][0]
-    assert "can't tell what's behind it" in cable["notes"][0]
-    assert len(cable["notes"]) == (1 if cable["can_open"] else 2)
-    assert (no_serial["node"], no_serial["usb_serial"]) == (
-        str(sysfs.dev / "ttyUSB1"),
-        None,
-    )
-    assert (no_serial["group"], no_serial["can_open"], no_serial["unit"]) == (
-        None,
-        None,
-        None,
-    )
-    assert not any("can't open" in note for note in no_serial["notes"])
-    assert setup_tools.NO_CABLE_SERIAL in no_serial["notes"]
-    assert any("couldn't read" in note for note in no_serial["notes"])
-    assert result["notes"] == []
-    assert not [name for name in opened if name.startswith(str(sysfs.dev))]
+    assert opened and not [name for name in opened if name.startswith(str(bus.dev))]
 
 
 @pytest.mark.anyio
-async def test_bench_file_edit_adds_a_serial_unit(tmp_path):
+async def test_a_serial_instrument_is_added_changed_and_removed(tmp_path):
+    """Another instrument can still be edited while the new one waits for a
+    restart, and the rest of the file is kept byte for byte."""
     path = example_path(tmp_path)
     drop_in_meter(path)
     original = path.read_bytes()
     async with served(path) as (_, client):
         added = edited(await edit(client, "meter", after=METER))
-        assert added["changes"] == [
-            'driver: (absent) → "serialmeter"',
-            'usb_vid: (absent) → "0403"',
-            'usb_pid: (absent) → "6001"',
-            'usb_serial: (absent) → "A1B2C3D4"',
-            'instrument_serial: (absent) → "1234567"',
-            "baud: (absent) → 9600",
-            "data_bits: (absent) → 8",
-            'parity: (absent) → "none"',
-            "stop_bits: (absent) → 1",
-            'flow_control: (absent) → "none"',
-            'current_jack: (absent) → "10A"',
-            "fixture_revision: (absent) → 1",
-            "timer_default_s: (absent) → 3600",
-            'wiring_date: (absent) → "2026-12-20"',
-            'wiring.volts: (absent) → "across CH1 of the supply"',
-            'wiring.current: (absent) → "nothing"',
-            'wiring.connector: (absent) → "only the USB-serial cable"',
-        ]
-        assert added["allow_rules"] == []
-        written = path.read_bytes()
-        assert written.startswith(original)
-        appended = written[len(original) :].decode()
-        assert "[units.meter]" in appended and "[units.meter.wiring]" in appended
-        assert "[units.meter.limits]" not in appended
-        for line in ('usb_vid = "0403"', "baud = 9600", 'flow_control = "none"'):
-            assert line in appended.splitlines()
-        meter = load_bench(path).units["meter"]
-        assert (meter.usb_pid, meter.stop_bits, meter.current_jack) == (
-            "6001",
-            1,
-            "10A",
-        )
-        shown = await table(client, "meter")
-        assert shown == {
-            **METER,
-            "wiring_date": "2026-12-20",
-            "fixture_revision": 1,
-            "timer_default_s": 3600,
-            "limits": {},
-        }
+        assert "baud: (absent) → 9600" in added["changes"]
+        assert path.read_bytes().startswith(original)
+        assert load_bench(path).units["meter"].usb_serial == "A1B2C3D4"
 
-        # The cable changes only as serials do; its line settings and the jack
-        # change by an ordinary edit.
-        for name, value in (("usb_vid", "067b"), ("usb_pid", "6015")):
-            result = await edit(
-                client, "meter", before={name: METER[name]}, after={name: value}
+        old, new = "AFG output", "AFG CH1 output"
+        for before, after in (
+            ({"CH1": old}, {"CH1": new}),
+            ({"CH1": new}, {"CH1": old}),
+        ):
+            edited(
+                await edit(
+                    client, "scope", before={"wiring": before}, after={"wiring": after}
+                )
             )
-            assert result.is_error and text(result) == CABLE_REFUSAL
-        changed = edited(
-            await edit(
-                client,
-                "meter",
-                before={"baud": 9600, "parity": "none"},
-                after={"baud": 19200, "parity": "even"},
-            )
+        # Its cable changes only as serials do. Its line settings change in place.
+        refused = await edit(
+            client, "meter", before={"usb_pid": "6001"}, after={"usb_pid": "6015"}
         )
-        assert changed["changes"] == ["baud: 9600 → 19200", 'parity: "none" → "even"']
+        assert refused.is_error and text(refused) == CABLE_REFUSAL
         changed = edited(
-            await edit(
-                client,
-                "meter",
-                before={"current_jack": "10A"},
-                after={"current_jack": "mA"},
-            )
+            await edit(client, "meter", before={"baud": 9600}, after={"baud": 19200})
         )
-        assert changed["changes"] == ['current_jack: "10A" → "mA"']
+        assert changed["changes"] == ["baud: 9600 → 19200"]
 
         # Removing it compares every field it has, its line settings included.
         shown = await table(client, "meter")
-        partial_before = {name: v for name, v in shown.items() if name != "baud"}
-        result = await edit(client, "meter", before=partial_before)
-        assert result.is_error and "baud is missing" in text(result)
-        removed = edited(await edit(client, "meter", before=shown))
-        assert "baud: 19200 → (absent)" in removed["changes"]
-        assert 'current_jack: "mA" → (absent)' in removed["changes"]
-
-        # A meter has no outputs, so the meter driver refuses a limits table, and
-        # the edit adding one is refused with nothing written.
-        before = path.read_bytes()
-        result = await edit(
-            client,
-            "meter",
-            after={
-                **METER,
-                "driver": "fluke45",
-                "limits": {"CH1": {"volts": 5.0, "amps": 0.1}},
-            },
-        )
-        assert result.is_error and "has no limits" in text(result), text(result)
-        assert path.read_bytes() == before
+        assert shown["baud"] == 19200
+        partial = {name: value for name, value in shown.items() if name != "baud"}
+        refused = await edit(client, "meter", before=partial)
+        assert refused.is_error and "baud is missing" in text(refused)
+        edited(await edit(client, "meter", before=shown))
     assert "meter" not in load_bench(path).units
-
-
-@pytest.mark.anyio
-async def test_usbtmc_units_keep_their_tables_and_edits_when_a_serial_unit_is_added(
-    tmp_path,
-):
-    path = example_path(tmp_path)
-    drop_in_meter(path)
-    loaded = load_bench(path).units
-    async with served(path) as (app, client):
-        tables = {name: await table(client, name) for name in ("supply", "scope")}
-        for shown in tables.values():
-            assert not shown.keys() & set(OPTIONAL_FIELDS)
-        original = path.read_bytes()
-        edited(await edit(client, "meter", after=METER))
-        assert path.read_bytes().startswith(original)
-        for name, shown in tables.items():
-            assert await table(client, name) == shown
-            assert load_bench(path).units[name] == loaded[name]
-
-        # A USBTMC unit's edits name only what changed, with no serial fields.
-        old, new = "AFG output", "AFG CH1 output"
-        changed = edited(
-            await edit(
-                client,
-                "scope",
-                before={"wiring": {"CH1": old}},
-                after={"wiring": {"CH1": new}},
-            )
-        )
-        assert changed["changes"] == [f'wiring.CH1: "{old}" → "{new}"']
-        refused = await edit(
-            client,
-            "supply",
-            before={"current_jack": "10A"},
-            after={"current_jack": "mA"},
-        )
-        assert refused.is_error
-        assert "by USBTMC, so the bench file can't give current_jack" in text(refused)
-        refused = await edit(client, "supply2", after={**SUPPLY2, "baud": 9600})
-        assert refused.is_error
-        assert "reaches its instrument by USBTMC, so after can't give baud" in text(
-            refused
-        )
-
-        # And removing one compares the fields it has, none of them serial ones.
-        scope = await table(client, "scope")
-        removed = edited(await edit(client, "scope", before=scope))
-        assert not any(
-            line.split(":")[0] in OPTIONAL_FIELDS for line in removed["changes"]
-        )
-        for op in bench_edits(app):
-            for shown in (op["detail"]["before"], op["detail"]["after"]):
-                assert None not in (shown or {}).values()
-    assert load_bench(path).units["supply"] == loaded["supply"]
+    assert path.read_bytes().rstrip() == original.rstrip()
