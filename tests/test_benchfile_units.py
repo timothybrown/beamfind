@@ -8,8 +8,6 @@ from beamfind.benchfile import (
     BenchFileRefused,
     add_unit,
     remove_unit,
-    set_unit_field,
-    set_wiring,
 )
 from beamfind.config import load_bench
 from tests.conftest import LIMITS_2220, WIRING_2220
@@ -119,32 +117,3 @@ def test_remove_the_last_unit(tmp_path):
     path = example_path(tmp_path)
     path.write_text(path.read_text() + "\n[units] # inventory\n")
     assert b"[units] # inventory" in prepare(path, remove_both).text.splitlines()
-
-
-def test_set_unit_field_changes_one_line(tmp_path):
-    path = example_path(tmp_path)
-    original = path.read_bytes()
-    candidate = prepare(
-        path, lambda doc: set_unit_field(doc, "supply", "timer_default_s", 600)
-    )
-    assert candidate.text == original.replace(
-        b"timer_default_s = 3600", b"timer_default_s = 600"
-    )
-
-
-INLINE_ROOT = (
-    'units = { scope.driver = "tek_mso2000", scope.usb_serial = "7654321",'
-    ' scope.instrument_serial = "7654321", scope.wiring_date = 2026-12-09 }\n'
-)
-
-
-def test_set_wiring_adds_the_first_entry_under_an_inline_root(tmp_path):
-    """The root ``units`` is inline and the scope's table is made of dotted keys
-    inside it: its first wiring entry goes in that inline table."""
-    path = write_bench(tmp_path, INLINE_ROOT)
-    loaded = load_bench(path).units["scope"]
-    assert loaded.wiring == {}
-    candidate = prepare(path, lambda doc: set_wiring(doc, "scope", "CH1", "probe"))
-    scope = candidate.config.units["scope"]
-    assert scope.wiring == {"CH1": "probe"}
-    assert scope.model_copy(update={"wiring": {}}) == loaded

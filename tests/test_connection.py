@@ -693,7 +693,8 @@ async def test_connection_closed_before_commit_sends_nothing(app, short_socket_p
 
 async def test_connection_closed_after_commit_completes(app, short_socket_path):
     """Held just after its commit, supply_output_on loses its connection and runs on
-    to the end: outcome done, and the closed session holds the lease its write left."""
+    to the end: outcome done, CH1 known as turned on by it (not found on), and the
+    closed session holds the lease its write left."""
     sim = app.sims["supply"]
     token = new_token()
     async with serving(app, short_socket_path) as path:
@@ -717,6 +718,7 @@ async def test_connection_closed_after_commit_completes(app, short_socket_path):
         await settle(app)
     [op] = app.journal.operations()
     assert op["status"] == "done"
+    assert app.workers["supply"].state.turned_on_by == {"CH1": op["op_id"]}
     assert sim.master is True
     [lease] = app.leases.snapshot()
     assert lease["unit"] == "supply"
@@ -797,6 +799,10 @@ async def test_bye_with_another_token_is_ignored(app, short_socket_path, caplog)
             _, listed_too = await anonymous.request("tools/list")
         await r.send(b'{"beamfind_bye": "not a goodbye"}\n')
         _, still = await r.request("tools/list")
+        # Another session's own goodbye ends that session, and only that one.
+        async with raw(path, first=hello_line(other, "bridge")) as second:
+            await second.send(bye_line(other))
+            assert await second.line() is None
         assert app.arming.active(token) is not None
         assert [h["holder_id"] for h in app.leases.snapshot()] == [public_id(token)]
     assert "result" in listed and "result" in listed_too and "result" in still

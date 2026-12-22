@@ -47,30 +47,12 @@ from beamfind.benchfile import KILL_AFTER_RENAME_ENV, KILL_BEFORE_RENAME_ENV
 from beamfind.connection import CONTROL_KEY
 from beamfind.daemon import KILL_AFTER_ENV
 from beamfind.journal import AUDIT, INTENTS, public_id
-from beamfind.sim.keithley2230 import Sim2230
 
 ROOT = Path(__file__).resolve().parents[2]
 # The behavioural tests' bench file: the shipped example's supply, with a voltage
 # cap asked for on every channel.
 FIXTURE = ROOT / "tests" / "fixtures" / "bench.toml"
 LIMITS_HEADER = "[units.supply.limits]"
-# The shipped example's scope unit, wired to nothing but the line on CH4, for a
-# bench with both units (``scope=True``). It is opt-in: the supply-only tests take
-# the bench's one unit.
-SCOPE_UNIT = """\
-[units.scope]
-driver = "tek_mso2000"
-usb_serial = "C000000"
-instrument_serial = "C000000"
-fixture_revision = 1
-wiring_date = 2026-12-13
-
-[units.scope.wiring]
-CH1 = "nothing"
-CH2 = "nothing"
-CH3 = "nothing"
-CH4 = "mains transformer"
-"""
 # Real seconds: a process to start and answer, or to exit; a daemon told to stop at
 # the end before it is killed; how often to look again.
 PROCESS_S = 60.0
@@ -80,8 +62,6 @@ POLL_S = 0.05
 # start again, short enough that a broken reconnection fails a test.
 RECONNECT_LIMIT_S = 20
 SIM_FILE = "supply.json"  # the bench file's unit is "supply"
-# The bench's load on CH1, as the daemon's simulator has it (the 2230 driver's).
-SIM_LOADS = {"CH1": 10.0}
 # A UUID4 in canonical form: the shape of a session token.
 UUID4 = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}"
@@ -96,24 +76,16 @@ def write_bench(
     directory: Path,
     state_dir: Path,
     limits: Mapping[str, str] | None = None,
-    *,
-    scope: bool = False,
-    meter: bool = False,
 ) -> Path:
     """The tests' bench file, with its unit and wiring_date as they are and
     ``state_dir`` set, as ``directory/bench.toml``. ``limits``, if given, replaces
     the fixture's limits table: each channel's inline table as TOML text, such as
-    ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel.
-    The scope and meter are independently optional."""
+    ``{"CH1": "{ volts = 5.5, amps = 0.5 }", ...}``, naming every channel."""
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / "bench.toml"
     bench = FIXTURE.read_text()
     if limits is not None:
         bench = _with_limits(bench, limits)
-    if scope:
-        bench = f"{bench.rstrip()}\n\n{SCOPE_UNIT}"
-    if meter:
-        bench += "\n" + FIXTURE.with_name("meter.toml").read_text()
     path.write_text(f"state_dir = {json.dumps(str(state_dir))}\n\n{bench}")
     return path
 
@@ -248,10 +220,7 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
       left it, rather than writing it afresh: a restart on the same file.
     - ``kill_before_rename`` and ``kill_after_rename``: the daemon SIGKILLs itself
       just before, or just after, its bench-file writer's rename
-      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``).
-    - ``meter`` adds the simulated DMM4020, fresh on every start.
-    - ``scope``: the bench has the simulated scope too (``write_bench``). The
-      scope's simulator keeps no state across daemons: a new one finds it fresh."""
+      (``KILL_BEFORE_RENAME_ENV``, ``KILL_AFTER_RENAME_ENV``)."""
     started: list[Daemon] = []
     home = tmp_path / "home"
     home.mkdir(exist_ok=True)
@@ -267,16 +236,13 @@ def daemon(tmp_path, short_socket_path) -> Iterator[Callable[..., Awaitable[Daem
         keep_bench: bool = False,
         kill_before_rename: bool = False,
         kill_after_rename: bool = False,
-        scope: bool = False,
-        meter: bool = False,
     ) -> Daemon:
         if keep_bench:
             assert limits is None, "a kept bench file keeps its limits"
-            assert not scope and not meter, "a kept bench file keeps its units"
             config = folder / "bench.toml"
             assert config.is_file(), f"no bench file to keep at {config}"
         else:
-            config = write_bench(folder, state_dir, limits, scope=scope, meter=meter)
+            config = write_bench(folder, state_dir, limits)
         environment = {
             key: value
             for key, value in os.environ.items()
@@ -440,12 +406,6 @@ def sim_state(sim_dir: Path) -> dict:
     """The simulated 2230's saved state (``received`` included): what the instrument
     holds, whatever the daemon believes."""
     return json.loads((sim_dir / SIM_FILE).read_text())
-
-
-def power_cycle(sim_dir: Path) -> None:
-    """Switch the simulated 2230 off and on while no daemon has it open: its state
-    file is loaded, power-cycled (every output off, a new USB connection) and saved."""
-    Sim2230(loads=SIM_LOADS, state_file=sim_dir / SIM_FILE).power_cycle()
 
 
 def _records(path: Path) -> list[dict]:
