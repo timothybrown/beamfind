@@ -3288,6 +3288,7 @@ def first_published(wanted):
 
     class Looking(ScopeNoTrouble):
         published = None
+        load = None  # its rule captures nothing, and would change what the seed draws
 
         def _call(self, name, **args):
             result = super()._call(name, **args)
