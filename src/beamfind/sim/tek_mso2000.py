@@ -303,9 +303,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
         " enabled also worked. Edge Singles completed on D0 and D8. Every"
         " acquisition records all sixteen lines, on or off. With D0 turned on"
-        " only after the record, with time/div unchanged since, the transfer gave"
-        " that record's D0 and interval, and the signals of D7, D8 and D15, which"
-        " were still off. 1250000 samples took 7.5 s. An averaged channel read"
+        " only after the record, the transfer gave that record's D0, and the signals"
+        " of D7, D8 and D15, which were still off. Its interval is the record's, even"
+        " after a change of time/div (80 ns from 1 ms/div, with 0.2 ms/div since)."
+        " 1250000 samples took 7.5 s. An averaged channel read"
         " first, then D0, went well. "
         "Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
@@ -343,11 +344,7 @@ SIM_ASSUMPTIONS: list[str] = [
         " zeros if absent or interrupted, and the usual slicing and byte pacing."
         " An Average cut partway has real data in its lines (2026-12-22, cut at 4"
         " of 16 and read after a change to Sample). Assume it is the last whole"
-        " acquisition's. Assume that a line turned on after the record answers"
-        " with the record's own interval and start even if time/div was changed"
-        " since, by hand or by a restore. An analog channel answers with its"
-        " settings now (2026-12-13). To check, take a Single with every line off,"
-        " change time/div, turn D0 on and compare XINCR with the record's. "
+        " acquisition's. "
         "Not yet settled on the bench."
     ),
     (
@@ -811,8 +808,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
         " On 2026-12-22 the scope offered only COMPOSITE_YT for a channel of an"
-        " Average cut at 4 of 16. The sim doesn't do that in Average: it still offers"
-        " SINGULAR_YT there."
+        " Average cut at 4 of 16, and only SINGULAR_YT for one cut at 3 once the mode"
+        " was changed to Sample. The sim offers SINGULAR_YT in Average too."
         " Not yet settled on the bench."
     ),
     (
@@ -2337,11 +2334,12 @@ class SimMSO2000(SimDevice):
         return ",".join(self._compositions())
 
     def _compositions(self) -> tuple[str, ...]:
+        cut = self._record is not None and not self._record.complete
         if self.data_source == "DIG" or self.acq_mode != "SAM":
             return ("SINGULAR_YT",)
-        if self._stopped_ready or (
-            self._record is not None and not self._record.complete
-        ):
+        if cut and self._record.mode != "SAM":
+            return ("SINGULAR_YT",)  # a cut Average (bench 2026-12-22)
+        if self._stopped_ready or cut:
             return ("COMPOSITE_YT",)  # bench 2026-12-13 13:06Z, stopped in READY
         return ("COMPOSITE_YT", "COMPOSITE_ENV")
 

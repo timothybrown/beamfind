@@ -421,6 +421,9 @@ async def test_partial_average_requires_stopped_warning(bench, by, count):
             data = await screen(r, "D0")
             assert stop_warning(r) in data["warnings"]
             assert data["digital"]["summary"]["lines"][0]["transitions"] > 0
+            # In Sample the scope offers only SINGULAR_YT for it (bench, 2026-12-22).
+            r.sim.turn("ACQuire:MODe", "SAMple")
+            await screen(r, refusal="replied 'SINGULAR_YT'")
 
 
 async def test_completed_average_retires_stop(bench):
