@@ -505,6 +505,13 @@ async def off_is_only_a_read_of_off(r):
     r.tap.answers[a.input] = [a.off_reply + a.on_reply, None]
     result = await r.tool("load_input_off")
     assert result.structured_content["outputs"] == {"INPUT": "off"}
+    # A stop that stays in remote sends nothing after its last query, so nothing
+    # else would show what came with that query's reply.
+    r.tap.answers.clear()
+    r.tap.answers[a.measure] = [a.off_reply + a.on_reply]
+    assert await stop() == "unknown" and a.is_remote(r.sim)
+    r.tap.answers.clear()
+    assert await stop() == "off"
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
 
     # A link that fails clears the reading, whatever was being asked.

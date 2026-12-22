@@ -109,6 +109,30 @@ def test_a_reply_is_one_line():
     assert query(link, "CURR?") == b"0.100"
 
 
+def test_whole_lines_already_received_are_taken_without_waiting():
+    link, port, script, clock = opened(
+        {b"INP?\n": b"OFF\nON\nERR\nCH1 Output_", b"CURR?\n": b"0.100\n"}
+    )
+    assert query(link) == b"OFF"
+    script.arrive(b"Fault_Code 8", after=0.03)
+    start = clock.now
+    assert link.take_unsolicited() == [("line", "ON"), ("refusal", "ERR")]
+    assert clock.now == start and not link.poisoned
+
+    # Each is counted once, and what has no line ending yet waits for the rest.
+    assert link.take_unsolicited() == []
+    assert query(link, "CURR?") == b"0.100"
+    assert link.take_unsolicited() == [("tail", "CH1 Output_Fault_Code 8")]
+
+    # A startup line taken this way still ends the connection at the next send.
+    script.answers[b"INP?\n"] = b"OFF\nmain.c(1016): C\n"
+    assert query(link) == b"OFF"
+    assert link.take_unsolicited() == [("startup", "main.c(1016): C")]
+    with pytest.raises(LoadRestarted):
+        link.send("CURR?", deadline=10)
+    assert link.restarted and port.writes[-1] == b"INP?\n"
+
+
 def test_an_empty_line_is_a_reply():
     link, port, script, clock = opened({b"INP?\n": b"\n"})
     assert query(link) == b""
