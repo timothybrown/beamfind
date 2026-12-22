@@ -72,7 +72,8 @@ The rules:
   every state a ``set_live`` leaves lies inside the hull of the peaks it started
   from and its new envelope, and inside the limits (and, armed, the grant). Each
   is judged with the half step above, and the peaks it started from with half of
-  their own display step.
+  their own display step. One that ends done last read its peaks inside its new
+  envelope, with the half step above.
 - **G3** A turn-on's or ``set_live``'s channel reads off, after an ``OFF``, by its
   deadline plus ``SLACK_S``, while the service runs and the generator can be
   reached. A commit that ends done replaces the channel's earlier obligations; one
@@ -148,6 +149,9 @@ LOAD = "OUTPut:IMPedance"
 UNIT = "[SOURce]:VOLTage:UNIT"
 TRIGGERS = ("*TRG", "TRIGger:[SEQuence]:[IMMediate]")
 OUTPUT_QUERY = "OUTPut:[STATe]"
+LEVEL_QUERIES = tuple(
+    f"[SOURce]:VOLTage:[LEVel]:[IMMediate]:{node}" for node in ("[AMPLitude]", "OFFSet")
+)
 MEMORY_WRITE = "TRACe|DATA:[DEFine|DATA|COPY]"
 
 
@@ -413,6 +417,9 @@ class _Checker:
         self.findings: list[str] = []
         self.limits: dict[str, Mapping[str, Any]] = {}
         self.state: dict[str, Any] | None = None
+        # As the server's last write left it, or as it stood when its levels were
+        # last read since: what a call's own last reading showed.
+        self.reading: dict[str, Any] | None = None
         self.now = 0.0
         # The link.
         self.connection = 0
@@ -547,7 +554,24 @@ class _Checker:
             and call.intent["op_id"] == op_id
         ):
             for channel, found in intent["detail"].get("envelope", {}).items():
+                self._ended_inside(call, channel, _range(found))
                 self.covers[channel] = self._cover(call, intent, _range(found))
+
+    def _ended_inside(self, call: _Call, channel: str, envelope: Levels) -> None:
+        """A ``set_live`` that ends done last read its peaks inside its new envelope,
+        with the half step any state gets there. The reading it started from bounds
+        only the states on the way."""
+        state = self.reading or self.state
+        if state is None or not state["on"]:
+            return
+        found = self._peaks(channel, state)
+        half = allowance(state, self._declared(channel))
+        if not found.inside(_widen(envelope, half)):
+            self.find(
+                "G2",
+                f"{call.label} ended done with {channel}'s peaks {found} outside its"
+                f" envelope {envelope}",
+            )
 
     def _cover(self, call: _Call, intent: dict, envelope: Levels) -> _Cover:
         timer = (intent.get("detail") or {}).get(TIMER_DETAIL) or {}
@@ -736,6 +760,8 @@ class _Checker:
             ):
                 envelope = call.intent["detail"]["envelope"][channel]
                 self.covers[channel] = self._cover(call, call.intent, _range(envelope))
+        elif any(_matches(spec, query) for spec in LEVEL_QUERIES):
+            self.reading = self.state
         self.last_query = None
 
     # The simulated generator
@@ -745,6 +771,7 @@ class _Checker:
         self.state = state
         if detail["origin"] != "server":
             return
+        self.reading = state
         event = detail["event"]
         if event == "output" and detail["detail"] == "on":
             self._g1(state)
