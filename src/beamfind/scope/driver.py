@@ -652,8 +652,8 @@ def unchanged(ctx: SequenceContext) -> str:
 #   simulator guesses an older collection, or zeros. All lines off and then one
 #   back on refuses a record that did hold them (the stricter guess). Doesn't: a
 #   line turned on at the panel or by a direct command, which nothing here sees,
-#   nor one turned on with another line's state unread. Every on-screen
-#   read of lines says their data may be older.
+#   nor one turned on with another line's state unread. Every on-screen read of
+#   lines says their data may be older.
 # - A reconnect. The same maker, model and serial can still have the stopped
 #   record. A different scope, a recovery probe or a power-on report ends it.
 #   Exception: recovery from an unread watch count keeps the record on the
@@ -2347,11 +2347,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         Start a new Sample Single on those channels, which can include D0 to D15,
         or "digital" for the lines on now. Cause the transient only after this
         call returns with the scope waiting for its trigger. Refused if the
-        source is already triggering. READY must hold for half a second, so a source triggering more than about twice a second is
-        refused. Take the record with <instrument>_fetch. Until then, you can
-        take screenshots with <instrument>_screenshot or cancel the arm with
-        <instrument>_configure and {"run": false} alone. Other writes are
-        refused. The arm lasts only as long as the session's lease on the scope."""
+        source is already triggering. READY must hold for half a second, so a
+        source triggering more than about twice a second is refused. Take the
+        record with <instrument>_fetch. Until then, you can take screenshots with
+        <instrument>_screenshot or cancel the arm with <instrument>_configure
+        and {"run": false} alone. Other writes are refused. The arm lasts only as
+        long as the session's lease on the scope."""
         unit = self.unit.name
         store = call.app.capture_store
         if store is None:
