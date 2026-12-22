@@ -14,6 +14,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Literal
 
+from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.serial import LineSettings
 
 _SETTLED = " Settled on the bench (OEL1520, V1.5.0, 2026-12-21)."
@@ -33,6 +34,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "SYST:REM and SYST:LOC are silent. Remote and the input survive a port"
         " close or USB unplug. Neither changing control nor a locked panel stops the"
         " load." + _SETTLED
+    ),
+    (
+        "Unplugging cuts power to the USB serial chip. Drop pending replies and"
+        " anything sent while unplugged. Assume a closed port loses output too,"
+        " even with USB power." + _OPEN
     ),
     (
         "FUNC? gives lower-case words. MODE? gives 0, switches give ON or OFF,"
@@ -347,8 +353,8 @@ class SimOwonOEL:
     Set fault_position to "before" or "after" for a reply arriving 600 to
     850 ms after a trip. With "after", CH1 follows LF and the rest comes
     20 ms later. Outside that window the fault goes out on its own.
-    Use lose_next_reply() for a lost line and port.hung_up for an unplug.
-    A new port on the same load finds its settings and remote lock intact.
+    Use lose_next_reply() for a lost line and gone for an unplug. Use open_port()
+    for each new connection so it inherits the settings and lock but no old bytes.
     """
 
     def __init__(
@@ -363,7 +369,7 @@ class SimOwonOEL:
         self.model = model
         self.serial = serial
         self.firmware = firmware
-        self.gone = False
+        self._gone = False
         self.powered = True
         self._ready_at = -math.inf
         self.menu_open = False
@@ -405,6 +411,30 @@ class SimOwonOEL:
         self._sample_at = math.inf
         self._pending: deque[tuple[float, bytes]] = deque()
         self._sent: deque[tuple[float, bytes]] = deque()
+
+    def open_port(
+        self, settings: LineSettings, *, sleep: Callable[[float], None] = time.sleep
+    ) -> SimSerialPort:
+        """Discard output through the open time, including time spent closed."""
+        self._advance(self.clock())
+        self._sent.clear()
+        return SimSerialPort(self, settings, clock=self.clock, sleep=sleep)
+
+    @property
+    def gone(self) -> bool:
+        return self._gone
+
+    @gone.setter
+    def gone(self, value: bool) -> None:
+        now = self.clock()
+        self._advance(now)
+        self._gone = value
+        if value:
+            self._sent.clear()
+            self._tail = None
+            # During startup the queue holds future bursts from the load.
+            if now >= self._ready_at:
+                self._pending.clear()
 
     @property
     def log(self) -> list[SimEvent]:
@@ -666,7 +696,8 @@ class SimOwonOEL:
             if at == self._expires:
                 self._drop_partial(at)
             elif self._tail and at == tail:
-                self._sent.append(self._tail)
+                if not self._gone:
+                    self._sent.append(self._tail)
                 self._tail = None
             elif at == self._sample_at:
                 self._sample(at)
@@ -685,7 +716,8 @@ class SimOwonOEL:
                         self._tail = at + 0.020, message[3:]
                     else:
                         data = message + data
-                self._sent.append((at, data))
+                if not self._gone:
+                    self._sent.append((at, data))
 
     def _drop_partial(self, at: float) -> None:
         text = self._partial.decode("ascii", "replace")

@@ -3,7 +3,6 @@
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
-from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
 
@@ -18,9 +17,7 @@ class Load:
         self.reopen()
 
     def reopen(self):
-        self.port = SimSerialPort(
-            self.sim, LINE_SETTINGS, clock=self.clock.monotonic, sleep=self.clock.sleep
-        )
+        self.port = self.sim.open_port(LINE_SETTINGS, sleep=self.clock.sleep)
 
     def read(self, after):
         self.clock.sleep(after)
@@ -371,6 +368,44 @@ def test_only_inp_0_or_a_trip_turns_the_input_off():
     assert 0 < float(load.exchange("MEAS:VOLT?")) < 5
     load.clock.sleep(0.050)
     assert load.exchange("MEAS:VOLT?") == b"5.000\n"
+
+
+def test_output_is_lost_with_the_cable_out_or_the_port_closed():
+    load = Load()
+    sim = load.sim
+    sim.set_source(5, 0.2)
+    load.send("SYST:REM", "CURR 0.1", "INP 1")
+    load.port.write(b"INP?\n")
+    load.clock.sleep(0.030)
+    sim.gone = True
+    sim.gone = False
+    assert load.read(0) == b""
+    load.port.write(b"INP?\n")
+    sim.gone = True
+    sim.gone = False
+    assert load.read(0.030) == b""
+    assert load.exchange("INP?") == b"ON\n"
+
+    load.port.write(b"VOLT:PROT 4\n")
+    sim.gone = True
+    load.clock.sleep(2)
+    sim.gone = False
+    assert sim.trip == "VOLT" and not sim.input_on
+    assert load.exchange("INP?") == b"OFF\n"
+
+    sim.gone = True
+    sim.power_cycle()
+    load.clock.sleep(2)
+    sim.gone = False
+    assert load.exchange("INP?") == b"\n"
+
+    load.port.close()
+    sim.power_cycle()
+    load.clock.sleep(0.5)
+    load.reopen()
+    assert load.read(0) == b""
+    assert load.read(1).startswith(b"enter rtos \n")
+    assert load.exchange("*IDN?") == IDN
 
 
 def test_a_trip_latches_and_only_inp_1_clears_it():
