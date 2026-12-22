@@ -1,0 +1,561 @@
+"""The load contract's checks for turning the input on, and for what may change after
+it without asking. ``conformance`` runs them with its own.
+
+A source of 5 V is wired to the load, and the usual call is 0.1 A in constant current
+with the preview's envelope: 5.5 V and 0.11 A, so 0.605 W.
+"""
+
+from functools import partial
+from unittest.mock import patch
+
+import pytest
+
+from beamfind.load.approval import Levels
+from beamfind.workers import Health, Refused, SequenceContext
+from tests.test_server import text
+
+SET_BEFORE = Levels(5.5, 0.11, 0.605)
+
+
+def cases(**inputs):
+    """Run a check once for each of these named inputs."""
+
+    def mark(check):
+        check.cases = inputs
+        return check
+
+    return mark
+
+
+def under(r, amps):
+    """The highest cc setpoint that works under this current level."""
+    return round(amps - r.driver.cc_margin_steps * 0.001, 3)
+
+
+def changes(r):
+    """The commands sent that change something, remote control apart."""
+    a = r.adapter
+    return [c for c in r.sent if not c.endswith("?") and c not in (a.remote, a.local)]
+
+
+def never_committed(r):
+    return not (changes(r) or r.sim.input_on or r.app.journal.operations())
+
+
+@cases(
+    cc={"mode": "cc", "setpoint": 0.1, "max_amps": 0.11},
+    cc_with_the_least_margin={"mode": "cc", "setpoint": 0.005, "max_amps": 0.015},
+    cv={"mode": "cv", "setpoint": 4, "max_amps": 2},
+    cr={"mode": "cr", "setpoint": 47, "max_amps": 0.117},
+    cp={"mode": "cp", "setpoint": 0.5, "max_amps": 0.11},
+)
+async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
+    r, mode, setpoint, max_amps
+):
+    a = r.adapter
+    r.mark()
+    preview = await r.preview(mode=mode, setpoint=setpoint)
+    proposed = preview["arguments"]
+    assert proposed.pop("notes") and preview["blocked"] == []
+    assert proposed == {
+        "mode": mode,
+        "setpoint": setpoint,
+        "max_volts": 5.5,
+        "max_amps": max_amps,
+        "timer_s": 600,
+    }
+    assert changes(r) == [] and not a.is_remote(r.sim)
+    assert r.sent[-2:] == [a.input, a.local]  # its own reading of the input is last
+
+
+@cases(none={"volts": 0}, nearly_none={"volts": 0.4})
+async def preview_proposes_the_bench_limit_when_no_source_voltage_reads(r, volts):
+    r.adapter.set_source(r.sim, volts, 0.2)
+    preview = await r.preview(mode="cr", setpoint=50)
+    proposed = preview["arguments"]
+    assert (proposed["max_volts"], proposed["max_amps"]) == (30, 2)
+    assert any("No source voltage is present" in note for note in preview["notes"])
+
+
+@cases(
+    left_out={"change": lambda notes: notes[1:], "names": "The load draws 0.1 A."},
+    reworded={
+        "change": lambda notes: [notes[0].replace("0.1", "0.01"), *notes[1:]],
+        "names": "The load draws 0.1 A.",
+    },
+    out_of_date={
+        "change": list,
+        "names": "The load tripped on over-current earlier.",
+        "tripped": True,
+    },
+)
+async def input_on_refuses_notes_that_differ_naming_the_right_lines(
+    r, change, names, tripped=False
+):
+    call = await r.arguments()
+    if tripped:
+        r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
+    refused = await r.tool("load_input_on", **call | {"notes": change(call["notes"])})
+    assert refused.is_error and names in text(refused)
+    assert never_committed(r)
+
+
+@cases(
+    volts={"wrong": {"max_volts": 30.001}, "says": "bench limit of 30 V"},
+    amps={"wrong": {"max_amps": 2.001}, "says": "bench limit of 2 A"},
+    no_level_left={"wrong": {"max_amps": 0.0004}, "says": "may mean no protection"},
+    cc_at_its_level={
+        "wrong": {"setpoint": 0.11},
+        "says": "{highest} A is the highest setpoint that works",
+    },
+    cv={"wrong": {"mode": "cv", "setpoint": 5.501}, "says": "0 to 5.5 V"},
+    cp={"wrong": {"mode": "cp", "setpoint": 0.606}, "says": "0 to 0.605 W"},
+    cr={"wrong": {"mode": "cr", "setpoint": 0.04}, "says": "from 0.05"},
+)
+async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope(
+    r, wrong, says
+):
+    refused = await r.tool("load_input_on", **await r.arguments() | wrong)
+    assert refused.is_error, text(refused)
+    assert says.format(highest=under(r, 0.11)) in text(refused)
+    assert never_committed(r)
+
+
+@cases(
+    the_bench_limits={"asked": {"max_volts": 30, "max_amps": 2}, "held": (30, 2, 60)},
+    a_step_over_the_source={"asked": {"max_volts": 5.001}, "held": (5.001, 0.11, 0.55)},
+    cc_under_its_level={"asked": {"setpoint": None}, "held": (5.5, 0.11, 0.605)},
+    cv_at_max_volts={
+        "asked": {"mode": "cv", "setpoint": 5.5, "max_amps": 0.11},
+        "held": (5.5, 0.11, 0.605),
+    },
+    cp_at_its_cap={
+        "asked": {"mode": "cp", "setpoint": 0.605, "max_amps": 0.11},
+        "held": (5.5, 0.11, 0.605),
+    },
+    cr_at_the_end_of_its_range={
+        "asked": {"mode": "cr", "setpoint": 7500, "max_amps": 0.11},
+        "held": (5.5, 0.11, 0.605),
+    },
+    between_two_steps={
+        "asked": {},
+        "sent": {"max_volts": 5.5009, "max_amps": 0.1109},
+        "held": (5.5, 0.11, 0.605),
+    },
+    the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, 0.605)},
+)
+async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=None):
+    if asked.get("setpoint", 0) is None:
+        asked = {"setpoint": under(r, 0.11), "max_amps": 0.11}
+    call = await r.arguments(**asked) | (sent or {})
+    result = await r.tool("load_input_on", **call)
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert data["outputs"] == {"INPUT": "on"}
+    assert tuple(data["levels"].values()) == held
+    [op] = r.app.journal.operations()
+    assert op["values"] == {"INPUT": {"volts": held[0], "amps": held[1]}}
+
+
+@cases(
+    at_the_level={"max_volts": 5, "says": "at least 5.001 V"},
+    above_it={"max_volts": 4.5, "says": "at least 5.001 V"},
+    unreadable={"max_volts": 5.5, "says": "couldn't be read", "unread": True},
+)
+async def input_on_refuses_unless_the_source_reads_a_step_under_max_volts(
+    r, max_volts, says, unread=False
+):
+    call = await r.arguments() | {"max_volts": max_volts}
+    if unread:
+        r.tap.answers[r.adapter.measure] = [r.adapter.local_reply]
+    refused = await r.tool("load_input_on", **call)
+    assert refused.is_error and says in text(refused), text(refused)
+    assert never_committed(r)
+
+
+@cases(
+    short={"what": "short", "reply": "on_reply", "says": "SHORT is on"},
+    short_unread={"what": "short", "reply": "local_reply", "says": "SHORT couldn't"},
+    sense={"what": "sense", "reply": "on_reply", "says": "Remote sense is on"},
+    program={"what": "program", "reply": "program_reply", "says": "is selected"},
+    program_unread={
+        "what": "program",
+        "reply": "local_reply",
+        "says": "test program couldn't be read",
+    },
+)
+async def input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on(
+    r, what, reply, says
+):
+    call = await r.arguments()
+    r.tap.answers[getattr(r.adapter, what)] = [getattr(r.adapter, reply)]
+    refused = await r.tool("load_input_on", **call)
+    assert refused.is_error and says in text(refused) and "panel" in text(refused)
+    assert never_committed(r)
+
+
+async def input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once(r):
+    a = r.adapter
+    call = await r.arguments()
+    r.mark()
+    begin, sent_before = r.driver.timer.begin, []
+
+    def committed(*args):
+        sent_before.extend(r.sent)
+        begin(*args)
+
+    with patch.object(r.driver.timer, "begin", committed):
+        result = await r.tool("load_input_on", **call)
+    assert not result.is_error, text(result)
+    assert all(c == a.remote or c.endswith("?") for c in sent_before)
+    assert sent_before[-1] == a.input
+    assert r.sent[len(sent_before) :] == [
+        a.select["cc"],
+        a.mode,
+        a.set_number["cc"].format("0.1"),
+        a.setpoints["cc"],
+        a.set_number["volts"].format("5.5"),
+        a.set_number["amps"].format("0.11"),
+        a.set_number["watts"].format("0.605"),
+        *a.levels.values(),
+        a.on,
+        a.input,
+        a.measure,
+    ]
+    assert r.sim.input_on and r.live == "on"
+
+
+@cases(
+    mode={"answers": lambda a: {a.mode: a.other_mode}},
+    setpoint={"answers": lambda a: {a.setpoints["cc"]: a.low_level}},
+    volts={"answers": lambda a: {a.levels["volts"]: a.low_level}},
+    amps={"answers": lambda a: {a.levels["amps"]: a.low_level}},
+    watts={"answers": lambda a: {a.levels["watts"]: a.low_level}},
+    zero={"answers": lambda a: {a.levels["amps"]: a.zero_level}},
+    unread={"answers": lambda a: {a.levels["amps"]: a.local_reply}},
+    refused={"answers": lambda a: {a.set_number["cc"].format("0.1"): a.refused}},
+)
+async def a_readback_that_differs_stops_before_inp_1(r, answers):
+    call = await r.arguments()
+    for command, reply in answers(r.adapter).items():
+        r.tap.answers[command] = [reply]
+    refused = await r.tool("load_input_on", **call)
+    assert refused.is_error and "wasn't turned on" in text(refused), text(refused)
+    assert r.adapter.on not in r.sent
+    # Journaled as failed too: as unknown, a restart would bring its timer back.
+    assert r.app.journal.operations()[-1]["status"] == "failed"
+    assert r.driver.timer.pending_op("INPUT") is None
+
+
+@cases(
+    bench_safe={"happens": lambda r: r.worker.begin_safe(), "says": "bench_safe ran"},
+    timer_loop={
+        "happens": lambda r: r.driver.timer.stopped(),
+        "says": "service timer stopped",
+    },
+    deadline={"happens": lambda r: r.clock.sleep(600), "says": "deadline passed"},
+    waiting_turn_off={
+        "happens": lambda r: setattr(r.worker, "_turn_off_waiting", lambda: True),
+        "says": "a turn-off was waiting",
+    },
+)
+async def input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped(
+    r, happens, says
+):
+    call = await r.arguments()
+    commit = SequenceContext.commit
+
+    def commit_then(ctx, *args, **options):
+        op_id = commit(ctx, *args, **options)
+        happens(r)
+        return op_id
+
+    with patch.object(SequenceContext, "commit", commit_then):
+        refused = await r.tool("load_input_on", **call)
+    vars(r.worker).pop("_turn_off_waiting", None)
+    assert refused.is_error and says in text(refused), text(refused)
+    assert r.adapter.on not in r.sent
+    assert r.app.journal.operations()[-1]["status"] == "failed"
+
+
+@cases(
+    done={"timer_s": 60, "live": "on", "status": "done", "pending": True},
+    none={"timer_s": "none", "live": "on", "status": "done", "pending": False},
+    none_after_an_older_timer={
+        "timer_s": "none",
+        "live": "on",
+        "status": "done",
+        "pending": False,
+        "older": True,
+    },
+    unreadable={
+        "timer_s": 60,
+        "live": "unknown",
+        "status": "unknown",
+        "pending": True,
+    },
+)
+async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
+    r, timer_s, live, status, pending, older=False
+):
+    a = r.adapter
+    if older:
+        await r.input_on()
+        r.toggle()  # off at the panel, so its timer still stands
+    call = await r.arguments(timer_s=timer_s)
+    if live == "unknown":
+        r.tap.after[a.on] = lambda sim: r.tap.answers.update({a.input: [a.not_off[0]]})
+    data = (await r.tool("load_input_on", **call)).structured_content
+    r.tap.answers.clear()
+    op = r.app.journal.operations()[-1]
+    assert data["outputs"] == {"INPUT": live} and op["status"] == status
+    assert op["detail"]["service_timer"]["timer_s"] == timer_s
+    expected = data["op_id"] if pending else None
+    assert r.driver.timer.pending_op("INPUT") == expected
+    assert r.state.turned_on_by == {"INPUT": data["op_id"]}
+    assert not any("was found on" in notice for notice in r.state.notices)
+
+
+@cases(
+    absent={"identity": b"", "way": "load_input_off", "health": Health.ABSENT},
+    set_aside={"identity": None, "way": "bench_safe", "health": Health.QUARANTINED},
+)
+async def a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_works(
+    r, identity, way, health
+):
+    a = r.adapter
+    call = await r.arguments()
+    lost = {a.input: [b"", None], a.identify: [identity, None]}
+    r.tap.after[a.on] = lambda sim: r.tap.answers.update(lost)
+    failed = await r.tool("load_input_on", **call)
+    assert failed.is_error and f"next step: turn it off with {way}" in text(failed)
+    assert "INPUT is unknown and may be on" in text(failed)
+    assert r.state.health is health and r.sim.input_on
+    assert r.sent.count(a.on) == 1 and a.off not in r.sent
+    assert r.driver.timer.pending_op("INPUT") is not None
+    stopped = await r.tool(way)
+    assert not stopped.is_error and not r.sim.input_on, text(stopped)
+
+
+@cases(
+    on={"replies": ["on_reply"], "names": ("load_configure", "load_input_off")},
+    turned_on_meanwhile={
+        "replies": ["off_reply", "on_reply"],
+        "names": ("load_configure", "load_input_off"),
+    },
+    unknown={"replies": ["zero_level"], "names": ("load_status",)},
+)
+async def input_on_refuses_an_input_already_on_or_unknown_naming_the_way(
+    r, replies, names
+):
+    call = await r.arguments()
+    r.tap.answers[r.adapter.input] = [getattr(r.adapter, reply) for reply in replies]
+    refused = await r.tool("load_input_on", **call)
+    assert refused.is_error and all(name in text(refused) for name in names)
+    assert never_committed(r)
+
+
+@cases(
+    turn_on={"sends": lambda driver, ctx: driver._send_on(ctx)},
+    familys_turn_on={"sends": lambda driver, ctx: driver.send_on(ctx)},
+    levels={"sends": lambda driver, ctx: driver._write_levels(ctx, SET_BEFORE)},
+)
+async def nothing_energizing_goes_out_before_a_commit(r, sends):
+    def sequence(ctx):
+        with r.driver._sequence(ctx, "change"):
+            sends(r.driver, ctx)
+
+    with pytest.raises(Refused, match="commit"):
+        await r.submit(sequence, writes=True)
+    assert changes(r) == []
+
+
+@cases(
+    at_once={},
+    after_a_status={"between": lambda r: r.tool("load_status")},
+    after_a_direct_reading={"between": lambda r: r.direct(r.adapter.input)},
+    after_a_direct_identity={"between": lambda r: r.direct(r.adapter.identify)},
+    after_the_panel_was_handed_back={
+        "between": lambda r: r.tool("bench_release", instruments=["load"])
+    },
+    after_a_limits_raise={"between": lambda r: r.raise_amps(3)},
+    after_a_refused_setpoint={
+        "between": lambda r: r.tool("load_configure", setpoint=2, info=r.session),
+        "refused": True,
+    },
+)
+async def a_live_setpoint_change_inside_the_cover_needs_no_prompt(
+    r, between=None, refused=False
+):
+    await r.input_on()
+    if between is not None:
+        assert (await between(r)).is_error == refused
+    r.mark()
+    result = await r.tool("load_configure", setpoint=0.05)
+    assert not result.is_error, text(result)
+    assert result.structured_content == {"mode": "cc", "setpoint": 0.05, "notes": []}
+    assert changes(r) == [r.adapter.set_number["cc"].format("0.05")]
+    assert r.sim.input_on
+
+
+@cases(
+    mode={"answers": lambda a: {a.mode: [a.other_mode]}},
+    volts={"answers": lambda a: {a.levels["volts"]: [a.low_level]}},
+    amps={"answers": lambda a: {a.levels["amps"]: [a.low_level]}},
+    watts={"answers": lambda a: {a.levels["watts"]: [a.low_level]}},
+    zero_level={"answers": lambda a: {a.levels["amps"]: [a.zero_level]}},
+    unread_level={"answers": lambda a: {a.levels["amps"]: [a.local_reply]}},
+    short={"answers": lambda a: {a.short: [a.on_reply]}},
+    sense={"answers": lambda a: {a.sense: [a.on_reply]}},
+    program={"answers": lambda a: {a.program: [a.program_reply]}},
+    input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
+)
+async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved(
+    r, answers
+):
+    await r.input_on()
+    r.mark()
+    r.tap.answers.update(answers(r.adapter))
+    refused = await r.tool("load_configure", setpoint=0.05)
+    assert refused.is_error and "the approval has ended" in text(refused)
+    assert "load_input_off" in text(refused)
+    r.tap.answers.clear()
+    again = await r.tool("load_configure", setpoint=0.05)
+    assert again.is_error and "no approval in force" in text(again)
+    assert changes(r) == [] and r.sim.input_on
+
+
+@cases(
+    on_at_the_panel={"says": "no approval in force", "at_the_panel": True},
+    another_session={"says": "belongs to another session", "other": True},
+    another_mode={"says": "mode can't change", "change": {"mode": "cv"}},
+)
+async def a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way(
+    r, says, change=None, at_the_panel=False, other=False
+):
+    if at_the_panel:
+        r.toggle()
+    else:
+        await r.input_on()
+        await r.tool("bench_release", instruments=["load"])
+    r.mark()
+    session = r.other if other else r.session
+    arguments = change or {"setpoint": 0.05}
+    refused = await r.tool("load_configure", session, **arguments)
+    assert refused.is_error and says in text(refused), text(refused)
+    assert "load_input_off" in text(refused) and "load_input_on" in text(refused)
+    assert changes(r) == [] and r.sim.input_on
+
+
+async def _read_off(r):
+    r.toggle()
+    await r.tool("load_status")
+    r.toggle()
+
+
+async def _read_fails(r):
+    r.tap.answers[r.adapter.input] = [r.adapter.not_off[0]]
+    await r.tool("load_status")
+    r.tap.answers.clear()
+
+
+async def _turned_off(r, name):
+    await r.tool(name)
+    r.toggle()
+
+
+async def _identity_fails(r):
+    r.sim.serial = "7654321"
+    await r.direct(r.adapter.identify)
+    r.sim.serial = "1234567"
+
+
+async def _taken_back(r):
+    r.adapter.take_panel(r.sim)
+    await r.tool("load_status")
+    await r.tool("bench_reclaim", instruments=["load"])
+
+
+async def _deadline_passes(r):
+    # Keep the timer itself from turning the input off first.
+    r.driver.timer.claim_due = list
+    r.clock.sleep(600)
+
+
+@cases(
+    read_off={"ends": _read_off},
+    failed_read={"ends": _read_fails},
+    input_off={"ends": partial(_turned_off, name="load_input_off")},
+    bench_safe={"ends": partial(_turned_off, name="bench_safe")},
+    deadline={"ends": _deadline_passes},
+    reconnect={"ends": lambda r: r.unplug()},
+    failed_identity={"ends": _identity_fails},
+    takeover={"ends": _taken_back},
+)
+async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, ends):
+    await r.input_on()
+    await ends(r)
+    assert r.sim.input_on
+    r.mark()
+    refused = await r.tool("load_configure", setpoint=0.05)
+    # Only the refusal for want of a cover names the way to a new one.
+    assert refused.is_error and "load_preview_input_on" in text(refused), text(refused)
+    assert changes(r) == []
+
+
+async def the_trip_notice_follows_the_flags_and_only_a_prompted_input_on_clears_a_trip(
+    r,
+):
+    await r.input_on(mode="cv", setpoint=4, max_amps=0.15)
+    r.clock.sleep(2)  # the source gives up to 0.2 A, so the load trips
+    status = (await r.tool("load_status")).structured_content
+    assert status["input"] == "off" and status["trip_flags"]["ocp"]
+    assert any("OCP trip" in notice for notice in status["notices"])
+    assert not (await r.tool("load_input_off")).is_error
+    assert any("OCP trip" in notice for notice in r.state.notices)
+
+    call = await r.arguments()
+    assert any("Turning the input on clears that trip" in n for n in call["notes"])
+    assert not (await r.tool("load_input_on", **call)).is_error
+    assert not any("OCP trip" in notice for notice in r.state.notices)
+
+
+async def status_shows_the_timer_and_only_the_callers_cover(r):
+    result = await r.input_on(timer_s=60)
+    r.clock.sleep(20)
+    mine = (await r.tool("load_status")).structured_content
+    assert mine["timer"]["operation"] == result["op_id"]
+    assert mine["timer"]["deadline"] == result["deadline"]
+    assert 30 < mine["timer"]["seconds_left"] < 40 and not mine["timer"]["overdue"]
+    levels = {"volts": 5.5, "amps": 0.11, "watts": 0.605}
+    assert mine["cover"] == {"mode": "cc", "levels": levels}
+    theirs = (await r.tool("load_status", r.other)).structured_content
+    assert theirs["cover"] is None and theirs["timer"] is not None
+
+
+CHECKS = {}
+for _check in (
+    preview_proposes_every_argument_at_the_loads_step_and_writes_nothing,
+    preview_proposes_the_bench_limit_when_no_source_voltage_reads,
+    input_on_refuses_notes_that_differ_naming_the_right_lines,
+    input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope,
+    input_on_accepts_values_exactly_at_the_bounds,
+    input_on_refuses_unless_the_source_reads_a_step_under_max_volts,
+    input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on,
+    input_on_commits_then_writes_mode_setpoint_and_levels_then_turns_on_once,
+    a_readback_that_differs_stops_before_inp_1,
+    input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped,
+    input_on_journals_its_timer_and_settles_it_on_every_outcome,
+    a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_works,
+    input_on_refuses_an_input_already_on_or_unknown_naming_the_way,
+    nothing_energizing_goes_out_before_a_commit,
+    a_live_setpoint_change_inside_the_cover_needs_no_prompt,
+    a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved,
+    a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way,
+    the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover,
+    the_trip_notice_follows_the_flags_and_only_a_prompted_input_on_clears_a_trip,
+    status_shows_the_timer_and_only_the_callers_cover,
+):
+    for _case, _inputs in getattr(_check, "cases", {"": {}}).items():
+        _name = f"{_check.__name__}[{_case}]" if _case else _check.__name__
+        CHECKS[_name] = partial(_check, **_inputs)

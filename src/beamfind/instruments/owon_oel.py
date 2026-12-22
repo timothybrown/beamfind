@@ -173,6 +173,15 @@ class OwonOELFamily(LoadDriver):
     catalog_file = "owon_oel.json"
     family_label = "OWON OEL"
     checked_text = "an OEL1520 on firmware V1.5.0"
+    # Current and voltage trip at their level, not only above it, and it takes up to
+    # half a second (OEL1520, V1.5.0, 2026-12-21, one try each). Power held at its
+    # level for 5 s, though only in constant current was that tried, so a constant
+    # power setpoint may sit at its cap.
+    trip_time = "about half a second"
+    # One step may prove too small: with 0.100 A set, one reading about 0.3 s after
+    # the input turned on was 0.101 A (OEL1520, V1.5.0, 2026-12-21). Change it here
+    # alone if the bench shows that a turn-on trips.
+    cc_margin_steps = 1
     untested_sentence = (
         "Know how to stop the load at its panel, and watch it the first time its input"
         " turns on."
@@ -319,12 +328,15 @@ class OwonOELFamily(LoadDriver):
         self._check_value(parsed.form, parsed.args)
 
     def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
-        """Check every sender. The only input switch command available is off."""
+        """Check every sender. Off is always let through. On and the trip levels go
+        out only from an approved, committed turn-on."""
         self._check_value(form, args)
-        if form.wire == "INP" and args.get("state") != 0:
-            raise ToolError(f"{self.unit.name}_input_on isn't available yet.")
-        if form.wire in _LEVEL_SETS:
-            raise ToolError("Setting protection levels isn't available yet.")
+        if form.wire == "INP" and args.get("state") != 0 and self.energizing != "input":
+            raise ToolError(f"Only {self.unit.name}_input_on turns the input on.")
+        if form.wire in _LEVEL_SETS and self.energizing != "levels":
+            raise ToolError(
+                f"Only {self.unit.name}_input_on sets the protection levels."
+            )
         if form.wire in ("FUNC", "VOLT", "CURR", "RES", "POW") and (
             why := self.read_problem()
         ):
@@ -351,6 +363,15 @@ class OwonOELFamily(LoadDriver):
 
     def send_off(self, ctx: SequenceContext) -> None:
         ctx.send("input", {"state": 0})
+
+    def send_on(self, ctx: SequenceContext) -> None:
+        """This also clears a latched trip (the bench)."""
+        if ctx.op_id is None:
+            raise Refused("The input is turned on only after the call's commit.")
+        ctx.send("input", {"state": 1})
+
+    def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
+        ctx.send(_PROTECTION[quantity], {quantity: value})
 
     def read_mode(self, ctx: SequenceContext) -> Mode | None:
         """None for a missing reply or anything but a constant mode (P p. 15)."""

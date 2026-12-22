@@ -74,9 +74,14 @@ class Bench(Rig):
             return []
         return [e["op_id"] for e in json.loads(self.book.path.read_text())["ended"]]
 
-    async def input_on(self, timer_s=600, *, before_the_timer=lambda: None):
-        """Turn the input on as the class will: plan the timer, commit, record the
-        timer, turn on, read, and settle the timer whatever happened."""
+    async def input_on(self, timer_s=600):
+        op_id = (await super().input_on(timer_s=timer_s))["op_id"]
+        assert self.state.remote == "held"
+        return op_id
+
+    async def input_on_in_flight(self, before_the_timer, timer_s=600):
+        """A turn-on that a stop overtakes between its commit and its timer, and that
+        doesn't give way to it, as the class's own does."""
         driver, book = self.driver, self.book
 
         def sequence(ctx):
@@ -92,7 +97,7 @@ class Bench(Rig):
                     )
                     before_the_timer()
                     book.begin(op_id, plan)
-                    # The family refuses this command until a tool can send it.
+                    # The family lets this out only for the class's own turn-on.
                     with patch.object(driver, "check_wire", lambda form, args: None):
                         ctx.send("input", {"state": 1})
                     live, _ = driver._ask(ctx)
@@ -430,7 +435,7 @@ async def test_a_clean_stop_catches_an_input_on_that_was_in_flight(bench):
             committed.set()
             assert resume.wait(10)
 
-        call = asyncio.create_task(r.input_on(600, before_the_timer=pause))
+        call = asyncio.create_task(r.input_on_in_flight(pause))
         await wait_for(committed.is_set)
         r.mark()
         stopping = asyncio.create_task(stop(r))

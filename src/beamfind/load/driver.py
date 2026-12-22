@@ -2,18 +2,22 @@
 its input off. Families translate commands and replies (``hooks``)."""
 
 import inspect
+import json
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import AbstractContextManager, contextmanager
+from dataclasses import asdict, dataclass
 from functools import partial
-from math import isfinite
+from math import floor, isfinite
 from pathlib import Path
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.arming import LevelRange
 from beamfind.catalog.scpi import ParsedCommand
 from beamfind.config import ChannelLimit, ConfigError, UnitConfig
+from beamfind.cover import Cover, CoverBook
 from beamfind.effects import Effect
+from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -21,7 +25,6 @@ from beamfind.instruments.base import (
     OutputState,
     SafeReport,
     ToolError,
-    ToolResult,
     equipment_class,
     tool,
     tool_effects,
@@ -35,12 +38,30 @@ from beamfind.limit_changes import (
     yield_to_turn_off,
 )
 from beamfind.limits import ChannelPolicy, LimitsError, classify
+from beamfind.load.approval import (
+    COVER_REASONS,
+    DEFAULT_TIMER_S,
+    GRANT_SLACK_S,
+    Approved,
+    Levels,
+    clipped,
+    clock_text,
+    grant_notes,
+    highest_setpoint,
+    input_on_notes,
+    proposed_amps,
+    proposed_volts,
+    source_problem,
+    step_of,
+    trip_levels,
+)
 from beamfind.load.hooks import LoadHooks
 from beamfind.load.limits import (
     INPUT,
     LIMITS_WORDS,
     LOAD_LIMITS,
     LoadModelRow,
+    _exact,
     bound,
     checked_setpoint,
     limit_line,
@@ -48,23 +69,37 @@ from beamfind.load.limits import (
     rating_problems,
 )
 from beamfind.load.types import (
+    MIN_TIMER_S,
     MODES,
     QUANTITIES,
     TRIPS,
     ConfigureArgs,
     ConfigureResult,
     InputOffArgs,
+    InputOnArgs,
+    InputOnResult,
     LimitTables,
     LoadLimitsResult,
     LoadStatus,
     LowerArgs,
-    NoArgs,
+    Measurements,
+    Mode,
+    PreviewInputOnArgs,
+    PreviewInputOnResult,
     RaiseArgs,
+    Setpoint,
     StatusArgs,
 )
-from beamfind.service_timer import OffMark, TimerBook, TimerHooks
+from beamfind.service_timer import (
+    OffMark,
+    TimerBook,
+    TimerHooks,
+    TimerPlan,
+    TimerStopped,
+)
 from beamfind.transports.base import (
     AmbiguousIO,
+    DeadlineExceeded,
     DeviceGone,
     Transport,
     TransportError,
@@ -77,6 +112,7 @@ from beamfind.workers import (
     Cancelled,
     Health,
     Priority,
+    Refused,
     SequenceContext,
     TurnOffFirst,
     UnitState,
@@ -92,13 +128,33 @@ NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
+PANEL_HAS_CONTROL = (
+    "The panel has control. Use bench_reclaim to let Beamfind read the load"
+    " again or bench_safe to turn it off."
+)
 
 # What a sequence is for, which decides how it takes and leaves remote control.
-type Purpose = Literal["stop", "write", "read", "query"]
+type Purpose = Literal["stop", "write", "change", "read", "query"]
 
 
 def _described(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
+
+
+class Unconfirmed(ToolError):
+    """The turn-on went out and then the link failed, so the input is unknown."""
+
+
+@dataclass(frozen=True)
+class TurnOn:
+    """A turn-on that passed every check, as its commit approves it."""
+
+    mode: Mode
+    setpoint: float
+    step: float  # the setpoint's
+    levels: Levels
+    plan: TimerPlan
+    clears: list[str]  # the trip flags that turning on clears
 
 
 @equipment_class
@@ -137,6 +193,9 @@ class LoadDriver(LoadHooks, Driver):
     # and whether the stop found a takeover that it hasn't reported yet.
     _was_held = False
     _unreported = False
+    # A cover whose input is being read again, and the sequence reading it. Only a
+    # reading of on in that sequence puts it back (``_record``).
+    _aside: tuple[SequenceContext, Cover[Approved]] | None = None
 
     @classmethod
     def check_class(cls) -> None:
@@ -153,6 +212,11 @@ class LoadDriver(LoadHooks, Driver):
             raise TypeError("a load's panel can take control back: set local_key")
         if not all(isinstance(row, LoadModelRow) for row in cls.models):
             raise TypeError("models must contain LoadModelRow entries")
+        if not getattr(cls, "trip_time", "") or getattr(cls, "cc_margin_steps", 0) < 1:
+            raise TypeError(
+                "set trip_time in words, and cc_margin_steps to 1 or more, since a load"
+                " may trip at its current level"
+            )
         for name in LoadHooks.__abstractmethods__:
             method = inspect.getattr_static(cls, name)
             if (
@@ -238,6 +302,10 @@ class LoadDriver(LoadHooks, Driver):
             policies = {INPUT: self.policy(INPUT)}
         return [limit_line(policy, self.row) for policy in policies.values()]
 
+    def grant_notes(self, ranges: Mapping[str, ChannelLimit]) -> list[str]:
+        policy, name = self.policy(INPUT), self.unit.name
+        return grant_notes(self._rated(), policy, ranges[INPUT], name, self.trip_time)
+
     def _change_line(
         self, before: Mapping[str, ChannelPolicy], after: Mapping[str, ChannelPolicy]
     ) -> str:
@@ -301,10 +369,58 @@ class LoadDriver(LoadHooks, Driver):
             )
         self._notice(ctx, f"{self.unit.name} protection in {field}", detail)
 
-    def _record(self, ctx: SequenceContext, live: OutputState) -> None:
-        """Store the input's latest reading, or "unknown" before each new one. The
-        snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
-        another thread never sees half a change."""
+    # The cover: what an approved turn-on lets its session change without asking. The
+    # book judges a reconnect, bench_safe, the deadline and the grant. The class ends
+    # it on everything that it sees itself.
+
+    def _cover_book(self) -> CoverBook[Approved]:
+        book = self.__dict__.get("_book_of_covers")
+        if book is None:
+            book = self.__dict__["_book_of_covers"] = CoverBook[Approved](COVER_REASONS)
+        return book
+
+    def _end_cover(self) -> None:
+        self._aside = None
+        self._cover_book().end()
+
+    def _set_cover_aside(self, ctx: SequenceContext) -> None:
+        """Before a read that the cover depends on. Unless its answer puts the cover
+        back, in this sequence, the cover has ended."""
+        cover = self._cover_book().covers.get(INPUT)
+        kept = self._aside if self._aside and self._aside[0] is ctx else None
+        self._end_cover()
+        self._aside = kept if cover is None else (ctx, cover)
+
+    def _put_cover_back(self, ctx: SequenceContext) -> None:
+        aside, self._aside = self._aside, None
+        if aside is not None and aside[0] is ctx:
+            self._cover_book().covers.setdefault(INPUT, aside[1])
+
+    def _usable_cover(
+        self, ctx: SequenceContext, arming: object | None
+    ) -> tuple[Cover[Approved] | None, str]:
+        """The caller's cover if it may still be used, else None and why not."""
+        return self._cover_book().usable(
+            ctx,
+            INPUT,
+            arming,
+            name=self.unit.name,
+            clock=None if self.timer is None else self.timer.clock,
+        )
+
+    def _record(
+        self, ctx: SequenceContext, live: OutputState, *, asking: bool = False
+    ) -> None:
+        """Store the input's latest reading, or "unknown" before each new one
+        (``asking``). Any reading but on ends the cover. The snapshot and
+        ``turned_on_by`` are replaced, never changed, so a reader on another thread
+        never sees half a change."""
+        if asking:
+            self._set_cover_aside(ctx)
+        elif live == "on":
+            self._put_cover_back(ctx)
+        else:
+            self._end_cover()
         observed = time.time()
         pending = self.timer.pending_op(INPUT) if self.timer else None
         timer_on = pending is not None if self.timer else None
@@ -315,13 +431,13 @@ class LoadDriver(LoadHooks, Driver):
         ctx.unit.snapshot_at = observed
         if live == "off":
             ctx.unit.turned_on_by = {}
-        elif live == "on" and pending is not None:
+        elif live == "on" and pending and INPUT not in ctx.unit.turned_on_by:
             # A new connection forgets what turned the input on. Its timer doesn't.
             ctx.unit.turned_on_by = {INPUT: pending}
         self._notice(
             ctx,
             f"{self.unit.name} {INPUT} was found on",
-            ". Beamfind didn't turn it on."
+            ". Beamfind has no record of turning it on since it last connected."
             if live == "on" and INPUT not in ctx.unit.turned_on_by
             else None,
         )
@@ -329,18 +445,26 @@ class LoadDriver(LoadHooks, Driver):
     def _ask(self, ctx: SequenceContext) -> tuple[OutputState, bool]:
         """Read the input afresh: its state, and whether the load answered as it
         does in local. ``observe_reply`` stores a reading that comes."""
-        self._record(ctx, "unknown")
-        reply = self.read_input(ctx)
+        self._record(ctx, "unknown", asking=True)
+        try:
+            reply = self.read_input(ctx)
+        except BaseException:
+            self._end_cover()
+            raise
         if reply is None:
+            self._end_cover()
             return "unknown", False
         return self.input_state(reply), self.found_local(reply)
 
     def before_query(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
         # From here the next reply belongs to the direct query, not the takeover check.
         self._direct_query = True
-        # A direct reading replaces the input's, even if it fails.
+        # A direct reading replaces the input's, even if it fails, and an identity
+        # check that fails leaves nothing known.
         if self.reads_input(parsed.entry.id):
-            self._record(ctx, "unknown")
+            self._record(ctx, "unknown", asking=True)
+        elif parsed.entry.id == IDN_ENTRY:
+            self._set_cover_aside(ctx)
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
         if entry_id == IDN_ENTRY:
@@ -367,6 +491,7 @@ class LoadDriver(LoadHooks, Driver):
                 next_step=f"read the load again with {self.unit.name}_status",
             )
         if entry_id == IDN_ENTRY:
+            self._put_cover_back(ctx)
             return
         # Every reading of the input, the class's own and direct ones, is the latest.
         if self.reads_input(entry_id):
@@ -389,6 +514,16 @@ class LoadDriver(LoadHooks, Driver):
                 # Finding it in local is no takeover then.
                 ctx.record_remote("local")
         self._withdraw_panel_notice(ctx)
+        return identity
+
+    def _recheck_identity(self, ctx: SequenceContext) -> Identity:
+        """``identify`` again on this connection. The cover it ends goes on if the same
+        load answers."""
+        cover = self._cover_book().covers.get(INPUT)
+        before, generation = ctx.unit.identity, ctx.unit.generation
+        identity = self.identify(ctx)
+        if cover and identity == before and ctx.unit.generation == generation:
+            self._cover_book().covers[INPUT] = cover
         return identity
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -448,6 +583,7 @@ class LoadDriver(LoadHooks, Driver):
 
         This runs once the sequence is over, so a stop has sent all that it can. With
         another one waiting, nothing is asked and the load is set aside."""
+        self._end_cover()
         if ctx.unit.identity is not None:  # a lost reply to *IDN? takes it away
             if ctx.turn_off_waiting:
                 return Health.QUARANTINED
@@ -492,7 +628,8 @@ class LoadDriver(LoadHooks, Driver):
         a direct query's sequence sets it too."""
         self._named = ctx, purpose
         try:
-            with self.write_sequence(ctx, turning_off=purpose != "write"):
+            reads = purpose not in ("write", "change")
+            with self.write_sequence(ctx, turning_off=reads):
                 yield
         finally:
             self._named = self._framing = None
@@ -507,6 +644,8 @@ class LoadDriver(LoadHooks, Driver):
         - Every other sequence first checks that a load Beamfind left in remote is
           still there (``_still_remote``). If not, nothing takes it back.
         - A **write** then needs remote and an input that reads off.
+        - A **change** needs remote, and judges the input's reading (``_checked``)
+          for itself.
         - A **read** needs remote too, except where the user has the panel.
         - A direct **query** never takes remote.
 
@@ -527,9 +666,10 @@ class LoadDriver(LoadHooks, Driver):
             if ctx.unit.remote != "held":
                 self._enter(ctx)
             return []
-        if purpose == "write" and ctx.remote_hold() == "taken_back":
+        writes = purpose in ("write", "change")
+        if writes and ctx.remote_hold() == "taken_back":
             self._refuse_taken_back(ctx)
-        if purpose == "write" and (why := self.read_problem()):
+        if writes and (why := self.read_problem()):
             raise ToolError(why, unit=self.unit.name)
         held = ctx.unit.remote == "held"
         if held and not self._still_remote(ctx):
@@ -538,11 +678,13 @@ class LoadDriver(LoadHooks, Driver):
             self._refuse_taken_back(ctx)
         if not held and purpose != "query":
             self._enter(ctx)
-            if purpose == "write" and ctx.remote_hold() == "held":
+            if writes and ctx.remote_hold() == "held":
                 # bench_status shows a reading only if the hold was on record before it.
                 ctx.record_remote("held")
+        if writes and not held:
+            self._checked = self._ask(ctx)[0]
         if purpose == "write":
-            self._require_off(self._ask(ctx)[0] if not held else self._checked)
+            self._require_off(self._checked)
         return []
 
     def end_write(self, ctx: SequenceContext) -> None:
@@ -555,7 +697,7 @@ class LoadDriver(LoadHooks, Driver):
         if not (entered or stop):
             return
         self._report_found(ctx)  # it decides who gets the panel
-        may_keep = self._was_held if stop else self._purpose == "write"
+        may_keep = self._was_held if stop else self._purpose in ("write", "change")
         if may_keep and ctx.remote_hold() == "held":
             ctx.record_remote("held")
         else:
@@ -594,8 +736,9 @@ class LoadDriver(LoadHooks, Driver):
     def _report_local(
         self, ctx: SequenceContext, *, remote: Literal["local", "unknown"] = "local"
     ) -> None:
-        """Report a takeover, which ends the leases and grants on the load. It can
-        wait on the disk."""
+        """Report a takeover, which ends the cover, and the leases and grants on the
+        load. It can wait on the disk."""
+        self._end_cover()
         ctx.report_takeover("a read was answered as in local", remote=remote)
         # The worker's notice says that the user took the panel back, and how. In a
         # bench_safe it is written once the stop has answered, so it keeps those words.
@@ -645,7 +788,7 @@ class LoadDriver(LoadHooks, Driver):
     def _read_now(self, ctx: SequenceContext) -> OutputState:
         """The input now, taking remote for the read where that is allowed. While
         the user has the panel it is unknown."""
-        self._record(ctx, "unknown")
+        self._record(ctx, "unknown", asking=True)
         if self.read_problem() or ctx.remote_hold() == "taken_back":
             return "unknown"
         with self._sequence(ctx, "read"):
@@ -758,6 +901,7 @@ class LoadDriver(LoadHooks, Driver):
         A takeover is only remembered until the turn-off has been read back. Reporting
         it saves the leases and writes the journal, and the turn-off waits for
         neither. It is reported once, even by a stop that fails partway."""
+        self._end_cover()  # whatever comes of the turn-off, the approval is over
         unit = self.unit.name
         transport = ctx.transport
         if transport is None:
@@ -946,16 +1090,11 @@ class LoadDriver(LoadHooks, Driver):
 
     # The other tools
 
-    def _not_yet(self, name: str) -> NoReturn:
-        unit = self.unit.name
-        raise ToolError(
-            f"{unit}_{name} isn't available yet, so nothing was sent.",
-            unit=unit,
-            next_step=f"{unit}_input_off and bench_safe work",
-        )
-
     def _status(
-        self, ctx: SequenceContext, after: LimitTables | None = None
+        self,
+        ctx: SequenceContext,
+        after: LimitTables | None = None,
+        arming: object | None = None,
     ) -> LoadStatus:
         identity = ctx.unit.identity
         assert identity is not None
@@ -968,18 +1107,14 @@ class LoadDriver(LoadHooks, Driver):
             change=self._proposed_change(after) if after is not None else None,
         )
         result = empty.model_copy()
-        self._record(ctx, "unknown")
-        panel = (
-            "The panel has control. Use bench_reclaim to let Beamfind read the load"
-            " again or bench_safe to turn it off."
-        )
+        self._record(ctx, "unknown", asking=True)
         result.input_reason = self.read_problem()
         if ctx.remote_hold() == "taken_back":
-            result.input_reason = panel
+            result.input_reason = PANEL_HAS_CONTROL
         if result.input_reason is None:
             with self._sequence(ctx, "read"):
                 if ctx.remote_hold() == "taken_back":
-                    result.input_reason = panel
+                    result.input_reason = PANEL_HAS_CONTROL
                 else:
                     try:
                         with ctx.optional_io([]):
@@ -997,6 +1132,11 @@ class LoadDriver(LoadHooks, Driver):
             self._record_trips(ctx, result.trip_flags)
             for field, value in result.levels.items():
                 self._record_level(ctx, field, value)
+        if self.timer is not None:
+            result.timer = self.timer.view(INPUT)
+        cover, _ = self._usable_cover(ctx, arming)
+        if cover is not None:
+            result.cover = asdict(cover.envelope)
         result.notices = [*ctx.unit.notices, *self.limit_notices()]
         if ctx.frozen_notice:
             result.notices.append(ctx.frozen_notice)
@@ -1025,21 +1165,213 @@ class LoadDriver(LoadHooks, Driver):
         """Read the load's input, mode, setpoint, readings, protection levels and timer.
         Reading takes remote control, which can interrupt someone at the panel.
         Null readings are unknown. Setpoints are in amps (cc), volts (cv),
-        ohms (cr) and watts (cp). Timer information isn't available yet.
+        ohms (cr) and watts (cp). timer is the pending turn-off: its deadline, the
+        seconds left and whether it is overdue. cover is what this session may
+        change the setpoint within without asking.
         To preview a limits raise, give after with volts, amps and watts for
         INPUT. Copy the returned change line exactly into the raise."""
         unit = self.unit.name
         return await call.app.workers[unit].submit(
-            lambda ctx: self._status(ctx, args.after),
+            lambda ctx: self._status(ctx, args.after, call.app.arming),
             label=f"{unit}_status",
             authority=call.authority,
             writes=False,
             deadline_s=10,
         )
 
-    def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
-        check = f"check what the load holds with {self.unit.name}_status"
-        with self._sequence(ctx, "write"):
+    # Settings. Each is read back in the sequence that sends it.
+
+    def _check(self) -> str:
+        return f"check what the load holds with {self.unit.name}_status"
+
+    def _write_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        self.set_mode(ctx, mode)
+        actual = self.read_mode(ctx)
+        self.check_set(ctx)
+        if actual != mode:
+            why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
+            if (
+                actual is not None
+                and not ctx.turn_off_waiting
+                and self.read_short(ctx) == "on"
+            ):
+                why += " Mode change not applied: SHORT is on; turn it off at the panel first."
+            raise ToolError(why, next_step=self._check())
+
+    def _write_setpoint(
+        self, ctx: SequenceContext, mode: Mode, value: float, step: float
+    ) -> float:
+        """Send a checked setpoint for the active mode, and return its read-back."""
+        self.set_setpoint(ctx, mode, value)
+        readback = self.read_setpoint(ctx, mode)
+        self.check_set(ctx)
+        if readback is None or not matches(value, readback, step):
+            shown = readback if readback is not None else "unknown"
+            raise ToolError(
+                f"Requested {mode} setpoint {_exact(value)}. The load's {mode}"
+                f" setpoint now reads {shown}.",
+                next_step=self._check(),
+            )
+        return readback
+
+    def _write_levels(self, ctx: SequenceContext, levels: Levels) -> Levels:
+        """Send the three trip levels, with the input off, and return them as read
+        back. One that reads 0 or nothing never matches."""
+        with self._energizing(ctx, "levels"):
+            for quantity in QUANTITIES:
+                self.set_level(ctx, quantity, getattr(levels, quantity))
+        found = self.read_levels(ctx)
+        self.check_set(ctx)
+        if wrong := self._level_problem(found, levels):
+            raise ToolError(f"{wrong}.", next_step=self._check())
+        return Levels(**found)
+
+    def _level_problem(
+        self, found: Mapping[str, float | None], approved: Levels
+    ) -> str | None:
+        """The first trip level that doesn't read as approved, or None."""
+        row = self._rated()
+        for quantity in QUANTITIES:
+            wanted, level = getattr(approved, quantity), found[quantity]
+            if not level or not matches(wanted, level, step_of(row, quantity)):
+                reads = "unknown" if level is None else _exact(level)
+                return (
+                    f"The protection level in {quantity} reads {reads}, not the"
+                    f" approved {_exact(wanted)}"
+                )
+        return None
+
+    def _panel_problem(self, ctx: SequenceContext) -> str | None:
+        """What is set at the panel that no input may be on with, or that can't be
+        read, with the way out. None if all three read as they must."""
+        program = self.read_test_program(ctx)
+        if program != "normal":
+            if program is None:
+                return "The test program couldn't be read. Check it at the panel."
+            return (
+                f"The {program} test program is selected, and turning the input on"
+                " would start it. Select the normal mode at the panel."
+            )
+        for what, state in (
+            ("SHORT", self.read_short(ctx)),
+            ("Remote sense", self.read_remote_sense(ctx)),
+        ):
+            if state == "on":
+                return f"{what} is on. Turn it off at the panel."
+            if state != "off":
+                return f"{what} couldn't be read. Check it at the panel."
+        return None
+
+    def _approved_setpoint(
+        self, mode: Mode, value: Setpoint, levels: Levels
+    ) -> tuple[float, float]:
+        """A setpoint that these trip levels allow, and its step. In cp the cap itself
+        is allowed: a load that trips there turns itself off, which is safe."""
+        row, why = self._rated(), ""
+        highest = highest_setpoint(row, levels, mode, self.cc_margin_steps)
+        if mode == "cc":
+            why = (
+                f" A load may trip at its current level, {_exact(levels.amps)} A here, so"
+                f" {_exact(highest)} A is the highest setpoint that works."
+            )
+        return checked_setpoint(
+            row, self.policy(INPUT), mode, value, highest=highest, why=why
+        )
+
+    def _way_back_on(self) -> str:
+        unit = self.unit.name
+        return (
+            f"turn it off with {unit}_input_off, then get a new approval with"
+            f" {unit}_preview_input_on and {unit}_input_on"
+        )
+
+    def _require_cover(self, ctx: SequenceContext, arming: object | None) -> Approved:
+        cover, why = self._usable_cover(ctx, arming)
+        if cover is None:
+            raise ToolError(
+                f"{self.unit.name} {INPUT} is on and {why}, so nothing was changed.",
+                unit=self.unit.name,
+                next_step=self._way_back_on(),
+            )
+        return cover.envelope
+
+    def _surprise(self, ctx: SequenceContext, approved: Approved) -> str | None:
+        """What the load holds that its approval doesn't, or that can't be read: with
+        nobody holding it, someone at the panel can change anything."""
+        mode = self.read_mode(ctx)
+        if mode != approved.mode:
+            return (
+                f"The mode reads {mode or 'unknown'}, not the approved {approved.mode}."
+            )
+        if problem := self._panel_problem(ctx):
+            return problem
+        if wrong := self._level_problem(self.read_levels(ctx), approved.levels):
+            return f"{wrong}."
+        if sample := self.read_measurements(ctx):
+            self._record_trips(ctx, sample.trip_flags)
+        return None
+
+    def _change_live(
+        self, ctx: SequenceContext, args: ConfigureArgs, arming: object | None
+    ) -> ConfigureResult:
+        """Change the setpoint while the input is on, under the caller's cover.
+
+        A request that the cover doesn't allow is refused, and the cover stands.
+        Anything the load holds that wasn't approved ends it. The input is read last,
+        so that nothing else read here can be newer."""
+        unit = self.unit.name
+        approved = self._require_cover(ctx, arming)
+        if args.mode not in (None, approved.mode):
+            raise ToolError(
+                f"{unit} {INPUT} is on in {approved.mode}, so its mode can't change: it"
+                " would go live at the new mode's stored setpoint.",
+                unit=unit,
+                next_step=self._way_back_on(),
+            )
+        if args.setpoint is None:
+            raise ToolError(f"{unit} is in {approved.mode} already. Give a setpoint.")
+        value, step = self._approved_setpoint(
+            approved.mode, args.setpoint, approved.levels
+        )
+        try:
+            with ctx.optional_io([]):
+                surprise = self._surprise(ctx, approved)
+                live, local = self._ask(ctx)
+        except TurnOffFirst:
+            raise ToolError("A turn-off is waiting. No setpoint was sent.") from None
+        if local:
+            self._report_local(ctx)
+            self._refuse_taken_back(ctx)
+        if self._heard_reply(ctx):
+            surprise = "An unexpected reply made the readings uncertain."
+        if surprise is None and live != "on":
+            surprise = f"{INPUT} now reads {live}."
+        if surprise is not None:
+            self._end_cover()
+            raise ToolError(
+                f"{surprise} No setpoint was sent, and the approval has ended.",
+                unit=unit,
+                next_step=self._way_back_on(),
+            )
+        self._require_cover(ctx, arming)  # it can have ended during those reads
+        if ctx.turn_off_waiting:
+            raise ToolError("A turn-off is waiting. No setpoint was sent.")
+        try:
+            readback = self._write_setpoint(ctx, approved.mode, value, step)
+        except BaseException as error:
+            self._end_cover()
+            error.add_note(f"The approval has ended: {self._way_back_on()}.")
+            raise
+        return ConfigureResult(mode=approved.mode, setpoint=readback)
+
+    def _configure(
+        self, ctx: SequenceContext, args: ConfigureArgs, arming: object | None
+    ) -> ConfigureResult:
+        check = self._check()
+        with self._sequence(ctx, "change"):
+            if self._checked == "on":
+                return self._change_live(ctx, args, arming)
+            self._require_off(self._checked)
             if ctx.turn_off_waiting:
                 raise ToolError("A turn-off is waiting. No settings were sent.")
             mode = args.mode or self.read_mode(ctx)
@@ -1057,18 +1389,7 @@ class LoadDriver(LoadHooks, Driver):
                 self._require_off("unknown")
 
             if args.mode is not None:
-                self.set_mode(ctx, mode)
-                actual = self.read_mode(ctx)
-                self.check_set(ctx)
-                if actual != mode:
-                    why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
-                    if (
-                        actual is not None
-                        and not ctx.turn_off_waiting
-                        and self.read_short(ctx) == "on"
-                    ):
-                        why += " Mode change not applied: SHORT is on; turn it off at the panel first."
-                    raise ToolError(why, next_step=check)
+                self._write_mode(ctx, mode)
             readback = None
             if setting is not None:
                 if ctx.turn_off_waiting:
@@ -1076,17 +1397,7 @@ class LoadDriver(LoadHooks, Driver):
                         f"A turn-off is waiting. The mode reads {mode}. No setpoint was sent.",
                         next_step=check,
                     )
-                value, step = setting
-                self.set_setpoint(ctx, mode, value)
-                readback = self.read_setpoint(ctx, mode)
-                self.check_set(ctx)
-                if not matches(value, readback, step):
-                    shown = readback if readback is not None else "unknown"
-                    raise ToolError(
-                        f"Requested {mode} setpoint {args.setpoint}. The load's {mode}"
-                        f" setpoint now reads {shown}.",
-                        next_step=check,
-                    )
+                readback = self._write_setpoint(ctx, mode, *setting)
             return ConfigureResult(mode=mode, setpoint=readback)
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
@@ -1094,42 +1405,548 @@ class LoadDriver(LoadHooks, Driver):
         self, call: CallContext, args: ConfigureArgs
     ) -> ConfigureResult:
         """Change the load's mode or setpoint.
-        The input must read off. Give a mode, a setpoint for the active mode,
-        or both to change mode first. Use a plain decimal in amps (cc), volts
-        (cv), ohms (cr) or watts (cp). Each change is read back. Taking remote
-        control can interrupt someone at the panel."""
+        With the input off, give a mode, a setpoint for the active mode, or both to
+        change mode first. With it on, only the setpoint can change, and only
+        inside what the user approved for this session at input_on. Use a plain
+        decimal in amps (cc), volts (cv), ohms (cr) or watts (cp). Each change is
+        read back. Taking remote control can interrupt someone at the panel."""
         if args.mode is None and args.setpoint is None:
             raise ToolError("Give a mode, a setpoint or both.")
         unit = self.unit.name
         return await call.app.workers[unit].submit(
-            lambda ctx: self._configure(ctx, args),
+            lambda ctx: self._configure(ctx, args, call.app.arming),
             label=f"{unit}_configure",
             authority=call.authority,
             writes=True,
             deadline_s=10,
         )
 
+    # Turning on
+
+    def _timer_problem(self) -> str | None:
+        """Why no turn-on runs: with no timer loop, nothing would turn the input off
+        at its deadline."""
+        unit = self.unit.name
+        if self.timer is None:
+            return (
+                f"{unit}'s service timer isn't running. Restart the Beamfind service."
+            )
+        if self.timer.is_stopped():
+            return (
+                f"{unit}'s service timer has stopped, so the input can't be turned on"
+                f" until the service restarts. Check that it is off with {unit}_input_off"
+                " or bench_safe first, then use bench_restart."
+            )
+        return None
+
+    @contextmanager
+    def _energizing(
+        self, ctx: SequenceContext, what: Literal["levels", "input"]
+    ) -> Iterator[None]:
+        """Let the family send one of the commands that it otherwise refuses. Only a
+        sequence that has committed gets it."""
+        if ctx.op_id is None:
+            raise Refused(f"{what} can be sent only after this call's commit")
+        self.energizing = what
+        try:
+            yield
+        finally:
+            self.energizing = None
+
+    def _send_on(self, ctx: SequenceContext) -> None:
+        """The one way to turn the input on, once. ``ctx.send`` doesn't itself refuse
+        an energizing command that was never committed, so ``_energizing`` does."""
+        with self._energizing(ctx, "input"):
+            self._record(ctx, "unknown")  # until it is read again
+            self.send_on(ctx)
+
+    def _notes_for(
+        self,
+        mode: Mode,
+        setpoint: float,
+        levels: Levels,
+        timer_s: float | str,
+        clears: list[str],
+    ) -> list[str]:
+        row, policy = self._rated(), self.policy(INPUT)
+        return input_on_notes(
+            row, policy, mode, setpoint, levels, timer_s, clears, self.trip_time
+        )
+
+    def _latched(self, sample: Measurements | None) -> list[str]:
+        """The trip flags that read set. One that can't be read refuses the turn-on,
+        since nobody could be told whether it clears a trip."""
+        flags = sample.trip_flags if sample is not None else dict.fromkeys(TRIPS)
+        if any(state is None for state in flags.values()):
+            raise ToolError(
+                "The load's trip flags couldn't be read.", next_step=self._check()
+            )
+        return [flag for flag, state in flags.items() if state]
+
+    def _ready_to_turn_on(self, ctx: SequenceContext, args: InputOnArgs) -> TurnOn:
+        """Read everything that the approval depends on, and refuse what it doesn't
+        allow. Nothing the call asks for is sent here. The input is read last."""
+        unit = self.unit.name
+        self._refuse_not_off(self._checked)
+        if problem := self._timer_problem():
+            raise ToolError(problem, unit=unit)
+        row, policy = self._rated(), self.policy(INPUT)
+        levels = trip_levels(row, policy, args.max_volts, args.max_amps, name=unit)
+        setpoint, step = self._approved_setpoint(args.mode, args.setpoint, levels)
+        if problem := self._panel_problem(ctx):
+            raise ToolError(f"{problem} The input wasn't turned on.", unit=unit)
+        sample = self.read_measurements(ctx)
+        clears = self._latched(sample)
+        self._record_trips(ctx, sample.trip_flags)
+        if clears and ctx.authority.route != "prompt":
+            raise ToolError(
+                "The load has tripped, and turning the input on would clear that. A"
+                " grant doesn't cover it.",
+                unit=unit,
+                next_step=f"call {unit}_input_on directly, so the user sees the trip",
+            )
+        if problem := source_problem(row, levels, sample.volts):
+            raise ToolError(
+                problem, unit=unit, next_step=f"{unit}_preview_input_on proposes one"
+            )
+        notes = self._notes_for(args.mode, setpoint, levels, args.timer_s, clears)
+        shown = json.dumps(notes, ensure_ascii=False)
+        mismatch = (
+            "notes must be these lines, word for word and in this order, which the"
+            f" user sees in the prompt: {shown}"
+        )
+        if problem := checked_text_problem(args.notes, notes, mismatch=mismatch):
+            raise ToolError(
+                problem, next_step=f"copy them from {unit}_preview_input_on"
+            )
+        live, local = self._ask(ctx)
+        if local:
+            self._report_local(ctx)
+            self._refuse_taken_back(ctx)
+        if self._heard_reply(ctx):
+            live = "unknown"
+            self._record(ctx, live)
+        self._refuse_not_off(live)
+        try:
+            # The one reading of the clock: the timer's deadline, the cover's and the
+            # check right before the turn-on.
+            plan = self.timer.plan([INPUT], args.timer_s)
+        except TimerStopped:
+            raise ToolError(self._timer_problem(), unit=unit) from None
+        return TurnOn(args.mode, setpoint, step, levels, plan, clears)
+
+    def _refuse_not_off(self, live: OutputState | None) -> None:
+        if live == "on":
+            unit = self.unit.name
+            raise ToolError(
+                f"{unit} {INPUT} is on already, so nothing was changed.",
+                unit=unit,
+                next_step=(
+                    f"{unit}_configure changes its setpoint under this session's"
+                    f" approval, and {unit}_input_off turns it off"
+                ),
+            )
+        self._require_off(live)
+
+    def _why_not_now(self, ctx: SequenceContext, plan: TimerPlan, epoch: int) -> str:
+        """The checks right before the turn-on, empty if it may go: the paced writes
+        since the commit take a while. ``optional_io`` adds one more check, for a
+        turn-off that is waiting."""
+        if self.timer.expired(plan):
+            return "the timer's deadline passed"
+        if self.timer.is_stopped():
+            return "the service timer stopped"
+        if ctx.unit.safe_epoch != epoch:
+            return "bench_safe ran"
+        return ""
+
+    def _set_up_and_send(
+        self, ctx: SequenceContext, on: TurnOn, epoch: int
+    ) -> Levels | FailedRaise:
+        """After the commit: the mode first, since a load can drop a setpoint for
+        another mode, then the setpoint, the trip levels and the turn-on. A waiting
+        turn-off goes before each of them. Return the levels as read back, or the
+        failure if the turn-on never went out."""
+        done: list[str] = []
+        sending = False
+        next_step = f"{self.unit.name}_preview_input_on proposes a new call"
+        try:
+            with ctx.optional_io([]):
+                self._write_mode(ctx, on.mode)
+                done.append(f"mode {on.mode}")
+                self._write_setpoint(ctx, on.mode, on.setpoint, on.step)
+                done.append(f"setpoint {_exact(on.setpoint)}")
+                levels = self._write_levels(ctx, on.levels)
+                done.append(f"trip levels {levels}")
+                why = self._why_not_now(ctx, on.plan, epoch)
+                if not why:
+                    sending = True
+                    self._send_on(ctx)
+                    return levels
+        # Each of these was raised before the command it stopped went out.
+        except TurnOffFirst:
+            why = "a turn-off was waiting"
+        except ToolError as error:
+            why, next_step = error.what, error.next_step or next_step
+        except (Refused, DeadlineExceeded) as error:
+            why = str(error)
+        except TransportError as error:
+            if sending:
+                raise self._unconfirmed(error) from error
+            error.add_note("The turn-on was never sent.")
+            raise
+        ctx.set_outcome("failed", {"reason": why, "set": done})
+        return FailedRaise(
+            ToolError(
+                f"The input wasn't turned on: {why.rstrip('.')}."
+                f" Set before that: {', '.join(done) or 'nothing'}.",
+                unit=self.unit.name,
+                next_step=next_step,
+            )
+        )
+
+    def _unconfirmed(self, error: TransportError) -> Unconfirmed:
+        return Unconfirmed(
+            "The turn-on was sent, but the link failed before the load confirmed it"
+            f" ({_described(error)}). {INPUT} is unknown and may be on.",
+            unit=self.unit.name,
+        )
+
+    def _confirm_on(
+        self,
+        ctx: SequenceContext,
+        on: TurnOn,
+        levels: Levels,
+        op_id: str,
+        epoch: int,
+    ) -> InputOnResult:
+        """Read what the turn-on did. Only a reading of on leaves a cover."""
+        unit = self.unit.name
+        ctx.unit.turned_on_by = {INPUT: op_id}  # an off reading takes it away
+        try:
+            live, local = self._ask(ctx)
+            sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
+        except TransportError as error:
+            raise self._unconfirmed(error) from error
+        if local:
+            self._report_local(ctx)
+        if self._heard_reply(ctx):
+            live = "unknown"
+            self._record(ctx, live)
+        result = InputOnResult(
+            op_id=op_id,
+            outputs={INPUT: live},
+            mode=on.mode,
+            setpoint=on.setpoint,
+            levels=asdict(levels),
+            timer_s=on.plan.timer_s,
+            deadline=clock_text(on.plan.deadline_wall),
+        )
+        if sample is not None:
+            result.readings = sample.values()
+            self._record_trips(ctx, sample.trip_flags)
+        if live == "on":
+            grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
+            self._cover_book().covers[INPUT] = Cover(
+                channel=INPUT,
+                session=ctx.authority.session,
+                op_id=op_id,
+                generation=ctx.unit.generation,
+                safe_epoch=epoch,
+                deadline=on.plan.deadline,
+                envelope=Approved(on.mode, levels),
+                grant_id=grant,
+            )
+        elif live == "off":
+            ctx.note(
+                f"{INPUT} reads off after the turn-on. It may have tripped at once:"
+                f" check {unit}_status."
+            )
+        else:
+            ctx.note(
+                f"{INPUT} is unknown after the turn-on and may be on. Turn it off with"
+                f" {unit}_input_off, or bench_safe if that is refused."
+            )
+        return result
+
+    def _input_on(
+        self, ctx: SequenceContext, args: InputOnArgs
+    ) -> InputOnResult | FailedRaise:
+        """Check, commit, start the timer, set the load up, turn the input on, read it.
+
+        The timer is settled whatever happens: "failed", which drops it, only if the
+        turn-on never went out. Anything raised after the commit is journaled as
+        unknown, so a failure that is known is returned instead (``FailedRaise``)."""
+        op_id: str | None = None
+        status = "unknown"
+        # The commit refuses a call that bench_safe has overtaken by then. Read after
+        # it, this would miss one that began in between.
+        epoch = ctx.unit.safe_epoch
+        try:
+            with self._sequence(ctx, "change"):
+                try:
+                    with ctx.optional_io([]):
+                        on = self._ready_to_turn_on(ctx, args)
+                except TurnOffFirst:
+                    raise ToolError(
+                        "A turn-off is waiting. The input wasn't turned on."
+                    ) from None
+                identity = ctx.unit.identity
+                assert identity is not None
+                detail = {
+                    "mode": on.mode,
+                    "setpoint": on.setpoint,
+                    "levels": asdict(on.levels),
+                    "clears": on.clears,
+                    "timer_s": args.timer_s,
+                    "serial": identity.serial,
+                    **on.plan.detail(),
+                }
+                envelope = ChannelLimit(volts=on.levels.volts, amps=on.levels.amps)
+                op_id = ctx.commit(
+                    Effect.ENERGIZE, detail, {INPUT: envelope}, timer_s=args.timer_s
+                )
+                self.timer.begin(op_id, on.plan)
+                levels = self._set_up_and_send(ctx, on, epoch)
+                if isinstance(levels, FailedRaise):
+                    status, result = "failed", levels
+                else:
+                    result = self._confirm_on(ctx, on, levels, op_id, epoch)
+                    status = "done" if result.outputs[INPUT] == "on" else "unknown"
+                    ctx.set_outcome(status, {"outputs": result.outputs})
+            return result
+        except BaseException:
+            status = "unknown"  # as the worker journals it
+            raise
+        finally:
+            if op_id is not None:
+                self.timer.settle(op_id, status)
+
+    # The preview
+
+    def _session_grant(self, call: CallContext) -> tuple[ChannelLimit, float] | None:
+        """This session's grant on this load, if one is in force, and its seconds
+        left."""
+        session = call.authority.session
+        grant = call.app.arming.active(session) if session else None
+        bounds = grant.envelope.get(self.unit.name, {}).get(INPUT) if grant else None
+        if not isinstance(bounds, ChannelLimit):
+            return None
+        return bounds, grant.expires_monotonic - call.app.monotonic()
+
+    def _preview_terms(
+        self,
+        call: CallContext,
+        args: PreviewInputOnArgs,
+        notes: list[str],
+        blocked: list[str],
+    ) -> tuple[ChannelLimit | None, float | str]:
+        """What a grant leaves for the proposal: its volts and amps, and its time."""
+        timer_s = DEFAULT_TIMER_S if args.timer_s is None else args.timer_s
+        grant = self._session_grant(call)
+        if grant is None:
+            notes.append(
+                "No active grant covers this load. The call goes through Claude Code's"
+                " prompt."
+            )
+            return (args.grant or {}).get(INPUT), timer_s
+        bounds, left = grant
+        most = floor(left - GRANT_SLACK_S)
+        if most < MIN_TIMER_S:
+            blocked.append(
+                f"This grant has {floor(left)} s left. With {GRANT_SLACK_S} s set aside"
+                f" for the next calls, the shortest timer of {MIN_TIMER_S:g} s doesn't"
+                " fit. Request a new grant with bench_arm, or call"
+                f" {self.unit.name}_input_on directly for Claude Code's prompt."
+            )
+        elif timer_s == "none" or timer_s > most:
+            notes.append(
+                f"The preview suggests {most} s, setting aside {GRANT_SLACK_S} s before"
+                " the grant expires."
+            )
+            timer_s = most
+        return bounds, timer_s
+
+    def _proposal(
+        self,
+        call: CallContext,
+        args: PreviewInputOnArgs,
+        mode: Mode,
+        setpoint: Setpoint,
+        sample: Measurements,
+        notes: list[str],
+        blocked: list[str],
+    ) -> InputOnArgs:
+        """The call to make for these readings, each value at the load's step. Raise
+        for one that ``input_on`` would refuse."""
+        row, policy = self._rated(), self.policy(INPUT)
+        grant, timer_s = self._preview_terms(call, args, notes, blocked)
+        clears = self._latched(sample)
+        if clears and self._session_grant(call) is not None:
+            notes.append(
+                "The load has tripped. A grant doesn't cover clearing that, so call"
+                f" {self.unit.name}_input_on directly for Claude Code's prompt."
+            )
+        if sample.volts is None:
+            raise ToolError("The source's voltage couldn't be read.")
+        value, _ = checked_setpoint(row, policy, mode, setpoint)
+        volts = args.max_volts
+        if volts is None:
+            volts = proposed_volts(sample.volts)
+            if volts is None:
+                notes.append(
+                    f"No source voltage is present: it reads {_exact(sample.volts)} V."
+                    " So max_volts is the most the bench limits allow."
+                )
+            volts = clipped(row, "volts", bound(policy, "volts", row), volts)
+        amps = args.max_amps
+        if amps is None:
+            amps = proposed_amps(mode, value, sample.volts)
+            amps = clipped(row, "amps", bound(policy, "amps", row), amps)
+        if grant is not None:
+            volts, amps = min(volts, grant.volts), min(amps, grant.amps)
+        levels = trip_levels(row, policy, volts, amps, name=self.unit.name)
+        value, _ = self._approved_setpoint(mode, value, levels)
+        if problem := source_problem(row, levels, sample.volts):
+            raise ToolError(problem)
+        return InputOnArgs(
+            mode=mode,
+            setpoint=value,
+            max_volts=levels.volts,
+            max_amps=levels.amps,
+            timer_s=timer_s,
+            notes=self._notes_for(mode, value, levels, timer_s, clears),
+        )
+
+    def _preview(
+        self, ctx: SequenceContext, call: CallContext, args: PreviewInputOnArgs
+    ) -> PreviewInputOnResult:
+        result = PreviewInputOnResult(arguments=None, blocked=[])
+        blocked = result.blocked
+        if why := self.read_problem():
+            blocked.append(why)
+            return result
+        with self._sequence(ctx, "read"):
+            if ctx.remote_hold() == "taken_back":
+                blocked.append(PANEL_HAS_CONTROL)
+                return result
+            try:
+                with ctx.optional_io([]):
+                    mode = args.mode or self.read_mode(ctx)
+                    setpoint = args.setpoint
+                    if setpoint is None and mode is not None:
+                        setpoint = self.read_setpoint(ctx, mode)
+                    problem = self._panel_problem(ctx)
+                    sample = self.read_measurements(ctx)
+                    live, _ = self._ask(ctx)
+            except TurnOffFirst:
+                raise ToolError(
+                    "A turn-off is waiting. The preview was interrupted."
+                ) from None
+        if self._heard_reply(ctx):
+            self._record(ctx, "unknown")
+            blocked.append("An unexpected reply made the readings uncertain.")
+            return result
+        try:
+            self._refuse_not_off(live)
+        except ToolError as error:
+            blocked.append(f"{error.what} {error.next_step}.")
+        blocked.extend(filter(None, (problem, self._timer_problem())))
+        if mode is None or setpoint is None:
+            blocked.append("The mode or its setpoint couldn't be read. Give both.")
+        if sample is None:
+            blocked.append("The source's voltage couldn't be read.")
+            return result
+        result.readings = sample.values()
+        self._record_trips(ctx, sample.trip_flags)
+        if mode is None or setpoint is None:
+            return result
+        try:
+            proposal = self._proposal(
+                call, args, mode, setpoint, sample, result.notes, blocked
+            )
+        except ToolError as error:
+            way = f" {error.next_step}." if error.next_step else ""
+            blocked.append(f"{error.what}{way}")
+        else:
+            result.arguments = None if blocked else proposal
+        return result
+
+    def _checked_grant(self, grant: Mapping[str, ChannelLimit]) -> list[str]:
+        """The notes bench_arm will require for a proposed grant, checked as it checks
+        them."""
+        if set(grant) != {INPUT}:
+            raise ToolError(f"A grant on {self.unit.name} names {INPUT}, and only it.")
+        limits = self.ceilings(INPUT)
+        for field in ("volts", "amps"):
+            wanted, most = getattr(grant[INPUT], field), getattr(limits, field)
+            if wanted > most:
+                raise ToolError(
+                    f"bench_arm would refuse this grant: {_exact(wanted)} {field} is"
+                    f" above the bench limit of {_exact(most)}."
+                )
+        return self.grant_notes(grant)
+
     @tool(
         name="preview_input_on",
         title="Preview turning on the load's input",
         effect=Effect.PASSIVE,
     )
-    async def preview_input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def preview_input_on(
+        self, call: CallContext, args: PreviewInputOnArgs
+    ) -> PreviewInputOnResult:
         """Prepare the exact arguments for turning the load's input on.
-        Not available yet. Reading takes remote control, which can interrupt someone
-        at the panel."""
-        self._not_yet("preview_input_on")
+        It changes no setting. Copy arguments exactly to input_on, or see blocked if
+        there are none. Left out, max_volts and max_amps get a margin over what the
+        source and the setpoint imply, within the bench limits and this session's
+        grant. Give grant, such as {"INPUT": {"volts": 6, "amps": 0.25}}, for the
+        notes that bench_arm needs. Reading takes remote control, which can interrupt
+        someone at the panel."""
+        unit = self.unit.name
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._preview(ctx, call, args),
+            label=f"{unit}_preview_input_on",
+            authority=call.authority,
+            writes=False,
+            deadline_s=10,
+        )
+        if args.grant is not None:  # by now the load has been identified
+            result.grant_notes = self._checked_grant(args.grant)
+        return result
 
     @tool(name="input_on", title="Turn on the load's input", effect=Effect.ENERGIZE)
-    async def input_on(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def input_on(self, call: CallContext, args: InputOnArgs) -> InputOnResult:
         """Turn on the load's input so it draws power from the source, within limits you approve.
-        Not available yet. It takes remote control, which can interrupt someone at the
-        panel."""
-        # Nothing here turns the input on. The one method that will must check,
-        # right before its send, that ctx.commit has run in the same sequence
-        # (ctx.op_id is set): ctx.send doesn't refuse an energizing command that
-        # was never committed.
-        self._not_yet("input_on")
+        This session can then change the setpoint inside those limits without asking.
+        The load's own trips hold max_volts, max_amps and their product, or the bench
+        file's watts if lower. Beamfind turns the input off after timer_s, but only
+        while it is running, the computer is awake and the USB link is up. Copy every
+        argument from preview_input_on. The input must read off. Taking remote control
+        can interrupt someone at the panel."""
+        unit = self.unit.name
+        worker = call.app.workers[unit]
+        try:
+            result = await worker.submit(
+                lambda ctx: self._input_on(ctx, args),
+                label=f"{unit}_input_on",
+                authority=call.authority,
+                writes=True,
+                deadline_s=30,
+            )
+        except Unconfirmed as error:
+            # Only now is it known whether recovery set the load aside, where the
+            # load's own turn-off is refused.
+            error.next_step = (
+                "turn it off with bench_safe"
+                if worker.state.health is Health.QUARANTINED
+                else f"turn it off with {unit}_input_off"
+            )
+            raise
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result
 
     # Limits changes
 
@@ -1260,8 +2077,9 @@ class LoadDriver(LoadHooks, Driver):
             # Identity alone needs no remote control. Check for a takeover
             # first if the load was left in remote, as for a direct query.
             with self._sequence(ctx, "query"):
-                current = self.identify(ctx)
+                current = self._recheck_identity(ctx)
             if self._heard_reply(ctx) or current != identity:
+                self._end_cover()
                 return (
                     f"The load's identity changed or is uncertain."
                     f" Read {unit}_status with the proposed limits again."
