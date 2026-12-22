@@ -563,8 +563,34 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         assert not result.is_error, srv.text(result)
         change = result.structured_content
         schema = schemas["scope_configure"]
+        assert "digital" not in change
+        assert schema["properties"].keys() - {"digital"} == change.keys()
+        assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
+        result = await client.call_tool(
+            "scope_configure",
+            {
+                "run": True,
+                "digital": {"lines": {"D0": {"enabled": True}}},
+            },
+        )
+        assert not result.is_error, srv.text(result)
+        change = result.structured_content
         assert schema["properties"].keys() == change.keys()
         assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
+
+
+@pytest.mark.parametrize("model", ["DPO2024B", "MSO2024B"])
+async def test_configure_omits_empty_digital(bench, model):
+    async with bench(model=model) as (client, *_):
+        args = [{}, {"channels": {"CH1": {"enabled": True}}}]
+        if model == "MSO2024B":
+            args.extend(
+                [{"digital": {}}, {"digital": {"lines": {"D0": {}}}, "run": False}]
+            )
+        for request in args:
+            result = await client.call_tool("scope_configure", request)
+            assert not result.is_error, srv.text(result)
+            assert "digital" not in result.structured_content
 
 
 async def test_digital_status_with_no_lines_on_and_unknown_readings(bench):

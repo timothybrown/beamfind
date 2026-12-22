@@ -192,7 +192,10 @@ class DigitalOut(BaseModel):
 class ConfigureOut(ToolResult):
     _generation: int = PrivateAttr()
     channels: dict[str, dict[str, Setting]] = Field(default_factory=dict)
-    digital: DigitalOut = Field(default_factory=DigitalOut)
+    digital: DigitalOut = Field(
+        default_factory=DigitalOut,
+        exclude_if=lambda value: not value.lines and not value.thresholds,
+    )
     timebase: dict[str, Setting] = Field(default_factory=dict)
     trigger: dict[str, Setting] = Field(default_factory=dict)
     acquisition: dict[str, Setting] = Field(default_factory=dict)
