@@ -656,7 +656,7 @@ class EditArgs(ToolInput):
     shown: list[str] | None = Field(
         None,
         description=(
-            "When adding a generator, copy shown from bench_file_read with the"
+            "When adding a generator or a load, copy shown from bench_file_read with the"
             " proposed driver and limits. Omit it for changes and removals."
         ),
     )
@@ -1345,8 +1345,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Show the instrument settings Beamfind last loaded or saved."
                 " The result includes the file path, edits awaiting restart and whether"
                 " the file changed on disk. Hand edits appear only after a restart. This sends"
-                " nothing to any instrument. To preview a generator's limits at its"
-                " load, give its driver and limits in proposed."
+                " nothing to any instrument. To preview a new generator's or load's limits,"
+                " give its driver and limits in proposed."
             ),
             input_model=ReadArgs,
             output_model=BenchFileView,
@@ -1395,8 +1395,9 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Restart Beamfind to load the new instrument list and settings."
                 " Beamfind restarts only when every switchable output is confirmed off, no other"
                 " call is running, no session holds an instrument and no arming grant"
-                " is active. Use bench_release to give back any instrument this"
-                " session holds. The service stops and"
+                " is active. Checking takes the panel of a load that nobody holds for"
+                " under a second, which can cancel an edit there. Use bench_release to"
+                " give back any instrument this session holds. The service stops and"
                 " closes its connections to the instruments. When it starts again,"
                 " it reconnects to each instrument in the bench file, checks its"
                 " identity and applies the file's settings, including approved limits."

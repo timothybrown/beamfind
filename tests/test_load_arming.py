@@ -171,6 +171,10 @@ async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_th
     assert notes[1] == (
         f"load: approved shutoff settings go up to 0.2 A, 6 V and 1.2 W.{watts}"
     )
+    assert notes[-1] == (
+        "load: INPUT can stay on past expiry if Beamfind fails, the computer sleeps or"
+        " USB disconnects."
+    )
     refused = await arm(load, notes[1:])
     assert refused.is_error and all(note in text(refused) for note in notes)
     granted = await arm(load, notes)
