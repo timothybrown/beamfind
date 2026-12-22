@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
@@ -455,10 +456,41 @@ def test_output_is_lost_with_the_cable_out_or_the_port_closed():
     assert load.exchange("*IDN?") == IDN
 
 
+@pytest.mark.parametrize(
+    "setting, protection, flags",
+    [
+        ("CURR 0.100", "CURR:PROT 0.100", b"OFF,ON,OFF"),
+        ("CURR 0.100", "VOLT:PROT 4.992", b"ON,OFF,OFF"),
+        ("CURR 0.100", "POW:PROT 0.499", None),
+        ("POW 0.499", "POW:PROT 0.499", None),
+    ],
+)
+def test_protection_at_the_displayed_level(setting, protection, flags):
+    load = Load()
+    # The terminal voltage rounds up to the displayed level.
+    load.sim.set_source(5, 0.2, lead_ohms=0.084)
+    load.send("SYST:REM", "FUNC " + setting.split()[0], setting, "INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:ALL:INFO?") == b"4.992,0.100,0.499,OFF,OFF,OFF\n"
+    load.change(protection, 50)
+    load.clock.sleep(0.100)
+    assert load.sim.input_on == protection.startswith(("CURR", "POW"))
+    if flags is None:
+        # Only CC was tried on the bench. CP keeps the same assumption.
+        load.clock.sleep(4.900)
+        assert load.exchange("INP?") == b"ON\n"
+        assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    else:
+        load.clock.sleep(0.150)
+        assert load.exchange("INP?") == b"OFF\n"
+        assert load.exchange("MEAS:ALL:INFO?").endswith(b"," + flags + b"\n")
+
+
 def test_a_trip_latches_and_only_inp_1_clears_it():
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
-    load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 5", "INP 1")
+    load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 0")
+    load.send("POW:PROT 0", "INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
     assert load.exchange("CURR:PROT 1", 0.020) == b""

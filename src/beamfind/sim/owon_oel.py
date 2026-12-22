@@ -160,10 +160,22 @@ SIM_ASSUMPTIONS: list[str] = [
         " at about 0.5 A/s. Use CC timing for decreases." + _OPEN
     ),
     (
-        "Outside short, trip only while on and strictly above a nonzero level, even at"
-        " turn-on. Zero gives no protection. Check voltage first, then current and"
-        " power. Require one high voltage sample or two high current or power"
-        " samples." + _OPEN
+        "Current and voltage trip at the displayed level. The bench showed this"
+        " once each at 0.099 A and 4.992 V." + _SETTLED
+    ),
+    (
+        "In CC, power at its displayed level of 0.496 W did not trip in 5 s."
+        " Three of 19 readings reached 0.497 W." + _SETTLED
+    ),
+    (
+        "In CP, assume power at its own level does not trip. The bench tried"
+        " only CC. This guess is not known to be the stricter one." + _OPEN
+    ),
+    (
+        "Assume a zero level gives no protection. Outside short, check only"
+        " while on, including at turn-on. Check voltage first, then current and"
+        " power. Require one qualifying voltage sample or two consecutive"
+        " qualifying current or power samples." + _OPEN
     ),
     (
         "Send the fault with the first reply in the observed window or alone"
@@ -735,7 +747,8 @@ class SimOwonOEL:
             self._over = None
             return
         for name, value in self._measurements().items():
-            if 0 < self.settings[name + ":PROT"] < value:
+            level = self.settings[name + ":PROT"]
+            if level > 0 and (value >= level if name != "POW" else value > level):
                 if name != "VOLT" and self._over != name:
                     self._over = name
                     self._wake_samples(at)
