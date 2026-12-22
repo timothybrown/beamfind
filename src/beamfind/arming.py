@@ -704,9 +704,11 @@ class Arming:
         with self._lock:
             grant = self._grants.get(self._by_session.get(session, ""))
             now = self._clock()
-            if grant is None or self._left(grant, now) <= 0:
+            if grant is None:
                 return None
-            return self._effective(grant, now)
+            # Read the time left once: a sleep between two readings could end it.
+            effective = self._effective(grant, now)
+            return effective if effective.expires_monotonic > now else None
 
     def ended(self, session: str) -> str | None:
         """Why a unit ended the session's last grant, such as "the load couldn't be

@@ -436,10 +436,10 @@ async def test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on(bench
 
 
 @pytest.mark.parametrize("unit", ["afg", "supply"])
-async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
+async def test_every_grant_ends_on_a_clock_that_counts_sleep(
     bench, clock, monkeypatch, unit
 ):
-    """So does a grant on a supply alone, which has no range."""
+    """One with a generator's range, and one on a supply alone."""
     app, session = bench
     arming = app.arming
     if unit == "afg":

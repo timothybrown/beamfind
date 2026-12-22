@@ -2916,7 +2916,7 @@ async def test_none_bounds_every_check_by_the_rating(
 
 
 def test_authorize_needs_an_arming_grant_that_covers_the_values(tmp_path):
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
     grant = app.arming.grant(
         "t",
         "l",
@@ -2984,7 +2984,7 @@ async def test_no_repr_shows_a_session_token(tmp_path):
     token = "tok-5f2b9c1e-never-shown"
     info = SessionInfo(token=token, label="session A", connection_id="c1", peer_uid=7)
     authority = Authority(token, "session A", "arming", "grant-1")
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
 
     async def no_progress(progress, total, message) -> None:
         return None

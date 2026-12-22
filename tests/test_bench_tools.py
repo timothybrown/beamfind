@@ -13,6 +13,7 @@ Focus item, a ruling, or the design.
 import json
 import re
 import threading
+import time
 
 import anyio
 import pytest
@@ -1465,7 +1466,7 @@ async def test_armed_call_for_a_unit_not_in_the_grant_refused(tmp_path, clock, s
 def test_authorize_refuses_anything_but_energize_on_the_arming_route(tmp_path):
     """Defence in depth: a grant covers energizing actions only, never a
     destructive one, whatever the tool."""
-    built = App(example(tmp_path))
+    built = App(example(tmp_path), boot=time.monotonic)
     grant = built.arming.grant(
         "t",
         "l",

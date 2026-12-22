@@ -2974,7 +2974,7 @@ MUTANTS = (
     ),
     Mutant(
         "GEN_GRANT_AWAKE_ONLY",
-        "a range grant's time left counts only time awake",
+        "a grant's time left counts only time awake",
         None,
         (
             (
@@ -2983,7 +2983,7 @@ MUTANTS = (
                 "        return grant.expires_monotonic - now\n",
             ),
         ),
-        (f"{_GEN_GRANTS}::test_a_range_grant_ends_on_a_clock_that_counts_sleep",),
+        (f"{_GEN_GRANTS}::test_every_grant_ends_on_a_clock_that_counts_sleep[afg]",),
         'assert entry["seconds_left"] == pytest.approx(100)',
     ),
     Mutant(
