@@ -1619,16 +1619,14 @@ async def test_digital_dpo_refusal_and_status(bench):
         )
 
 
-async def test_digital_capture_and_arm_stay_analog(bench):
-    async with bench() as (client, _, tap, *_):
+@pytest.mark.parametrize("tool", ["scope_capture", "scope_arm"])
+@pytest.mark.parametrize("source", ["D0", "digital"])
+async def test_dpo_refuses_to_record_digital_lines(bench, tool, source):
+    async with bench(model="DPO2024B") as (client, _, tap, *_):
         tap.received.clear()
-        for tool in ("scope_capture", "scope_arm"):
-            for source in ("D0", "digital"):
-                assert (await client.call_tool(tool, {"channels": [source]})).is_error
+        result = await client.call_tool(tool, {"channels": ["CH4", source]})
+        assert result.is_error and "DPO2024B has no" in srv.text(result)
         assert not tap.received
-        result = await configure(client, digital={"lines": {"D0": {"enabled": True}}})
-        assert result["digital"]["lines"]["D0"]["enabled"]["accepted"] is True
-        assert "SELect:D0 ON" in tap.received
 
 
 LOGIC = "TRIGger:A:LOGIc:"

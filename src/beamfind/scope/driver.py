@@ -2300,11 +2300,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     async def capture(self, call: CallContext, args: CaptureIn) -> CaptureOut:
         """Save a new or on-screen recording and leave the scope stopped.
         By default, take a new Single in Sample or Average and save the requested
-        channels, turning them on as needed. Wait up to timeout_s (default 10 s)
+        channels, turning them on as needed. Name D0 to D15 for digital lines, or
+        "digital" for every line that is on. Wait up to timeout_s (default 10 s)
         after the pre-trigger fill. With no trigger, fail unless if_no_trigger
         is force. Use timeout_s=0 with force to sample now. Returns summaries
-        and previews. Use capture_window for samples.
-        With record="on_screen", read already enabled channels on a stopped scope."""
+        and previews. Use capture_window for samples. Digital lines are saved
+        together in digital.bin, one 16-bit word per sample with Dn as bit n, and
+        their changes in digital-changes.csv. The result gives both paths on the
+        machine running Beamfind. With record="on_screen", read already enabled
+        channels or lines on a stopped scope."""
         unit = self.unit.name
         on_screen = args.record == "on_screen"
         if on_screen and (args.timeout_s is not None or args.if_no_trigger is not None):
@@ -2340,10 +2344,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     )
     async def arm(self, call: CallContext, args: ArmIn) -> ArmOut:
         """Set the scope to wait for a trigger, enabling requested channels as needed.
-        Start a new Sample Single on those channels. Cause the transient only
-        after this call returns with the scope waiting for its trigger.
-        Refused if the source is already triggering. READY must hold for half
-        a second, so a source triggering more than about twice a second is
+        Start a new Sample Single on those channels, which can include D0 to D15,
+        or "digital" for the lines on now. Cause the transient only after this
+        call returns with the scope waiting for its trigger. Refused if the
+        source is already triggering. READY must hold for half a second, so a source triggering more than about twice a second is
         refused. Take the record with <instrument>_fetch. Until then, you can
         take screenshots with <instrument>_screenshot or cancel the arm with
         <instrument>_configure and {"run": false} alone. Other writes are
@@ -2550,7 +2554,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             stimulus.append(last)
             plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
             try:
-                seconds = plan.check_fetch(unit, len(arm.channels))
+                seconds = plan.check_fetch(unit)
             except ToolError as error:
                 raise ToolError(
                     f"{error.what}; the arm is still pending: a fetch with a"
@@ -2614,8 +2618,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 raise ToolError(f"{unit} hasn't been identified", unit=unit)
             row = identity.row
             for ch in channels:
-                if row.source_number(ch) is None:
-                    raise ToolError(f"{row.idn_model} has no {ch}", unit=unit)
+                # "digital" means the lines that are on, so any line will do.
+                first, name = ("D0", "digital lines") if ch == "digital" else (ch, ch)
+                if row.source_number(first) is None:
+                    raise ToolError(f"{row.idn_model} has no {name}", unit=unit)
 
         return check_model
 

@@ -8,7 +8,7 @@ import pytest
 import test_server as srv
 from conftest import WALL_START
 from scope import test_capture
-from scope.capture_observer import NOTE
+from scope.capture_observer import LINES_REUSED, NOTE
 from scope.test_arm_fetch import TRIGGERING, arm, tool
 from scope.test_capture import COUNT, PANEL, RUN, STATE, STOP, WAVE
 from scope.xfails import stopped_xfail
@@ -84,7 +84,8 @@ async def screen(r, *channels, refusal=None, **options):
     assert REUSED in saved.notes and REUSED in data["notes"]
     assert saved.warnings == data["warnings"]
     assert saved.numacq == data["settings"]["acquisition"]["numacq"]
-    assert list(data["summaries"]) == args["channels"]
+    channels = [name for name in args["channels"] if name.startswith("CH")]
+    assert list(data["summaries"]) == channels
     return data
 
 
@@ -1231,3 +1232,86 @@ async def test_completed_panel_average_cannot_be_judged_by_a_later_target(bench)
         assert "acquisition count is 4, NUMAVG is 16" in message
         assert "re-run the capture" in message
         read_only(r)
+
+
+# --- The digital lines ----------------------------------------------------------------
+
+
+async def test_on_screen_lines_say_their_data_may_be_older(bench):
+    async with bench() as r:
+        r.digital("D0", "D9")
+        record = panel_single(r)
+        data = await screen(r, "D9", "CH4", "D0")
+        assert data["notes"].count(LINES_REUSED) == 1
+        assert r.store.get(data["capture_id"]).digital.lines.asked == ("D9", "D0")
+        assert r.sim.record is record
+        writes = [c for c in r.sent if "?" not in c]
+        assert writes[0] == "HEADer OFF"
+        assert all(c.startswith("DATa:") for c in writes[1:])
+
+
+@pytest.mark.parametrize(
+    ("names", "garbled", "refusal"),
+    [
+        (["D0", "D9"], None, "D9 is off"),
+        (["CH4", "D9"], "SELect:D9?", "couldn't read whether D9 is on"),
+        (["digital"], "SELect:D5?", "couldn't read whether D5 is on"),
+    ],
+)
+async def test_on_screen_refuses_a_line_that_doesnt_read_on(
+    bench, names, garbled, refusal
+):
+    async with bench() as r:
+        r.digital("D0")
+        panel_single(r)
+        r.reply(garbled, b"?")
+        await screen(r, *names, refusal=refusal)
+        read_only(r)
+        assert not r.sim.lines["D9"].on
+
+
+FIRST_LINE = "every digital line was off until Beamfind turned on D0"
+
+
+async def turn_on_d0(r):
+    lines = {"D0": {"enabled": True}}
+    await tool(r, "scope_configure", digital={"lines": lines})
+
+
+@pytest.mark.parametrize("path", ["configure", "capture", "arm", "restore"])
+async def test_lines_beamfind_turned_on_after_the_record_are_refused(bench, path):
+    async with bench() as r:
+        r.sim.lines["D0"].on = path == "restore"
+        snap = await tool(r, "scope_setup_snapshot")
+        r.sim.lines["D0"].on = False
+        panel_single(r)
+        if path == "configure":
+            await turn_on_d0(r)
+        elif path == "restore":
+            await tool(r, "scope_setup_restore", setup_id=snap["setup"]["id"])
+        elif path == "capture":
+            r.quiet()
+            await r.call(channels=["D0"], timeout_s=0, refusal="no trigger")
+        else:
+            r.quiet()
+            await tool(r, "scope_arm", channels=["D0"])
+            await tool(r, "scope_configure", run=False)
+        assert r.sim.lines["D0"].on
+        why = "a setup restore turned on D0" if path == "restore" else FIRST_LINE
+        assert "take a new capture" in await screen(r, "D0", refusal=why)
+        read_only(r)
+
+
+@pytest.mark.parametrize("case", ["completed", "another_on", "one_unread"])
+async def test_lines_that_may_be_in_the_record_are_read(bench, case):
+    async with bench() as r:
+        r.sim.lines["D1"].on = case == "another_on"
+        panel_single(r)
+        if case == "one_unread":
+            r.reply("SELect:D5?", b"?")
+        await turn_on_d0(r)
+        r.tap.rewrite = None
+        if case == "completed":
+            await screen(r, "D0", refusal=FIRST_LINE)
+            await r.call()
+        assert LINES_REUSED in (await screen(r, "D0"))["notes"]

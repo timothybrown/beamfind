@@ -364,7 +364,7 @@ def _waveform_query(unit: Unit) -> bool:
     )
 
 
-def _kept_words(record: Acquisition) -> bytes:
+def kept_words(record: Acquisition) -> bytes:
     """What a capture keeps of the record's digital collection: the low half of
     each 32-bit word, which comes high byte first, stored low byte first. One cut
     short holds zeros."""
@@ -2143,7 +2143,7 @@ class _Transcript:
             return
 
         words = outcome.samples.get(_STORED, b"")
-        if words != (bytes(len(words)) if source is None else _kept_words(source)):
+        if words != (bytes(len(words)) if source is None else kept_words(source)):
             self.fail(
                 12,
                 f"capture {name!r} published digital words different from the record's",
