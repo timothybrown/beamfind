@@ -327,8 +327,9 @@ _NR1 = re.compile(r"\+?[0-9]+")
 # re-authorizing the USB device by then.
 QUARANTINE_NEXT_STEP = (
     "the scope stopped answering, and Beamfind tried re-authorizing its USB device to"
-    " bring it back; power-cycle the scope (switch it off, then on), and the next"
-    " call checks it once and, if it answers, puts it back in service"
+    " bring it back; power-cycle the scope (switch it off, then on), which loses the"
+    " record on screen but keeps the settings, and the next call checks it once and, if"
+    " it answers, puts it back in service"
 )
 # The notices on_connect leaves about the front panel's lock (Prog 2-172, 2-348).
 # {found} is one of PANEL_FOUND's.
