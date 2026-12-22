@@ -1881,7 +1881,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         cancel = (
             args.run is False
             and not args.channels
-            and "digital" not in args.model_fields_set
+            and args.digital is None
             and not any(
                 section.model_dump(exclude_none=True)
                 for section in (args.timebase, args.trigger, args.acquisition)

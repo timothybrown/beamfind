@@ -1542,7 +1542,8 @@ async def test_digital_label_and_enable(bench):
         assert result["digital"]["lines"]["D0"]["enabled"]["accepted"] == "not read"
 
 
-async def test_digital_with_stop_keeps_pending_arm(bench):
+@pytest.mark.parametrize("cancel", [{}, {"digital": None}])
+async def test_digital_with_stop_keeps_pending_arm(bench, cancel):
     async with bench() as (client, sim, tap, app, _):
         sim.trigger_source = "CH4"
         armed = await client.call_tool("scope_arm", {"channels": ["CH4"]})
@@ -1555,7 +1556,7 @@ async def test_digital_with_stop_keeps_pending_arm(bench):
             assert "pending arm" in await refused(client, run=False, digital=digital)
             assert driver.pending_arm is pending and sim.running
         assert not settings(tap.received)
-        await configure(client, run=False)
+        await configure(client, run=False, **cancel)
         assert driver.pending_arm is None and not sim.running
 
 
