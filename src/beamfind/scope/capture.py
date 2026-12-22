@@ -74,7 +74,8 @@ MAX_SECONDS = 120.0
 # What the digital lines add to a call, from the bench's 13 ms a query (2026-12-21):
 # turning sixteen on, reading their settings and a logic trigger's, and checking
 # them during the transfer. Allowed on top of a call's time where the limit has
-# room. Near the limit the transfers are long, and three times theirs covers it.
+# room. Near the limit, three times a long transfer covers it, or with a short
+# record at a slow time/div the 10 s margin does.
 LINES_SETTINGS_S = 6.0
 # The part of it that is still to come before a digital transfer, and the time to
 # count and write the changes (0.4 s on a Mac).
