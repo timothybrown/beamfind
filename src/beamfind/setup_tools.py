@@ -23,6 +23,12 @@
   implement the hook (the user removes it by hand). Every other edit, and every
   read, runs in the setup tools' own thread (``App.setup_limiter``), never on the
   event loop.
+- **An instrument Beamfind never controlled** may have its instrument serial changed,
+  or go without its outputs being read (``without_reading_outputs``): a serial that was
+  wrong from the start leaves no other way out. ``_check_never_controlled`` says when,
+  first and again just before the rename, where ``App.retire_unidentified`` settles
+  the race with an identity that passes meanwhile. In doubt it refuses, and then a
+  serial can't be changed and a removal reads every output off.
 - **bench_restart** (CONFIGURE) runs ``App.restart`` (``daemon.restart_if_idle``):
   the service stops for systemd to start it again, which loads the bench file, but
   only if the file on disk is the one Beamfind loaded or wrote and the bench is
@@ -39,6 +45,7 @@ import logging
 import os
 import re
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import date, datetime
 from functools import partial
@@ -50,6 +57,7 @@ from pydantic import (
     AfterValidator,
     BeforeValidator,
     Field,
+    StrictBool,
     StrictInt,
     StrictStr,
     field_validator,
@@ -98,7 +106,7 @@ from beamfind.instruments.base import (
 from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
-from beamfind.leases import taken_back_cause
+from beamfind.leases import LeaseHeld, taken_back_cause
 from beamfind.limits import LimitsError
 from beamfind.transports.discovery import (
     ScannedNode,
@@ -130,7 +138,7 @@ PROMPT_ONLY = (
     " an arming grant never covers it"
 )
 SERIALS_REFUSAL = (
-    "to change an instrument's serials or driver, remove it and add it again"
+    "to change an instrument's USB serial or driver, remove it and add it again"
 )
 CABLE_REFUSAL = "to change an instrument's USB-serial cable, remove it and add it again"
 NOT_ACTIVATED = (
@@ -166,20 +174,24 @@ _FIELDS = (
     "wiring",
 )
 _TABLES = ("limits", "wiring")
-_IDENTITY = ("driver", "usb_serial", "instrument_serial")
+_IDENTITY = ("driver", "usb_serial")
 # Changing the cable's IDs requires removal. Moving it to another port or
 # changing the line settings takes effect at the next restart.
 _CABLE = ("usb_vid", "usb_pid")
 _TO_ADD = ("driver", "usb_serial", "instrument_serial", "wiring_date", "wiring")
+# The effects, by name, of a journaled operation that surely energizes nothing. One
+# that is DESTRUCTIVE may: that class is the stricter of the two.
+_NOT_ENERGIZING = (Effect.PASSIVE.name, Effect.CONFIGURE.name)
 _ABSENT = object()
 _DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 
 
-def removed_refusal(unit: str, *, outputs: bool = True) -> str:
-    """Why an energizing commit on ``unit``, removed from the bench file, is
-    refused (``App.authorize``); turning off is named only for a unit with
-    ``outputs``."""
-    return f"{unit} has been removed from the bench file. {_still_usable(outputs)}"
+def removed_refusal(unit: str, *, outputs: bool = True, removed: bool = True) -> str:
+    """Why an energizing commit on ``unit``, ``removed`` from the bench file or given
+    another entry there, is refused (``App.authorize``); turning off is named only for
+    a unit with ``outputs``."""
+    what = "been removed from" if removed else "another entry in"
+    return f"{unit} has {what} the bench file. {_still_usable(outputs)}"
 
 
 def _still_usable(outputs: bool) -> str:
@@ -661,6 +673,14 @@ class EditArgs(ToolInput):
             " proposed driver and limits. Omit it for changes and removals."
         ),
     )
+    without_reading_outputs: StrictBool = Field(
+        False,
+        description=(
+            "Set true only to remove an instrument Beamfind never controlled and can't"
+            " read. Its entry goes without its outputs having been read, so they"
+            " could be on."
+        ),
+    )
     reason: Annotated[
         str,
         Field(min_length=1, max_length=200, description="Why, in one line"),
@@ -713,6 +733,9 @@ class _Plan:
     # An addition's driver, from the drivers the check loads.
     driver: type[Driver] | None = None
     shown: list[str] | None = None
+    # Its serial changes, or its outputs go unread: only for an instrument Beamfind
+    # never controlled (``_check_never_controlled``).
+    never_controlled: bool = False
 
 
 def _named(fields: UnitFields | None) -> dict[str, Any]:
@@ -749,6 +772,8 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     unit = args.instrument
     before, after = _named(args.before), _named(args.after)
     tables = _as_json(args.before), _as_json(args.after)
+    if args.without_reading_outputs and action != "remove":
+        raise ToolError("Give without_reading_outputs only to remove an instrument.")
     if action == "add":
         driver = _driver_class(app, after["driver"]) if "driver" in after else None
         missing = [name for name in _TO_ADD if name not in after]
@@ -783,7 +808,18 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
         raise ToolError("Give shown only when adding an instrument.")
     if action == "remove":
         _no_absent(before, "before")
-        return _Plan("remove", unit, before, {}, *tables)
+        driver = app.drivers.get(unit)
+        return _Plan(
+            "remove",
+            unit,
+            before,
+            {},
+            *tables,
+            # One without outputs, or never loaded, goes unread anyway.
+            never_controlled=args.without_reading_outputs
+            and driver is not None
+            and driver.output_bearing,
+        )
     named = before.keys() | after.keys()
     if "limits" in named:
         raise ToolError(
@@ -803,7 +839,14 @@ def _planned(app: App, args: EditArgs, action: str) -> _Plan:
     _no_absent(after, "after")
     if all(_same(before[name], after[name]) for name in before):
         raise ToolError("before and after are the same. There is nothing to change")
-    return _Plan("change", unit, before, after, *tables)
+    return _Plan(
+        "change",
+        unit,
+        before,
+        after,
+        *tables,
+        never_controlled="instrument_serial" in after,
+    )
 
 
 def _no_absent(fields: dict[str, Any], what: str) -> None:
@@ -822,7 +865,11 @@ def _edit_in_thread(
     with app.bench_edit(on_worker=False):
         app.check_writable_bench(edits_waiting_ok=True)
         plan = _planned(app, args, action)
-        return _write(app, authority, plan, args.reason, check_cancelled=None)
+        last_check = None
+        if plan.never_controlled:
+            _check_never_controlled(app, authority, plan)
+            last_check = partial(_retire_never_controlled, app, authority, plan)
+        return _write(app, authority, plan, args.reason, last_check=last_check)
 
 
 def _remove_on_worker(
@@ -841,7 +888,7 @@ def _remove_on_worker(
     back a turn-off queued behind it on this worker."""
     unit = plan.unit
     app.check_bench_state(edits_waiting_ok=True)
-    _check_holder(app, unit, authority)
+    _check_holder(app, authority, plan)
     lines = driver.outputs_not_off(ctx)
     if lines:
         raise ToolError(
@@ -852,24 +899,121 @@ def _remove_on_worker(
                 f" Check {unit}_status, then try removing {unit} again."
             ),
         )
-    _check_holder(app, unit, authority)
+    _check_holder(app, authority, plan)
     ctx.check_cancelled()
     with app.bench_edit(on_worker=True):
         app.check_writable_bench(edits_waiting_ok=True)
-        return _write(app, authority, plan, reason, check_cancelled=ctx.check_cancelled)
+        return _write(app, authority, plan, reason, last_check=ctx.check_cancelled)
 
 
-def _check_holder(app: App, unit: str, authority: Authority) -> None:
-    """Refuse if another session holds ``unit`` (LeaseHeld) or the user took its
-    panel back."""
+def _check_holder(app: App, authority: Authority, plan: _Plan) -> None:
+    """Refuse if another session holds the plan's unit (LeaseHeld) or the user took
+    its panel back."""
     assert app.leases is not None
+    unit = plan.unit
     app.leases.check_write(unit, authority.session)
     taken = app.leases.taken_back(unit)
     if taken is not None:
         raise ToolError(
-            f"{taken_back_cause(unit, taken.get('detail'))}, so it can't be removed"
+            f"{taken_back_cause(unit, taken.get('detail'))}, so {_refused(plan)}"
             " until the user approves bench_reclaim"
         )
+
+
+def _refused(plan: _Plan) -> str:
+    if plan.action == "change":
+        return "its serial number can't be changed"
+    return "it can't be removed"
+
+
+def _check_never_controlled(app: App, authority: Authority, plan: _Plan) -> None:
+    """Refuse unless Beamfind never controlled the plan's unit under its entry, as far
+    as its records show: it hasn't passed identity since the service started, no
+    service timer stands for it, and the journal, read whole, has no energizing
+    operation on it. Its holder is checked as for any removal. Sends nothing."""
+    _check_holder(app, authority, plan)
+    reason = app.controlled_since_start(plan.unit) or _operated(app, plan)
+    if reason is not None:
+        raise _controlled(app, plan, reason)
+
+
+def _retire_never_controlled(app: App, authority: Authority, plan: _Plan) -> None:
+    """The last step before the rename: every check again, then the unit retires,
+    unless it has passed identity by now (``App.retire_unidentified``)."""
+    _check_never_controlled(app, authority, plan)
+    if not app.retire_unidentified(plan.unit):
+        reason = app.controlled_since_start(plan.unit)
+        assert reason is not None
+        raise _controlled(app, plan, reason)
+
+
+def _controlled(app: App, plan: _Plan, reason: str) -> ToolError:
+    unit = plan.unit
+    refused = _refused(plan)
+    by_hand = (
+        ". If Beamfind can't read it, ask the user to check that its outputs are off,"
+        " correct the bench file by hand and run beamfind restart"
+    )
+    if plan.action == "remove":
+        refused += " without reading its outputs"
+        step = f"turn {unit}'s outputs off and leave out without_reading_outputs"
+    elif _has_outputs(app, unit):
+        step = f"remove {unit}, which needs every output read off, and add it again"
+    else:
+        step, by_hand = f"remove {unit} and add it again", ""
+    return ToolError(
+        f"Beamfind may have controlled {unit}, so {refused}: {reason}",
+        next_step=step + by_hand,
+    )
+
+
+def _has_outputs(app: App, unit: str) -> bool:
+    """By its loaded driver, or its filed entry's. An unknown one may have some."""
+    driver = app.drivers.get(unit)
+    entry = app.file_config.units.get(unit)
+    if driver is None and entry is not None:
+        driver = app.driver_classes.get(entry.driver)
+    return driver is None or driver.output_bearing
+
+
+def _operated(app: App, plan: _Plan) -> str | None:
+    """Why an energizing operation may have been on the plan's unit, or None: one
+    under its name or serials (loaded, filed or new), even failed; one without a serial,
+    unless its name has another instrument's, loaded and filed (blind to one changed by
+    hand, or a name reused for another instrument); or a journal that can't be read
+    whole. An edit of the bench file sends nothing."""
+    assert app.journal is not None
+
+    def entered(name: str) -> list[str | None]:
+        entries = (app.config.units.get(name), app.file_config.units.get(name))
+        return [None if e is None else e.instrument_serial for e in entries]
+
+    unit = plan.unit
+    serials = {*entered(unit), plan.after.get("instrument_serial")}
+    try:
+        operations = app.journal.operations(whole=True)
+    except JournalError as e:
+        return f"its journal can't be read whole ({e})"
+    for op in operations:
+        detail = op["detail"]
+        if op["effect"] in _NOT_ENERGIZING or detail.get("kind") == "bench_edit":
+            continue
+        found = f"the journal has an operation on {{}} ({op['op_id']})"
+        if op["unit"] == unit:
+            return found.format(unit)
+        found_on = _recorded_serials(detail) or entered(op["unit"])
+        if None in found_on:
+            return f"{found.format(op['unit'])} that doesn't say which serial it was on"
+        if both := sorted(serials.intersection(found_on)):
+            return found.format(f"serial {both[0]}")
+    return None
+
+
+def _recorded_serials(detail: dict[str, Any]) -> list[str]:
+    """The instrument serials an operation recorded: a generator's and a load's turn-on
+    or live change, with or without a timer, and a saved supply setup record theirs."""
+    found = (detail.get("serial"), detail.get("instrument_serial"))
+    return [serial for serial in found if isinstance(serial, str)]
 
 
 def _check_shown(shown: list[str] | None, expected: list[str]) -> None:
@@ -890,9 +1034,10 @@ def _write(
     plan: _Plan,
     reason: str,
     *,
-    check_cancelled,
+    last_check: Callable[[], None] | None,
 ) -> EditResult:
-    """Steps 5 to 8: prepare, journal the intent, commit, record the outcome."""
+    """Steps 5 to 8: prepare, journal the intent, commit, record the outcome.
+    ``last_check`` runs just before the rename, and refuses by raising."""
     file = app.bench_file
     journal = app.journal
     assert file is not None and journal is not None
@@ -921,8 +1066,8 @@ def _write(
         )
     except (BenchFileChanged, BenchFileRefused, OSError) as e:
         raise ToolError(str(e)) from e
-    if check_cancelled is not None:
-        candidate = replace(candidate, check_cancelled=check_cancelled)
+    if last_check is not None:
+        candidate = replace(candidate, check_cancelled=last_check)
     new = candidate.config.units.get(unit)
     old = seen.get("old")
     limits, allow_rules = [], []
@@ -978,9 +1123,9 @@ def _write(
     except RenamedButUnfinished as e:
         outcome = {"file": "renamed", "reason": str(e)}
         raise ToolError(f"{app.frozen_notice()}") from e
-    except (BenchFileChanged, BenchFileRefused, OSError, ToolError) as e:
+    except (BenchFileChanged, BenchFileRefused, OSError, ToolError, LeaseHeld) as e:
         status, outcome["reason"] = "failed", str(e)
-        if isinstance(e, ToolError):
+        if isinstance(e, (ToolError, LeaseHeld)):
             raise
         raise ToolError(str(e)) from e
     except BaseException as e:
@@ -1220,6 +1365,11 @@ def _next(app: App, plan: _Plan) -> str:
                 f"Removed {unit} from the bench file. Beamfind never loaded it, so"
                 " it has no tools to use."
             )
+        elif plan.never_controlled:
+            change = (
+                f"Removed {unit} from the bench file without reading its outputs."
+                f" {_never_controlled(unit)}"
+            )
         else:
             change = (
                 f"Removed {unit} from the bench file."
@@ -1227,9 +1377,21 @@ def _next(app: App, plan: _Plan) -> str:
             )
     else:
         change = f"{unit} keeps its current settings until the restart."
+        if plan.never_controlled:
+            change += " After it, every call still needs a reply with the new serial."
+            if _has_outputs(app, unit):
+                change += f" {_never_controlled(unit)}"
     return (
         f"{change} Call bench_restart when the bench is idle. Until then the limits"
         " tools are unavailable."
+    )
+
+
+def _never_controlled(unit: str) -> str:
+    return (
+        f"As far as its records show, Beamfind never controlled {unit}'s outputs under"
+        " this entry. This edit didn't read them, so they could be on: look at the"
+        " instrument."
     )
 
 
@@ -1245,6 +1407,7 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
         and worker is not None
         and driver is not None
         and driver.output_bearing
+        and not args.without_reading_outputs
     ):
         plan = _planned(app, args, action)  # a removal's checks read nothing
         if type(driver).outputs_not_off is Driver.outputs_not_off:
@@ -1382,11 +1545,16 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 " serial instrument's usb_port or line settings, copy the current values from"
                 " bench_file_read into before and put the new values for the same"
                 " fields in after. Change limits only with the instrument's limits"
-                " tools. To change serials, the driver or a cable's USB IDs,"
-                " remove the instrument and add it again. Settings stay in effect"
-                " until bench_restart. For removed instruments, use only readings"
-                " and turn-offs. Beamfind blocks changes that need approval even"
-                " under a grant, but some settings can still change."
+                " tools. To correct a wrong instrument_serial, change it the same way."
+                " That works only if the instrument hasn't passed its identity check"
+                " since Beamfind started, no timer stands for it and the journal shows no"
+                " energizing operation on it. On the same terms, without_reading_outputs"
+                " removes one whose outputs can't be read. To change any other serial, the"
+                " driver or a cable's USB IDs, remove the instrument and add it again."
+                " Settings stay in effect until bench_restart. After a removal or a"
+                " corrected serial, use only readings and turn-offs until then. Beamfind"
+                " blocks changes that need approval even under a grant, but some settings"
+                " can still change."
             ),
             input_model=EditArgs,
             output_model=EditResult,

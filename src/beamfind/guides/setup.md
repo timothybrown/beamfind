@@ -219,8 +219,18 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      `bench_restart` as above.
    - To remove an instrument, verify each switchable output is off. Unknown isn't off.
      Copy all its settings from `bench_file_read` into `before`. Leave out
-     `after`. Call `bench_file_edit`, then restart as above. To change either
-     serial number, the cable IDs or the driver, remove the instrument and add it again.
+     `after`. Call `bench_file_edit`, then restart as above. To change the
+     USB serial number, the cable IDs or the driver, remove the instrument and add it
+     again.
+   - If an instrument's status says that its serial number doesn't match, have the
+     user check the number on its label or in its menus. Never copy the number from
+     the error without that check: it may be another instrument. If the bench file
+     is wrong, call `bench_file_edit` with the old `instrument_serial` in `before`
+     and the right one in `after`, then restart as above. This works only while
+     Beamfind's records show that it never controlled the instrument. On the same
+     terms, `without_reading_outputs` set to true removes an entry whose outputs
+     can't be read. Either way the outputs could be on, so ask the user to look at the
+     instrument. If the call is refused, give the reason and its next step.
 
 7. If Beamfind doesn't support an instrument, point the user to
    [Please support this instrument](https://github.com/timothybrown/beamfind/issues/new?template=please-support.yml).

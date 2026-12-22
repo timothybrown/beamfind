@@ -290,16 +290,24 @@ class Journal:
         return [i for i in intents if i["op_id"] not in outcomes]
 
     def operations(
-        self, *, unit: str | None = None, since_wall: float | None = None
+        self,
+        *,
+        unit: str | None = None,
+        since_wall: float | None = None,
+        whole: bool = False,
     ) -> list[dict]:
         """Each intent merged with its outcome, oldest first.
 
         An operation is its intent's fields, without ``type``, plus ``status``,
         ``outcome_wall_time`` and ``outcome_detail``. The status is "pending" until
         the outcome is written.
+
+        With ``whole``, a journal that may have held more than can be read now is a
+        JournalError: one with a line that isn't a record, or one that holds none, or
+        is missing, while the audit log names an operation.
         """
         with self._lock:
-            intents, outcomes = self._read_intents()
+            intents, outcomes = self._read_intents(whole=whole)
         ops = []
         for intent in intents:
             if unit is not None and intent["unit"] != unit:
@@ -574,25 +582,51 @@ class Journal:
         except OSError as e:
             raise JournalError(f"{path}: can't append the {kind} record: {e}") from e
 
-    def _read_intents(self) -> tuple[list[dict], dict[str, dict]]:
-        """The intents in file order, and the newest outcome for each op ID."""
+    def _read_intents(
+        self, *, whole: bool = False
+    ) -> tuple[list[dict], dict[str, dict]]:
+        """The intents in file order, and the newest outcome for each op ID;
+        ``whole`` as for ``operations``."""
         records = []
         try:
             with self._intents.open("rb") as f:
                 for number, raw in enumerate(f, 1):
                     line = raw.removesuffix(b"\n")
                     record = _record(line, _INTENT_RECORDS)
-                    if record is None:
-                        self._report(self._intents, number, len(line))
-                    else:
+                    if record is not None:
                         records.append(record)
+                    elif whole:
+                        raise JournalError(
+                            f"{self._intents}, line {number} isn't a record"
+                        )
+                    else:
+                        self._report(self._intents, number, len(line))
         except FileNotFoundError:
             pass
         except OSError as e:
             raise JournalError(f"{self._intents}: can't read it: {e}") from e
+        if whole and not records and self._audit_names_operation():
+            raise JournalError(
+                f"{self._intents} holds no record, but the audit log names an operation"
+            )
         intents = [r for r in records if r["type"] == "intent"]
         outcomes = {r["op_id"]: r for r in records if r["type"] == "outcome"}
         return intents, outcomes
+
+    def _audit_names_operation(self) -> bool:
+        """Whether the audit log has a record of an operation, or a line that may
+        have been one."""
+        try:
+            with self._audit.open("rb") as f:
+                for line in f:
+                    record = _record(line, _AUDIT_RECORDS)
+                    if record is None or record.get("op_id") is not None:
+                        return True
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            raise JournalError(f"{self._audit}: can't read it: {e}") from e
+        return False
 
     def _audit_line_number(self, f: BinaryIO, offset: int) -> int:
         """The number of the audit log's line that starts at ``offset``."""
