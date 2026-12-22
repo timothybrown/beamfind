@@ -4,8 +4,9 @@
 - ``status`` prints ``bench_status``: each unit's health, its outputs as last read,
   what it's running, its lease and notices, then the arming grants and unfinished
   operations. ``--json`` prints the whole result.
-- ``status --idle`` says whether the bench is idle, and changes nothing. It exits 0
-  when there's no ``current`` link (a first install), or when nothing runs:
+- ``status --idle`` says whether the bench is idle, and changes no setting. To read
+  a load that nobody holds, it takes the load's panel for under a second, which can
+  cancel an edit there. It exits 0 when there's no ``current`` link (a first install), or when nothing runs:
   ``beamfind.socket`` isn't enabled (not commissioned yet) and neither it nor
   ``beamfind.service`` is active, starting or stopping (``nothing_runs``; one
   started by hand is asked as usual). Otherwise it asks the service with the
@@ -312,7 +313,9 @@ def _parser() -> argparse.ArgumentParser:
         help="print the bench's status",
         description="Print bench_status: each instrument, its outputs as last read, leases,"
         " arming grants and unfinished operations. With --idle, say whether the"
-        " bench is idle instead, changing nothing: 0 idle, 3 busy, 4 no answer.",
+        " bench is idle instead, changing no setting: 0 idle, 3 busy, 4 no answer."
+        " It takes the panel of a load that nobody holds for under a second, which"
+        " can cancel an edit there.",
     )
     shown = status.add_mutually_exclusive_group()
     shown.add_argument(
