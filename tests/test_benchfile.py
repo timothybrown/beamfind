@@ -523,75 +523,75 @@ def test_hash_rechecked_just_before_the_rename(tmp_path, monkeypatch, when):
     assert not bench_file.unchanged()
 
 
-@pytest.mark.parametrize(
-    ("change", "when"),
-    [
-        ("pointed elsewhere", "after prepare"),
-        ("made private", "while the new file is written"),
-        ("edited", "after the final read"),
-        ("pointed elsewhere", "after the last resolve"),
-    ],
-)
-def test_a_link_or_mode_changed_before_the_rename_is_kept(
-    tmp_path, monkeypatch, change, when
-):
-    """The last look before the rename compares the file's identity, mode and times
-    included, and ends at the bench path itself. So nothing is written over a file
-    just changed, or through a link just pointed at another file, even one with the
-    same bytes."""
+@pytest.mark.parametrize("when", ["after prepare", "after the last resolve"])
+def test_a_link_pointed_elsewhere_is_not_written_through(tmp_path, monkeypatch, when):
+    """Not even when the other file holds the same bytes. The last look before the
+    rename ends at the bench path itself, so it sees a link pointed elsewhere just
+    after the path was resolved."""
     path = write_bench(tmp_path)
     first = path.rename(tmp_path / "first.toml")
     original = first.read_bytes()
     second = tmp_path / "second.toml"
     second.write_bytes(original)
     path.symlink_to(first)
-    first.chmod(0o640)
+    bench_file = make_bench_file(path, tmp_path)
+    candidate = prepare(bench_file)
+
+    def point_elsewhere() -> None:
+        path.unlink()
+        path.symlink_to(second)
+
+    resolved, unmoved = bench_file._resolved, bench_file._unmoved
+
+    def last_resolve() -> Path:
+        found = resolved()
+        point_elsewhere()
+        return found
+
+    def last_look(seen) -> None:
+        monkeypatch.setattr(bench_file, "_resolved", last_resolve)
+        unmoved(seen)
+
+    if when == "after prepare":
+        point_elsewhere()
+    else:
+        monkeypatch.setattr(bench_file, "_unmoved", last_look)
+    with pytest.raises(BenchFileChanged):
+        bench_file.commit(candidate, OP_ID, publish=ignore)
+    assert path.readlink() == second
+    assert first.read_bytes() == second.read_bytes() == original
+
+
+@pytest.mark.parametrize("change", ["made private", "edited"])
+def test_a_change_at_the_last_moment_is_kept(tmp_path, monkeypatch, change):
+    """The file's identity is compared, mode and times included: a mode changed while
+    the new file is written, or an edit of the same length after the final read."""
+    path = write_bench(tmp_path)
+    path.chmod(0o640)
+    original = path.read_bytes()
     edited = original.replace(b"volts = 6.0", b"volts = 7.0")
     bench_file = make_bench_file(path, tmp_path)
     candidate = prepare(bench_file)
-    done = []
+    real_fsync, unmoved = os.fsync, bench_file._unmoved
 
-    def act() -> None:
-        if done:
-            return
-        done.append(change)
-        if change == "edited":
-            first.write_bytes(edited)
-        elif change == "made private":
-            first.chmod(0o600)
-        else:
-            path.unlink()
-            path.symlink_to(second)
-
-    def after(real, action):
-        def call(*args):
-            result = real(*args)
-            action()
-            return result
-
-        return call
-
-    unmoved = bench_file._unmoved
+    def fsync(fd: int) -> None:
+        real_fsync(fd)
+        path.chmod(0o600)
 
     def last_look(seen) -> None:
-        if when == "after the final read":
-            act()
-        elif when == "after the last resolve":
-            bench_file._resolved = after(bench_file._resolved, act)
+        path.write_bytes(edited)
         unmoved(seen)
 
-    monkeypatch.setattr(bench_file, "_unmoved", last_look)
-    if when == "after prepare":
-        act()
-    elif when == "while the new file is written":
-        monkeypatch.setattr(os, "fsync", after(os.fsync, act))
+    if change == "made private":
+        monkeypatch.setattr(os, "fsync", fsync)
+    else:
+        monkeypatch.setattr(bench_file, "_unmoved", last_look)
     with pytest.raises(BenchFileChanged):
         bench_file.commit(candidate, OP_ID, publish=ignore)
-    assert done == [change]
-    assert first.read_bytes() == (edited if change == "edited" else original)
-    assert second.read_bytes() == original
+    assert path.read_bytes() == (edited if change == "edited" else original)
     mode = 0o600 if change == "made private" else 0o640
-    assert stat.S_IMODE(first.stat().st_mode) == mode
+    assert stat.S_IMODE(path.stat().st_mode) == mode
+    assert beside(path) == ["bench.toml"]
 
 
 def test_a_candidate_from_before_another_write_is_refused(tmp_path):
