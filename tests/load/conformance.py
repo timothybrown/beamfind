@@ -1644,25 +1644,41 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     r.adapter.other_model(r.sim)
     refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "identity" in text(refused), text(refused)
+    assert r.live == "unknown"
     assert r.app.journal.operations()[-1]["status"] == "failed"
     assert load_bench(path).units["load"].limits == after
 
 
-async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r):
+async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False):
     lowered = await r.tool("load_limits_lower", limits={"INPUT": {"watts": 30}})
     assert not lowered.is_error, text(lowered)
     await r.arm()
     grant = r.app.arming.active(r.session.token)
-    r.turn_on()
+    if held:
+        await r.hold()
+    else:
+        r.turn_on()
     args = await _raise_args(r, amps=5, watts="none")
     assert args["change"] == (
         "load INPUT up to 30 V, 2 A and 30 W → up to 30 V, 5 A and"
         f" 300 W (the {r.driver.row.idn_model}'s rating)"
     )
+    observed = r.state.snapshot_at
+    if held:
+        # The takeover check sees the input change since the preview.
+        assert r.live == "off"
+        r.turn_on()
     r.mark()
     result = await r.tool("load_limits_raise", **args)
     assert not result.is_error, text(result)
-    assert r.sent == [r.adapter.identify] and r.sim.input_on
+    expected = [r.adapter.input, r.adapter.identify] if held else [r.adapter.identify]
+    assert r.sent == expected and r.sim.input_on
+    status = await r.status()
+    assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
+    assert any("INPUT was found on" in note for note in status["notices"])
+    assert status["observed_at"] == r.state.snapshot_at
+    if not held:
+        assert status["observed_at"] == observed
     assert r.app.arming.active(r.session.token).id == grant.id
     assert r.driver.policy("INPUT") == args["after"]["INPUT"]
     assert load_bench(r.app.bench_file.path).units["load"].limits == args["after"]
@@ -1714,6 +1730,9 @@ CHECKS["limits_raise_after_a_recorded_takeover"] = partial(
     limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
     recorded=True,
     raise_limits=True,
+)
+CHECKS["a_raise_on_a_held_load"] = partial(
+    a_raise_writes_nothing_to_the_load_and_ends_no_grant, held=True
 )
 SWITCHED_OFF_AT_START = {
     a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on

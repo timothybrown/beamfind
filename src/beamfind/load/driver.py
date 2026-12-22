@@ -308,6 +308,9 @@ class LoadDriver(LoadHooks, Driver):
         ctx.unit.snapshot_at = observed
         if live == "off":
             ctx.unit.turned_on_by = {}
+        self._found_on_notice(ctx, live)
+
+    def _found_on_notice(self, ctx: SequenceContext, live: OutputState) -> None:
         self._notice(
             ctx,
             f"{self.unit.name} {INPUT} was found on",
@@ -1140,6 +1143,26 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=30,
         )
 
+    def _recheck_identity(self, ctx: SequenceContext, identity: Identity) -> bool:
+        """Keep the last input reading only across a clean check on the same link."""
+        state = ctx.unit
+        with self._sequence(ctx, "query"):
+            # On a held load the takeover check just read the input. On a load
+            # in local we have only the previous reading and its original time.
+            snapshot, observed = state.snapshot, state.snapshot_at
+            generation = state.generation
+            current = self.identify(ctx)
+        if (
+            self._heard_reply(ctx)
+            or current != identity
+            or state.generation != generation
+        ):
+            return False
+        if snapshot is not None:
+            state.snapshot, state.snapshot_at = snapshot, observed
+            self._found_on_notice(ctx, snapshot["channels"][INPUT]["live"])
+        return True
+
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> LoadLimitsResult | FailedRaise:
@@ -1161,13 +1184,9 @@ class LoadDriver(LoadHooks, Driver):
         pending = prepare_limits(call, unit, "limits_raise", before, after, change)
 
         def recheck() -> str | None:
-            # Identity alone needs no remote control. Check for a takeover
-            # first if the load was left in remote, as for a direct query.
-            with self._sequence(ctx, "query"):
-                current = self.identify(ctx)
-            if self._heard_reply(ctx) or current != identity:
+            if not self._recheck_identity(ctx, identity):
                 return (
-                    f"The load's identity changed or is uncertain."
+                    "The load's identity changed or is uncertain."
                     f" Read {unit}_status with the proposed limits again."
                 )
             if before != {INPUT: self.policy(INPUT)}:
