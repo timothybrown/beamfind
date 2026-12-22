@@ -486,6 +486,16 @@ def test_protection_at_the_displayed_level(setting, protection, flags):
         assert load.exchange("MEAS:ALL:INFO?").endswith(b"," + flags + b"\n")
 
 
+def test_ocp_below_the_draw_at_turn_on():
+    load = Load()
+    load.sim.set_source(5, 0.2)
+    load.send("SYST:REM", "CURR:PROT 0.05", "CURR 0.100")
+    load.change("INP 1", 50)
+    assert load.query_at(147, "MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.query_at(183, "MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    assert not load.sim.input_on
+
+
 def test_a_trip_latches_and_only_inp_1_clears_it():
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)

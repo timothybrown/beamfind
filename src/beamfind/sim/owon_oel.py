@@ -172,10 +172,19 @@ SIM_ASSUMPTIONS: list[str] = [
         " only CC. This guess is not known to be the stricter one." + _OPEN
     ),
     (
+        "A current level below the draw at turn-on trips the input off. With"
+        " CC at 0.100 A and CURR:PROT at 0.050 A, OCP was clear about 147 ms"
+        " after INP 1 and set at 183 ms, ahead of the displayed current." + _SETTLED
+    ),
+    (
+        "During CC turn-on, count the target current towards OCP if it exceeds"
+        " the level. At equality wait for the displayed current." + _OPEN
+    ),
+    (
         "Assume a zero level gives no protection. Outside short, check only"
-        " while on, including at turn-on. Check voltage first, then current and"
-        " power. Require one qualifying voltage sample or two consecutive"
-        " qualifying current or power samples." + _OPEN
+        " while on. Check voltage first, then current and power. Require one"
+        " qualifying voltage sample or two consecutive qualifying current or"
+        " power samples." + _OPEN
     ),
     (
         "Send the fault with the first reply in the observed window or alone"
@@ -748,6 +757,11 @@ class SimOwonOEL:
             return
         for name, value in self._measurements().items():
             level = self.settings[name + ":PROT"]
+            # OCP can precede the displayed rise during CC turn-on.
+            if self._change == "start" and self.mode == name == "CURR":
+                target = round(self._target[1], 3)
+                if target > level:
+                    value = target
             if level > 0 and (value >= level if name != "POW" else value > level):
                 if name != "VOLT" and self._over != name:
                     self._over = name
