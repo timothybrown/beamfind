@@ -656,7 +656,7 @@ class EditArgs(ToolInput):
     shown: list[str] | None = Field(
         None,
         description=(
-            "When adding a generator, copy shown from bench_file_read with the"
+            "When adding a generator or a load, copy shown from bench_file_read with the"
             " proposed driver and limits. Omit it for changes and removals."
         ),
     )
@@ -1345,8 +1345,8 @@ def setup_tool_specs(app: App) -> list[ToolSpec]:
                 "Show the instrument settings Beamfind last loaded or saved."
                 " The result includes the file path, edits awaiting restart and whether"
                 " the file changed on disk. Hand edits appear only after a restart. This sends"
-                " nothing to any instrument. To preview a generator's limits at its"
-                " load, give its driver and limits in proposed."
+                " nothing to any instrument. To preview a new generator's or load's limits,"
+                " give its driver and limits in proposed."
             ),
             input_model=ReadArgs,
             output_model=BenchFileView,
