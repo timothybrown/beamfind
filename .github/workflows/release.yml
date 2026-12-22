@@ -1,0 +1,82 @@
+# A pushed version tag becomes a GitHub release, if every check passes at full.
+# "Releasing" in DEVELOPMENT.md says what a person does.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  tag:
+    name: Check the tag
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      commit: ${{ steps.check.outputs.commit }}
+      notes: ${{ steps.check.outputs.notes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # main's history, to find the commit in it
+      - id: check
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(python3 -I -c 'import tomllib; print(tomllib.load(open("pyproject.toml", "rb"))["project"]["version"])')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::The tag is $TAG, but pyproject.toml says $version"
+            exit 1
+          fi
+          if ! git merge-base --is-ancestor HEAD origin/main; then
+            echo "::error::$TAG isn't on main"
+            exit 1
+          fi
+          notes=no
+          if [ -f ".github/release-notes/$TAG.md" ]; then notes=yes; fi
+          echo "commit=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          echo "notes=$notes" >> "$GITHUB_OUTPUT"
+
+  checks:
+    name: Full
+    needs: tag
+    uses: ./.github/workflows/checks.yml
+    with:
+      property: full
+
+  # The only job that can write. It has no checkout and runs none of the
+  # repository's code.
+  publish:
+    name: Publish the release
+    needs: [tag, checks]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+          COMMIT: ${{ needs.tag.outputs.commit }}
+          NOTES: ${{ needs.tag.outputs.notes }}
+        run: |
+          now=$(gh api "repos/$GH_REPO/commits/tags/$TAG" --jq .sha)
+          if [ "$now" != "$COMMIT" ]; then
+            echo "::error::$TAG moved to $now while the checks ran on $COMMIT"
+            exit 1
+          fi
+          args=()
+          if [ "$NOTES" = yes ]; then
+            gh api -H "Accept: application/vnd.github.raw+json" \
+              "repos/$GH_REPO/contents/.github/release-notes/$TAG.md?ref=$COMMIT" > "$RUNNER_TEMP/notes.md"
+            args+=(--notes-file "$RUNNER_TEMP/notes.md")
+          fi
+          gh release create "$TAG" --verify-tag --title "Beamfind ${TAG#v}" --generate-notes "${args[@]}"

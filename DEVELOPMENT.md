@@ -58,6 +58,10 @@ The mutation check passes a plugin to `pytest.main` to inspect exceptions in
 the same process. The automatic worker count is zero for those calls. Leave
 explicit worker counts out of `PYTEST_ADDOPTS` when running the check.
 
+### On GitHub
+
+Every pull request, and every push to `main`, runs the four checks at the light setting (`.github/workflows/checks.yml`). They run in parts, side by side. If you're contributing, wait for **All checks** to pass; a maintainer may have to approve your first run. To run them at full on a branch, open **Actions**, **Checks**, **Run workflow** and choose `full`. If you name a test file or folder in one part of the tests, ignore it in the last part, which takes everything the others don't.
+
 ### Checking a meter change
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -q tests/meter tests/instruments/test_fluke45.py tests/sim/test_sim_fluke45.py tests/e2e/test_meter_bridge.py`.
@@ -137,6 +141,32 @@ git push lab main                        # or HEAD:main from a branch
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
 - **Builds work offline** once uv's cache holds everything `uv.lock` names.
+
+## Releasing
+
+A release is a version tag on `main` that passed all four checks at full.
+
+**What you do:**
+
+1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and the README's introduction, then run `uv lock`.
+2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
+3. Merge to `main`, push it, and wait for its checks to pass.
+4. Tag that commit and push the tag:
+
+   ```sh
+   git tag -a v0.2.0 -m "Beamfind 0.2.0"
+   git push origin v0.2.0
+   ```
+
+**What GitHub does** (`.github/workflows/release.yml`): it checks that the tag matches `version` in `pyproject.toml` and is on `main`, runs all four checks with `BEAMFIND_PROPERTY=full`, and publishes the release only if everything passed and the tag hasn't moved. A failure publishes nothing.
+
+**When a check fails,** open the failed job from the **Actions** tab.
+
+- **The tag is wrong,** or the code needs a fix: delete the tag with `git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`. Put the fix on `main`, then tag again. The version can stay the same, because nothing was released.
+- **GitHub had a problem,** such as a failed download or a lost runner: use **Re-run failed jobs**.
+- **A test failed that passes elsewhere:** find out why before running it again. The property machines draw new examples on each run, so a failure there can be a real bug that earlier runs missed. Copy the falsifying example from the log.
+
+Never move or reuse a tag once its release is published. Fix the problem in a new version.
 
 ## Bench file edits
 
