@@ -66,6 +66,7 @@ class Adapter:
     switch_short: Callable
     trip_reply: bytes
     clear_reply: bytes
+    unread_flag: bytes  # the same, with one trip flag that is neither on nor off
     zero_level: bytes
     low_level: bytes
     on_reply: bytes
@@ -975,7 +976,9 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert a.is_remote(r.sim)
 
 
-async def status_while_the_user_has_the_panel_reads_unknown_without_taking_remote(r):
+async def status_while_the_user_has_the_panel_reads_unknown_without_taking_remote(
+    r, tool="load_status"
+):
     a = r.adapter
     await r.hold()
     a.take_panel(r.sim)
@@ -986,18 +989,21 @@ async def status_while_the_user_has_the_panel_reads_unknown_without_taking_remot
                 await r.submit(r.driver.read_identity, writes=False)
             r.sim.gone = False
         r.mark()
-        result = await r.tool("load_status")
+        result = await r.tool(tool)
         assert not result.is_error, text(result)
         data = result.structured_content
-        assert data["input"] == r.live == "unknown" and data["mode"] is None
-        assert all(x is None for x in data["setpoints"].values())
-        assert all(x is None for x in data["levels"].values())
-        assert all(x is None for x in data["trip_flags"].values())
-        assert data["short"] == data["remote_sense"] == "unknown"
-        assert all(
-            word in data["input_reason"]
-            for word in ("panel", "bench_reclaim", "bench_safe")
-        )
+        assert r.live == "unknown"
+        if tool == "load_status":
+            assert data["input"] == "unknown" and data["mode"] is None
+            assert all(x is None for x in data["setpoints"].values())
+            assert all(x is None for x in data["levels"].values())
+            assert all(x is None for x in data["trip_flags"].values())
+            assert data["short"] == data["remote_sense"] == "unknown"
+            why = data["input_reason"]
+        else:
+            assert data["arguments"] is None
+            [why] = data["blocked"]
+        assert all(word in why for word in ("panel", "bench_reclaim", "bench_safe"))
         assert r.sent == sent and not a.is_remote(r.sim)
 
 
@@ -1865,6 +1871,10 @@ CHECKS = {
         a_load_that_stops_answering_is_absent_until_it_answers,
     )
 } | turn_on_checks.CHECKS
+CHECKS["preview_while_the_user_has_the_panel"] = partial(
+    status_while_the_user_has_the_panel_reads_unknown_without_taking_remote,
+    tool="load_preview_input_on",
+)
 CHECKS["limits_lower_after_a_recorded_takeover"] = partial(
     limits_lower_while_the_user_has_the_panel_names_bench_reclaim, recorded=True
 )

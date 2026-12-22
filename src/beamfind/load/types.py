@@ -82,6 +82,7 @@ class ConfigureResult(ToolResult):
 
     mode: Mode
     setpoint: float | None
+    input: OutputState = Field(description="The input as this call read it")
 
 
 class InputOnArgs(ToolInput):

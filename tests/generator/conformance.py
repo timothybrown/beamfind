@@ -28,7 +28,7 @@ from beamfind.daemon import build_app
 from beamfind.effects import Effect
 from beamfind.generator.driver import GeneratorDriver
 from beamfind.generator.levels import format_range, resolve_limits
-from beamfind.generator.timer import TimerBook
+from beamfind.generator.timer import TIMER_LABEL, TimerBook
 from beamfind.instruments.base import ToolError
 from beamfind.journal import Journal
 from beamfind.sim.kernel import SimKernelPort
@@ -44,6 +44,7 @@ from tests.conftest import FakeClock, make_unit_config
 from tests.scope.conformance import DeviceTap
 from tests.test_benchfile import write_bench
 from tests.test_server import (
+    WAIT_S,
     call_as,
     connected,
     new_session,
@@ -1507,21 +1508,35 @@ async def an_armed_live_change_keeps_every_state_inside_the_grant_and_stops_past
         r.clock.sleep(61)
         return moved
 
+    # The timer's turn-off is due from then on. The worker holds it until the
+    # clock has moved past the grant's end: moving the clock while it runs would
+    # use up its time, and its retry never comes due on a clock that stands still.
+    worker = r.app.workers["wave"]
+    run_item, moved_on = worker._run_item, threading.Event()
+
+    def hold_the_timer(item, *, queued=False):
+        if item.label == TIMER_LABEL:
+            assert moved_on.wait(WAIT_S)
+        run_item(item, queued=queued)
+
     r.driver.write_setting = slow
+    worker._run_item = hold_the_timer
     mark = len(r.tap.received)
     try:
         stopped = await _armed(r, "set_live", live)
+        _refused(stopped, "deadline")
+        assert len(_order(r, mark, r.adapter.amplitude)) == 1
+        assert not any(m.startswith(r.adapter.offset[:-1]) for m in _writes(r, mark))
+        assert _ops(r)[-1]["status"] == "unknown"
+        assert r.adapter.is_on(r.sim)
+        r.clock.sleep(600)
     finally:
         del r.driver.write_setting
-    _refused(stopped, "deadline")
-    assert len(_order(r, mark, r.adapter.amplitude)) == 1
-    assert not any(m.startswith(r.adapter.offset[:-1]) for m in _writes(r, mark))
-    assert _ops(r)[-1]["status"] == "unknown"
+        moved_on.set()
 
     # Past the grant's end and every deadline, the service timer turns the
     # output off: a live change never reaches an output still on, and no cover
     # is left.
-    r.clock.sleep(600)
     await _timer_turns_off(r)
     status = _ok(await _call(r, "wave_status"))["channels"][ch]
     assert status["output"] == "off" and status["cover"] is None

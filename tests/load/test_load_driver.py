@@ -1,6 +1,7 @@
 """The load class owns the tool surface, the limits and the sequences."""
 
 import pathlib
+from dataclasses import replace
 
 import pytest
 
@@ -41,6 +42,7 @@ class ExampleFamily(LoadDriver):
     transport_kind = "serial"
     line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
     trip_time = "a second"
+    trips_at_level = frozenset({"volts", "amps"})
     cc_margin_steps = 1
 
     @classmethod
@@ -367,29 +369,55 @@ def test_a_lower_takes_none_to_a_number_and_a_raise_takes_it_back(load_unit):
     assert driver.policy("INPUT") == after["INPUT"]
 
 
+FREELY = "While the input is on, this session may change the"
+ONLY_TRIPS = "In this mode only the trips above limit the current."
+
+
 @pytest.mark.parametrize(
-    "changes, line",
+    "changes, line, shown",
     [
-        ({}, "The load draws 0.1 A."),
+        ({}, "The load draws 0.1 A.", True),
+        ({}, f"{FREELY} current without asking, up to 0.249 A.", True),
         (
             {"mode": "cv", "setpoint": 4.0},
             (
                 "The load pulls the source down toward 4 V and draws whatever current that"
                 " takes."
             ),
+            True,
         ),
-        ({"mode": "cr", "setpoint": 50.0}, "The load acts as a 50 Ω resistor."),
+        (
+            {"mode": "cv", "allowed": (0, 6.0)},
+            f"{FREELY} voltage without asking, to anything from 0 to 6 V. {ONLY_TRIPS}",
+            True,
+        ),
+        ({"mode": "cr", "setpoint": 50.0}, "The load acts as a 50 Ω resistor.", True),
+        (
+            {"mode": "cr", "allowed": (0.05, 7500)},
+            (
+                f"{FREELY} resistance without asking, to anything from 0.05 to 7500 Ω."
+                f" {ONLY_TRIPS}"
+            ),
+            True,
+        ),
         (
             {"mode": "cp", "setpoint": 0.5},
             "The load draws 0.5 W, so its current rises as the voltage falls.",
+            True,
+        ),
+        (
+            {"mode": "cp", "allowed": (0, 1.5)},
+            f"{FREELY} power without asking, up to 1.5 W.",
+            True,
         ),
         (
             {"levels": Levels(1000.001, 0.25, 1.5)},
             (
-                "The load turns its own input off within a second of seeing more than"
-                " 1000.001 V, 0.25 A or 1.5 W. More can flow until then, so limit the source"
-                " too."
+                "The load turns its own input off within a second once it sees 1000.001 V"
+                " or 0.25 A, or more than 1.5 W. More can flow until then, so limit the"
+                " source too."
             ),
+            True,
         ),
         (
             {"timer_s": 600.0},
@@ -397,29 +425,49 @@ def test_a_lower_takes_none_to_a_number_and_a_raise_takes_it_back(load_unit):
                 "Beamfind turns the input off after 600 s. It can do that only while"
                 " Beamfind is running, the computer is awake and the USB link is up."
             ),
+            True,
         ),
-        ({"timer_s": "none"}, "Beamfind won't turn the input off by itself."),
+        ({"timer_s": "none"}, "Beamfind won't turn the input off by itself.", True),
         (
             {"tripped": ["ocp"]},
             (
                 "The load tripped on over-current earlier. Turning the input on clears that"
                 " trip."
             ),
+            True,
+        ),
+        (
+            {"unread": ["ocp"]},
+            (
+                "The load's over-current trip flag couldn't be read. If it has tripped,"
+                " turning the input on clears that."
+            ),
+            True,
+        ),
+        (
+            {"policy": LIMITS, "levels": Levels(150.0, 20.0, 300.0)},
+            "No power limit is set, so the L1's 300 W rating applies.",
+            True,
         ),
         (
             {"policy": LIMITS},
             "No power limit is set, so the L1's 300 W rating applies.",
+            False,
         ),
     ],
 )
-def test_the_notes_are_written_by_the_server(changes, line):
+def test_the_notes_are_written_by_the_server(changes, line, shown):
     asked = {
         "policy": {"volts": 30, "amps": 2, "watts": 30},
         "mode": "cc",
         "setpoint": 0.1,
         "levels": Levels(6.0, 0.25, 1.5),
+        "allowed": (0, 0.249),
         "timer_s": 60.0,
         "tripped": [],
+        "unread": [],
         "trip_time": "a second",
+        "at_level": {"volts", "amps"},
     }
-    assert line in input_on_notes(ROW, **asked | changes)
+    row = replace(ROW, volts_step=0.001, amps_step=0.001, watts_step=0.001)
+    assert (line in input_on_notes(row, **asked | changes)) == shown
