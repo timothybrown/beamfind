@@ -598,7 +598,6 @@ def test_no_catalog_names_a_unit_tool_by_a_default_unit_name():
 # hasn't verified on either profile (test_coverage_lists_verification_per_profile).
 EXPECTED_UNVERIFIED: dict[str, set[str]] = {
     "fluke45": {"COMP"},
-    "owon_oel": {"[SOURce:]INPut:SHORt"},
 }
 
 
