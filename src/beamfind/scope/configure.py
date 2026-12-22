@@ -577,6 +577,13 @@ def apply_changes(
         }
         result.trigger = _settings(asked, driver.trigger_set(ctx, logic))
         result.notes.append(LOGIC_NOTE)
+        for key, label in (("when", "pattern condition"), ("holdoff_s", "holdoff")):
+            setting = result.trigger.get(key)
+            if setting and setting.requested != setting.accepted:
+                result.notes.append(
+                    f"The {label} read back as {setting.accepted} instead of"
+                    f" {setting.requested} (times in seconds)."
+                )
     elif trigger := args.trigger.model_dump(exclude_none=True):
         if trigger.keys() & {"source", "level_v", "slope"}:
             trigger.setdefault("type", "edge")

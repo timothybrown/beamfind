@@ -1762,3 +1762,62 @@ async def test_logic_limit_readback_mismatch(bench):
         text = await refused(client, trigger=PATTERN, run=True)
         assert "0.005" in text and "0.0002" in text
         assert "ACQuire:STATE RUN" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "condition,seconds,accepted",
+    [
+        ("longer_than", 8.680556e-6, 8.6806e-6),
+        ("longer_than", 0.00123456, 0.0012346),
+        ("shorter_than", 1 / 3, 0.3333333),
+    ],
+)
+async def test_logic_rounded_pattern_limit(bench, condition, seconds, accepted):
+    async with bench() as (client, sim, *_):
+        trigger = PATTERN | {"when": {condition + "_s": seconds}}
+        out = await configure(client, trigger=trigger, run=True)
+        assert sim.running
+        assert out["trigger"]["when"] == {
+            "requested": f"{condition} {seconds}",
+            "accepted": f"{condition} {accepted}",
+        }
+        assert any(str(accepted) in n and str(seconds) in n for n in out["notes"])
+
+
+@pytest.mark.parametrize("trigger", [PATTERN, STATE])
+async def test_logic_rounded_holdoff(bench, trigger):
+    async with bench() as (client, sim, *_):
+        out = await configure(
+            client, trigger=trigger | {"holdoff_s": 0.00123456}, run=True
+        )
+        assert sim.running
+        assert out["trigger"]["holdoff_s"] == {
+            "requested": 0.00123456,
+            "accepted": 0.0012346,
+        }
+        assert any("holdoff" in n and "0.0012346" in n for n in out["notes"])
+
+
+async def test_logic_step_and_wrong_condition(bench):
+    async with bench() as (client, sim, tap, *_):
+        replies = {
+            LOGIC + "PATtern:DELTatime?": b"200.1000E-6\n",
+            "TRIGger:A:HOLDoff:TIMe?": b"199.9000E-6\n",
+        }
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        trigger = PATTERN | {"holdoff_s": 0.0002}
+        out = await configure(client, trigger=trigger)
+        assert out["trigger"]["when"]["accepted"] == "longer_than 0.0002001"
+        assert out["trigger"]["holdoff_s"]["accepted"] == 0.0001999
+        assert any("0.0002001" in n for n in out["notes"])
+        assert any("0.0001999" in n for n in out["notes"])
+        replies[LOGIC + "PATtern:WHEn?"] = b"LESST\n"
+        assert "condition read-back was LESST" in await refused(
+            client, trigger=trigger, run=True
+        )
+        del replies[LOGIC + "PATtern:WHEn?"]
+        replies["TRIGger:A:HOLDoff:TIMe?"] = b"5.0000E-3\n"
+        assert "holdoff" in await refused(client, trigger=trigger, run=True)
+        assert not sim.running and "ACQuire:STATE RUN" not in tap.received
+        edge = await configure(client, trigger={"type": "edge", "holdoff_s": 0.0002})
+        assert edge["trigger"]["holdoff_s"]["accepted"] == 0.005

@@ -1148,7 +1148,7 @@ class TekMSO2000Family(ScopeDriver):
         return self._read_trigger(ctx)
 
     def _verify_logic(
-        self, name: str, actual, expected, *, reply: str | None = None
+        self, name: str, actual: str | None, expected: str, *, reply: str | None = None
     ) -> None:
         if actual != expected:
             shown = reply if reply is not None else actual
@@ -1157,6 +1157,24 @@ class TekMSO2000Family(ScopeDriver):
                 f" instead of {expected}",
                 unit=self.unit.name,
             )
+
+    def _verify_logic_time(
+        self, name: str, reply: str, actual: float | None, expected: float
+    ) -> None:
+        if actual is not None:
+            # Allow half a last place of the reply, plus 0.1% of the request
+            # for a small instrument step. The step is unknown, so scale the
+            # allowance with time to keep it small even at nanosecond limits.
+            low, high = _reading_bounds(reply)
+            requested = Fraction(str(expected))
+            margin = requested / 1000
+            if low - margin <= requested <= high + margin:
+                return
+        shown = actual if actual is not None else reply.strip() or "not read"
+        raise ToolError(
+            f"logic trigger {name} read-back was {shown} instead of {expected} s",
+            unit=self.unit.name,
+        )
 
     def _read_trigger(
         self, ctx: SequenceContext, *, verify: LogicChange | None = None
@@ -1171,7 +1189,8 @@ class TekMSO2000Family(ScopeDriver):
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
             if source is not None and source != "line":
                 level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
-        holdoff = _setting_number(ctx.query("trigger.holdoff"))
+        holdoff_reply = ctx.query("trigger.holdoff")
+        holdoff = _setting_number(holdoff_reply)
         trigger = TriggerSettings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
@@ -1189,7 +1208,9 @@ class TekMSO2000Family(ScopeDriver):
             if verify.mode is not None:
                 self._verify_logic("mode", trigger.mode, verify.mode)
             if verify.holdoff_s is not None:
-                self._verify_logic("holdoff_s", trigger.holdoff_s, verify.holdoff_s)
+                self._verify_logic_time(
+                    "holdoff_s", holdoff_reply, trigger.holdoff_s, verify.holdoff_s
+                )
         if kind == "logic" and self._row(ctx).digital_channels:
             return self._logic_get(ctx, trigger, verify=verify)
         return trigger
@@ -1247,10 +1268,16 @@ class TekMSO2000Family(ScopeDriver):
         seconds = clock = None
         if source in ("NON", "NONE"):
             if condition != "true":
-                seconds = _setting_number(ctx.query("logic.deltatime"))
+                reply = ctx.query("logic.deltatime")
+                seconds = _setting_number(reply)
+                if seconds is not None and not 2e-9 <= seconds <= 4:
+                    seconds = None
                 if verify is not None:
-                    self._verify_logic("time limit", seconds, verify.seconds)
-                if seconds is None or not 2e-9 <= seconds <= 4:
+                    assert verify.seconds is not None
+                    self._verify_logic_time(
+                        "time limit", reply, seconds, verify.seconds
+                    )
+                if seconds is None:
                     return trigger
         elif source in inputs and edge is not None:
             # A stored input on the clock line and the old pattern qualifier
