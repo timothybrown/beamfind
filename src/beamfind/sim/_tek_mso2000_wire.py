@@ -92,6 +92,7 @@ class Command:
     pattern: str
     set: Handler | None
     query: Handler | None
+    replay_only: bool = False
 
     @property
     def nodes(self) -> tuple[Node, ...]:
@@ -99,12 +100,16 @@ class Command:
 
 
 def _c(
-    pattern: str, on_set: str | Handler | None, on_query: str | Handler | None
+    pattern: str,
+    on_set: str | Handler | None,
+    on_query: str | Handler | None,
+    *,
+    replay_only: bool = False,
 ) -> Command:
     def handler(given: str | Handler | None) -> Handler | None:
         return (given,) if isinstance(given, str) else given
 
-    return Command(pattern, handler(on_set), handler(on_query))
+    return Command(pattern, handler(on_set), handler(on_query), replay_only)
 
 
 COMMON = {
@@ -189,9 +194,9 @@ TABLE = [
     _c("TRIGger:A:LEVel", None, "_source_level"),
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
     _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
-    # These aliases occur in the learn string. No separate queries were tried.
-    _c("TRIGger:A:LOW:D<x>", "_set_threshold", None),
-    _c("TRIGger:A:SETH:THR:D<x>", "_set_threshold", None),
+    # The bench (2026-12-21) saw these aliases only in the learn string.
+    _c("TRIGger:A:LOW:D<x>", "_set_threshold", None, replay_only=True),
+    _c("TRIGger:A:SETH:THR:D<x>", "_set_threshold", None, replay_only=True),
     _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),
     _c(
         "TRIGger:A:LOGIc:CLAss",

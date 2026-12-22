@@ -397,7 +397,9 @@ SIM_ASSUMPTIONS: list[str] = [
     (
         "Digital replay: assume the 2026-12-21 learn order on every MSO, with"
         " the existing analog restore rules and timing. Accept LOW and SETH:THR"
-        " aliases on replay. For analog-only setups with default lines omit the"
+        " aliases only within the replayed setup. Assume event 113 outside it,"
+        " even for writes appended to a restore. The bench never sent the aliases"
+        " separately. For analog-only setups with default lines omit the"
         " redundant SETH group to keep :SET out of the text. The bench included"
         " it even then. Expect the clock input write to turn a saved state"
         " trigger back into a pattern (user manual p. 68). Check by restoring a"
@@ -2145,19 +2147,23 @@ class SimMSO2000(SimDevice):
         Labels can move. A separate write appended to the string stays explicit.
         """
         order = self._learn_order
-        # In a digital setup require the entire extra group in its saved place.
-        if any((u.long or "").startswith("TRIGGER:A:SETH:THR:") for u in units):
+        # Match each setup with or without its complete SETH group. A trailing
+        # alias must not change how the preceding setup is recognised.
+        orders = [order]
+        if self.lines:
             aliases = tuple(f"TRIGGER:A:SETH:THR:{n}" for n in self.lines)
             i = order.index("DATA:ENCDG")
-            order = order[:i] + aliases + order[i:]
+            orders.append(order[:i] + aliases + order[i:])
         at = [i for i, unit in enumerate(units) if not _is_label(unit)]
         saved = set()
         for start, i in enumerate(at):
             if units[i].logged != order[0]:
                 continue
-            block = at[start : start + len(order)]
-            if tuple(units[j].logged for j in block) == order:
-                saved.update(block)
+            for candidate in orders:
+                block = at[start : start + len(candidate)]
+                if tuple(units[j].logged for j in block) == candidate:
+                    saved.update(block)
+                    break
         return saved
 
     def _run_units(
@@ -2200,7 +2206,11 @@ class SimMSO2000(SimDevice):
 
     def _run(self, unit: Unit, *, learned: bool = False) -> bytes | None:
         command = unit.command
-        if command is None or not self._has_input(command.pattern, unit.suffix):
+        if (
+            command is None
+            or (command.replay_only and not learned)
+            or not self._has_input(command.pattern, unit.suffix)
+        ):
             raise Refused(113, f"Undefined header; {unit.header.removesuffix('?')}")
         handler = command.query if unit.query else command.set
         if handler is None:

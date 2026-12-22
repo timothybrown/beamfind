@@ -2643,6 +2643,26 @@ def test_digital_thresholds_share_a_pod_and_round_to_twenty_mv(scope):
             assert scope.ask(f"TRIGger:A:LOGIc:THReshold:D{i}?") == value
     assert scope.events() == ("0", NO_EVENTS)
 
+    # These aliases were seen only in SET?. A standalone write must not
+    # change the pod, even in a message containing a reset.
+    for header in ("TRIG:A:LOW:D8", "TRIG:A:SETH:THR:D8"):
+        scope.send(f"{header} 5")
+        assert scope.events() == ("32", f'113,"Undefined header; {header}"')
+        assert scope.ask("D15:THRE?") == "-1.3000"
+    scope.port.set_timeout(30000)
+    scope.send("*RST;:TRIG:A:SETH:THR:D8 5")
+    assert scope.events() == ("32", '113,"Undefined header; :TRIG:A:SETH:THR:D8"')
+    assert scope.ask("D15:THRE?") == "1.4000"
+
+    # An extra SETH write cannot change which headers the preceding
+    # setup needs. This one has no optional SETH group of its own.
+    scope.send("DAT:STOP 100")
+    learn = scope.ask("SET?")
+    scope.send(learn + ";:TRIG:A:SETH:THR:D8 5")
+    assert scope.events() == ("32", '113,"Undefined header; :TRIG:A:SETH:THR:D8"')
+    assert scope.ask("DAT:STOP?") == "100"
+    assert scope.ask("D15:THRE?") == "1.4000"
+
     dpo = Scope(model="DPO2012B", channels=2)
     dpo.events()
     for target, header in (
@@ -3011,3 +3031,6 @@ def test_digital_selection_keeps_the_record_and_setup_replays_clock_before_input
     assert scope.ask("TRIG:A:LOGI:INP:CLOC:SOU?") == "NON"
     assert scope.ask("DAT:SOU?") == "DIG"
     assert scope.ask("DAT:ENC?") == "RPB"
+    scope.send(learn + ";:TRIG:A:LOW:D3 5")
+    assert scope.events() == ("32", '113,"Undefined header; :TRIG:A:LOW:D3"')
+    assert scope.ask("D7:THRE?") == "2.0000"
