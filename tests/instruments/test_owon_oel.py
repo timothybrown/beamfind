@@ -47,6 +47,9 @@ ADAPTER = Adapter(
     sense="SYST:SENS?",
     short="INP:SHOR?",
     program="MODE?",
+    select={"cc": "FUNC CURR", "cv": "FUNC VOLT", "cr": "FUNC RES", "cp": "FUNC POW"},
+    set_value={"cc": "CURR 2", "cv": "VOLT 30", "cr": "RES 0.05", "cp": "POW 300"},
+    refused=b"ERR\n",
     switch_short=lambda sim: sim.panel_short(),
     trip_reply=b"5.000,0.100,0.500,OFF,ON,OFF\n",
     clear_reply=b"5.000,0.000,0.000,OFF,OFF,OFF\n",
@@ -209,6 +212,8 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         for command in ("INP?", "FUNC?", "INP:SHOR?", "MODE?"):
             result = await r.tool("command_query", instrument="load", command=command)
             assert result.is_error and "verified" in text(result)
+        result = await r.tool("load_configure", mode="cc")
+        assert result.is_error and "not supported yet" in text(result)
         with pytest.raises(ToolError, match="not supported yet"):
             await r.write()
         assert r.sent == ["*IDN?"]

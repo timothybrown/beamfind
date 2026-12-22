@@ -30,9 +30,19 @@ from beamfind.load.limits import (
     LOAD_LIMITS,
     LoadModelRow,
     bound,
+    checked_setpoint,
     limit_line,
+    matches,
 )
-from beamfind.load.types import MODES, InputOffArgs, LoadStatus, NoArgs, StatusArgs
+from beamfind.load.types import (
+    MODES,
+    ConfigureArgs,
+    ConfigureResult,
+    InputOffArgs,
+    LoadStatus,
+    NoArgs,
+    StatusArgs,
+)
 from beamfind.transports.base import DeviceGone, Transport, TransportError
 from beamfind.workers import (
     STARTUP,
@@ -794,12 +804,66 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=10,
         )
 
+    def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
+        check = f"check what the load holds with {self.unit.name}_status"
+        with self._sequence(ctx, "write"):
+            mode = args.mode or self.read_mode(ctx)
+            if mode is None:
+                raise ToolError(
+                    "The active mode is unknown. No setpoint was sent.", next_step=check
+                )
+            setting = None
+            if args.setpoint is not None:
+                setting = checked_setpoint(
+                    self._rated(), self.policy(INPUT), mode, args.setpoint
+                )
+            if self._heard_reply(ctx):
+                self._record(ctx, "unknown")
+                self._require_off("unknown")
+
+            if args.mode is not None:
+                self.set_mode(ctx, mode)
+                actual = self.read_mode(ctx)
+                self.check_set(ctx)
+                if actual != mode:
+                    why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
+                    if self.read_short(ctx) == "on":
+                        why += " Mode change not applied: SHORT is on; turn it off at the panel first."
+                    raise ToolError(why, next_step=check)
+            readback = None
+            if setting is not None:
+                value, step = setting
+                self.set_setpoint(ctx, mode, value)
+                readback = self.read_setpoint(ctx, mode)
+                self.check_set(ctx)
+                if not matches(value, readback, step):
+                    shown = readback if readback is not None else "unknown"
+                    raise ToolError(
+                        f"Requested {mode} setpoint {args.setpoint}. The load's {mode}"
+                        f" setpoint now reads {shown}.",
+                        next_step=check,
+                    )
+            return ConfigureResult(mode=mode, setpoint=readback)
+
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
-    async def configure(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def configure(
+        self, call: CallContext, args: ConfigureArgs
+    ) -> ConfigureResult:
         """Change the load's mode or setpoint.
-        Not available yet. It takes remote control, which can interrupt someone at the
-        panel."""
-        self._not_yet("configure")
+        The input must read off. Give a mode, a setpoint for the active mode,
+        or both to change mode first. Use a plain decimal in amps (cc), volts
+        (cv), ohms (cr) or watts (cp). Each change is read back. Taking remote
+        control can interrupt someone at the panel."""
+        if args.mode is None and args.setpoint is None:
+            raise ToolError("Give a mode, a setpoint or both.")
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            lambda ctx: self._configure(ctx, args),
+            label=f"{unit}_configure",
+            authority=call.authority,
+            writes=True,
+            deadline_s=10,
+        )
 
     @tool(
         name="preview_input_on",

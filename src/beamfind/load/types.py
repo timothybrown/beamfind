@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import Field
+from pydantic import Field, StrictFloat, StrictInt
 
 from beamfind.instruments.base import OutputState, ToolInput, ToolResult
 from beamfind.load.limits import LoadModelRow
@@ -37,6 +37,23 @@ class LoadStatus(ToolResult):
     remote_sense: OutputState = "unknown"
     short: OutputState = "unknown"
     test_program: str | None = None
+
+
+class ConfigureArgs(ToolInput):
+    """Change the mode, the active setpoint or both."""
+
+    mode: Mode | None = None
+    setpoint: StrictFloat | StrictInt | str | None = Field(
+        default=None,
+        description="Plain decimal in amps (cc), volts (cv), ohms (cr) or watts (cp).",
+    )
+
+
+class ConfigureResult(ToolResult):
+    """The mode as read and, if requested, the setpoint as read."""
+
+    mode: Mode
+    setpoint: float | None
 
 
 class NoArgs(ToolInput):

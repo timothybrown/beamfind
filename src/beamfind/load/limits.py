@@ -1,10 +1,11 @@
 """A load's bench limits: the most volts, amps and watts at its one input."""
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
-from beamfind.instruments.base import ModelRow
+from beamfind.instruments.base import ModelRow, ToolError
 from beamfind.limits import (
     NONE,
     ChannelPolicy,
@@ -48,6 +49,47 @@ def matches(value: float, actual: float | None, step: float) -> bool:
         actual is not None
         and abs(Decimal(str(value)) - Decimal(str(actual))) <= Decimal(str(step)) / 2
     )
+
+
+_SETTINGS = {
+    "cc": ("amps", "A"),
+    "cv": ("volts", "V"),
+    "cr": ("ohms", "Ω"),
+    "cp": ("watts", "W"),
+}
+
+
+def checked_setpoint(
+    row: LoadModelRow, policy: ChannelPolicy, mode: str, value: float | str
+) -> tuple[float, float]:
+    """Validate before changing mode. Return the setting and the step for read-back."""
+    field, symbol = _SETTINGS[mode]
+    step = getattr(row, f"{field}_step")
+    if step is None or (mode == "cr" and row.ohms_range is None):
+        raise ToolError(f"The {row.idn_model}'s {mode} range or step is unknown.")
+    if mode == "cr":
+        low, high = row.ohms_range
+    else:
+        low, high = 0, min(bound(policy, field, row), getattr(row, field))
+
+    def refused() -> ToolError:
+        return ToolError(
+            f"Refused {mode} setpoint {value!r}. The bench limits and {row.idn_model}"
+            f" allow a plain decimal from {_exact(low)} to {_exact(high)} {symbol}"
+            f" in steps of {_exact(step)} {symbol}."
+        )
+
+    if isinstance(value, str) and not re.fullmatch(
+        r"[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)", value
+    ):
+        raise refused()
+    number = Decimal(str(value))
+    if not number.is_finite() or not Decimal(str(low)) <= number <= Decimal(str(high)):
+        raise refused()
+    try:
+        return float(format_value(number, step)), step
+    except ValueError:
+        raise refused() from None
 
 
 def _above_zero(policy: ChannelPolicy) -> str | None:

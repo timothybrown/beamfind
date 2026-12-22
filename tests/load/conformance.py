@@ -42,6 +42,9 @@ class Adapter:
     sense: str
     short: str
     program: str
+    select: dict[str, str]
+    set_value: dict[str, str]  # the setting command for each test value below
+    refused: bytes
     switch_short: Callable
     trip_reply: bytes
     clear_reply: bytes
@@ -953,9 +956,124 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert not any("no protection" in n for n in status["notices"])
 
 
+async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(r):
+    a = r.adapter
+    await r.reserve()
+    for mode, value in (("cv", 30), ("cr", 0.05), ("cp", 300), ("cc", 2)):
+        first = [] if a.is_remote(r.sim) else [a.remote]
+        r.mark()
+        result = await r.tool("load_configure", mode=mode, setpoint=value)
+        assert not result.is_error, text(result)
+        assert r.sent == [
+            *first,
+            a.input,
+            a.select[mode],
+            a.mode,
+            a.set_value[mode],
+            a.setpoints[mode],
+        ]
+        assert result.structured_content["mode"] == mode
+        assert result.structured_content["setpoint"] == value
+        assert not r.sim.input_on and r.live == "off"
+
+    r.mark()
+    assert not (await r.tool("load_configure", mode="cr")).is_error
+    assert r.sent == [a.input, a.select["cr"], a.mode]
+    r.mark()
+    result = await r.tool("load_configure", setpoint="0.05")
+    assert not result.is_error, text(result)
+    assert r.sent == [a.input, a.mode, a.set_value["cr"], a.setpoints["cr"]]
+
+    # A different read-back is never success, even if the load stayed silent.
+    r.tap.answers[a.set_value["cr"]] = [b""]
+    assert not (await r.tool("load_configure", setpoint=7500)).is_error
+    refused = await r.tool("load_configure", setpoint=0.05)
+    assert refused.is_error and "7500" in text(refused) and "0.05" in text(refused)
+    r.tap.answers.clear()
+
+    assert not (await r.tool("bench_release", instruments=["load"])).is_error
+    a.switch_short(r.sim)
+    r.mark()
+    refused = await r.tool("load_configure", mode="cc", setpoint=2)
+    assert refused.is_error
+    assert "not applied: SHORT is on; turn it off at the panel first" in text(refused)
+    assert r.sent[:5] == [a.remote, a.input, a.select["cc"], a.mode, a.short]
+    assert a.set_value["cc"] not in r.sent
+
+
+async def configure_refuses_a_setpoint_past_the_bench_limits(r):
+    a = r.adapter
+    for mode, value, allowed in (
+        ("cc", 2.001, "2 A"),
+        ("cv", 30.001, "30 V"),
+        ("cp", 300.001, "300 W"),
+        ("cr", 0.04, "0.05"),
+        ("cr", 7500.01, "7500"),
+        ("cc", "0.0001", "0.001"),
+        ("cr", "0.055", "0.01"),
+        ("cc", "1e-1", "decimal"),
+        ("cc", "1 A", "decimal"),
+        ("cc", "0.1000000000000000001", "0.001"),
+    ):
+        r.mark()
+        refused = await r.tool("load_configure", mode=mode, setpoint=value)
+        assert (
+            refused.is_error
+            and str(value) in text(refused)
+            and allowed in text(refused)
+        ), text(refused)
+        assert set(r.sent) <= {a.remote, a.local, a.input}
+    for args in ({}, {"mode": "dyn"}, {"setpoint": True}, {"amps": 1, "mode": "cv"}):
+        r.mark()
+        assert (await r.tool("load_configure", **args)).is_error
+        assert r.sent == []
+    r.tap.answers[a.mode] = [a.local_reply]
+    refused = await r.tool("load_configure", setpoint=1)
+    assert (
+        refused.is_error and "mode" in text(refused) and "load_status" in text(refused)
+    )
+    assert set(r.sent) <= {a.remote, a.local, a.input, a.mode}
+    for reply, way in ((a.on_reply, "load_input_off"), (a.not_off[0], "load_status")):
+        r.tap.answers[a.input] = [reply]
+        r.mark()
+        refused = await r.tool("load_configure", mode="cc", setpoint=2)
+        assert refused.is_error and way in text(refused)
+        assert a.input in r.sent and set(r.sent) <= {a.remote, a.input, a.local}
+
+
+async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
+    a = r.adapter
+    await r.reserve()
+    # Even an unchanged setting that already reads as requested is a refusal.
+    for command, readback in (
+        (a.select["cc"], a.mode),
+        (a.set_value["cc"], a.setpoints["cc"]),
+    ):
+        assert not (await r.tool("load_configure", mode="cc", setpoint=2)).is_error
+        r.tap.answers[command] = [a.refused]
+        r.mark()
+        refused = await r.tool("load_configure", mode="cc", setpoint=2)
+        assert (
+            refused.is_error
+            and "ERR" in text(refused)
+            and "load_status" in text(refused)
+        )
+        assert r.sent[0] == a.input and r.sent[-2:] == [command, readback]
+        assert r.sent.count(command) == 1 and not r.sim.input_on
+        r.tap.answers.clear()
+    r.mark()
+    r.tap.after[a.set_value["cc"]] = a.lose_reply
+    failed = await r.tool("load_configure", setpoint=2)
+    assert failed.is_error and r.sent.count(a.set_value["cc"]) == 1
+    assert r.live == "unknown"
+
+
 CHECKS = {
     check.__name__: check
     for check in (
+        configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back,
+        configure_refuses_a_setpoint_past_the_bench_limits,
+        an_err_after_a_set_is_reported_and_nothing_is_assumed,
         status_of_a_load_handed_back_enters_remote_and_hands_back,
         status_while_the_user_has_the_panel_reads_unknown_without_taking_remote,
         status_reports_unknown_for_what_it_could_not_read,

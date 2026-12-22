@@ -67,6 +67,18 @@ class LoadHooks(ABC):
         """Stored setting in A, V, Ω or W by mode, or None if unreadable."""
 
     @abstractmethod
+    def set_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        """Send one constant mode. Only the read-back establishes what took effect."""
+
+    @abstractmethod
+    def set_setpoint(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
+        """Send the checked setting for the active mode. The caller reads it back."""
+
+    @abstractmethod
+    def check_set(self, ctx: SequenceContext) -> None:
+        """After read-back, report messages and raise if the setting is uncertain."""
+
+    @abstractmethod
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
         """All three trip levels by quantity (volts, amps, watts). None means
         unreadable. Zero is a reading with unknown protection."""

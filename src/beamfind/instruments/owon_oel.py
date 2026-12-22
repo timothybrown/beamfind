@@ -15,7 +15,7 @@ from collections.abc import Callable
 from typing import Final
 
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import Identity, OutputState, untested_notice
+from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
 from beamfind.load.types import QUANTITIES, TRIPS, Measurements, Mode
@@ -46,6 +46,12 @@ _FUNCTIONS: dict[Mode, str] = {
     "cv": "voltage",
     "cr": "resistance",
     "cp": "power",
+}
+_SETTERS = {
+    "cc": ("CURR", "amps"),
+    "cv": ("VOLT", "volts"),
+    "cr": ("RES", "ohms"),
+    "cp": ("POW", "watts"),
 }
 _PROTECTION = {
     "volts": "voltage.protection",
@@ -268,7 +274,10 @@ class OwonOELFamily(LoadDriver):
         raises."""
         try:
             return self._query(ctx, entry)
-        except ContractViolation, InstrumentRefused, DeadlineExceeded, Refused:
+        except InstrumentRefused as error:
+            ctx.note(str(error))
+            return None
+        except ContractViolation, DeadlineExceeded, Refused:
             return None
 
     def read_identity(self, ctx: SequenceContext) -> str:
@@ -310,6 +319,14 @@ class OwonOELFamily(LoadDriver):
         """None for a missing or malformed setting. Only resistance has two places."""
         return _number(self._ask_for(ctx, _FUNCTIONS[mode]), 2 if mode == "cr" else 3)
 
+    def set_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        """Send a constant mode (P p. 15). A silent load may have ignored it."""
+        ctx.send("function", {"mode": _SETTERS[mode][0]})
+
+    def set_setpoint(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
+        """Send one setting. The bench showed only the active mode accepts it."""
+        ctx.send(_FUNCTIONS[mode], {_SETTERS[mode][1]: value})
+
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
         """None per unreadable level. Keep zero and readings above the rating."""
         return {
@@ -342,19 +359,38 @@ class OwonOELFamily(LoadDriver):
             if entry_id == entry:
                 self._record_level(ctx, quantity, _number(reply))
 
+    def check_set(self, ctx: SequenceContext) -> None:
+        """A drained ERR refuses the setting even if its old value matched."""
+        messages, extra, refused = self._messages(ctx)
+        for message in messages:
+            ctx.note(message)
+        if refused or extra:
+            raise ToolError(
+                "The load refused a setting (ERR)."
+                if refused
+                else "An unexpected reply made the setting uncertain.",
+                next_step=f"check what the load holds with {self.unit.name}_status",
+            )
+
     def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """Report unasked messages and whether any could be a late reply."""
+        messages, extra, _ = self._messages(ctx)
+        return messages, extra
+
+    def _messages(self, ctx: SequenceContext) -> tuple[list[str], bool, bool]:
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
         reply's own digits. A whole line could be a reply, unless it is a refusal or
         only a fault message."""
         take = getattr(ctx.transport, "take_unsolicited", None)
         messages = []
-        restarted = could_be_reply = False
+        restarted = could_be_reply = refused = False
         for kind, text in take() if take is not None else ():
             fault = _FAULT.fullmatch(text)
             if kind == "startup":
                 restarted = True
             elif kind == "refusal":
+                refused = True
                 messages.append("The load refused a setting (ERR).")
             elif kind == "tail" and fault is not None and fault[1] not in _TRIPS:
                 messages.append(f"The load reported fault code {fault[1]}.")
@@ -371,7 +407,7 @@ class OwonOELFamily(LoadDriver):
                 could_be_reply |= kind == "line" and fault is None
         if restarted:
             messages.append("The load restarted: it sent its startup lines.")
-        return messages, could_be_reply
+        return messages, could_be_reply, refused
 
     def restarted(self, transport: Transport) -> bool:
         """The load powers up in local. Each restart counts once: one already dealt with
