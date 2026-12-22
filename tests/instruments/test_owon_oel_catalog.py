@@ -20,6 +20,7 @@ CATALOG = CATALOGS / "owon_oel.json"
 COMPACT = {
     "*IDN?",
     "INP?",
+    "INP:SHOR?",
     "FUNC?",
     "MODE?",  # Read the test program before turn-on. MODE itself stays refused.
     "CURR?",
@@ -177,7 +178,7 @@ def test_no_set_form_is_a_direct_command(catalog):
 def test_verified_queries_match_the_probe_list_for_compact_and_none_for_oel85(catalog):
     assert catalog.queries_require_verification
     queries = {e.query.wire: e.query for e in catalog.entries if e.query}
-    assert queries.keys() == COMPACT | {"INP:SHOR?"}
+    assert queries.keys() == COMPACT
     profiles = {"compact": COMPACT, "oel85": {"*IDN?"}}
     for wire, form in queries.items():
         assert not form.verified_on_bench
@@ -200,7 +201,6 @@ def test_verified_queries_match_the_probe_list_for_compact_and_none_for_oel85(ca
                 assert catalog.unverified(form, wire, profile)
                 with pytest.raises(ToolError, match="isn't verified"):
                     check_form("command_query", catalog, parsed, profile=profile)
-    assert catalog.unverified(queries["INP:SHOR?"], "INP:SHOR?", any_profile=True)
 
 
 def test_safety_arguments_take_plain_decimals_with_bounds(catalog):
