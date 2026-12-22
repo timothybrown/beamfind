@@ -72,14 +72,15 @@ async def test_bad_readback(bench, session, monkeypatch, state, fault):
 
 
 @pytest.mark.parametrize(
-    "command,installed",
+    "command, cap",
     [
-        ("VOLTAGE:LIMIT?", False),  # Before the cap is first read.
-        ("VOLTAGE:LIMIT:STATE?", False),  # Between its value and its state.
-        ("VOLTAGE:LIMIT?", True),  # Before the extra reading of a verified cap.
+        pytest.param("VOLTAGE:LIMIT?", (5, False), id="before-the-first-reading"),
+        pytest.param("VOLTAGE:LIMIT:STATE?", (5, False), id="between-value-and-state"),
+        pytest.param("VOLTAGE:LIMIT?", (3, False), id="value-written-but-not-read"),
+        pytest.param("VOLTAGE:LIMIT?", (3, True), id="before-the-extra-reading"),
     ],
 )
-async def test_a_deadline_in_a_lowers_cap_work(bench, monkeypatch, command, installed):
+async def test_a_deadline_in_a_lowers_cap_work(bench, monkeypatch, command, cap):
     """Only a cap that was read back on needs no target, and the target is the
     new limit."""
     async with bench(audit=True) as (app, sim, _, client):
@@ -89,8 +90,8 @@ async def test_a_deadline_in_a_lowers_cap_work(bench, monkeypatch, command, inst
 
         def expire(ctx, text):
             written = app.limits_revision["supply"] == 1
-            on = sim.channels["CH1"].vlimit_on
-            if written and text == command and on == installed:
+            ch = sim.channels["CH1"]
+            if written and text == command and (ch.vlimit, ch.vlimit_on) == cap:
                 expired.append(text)
                 ctx.deadline = ctx.clock()
             return original(ctx, text)
@@ -98,13 +99,16 @@ async def test_a_deadline_in_a_lowers_cap_work(bench, monkeypatch, command, inst
         monkeypatch.setattr(SequenceContext, "_io_deadline", expire)
         assert (await lower(client, VOLTS)).is_error and expired == [command]
         ch = sim.channels["CH1"]
-        assert (ch.vlimit, ch.vlimit_on) == ((3, True) if installed else (5, False))
-        assert targets(await supply_notices(client)) == ([] if installed else ["3 V"])
+        assert (ch.vlimit, ch.vlimit_on) == cap
+        lines = await supply_notices(client)
+        assert targets(lines) == ([] if cap == (3, True) else ["3 V"])
         [op] = app.journal.operations()
         assert op["status"] == "unknown"
-        failed = [n for n in op["outcome_detail"]["notices"] if "be confirmed" in n]
-        partial = command == "VOLTAGE:LIMIT:STATE?"
-        assert failed == ["CH1's cap at 3 V could not be confirmed"] * partial
+        assert op["outcome_detail"]["caps"] == {"CH1": "unknown"}
+        partial = command == "VOLTAGE:LIMIT:STATE?" or cap == (3, False)
+        for said in (lines, op["outcome_detail"]["notices"]):
+            failed = [n for n in said if "be confirmed" in n]
+            assert failed == ["CH1's cap at 3 V could not be confirmed"] * partial
 
 
 async def stopped_install(app, sim, session, client, op):
@@ -236,6 +240,8 @@ async def test_ignored_raise_still_reads_the_original_install(bench, session, co
         fields = {"supply_volts_cap": False} if "OFF" in command else {"volts": 5.5}
         result = await raise_to(app, client, {"CH1": fields})
         assert result.is_error and not sim.master
+        raised = app.journal.operations()[-1]["outcome_detail"]
+        assert raised["caps"]["CH1"]["vlimit"] == 3
         assert (sim.channels["CH1"].vlimit, sim.channels["CH1"].vlimit_on) == (3, True)
         status = await client.call_tool("supply_status", {})
         assert not status.is_error

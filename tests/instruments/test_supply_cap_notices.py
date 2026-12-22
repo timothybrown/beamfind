@@ -26,21 +26,25 @@ def layout(request):
     return request.param
 
 
-@pytest.mark.parametrize("mode", ["status", "local", "series", "ignored", "recheck"])
+@pytest.mark.parametrize(
+    "mode", ["status", "first-managed", "local", "series", "ignored", "recheck"]
+)
 @pytest.mark.parametrize("layout", ["2230", "2220"])
 async def test_verbatim(bench, session, mode):
-    async with bench(audit=True) as (app, sim, _, client):
+    first = mode == "first-managed"
+    async with bench(audit=True, managed=not first) as (app, sim, _, client):
+        limit, fields = 3, {"volts": 3}
+        if first:  # the cap is already at the limit, but off
+            limit, fields = 5, {"supply_volts_cap": True}
+            sim.panel_set_vlimit("CH1", 5, False)
         result, off = await with_a_turn_off_waiting(
-            app,
-            session,
-            "supply_output_off",
-            lambda: lower(client, {"CH1": {"volts": 3}}),
+            app, session, "supply_output_off", lambda: lower(client, {"CH1": fields})
         )
         assert not result.is_error and not off.is_error
         line = (
             "CH1's cap wasn't installed: a turn-off was waiting, so the lower stopped"
             " once the bench file was written; it is installed at the next connection"
-            " or output_on. The target for CH1 is 3 V"
+            f" or output_on. The target for CH1 is {limit} V"
         )
         assert line in result.structured_content[
             "notices"
@@ -49,7 +53,7 @@ async def test_verbatim(bench, session, mode):
             sim.press_menu()
             assert (await client.call_tool("supply_output_on", ON)).is_error
             assert app.leases.taken_back("supply")
-        if mode == "status":
+        if mode in ("status", "first-managed"):
             assert not (await lower(client, {"CH2": {"volts": 5}})).is_error
         elif mode == "recheck":
             sim.panel_combine("SERIES")
@@ -72,14 +76,14 @@ async def test_verbatim(bench, session, mode):
         final = targets(await supply_notices(client))
     assert line in standing, [n for n in standing if "The target for CH1" in n]
     assert line in shown
-    assert targets(standing) == ["3 V"]
+    assert targets(standing) == [f"{limit} V"]
     # A paired carrier's cap is the combined output's: it never confirms CH1's
     # own target until the mode reads NONE (Plan 1.2 Task 3 review).
     assert final == (["3 V"] if mode in ("series", "recheck") else [])
 
 
 async def test_panel_off_withdraws_only_the_corresponding_live_reason(bench):
-    async with bench(audit=True) as (_, sim, _, client):
+    async with bench(audit=True) as (app, sim, _, client):
         for name in ("CH1", "CH2"):
             sim.panel_enable(name, True)
         sim.panel_on("CH1", "CH2")
@@ -87,6 +91,7 @@ async def test_panel_off_withdraws_only_the_corresponding_live_reason(bench):
         result = await lower(client, {"CH1": {"volts": 3}, "CH2": {"volts": 5}})
         assert not result.is_error, text(result)
         lines = result.structured_content["notices"]
+        assert app.journal.operations()[0]["outcome_detail"]["notices"] == lines
         assert targets(lines) == ["3 V"] and targets(lines, "CH2") == ["5 V"]
         before = await supply_notices(client)
         assert all(
@@ -192,6 +197,27 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
         )
 
 
+@pytest.mark.parametrize("then", ["replug", "stop-unread"])
+async def test_a_live_channels_missing_cap_stays_missing(bench, then):
+    """CH1 is on, so a lower to 3 V leaves its 5 V cap. It is still on at the next
+    connection, or a stop can't read its voltage."""
+    async with bench(audit=True) as (_, sim, _, client):
+        sim.panel_enable("CH1", True)
+        sim.panel_on("CH1")
+        assert not (await lower(client, {"CH1": {"volts": 3}})).is_error
+        if then == "replug":
+            sim.gone = True
+            sim.gone = False
+            assert not (await client.call_tool("supply_status", {})).is_error
+            assert sim.live() == {"CH1"}
+        else:
+            sim.garble_next("MEASURE:VOLTAGE?")
+            stopped = await client.call_tool("supply_output_off", {})
+            assert stopped.structured_content["outputs"]["CH1"] == "unknown"
+            assert not sim.master
+        assert targets(await supply_notices(client)) == ["3 V"]
+
+
 async def test_leaving_series_does_not_confirm_a_waiting_cap(bench, session):
     async with pending(bench, session, "write-skip") as (_, sim, _, client):
         assert any("Series" in n for n in await supply_notices(client))
@@ -231,7 +257,11 @@ async def test_one_direct_reading_ends_a_reason_but_not_the_wait(bench, live):
 
 @pytest.mark.parametrize(
     "change, fields, target",
-    [("lower", {"amps": 0.1}, 5), ("raise", {"volts": 6}, 6)],
+    [
+        pytest.param("lower", {"amps": 0.1}, 5, id="lower-amps"),
+        pytest.param("raise", {"amps": 1.2}, 5, id="raise-amps"),
+        pytest.param("raise", {"volts": 6}, 6, id="raise-volts"),
+    ],
 )
 async def test_paired_limit_change_explains_the_pending_cap(
     bench, change, fields, target
@@ -248,6 +278,9 @@ async def test_paired_limit_change_explains_the_pending_cap(
         lines = await supply_notices(client)
         assert targets(lines) == [f"{target} V"]
         assert any("CH1's cap wasn't installed" in n and "Parallel" in n for n in lines)
+        # The cap that a status reads on CH1 is now the pair's.
+        assert not (await client.call_tool("supply_status", {})).is_error
+        assert targets(await supply_notices(client)) == [f"{target} V"]
 
 
 @pytest.mark.parametrize("change", ["raise", "enable"])
@@ -394,9 +427,12 @@ async def test_a_cap_is_not_written_once_the_output_is_unknown(bench, monkeypatc
         assert targets(await supply_notices(client)) == ["5 V"]
 
 
-async def test_a_later_cap_reading_above_the_limit_keeps_the_target(bench, monkeypatch):
+@pytest.mark.parametrize("off_again", [False, True], ids=["still-on", "off-again"])
+async def test_a_later_cap_reading_above_the_limit_keeps_the_target(
+    bench, monkeypatch, off_again
+):
     """A raise that can't read a cap, on a channel just turned on at the panel, reads
-    it afterwards: 6 V, above the new 4 V limit."""
+    it afterwards: 6 V, above the new 4 V limit. The channel may be off by then."""
     async with bench(audit=True, volts=3) as (app, sim, _, client):
         sim.panel_set_vlimit("CH1", 6, True)
         commit = app.commit_bench
@@ -409,37 +445,52 @@ async def test_a_later_cap_reading_above_the_limit_keeps_the_target(bench, monke
             return written
 
         monkeypatch.setattr(app, "commit_bench", after_commit)
+        driver = app.drivers["supply"]
+        read = driver._read_caps
+
+        def read_afterwards(ctx, channels):
+            if off_again and channels == ["CH1"]:
+                sim.panel_press_output()
+            return read(ctx, channels)
+
+        monkeypatch.setattr(driver, "_read_caps", read_afterwards)
         result = await raise_to(app, client, {"CH1": {"volts": 4}})
-        assert not result.is_error and sim.live() == {"CH1"}
+        assert not result.is_error and sim.live() == (set() if off_again else {"CH1"})
         lines = await supply_notices(client)
-        assert any("CH1 reads on" in n and "read afterwards" in n for n in lines)
+        why = [n for n in lines if "CH1 reads on" in n and "read afterwards" in n]
+        assert len(why) == (not off_again)
         assert targets(lines) == ["4 V"]
 
 
 @pytest.mark.parametrize(
-    "cap, active, garble, kept, target",
+    "cap, active, reading, kept, target",
     [
-        (2, True, None, True, []),
-        (3.6, True, None, True, []),
-        (5, True, None, False, []),
-        (3, False, None, False, ["5 V"]),
-        (4, True, "VOLTAGE:LIMIT:STATE?", False, ["5 V"]),
+        pytest.param(2, True, "status", True, [], id="tighter"),
+        pytest.param(3.6, True, "status", True, [], id="old-limit"),
+        pytest.param(5.5, True, "status", False, [], id="new-limit"),
+        pytest.param(3, False, "status", False, ["5.5 V"], id="off"),
+        pytest.param(3, False, "direct", False, ["5.5 V"], id="off-direct"),
+        pytest.param(4, True, "garbled", False, ["5.5 V"], id="unreadable"),
     ],
 )
 async def test_a_kept_caps_line_follows_the_cap(
-    bench, cap, active, garble, kept, target
+    bench, cap, active, reading, kept, target
 ):
-    """A raise to 5 V keeps a tighter 3 V cap. Then the panel changes it."""
+    """A raise to 5.5 V keeps a tighter 3 V cap. Then the panel changes it."""
     async with bench(audit=True, volts=3.6) as (app, sim, _, client):
         sim.panel_set_vlimit("CH1", 3, True)
-        raised = await raise_to(app, client, {"CH1": {"volts": 5}})
+        raised = await raise_to(app, client, {"CH1": {"volts": 5.5}})
         [line] = [n for n in raised.structured_content["notices"] if "tighter" in n]
         assert line in await supply_notices(client)
-        assert line.startswith("CH1 cap 3.0 V on") and "bench file's 5.0 V" in line
+        assert line.startswith("CH1 cap 3.0 V on") and "bench file's 5.5 V" in line
         sim.panel_set_vlimit("CH1", cap, active)
-        if garble:
-            sim.garble_next(garble)
-        assert not (await client.call_tool("supply_status", {})).is_error
+        if reading == "direct":
+            sim.panel_select("CH1")
+            assert await query(client, "VOLTAGE:LIMIT:STATE?") == active
+        else:
+            if reading == "garbled":
+                sim.garble_next("VOLTAGE:LIMIT:STATE?")
+            assert not (await client.call_tool("supply_status", {})).is_error
         lines = await supply_notices(client)
         assert targets(lines) == target
         found = [n for n in lines if "tighter" in n]

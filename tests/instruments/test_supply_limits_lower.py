@@ -1898,13 +1898,21 @@ async def test_other_units_stop_survives_a_lower_intent_sync(
 
 
 @pytest.mark.parametrize("layout", ["2230"])
-@pytest.mark.parametrize("when", ["queued", "partway"])
+@pytest.mark.parametrize(
+    "entry, count",
+    [
+        pytest.param("queued", 0, id="before-any-cap-work"),
+        pytest.param("voltage.limit", 1, id="first-cap-just-written"),
+        pytest.param("voltage.limit", 2, id="second-cap-just-written"),
+        # CH1 and CH2 are on, so neither cap is written.
+        pytest.param("output.state?", 4, id="live-second-just-read"),
+    ],
+)
 async def test_a_stopped_lower_reports_each_cap_it_left_uninstalled(
-    bench, session, when
+    bench, session, entry, count
 ):
     """CH1's cap is known to be missing before the lower, CH2's is found missing by
-    it and CH3's is on below its limit. The turn-off is queued before any cap work, or
-    once CH1's cap is installed and CH2's has just been written."""
+    it and CH3's is on below its limit. The turn-off is queued after this command."""
     async with bench(audit=True) as (app, sim, _, client):
         sim.panel_set_vlimit("CH1", 5, False)
         assert not (await client.call_tool("supply_status", {})).is_error
@@ -1913,32 +1921,36 @@ async def test_a_stopped_lower_reports_each_cap_it_left_uninstalled(
             sim.panel_set(name, amps=0.01)
         sim.panel_set_vlimit("CH2", 30, False)
         sim.panel_set_vlimit("CH3", 2, True)
+        if entry == "output.state?":
+            sim.panel_enable("CH1", True)
+            sim.panel_enable("CH2", True)
+            sim.panel_on("CH1", "CH2")
         changes = {name: {"amps": 0.05} for name in sim.channels}
 
         async def change():
             return await lower(client, changes)
 
-        if when == "queued":
+        if entry == "queued":
             result, off = await with_a_turn_off_waiting(
                 app, session, "supply_output_off", change
             )
         else:
             result, off, mark = await stop_after_command(
-                app, sim, session, "supply_output_off", "voltage.limit", 2, change
+                app, sim, session, "supply_output_off", entry, count, change
             )
             assert optional_before_off(sim, mark) == []
         assert not result.is_error and not off.is_error, text(result)
-        assert sim.channels["CH1"].vlimit_on == (when == "partway")
+        assert sim.channels["CH1"].vlimit_on == (count == 2)
         *first, second = [
             n for n in result.structured_content["notices"] if "The target" in n
         ]
         assert second.startswith("CH2's cap wasn't ")
         assert second.endswith(". The target for CH2 is 30 V")
         lines = [n for n in await supply_notices(client) if "The target" in n]
-        if when == "queued":
-            [first] = first
-            assert first.startswith("CH1's cap wasn't installed: ")
-            assert first.endswith(". The target for CH1 is 5 V")
+        if count != 2:
+            assert len(first) == 1, result.structured_content["notices"]
+            assert first[0].startswith(("CH1's cap wasn't ", "CH1 is on: "))
+            assert first[0].endswith(". The target for CH1 is 5 V")
             assert sorted(lines) == sorted([old, second])
         else:
             assert first == [] and lines == [second]

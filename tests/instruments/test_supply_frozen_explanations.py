@@ -78,9 +78,7 @@ async def test_frozen_lower_still_waits_at_reconnect(bench, session, monkeypatch
     sim.check_edges()
 
 
-async def test_a_frozen_raise_keeps_the_limit_in_force_beside_a_kept_cap(
-    bench, monkeypatch
-):
+async def test_a_frozen_raise_keeps_the_limit_in_force(bench, monkeypatch):
     """The file now says 5 V, but a reconnect would still install 4 V."""
     async with bench(audit=True, volts=3) as (app, sim, _, client):
         sim.panel_set_vlimit(CH, 2, True)
@@ -88,8 +86,17 @@ async def test_a_frozen_raise_keeps_the_limit_in_force_beside_a_kept_cap(
         monkeypatch.setattr(app.drivers["supply"], "replace_unit", fail_swap)
         result = await raise_to(app, client, {CH: {"volts": 5}})
         assert result.is_error and app.frozen_reason
-        [step] = kept(await status(client))
+        data = (await client.call_tool("supply_status", {})).structured_content
+        assert data["channels"][CH]["limits"]["volts"] == 4
+        [step] = kept(data["notices"])
         assert "bench file's 4.0 V" in step and "lower its limit to 2 V" in step
+        sim.panel_enable(CH, True)
+        sim.panel_on(CH)
+        sim.panel_set_vlimit(CH, 4.5, True)  # tight enough for 5 V, not for 4 V
+        assert LIVE in await reconnect(sim, client)
+        sim.panel_set_vlimit(CH, 2, True)  # not kept by a raise this time
+        [line] = kept(await reconnect(sim, client))
+        assert "bench file's 4.0 V" in line and "lower its limit" not in line
 
 
 async def test_frozen_lower_yields_before_any_cap_work(bench, session, monkeypatch):
