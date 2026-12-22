@@ -351,8 +351,8 @@ class History(Observer):
             retained[active] = replace(
                 run, detail=run.detail | {"connection": sim.connection}
             )
-        # The new service sees nothing of the lines its predecessor turned on, so they
-        # reach its history as the panel's do.
+        # The old service's commands are left out, so the history can't tell how they
+        # left the lines. Give each line's state as the panel's changes are given.
         retained += [
             SimEvent(
                 clock.monotonic(),
@@ -361,11 +361,10 @@ class History(Observer):
                     "action": "turn",
                     "origin": "panel",
                     "setting": f"SELECT:{name}",
-                    "value": "ON",
+                    "value": "ON" if line.on else "OFF",
                 },
             )
             for name, line in sim.lines.items()
-            if line.on
         ]
         self.start = len(log) - len(retained)
         self.observe_device(tap, patch)
