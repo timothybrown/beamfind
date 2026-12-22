@@ -19,8 +19,7 @@ App is built once, before the first is accepted (Design 5.1).
   with None there are no drop-ins.
 - **start()** creates the state directory and syncs its entry and its ancestors'
   (an ancestor that can't be opened is skipped), creates the journal and the lease
-  manager, reads the journal's incomplete intents (for bench_status, and as outputs that may
-  be on while their instrument can't be reached), compares the
+  manager, reads the journal's incomplete intents (for bench_status), compares the
   loaded limits with ``limits-written.json``, and opens the capture store.
   Opening the store writes nothing (it only checks its folders' types), so a disk
   that stalls writes can't hold up start-up and bench_safe with it: the store's
@@ -206,7 +205,6 @@ from beamfind.workers import (
     Health,
     Hold,
     InstrumentWorker,
-    LastOutput,
     Priority,
     Refused,
     SequenceContext,
@@ -365,8 +363,6 @@ class App:
         self.setup_limiter = anyio.CapacityLimiter(1)
         # The journal's intents with no outcome, read at start (bench_status).
         self.incomplete: list[dict] = []
-        # Each unit's ``last_outputs`` as the journal leaves them (``_read_turn_ons``).
-        self._unread_turn_ons: dict[str, dict[str, LastOutput]] = {}
         # Problems found starting, for bench_status.
         self.notices: list[str] = []
         self.drivers: dict[str, Driver] = {}
@@ -478,8 +474,6 @@ class App:
         }
         for name, notices in self.hand_raised.items():
             self.workers[name].state.notices.extend(notices)
-        for name, outputs in self._unread_turn_ons.items():
-            self.workers[name].state.last_outputs = outputs
         try:
             self._attach_drivers()
             timers = await self._restore_timers()
@@ -603,7 +597,6 @@ class App:
                 self.on_taken_back(name, UNUSABLE_FILE)
         try:
             self.incomplete = self.journal.incomplete()
-            self._unread_turn_ons = self._read_turn_ons(self.journal)
         except JournalError as e:
             # Starting anyway keeps bench_safe available; the workers wait their
             # start-up time when they can't read it either (Task 12).
@@ -612,28 +605,6 @@ class App:
             self.notices.append(message)
         if self.bench_file is not None:
             self._open_limits_record(self.bench_file)
-
-    def _read_turn_ons(self, journal: Journal) -> dict[str, dict[str, LastOutput]]:
-        """By unit, each output whose newest turn-on, or live change, in the journal
-        has no outcome: the run that made it stopped before it could read the output,
-        which counts as on until this one reads it. A change of limits or of the bench
-        file, whose detail has a ``kind``, turns nothing on."""
-        newest: dict[str, dict[str, dict]] = {}
-        for op in journal.operations():
-            unit = self.config.units.get(op["unit"])
-            if unit is None or op["effect"] != Effect.ENERGIZE.name:
-                continue
-            if "kind" not in op["detail"]:
-                for output in op["channels"] or unit.limits:
-                    newest.setdefault(unit.name, {})[str(output)] = op
-        return {
-            name: {
-                output: LastOutput("on", op["wall_time"], sent=True)
-                for output, op in outputs.items()
-                if op["status"] == "pending"
-            }
-            for name, outputs in newest.items()
-        }
 
     def _limits_record_now(self) -> _LimitsRecord:
         """The limits record as Beamfind last wrote it, which may be empty (every

@@ -75,7 +75,7 @@ CLI = [sys.executable, "-m", "beamfind.cli"]
 WAIT_S = 10.0  # real seconds a test waits for the CLI or the fake service
 QUICK_S = 0.3  # a shortened wait, for an answer that never comes
 # The service's line for an instrument that can't be reached.
-UNREACHED = "supply couldn't be reached, so its outputs are unknown"
+UNREACHED = "supply: couldn't be reached. Its outputs are unknown and may be on"
 SERVICE_UNIT = (
     "[Service]\nExecStart=%h/.local/share/beamfind/current/.venv/bin/beamfindd\n"
 )
@@ -884,7 +884,7 @@ def test_restart_switches_only_after_drain(laptop, fake, capsys, busy):
     reached is named."""
     promoting(laptop)
     if busy:
-        fake.reasons = ["supply: CH1 last read on at 2026-12-22 10:00:00"]
+        fake.reasons = ["supply: CH1 last read on"]
     fake.unreached = [UNREACHED]
     code, text = restart(capsys, fake)
     if busy:

@@ -69,14 +69,13 @@ daemon then exits 0 without starting.
 call in flight (``app.calls``), no lease or claim, no grant, no sequence queued or
 running, every unit ``OK`` or ``ABSENT`` (none initializing, quarantined or wedged),
 and no ``busy_reasons`` from any driver (the 2230's name an output on or unknown, and
-its health when it isn't OK). A unit that can't be reached (``UnitState.unreachable``)
-isn't busy for that. It is if an output of its last read on, if a turn-on or live change
-began since then or if a timer stands. ``last_outputs`` outlasts the connection for
-this. Otherwise the answer's ``unreached`` has a line that says its outputs are
-unknown, and when each last read off. An intent a previous instance left without an
-outcome counts only so, on a unit this instance hasn't reached: no later instance
-writes it, so it would keep the bench busy for good. ``bench_status`` keeps reporting
-it, and an output it left on is a driver's reason.
+its health when it isn't OK). An intent a previous instance left without an outcome
+doesn't count: no later instance writes it, so it would keep the bench busy for good;
+``bench_status`` keeps reporting it, and an output it left on is a driver's reason.
+A unit that can't be reached (``UnitState.unreachable``) has unknown outputs, which
+alone don't keep the bench busy: the answer says so under ``unreached``. It is busy
+if this run last read an output of it on, or began to turn one on or change it live
+and has no reading since (``UnitState.maybe_on``), or if a timer stands.
 Before the final check, a free instrument whose driver has an ``idle_read`` and whose
 panel was handed back is read through its worker. The final check reads memory only.
 The lock is tried without blocking (a thread may hold it saving the leases), again
@@ -131,7 +130,7 @@ import anyio.to_thread
 
 from beamfind import __version__
 from beamfind.app import App, SessionInfo
-from beamfind.bench_tools import _listed, held_since_read, output_names
+from beamfind.bench_tools import held_since_read
 from beamfind.benchfile import (
     KILL_AFTER_RENAME_ENV,
     KILL_BEFORE_RENAME_ENV,
@@ -144,7 +143,7 @@ from beamfind.connection import serve
 from beamfind.instruments.base import CATALOG_DIR
 from beamfind.limits import NONE
 from beamfind.server import SERVER_NAME, build_server
-from beamfind.workers import OWN_ITEM_S, Authority, Health, UnitState
+from beamfind.workers import OWN_ITEM_S, Authority, Health
 
 # Named, not __name__: run as ``python -m beamfind.daemon`` it is __main__.
 log = logging.getLogger("beamfind.daemon")
@@ -182,12 +181,11 @@ REPLY_WRITE_S = 0.1
 # can't leave the service refusing every call. Read when each drain begins.
 DRAIN_HOLD_S = 120.0
 
-# Why a unit that can't be reached is still busy ends with the ways out.
-UNREACHED = (
-    "it can't be reached now, so its outputs are unknown. A call reads it again once it"
-    " is plugged in and switched on. If it has to stay off, check at the instrument that"
-    " its outputs are off. The user can then run beamfind restart --force on the lab"
-    " machine"
+# The ways out for a unit that can't be reached and still keeps the bench busy.
+WAYS_OUT = (
+    "A call reads it again once it is plugged in and switched on. If it has to stay off,"
+    " make sure at the instrument that its outputs are off. The user can then run"
+    " beamfind restart --force on the lab machine"
 )
 
 IDLE = "idle"
@@ -840,8 +838,8 @@ async def _idle_reads(app: App) -> dict[str, dict]:
 async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> dict:
     """The idle check (module docstring), shared by ``idle``, ``drain_if_idle`` and
     ``restart_if_idle``: ``{"idle": True}`` or ``{"idle": False, "reasons": [...]}``.
-    An idle bench's answer names under ``unreached`` each instrument that can't be
-    reached, if there are any (``_unreached``).
+    An idle bench's answer has a line under ``unreached`` for each unit that can't be
+    reached (``_absence``), if there are any.
     With ``drain``, an idle bench starts draining in the same step as the check.
     ``own_call`` is the asking tool's name: one call of it isn't counted
     (``busy_reasons``)."""
@@ -856,7 +854,11 @@ async def idle_answer(app: App, *, drain: bool, own_call: str | None = None) -> 
             # the event loop, so no call can begin in between.
             reasons = busy_reasons(app, leases, fresh, own_call=own_call)
             if not reasons:
-                lines = _unreached(app)
+                lines = [
+                    f"{name}: {_absence(app, name)}"
+                    for name in sorted(app.workers)
+                    if app.workers[name].state.unreachable
+                ]
                 if drain:
                     app.draining = True
                 return {"idle": True} | ({"unreached": lines} if lines else {})
@@ -912,53 +914,16 @@ def busy_reasons(
     return list(dict.fromkeys(reasons))
 
 
-def _last_on(state: UnitState) -> list[str]:
-    """What keeps a unit that can't be reached busy, whatever its driver says: each
-    output last read on, and each with a turn-on or live change that no reading has
-    followed."""
-    return [
-        f"a turn-on or live change of {output} began at {_date_time(last.at)}, with no"
-        " reading of it on record since"
-        if last.sent
-        else f"{output} last read on at {_date_time(last.at)}"
-        for output, last in sorted(state.last_outputs.items())
-        if last.live == "on"
-    ]
-
-
-def _unreached(app: App) -> list[str]:
-    """One line for each instrument that can't be reached, which doesn't keep the bench
-    busy by itself: that its outputs are unknown, and when each last read off. None
-    last read on, which keeps the bench busy (``_last_on``)."""
-    lines = []
-    for name, worker in sorted(app.workers.items()):
-        state = worker.state
-        if not state.unreachable:
-            continue
-        lost = (
-            f"{name} couldn't be reached at {_date_time(state.health_since)} and hasn't"
-            " been since"
-        )
-        if not app.drivers[name].output_bearing:
-            lines.append(f"{lost}. It has no outputs to turn off.")
-            continue
-        read: dict[str, list[str]] = {}
-        unread = []
-        for output in output_names(app, name):
-            if (last := state.last_outputs.get(output)) is None:
-                unread.append(output)
-            else:
-                read.setdefault(_date_time(last.at), []).append(output)
-        known = [
-            f"{_listed(names)} last read off at {at}" for at, names in read.items()
-        ]
-        if unread:
-            which = _listed(unread) if read else "them"
-            known.append(
-                f"Beamfind has no on or off reading of {which} since it started"
-            )
-        lines.append(f"{lost}, so its outputs are unknown. {'. '.join(known)}.")
-    return lines
+def _absence(app: App, name: str) -> str:
+    """What the answer says of a unit that can't be reached, whether or not it keeps the
+    bench busy: never that an output is off, whatever it last read."""
+    state = app.workers[name].state
+    found = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(state.health_since))
+    why = " ".join((state.health_reason or "no reason was recorded").split())
+    line = f"couldn't be reached at {found} ({why}). This check doesn't try again."
+    if not app.drivers[name].output_bearing:
+        return f"{line} It has no outputs to turn off."
+    return f"{line} Its outputs are unknown and may be on, so look at the instrument."
 
 
 def _lease_reason(entry: dict) -> str:
@@ -975,14 +940,6 @@ def _clock_time(epoch: object) -> str:
     try:
         return time.strftime("%H:%M:%S", time.localtime(epoch))  # type: ignore[arg-type]
     except TypeError, ValueError, OverflowError, OSError:
-        return "an unknown time"
-
-
-def _date_time(epoch: float | None) -> str:
-    """With its date, since a reading can be days old."""
-    try:
-        return time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(epoch))
-    except ValueError, OverflowError, OSError:  # from a damaged journal
         return "an unknown time"
 
 
@@ -1018,9 +975,12 @@ def _unit_reasons(app: App, name: str, fresh: dict | None) -> list[str]:
             "its driver couldn't say whether it is idle (see the service log)"
         )
     else:
-        if state.unreachable and (found := found + _last_on(state)):
-            found.append(UNREACHED)
         reasons.extend(found)
+        if state.unreachable:
+            on = "last read on, or was being turned on or changed with no reading since"
+            reasons.extend(f"{output} {on}" for output in sorted(state.maybe_on))
+            if found or state.maybe_on:
+                reasons.append(f"{_absence(app, name)} {WAYS_OUT}")
     return reasons
 
 
@@ -1070,7 +1030,7 @@ async def restart_if_idle(
     )
     try:
         await anyio.to_thread.run_sync(
-            partial(_record_restart, app, session, waiting, unreached),
+            partial(_record_restart, app, session, waiting),
             limiter=app.setup_limiter,
             abandon_on_cancel=True,  # never holds up the stop
         )
@@ -1101,11 +1061,8 @@ def _file_reasons(app: App, bench_path: Path, drivers_dir: Path | None) -> list[
     return [reason]
 
 
-def _record_restart(
-    app: App, session: SessionInfo | None, waiting: list[str], unreached: list[str]
-) -> None:
-    """The audit event ``restart``, naming the caller, the edits it loads and each
-    instrument that couldn't be reached."""
+def _record_restart(app: App, session: SessionInfo | None, waiting: list[str]) -> None:
+    """The audit event ``restart``, naming the caller and the edits it loads."""
     if app.journal is None:
         return
     app.journal.event(
@@ -1114,7 +1071,6 @@ def _record_restart(
         {
             "label": None if session is None else session.label,
             "waiting_for_restart": waiting,
-            **({"unreached": unreached} if unreached else {}),
         },
         session=None if session is None else session.token,
     )

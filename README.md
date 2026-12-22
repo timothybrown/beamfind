@@ -393,7 +393,7 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
 
-**An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, say that its outputs are unknown, and give the time each one last read off, if it has since the service started. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. The answer gives the reason. To restart without that instrument, check at it that its outputs are off, then use `--force`.
+**An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then use `--force`.
 
 Beamfind notices that an instrument has gone, or is back, only when it next talks to it. This check reads a supply and a load again, but goes by a generator's last reading.
 
@@ -835,7 +835,7 @@ The load answers readings only under remote control, which locks its keys. **Eac
 Follow the first line that fits what Beamfind reports. If another problem shows up, come back to this list.
 
 - **Not answering:** this blocks a restart only if the input last read on, was being turned on or changed, or has a timer pending. Check whether the load is switched on. If it's off, switch it on and call `load_status`. If it's on, treat its input as on and [stop it at the panel](#read-this-first).
-- **Set aside after a fault,** or `bench_safe` ran while it was off: run `bench_safe` and verify off.
+- **Set aside after a fault:** run `bench_safe` and verify off.
 - **The panel has control or was taken back:** approve `bench_reclaim` when you're ready to give control back. A power cycle can look the same to Beamfind.
 - **On, or a timer pending:** call `load_input_off` and verify off.
 

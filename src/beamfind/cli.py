@@ -12,8 +12,8 @@
   started by hand is asked as usual). Otherwise it asks the service with the
   control request ``{"op": "idle"}``, which never drains: idle is 0, naming each
   instrument that couldn't be reached, busy is 3 with the service's reasons, and no
-  answer within ``ANSWER_S`` (or a failed service) is 4, "outputs may be on". A failed service isn't idle, and the CLI never works out
-  idleness itself.
+  answer within ``ANSWER_S`` (or a failed service) is 4, "outputs may be on". A failed
+  service isn't idle, and the CLI never works out idleness itself.
 - ``safe`` calls ``bench_safe`` and prints each instrument's readings. A drain,
   lease or quarantine never blocks it. Exit 0 requires at least one switchable
   output and an off reading for each. The report lists fixed outputs such as
@@ -33,9 +33,8 @@
   3. It sends the control request ``drain_if_idle``; connecting may start the
      service through its socket, which then takes stock of the instruments. Not
      idle is exit 3 with the reasons; no answer is exit 4. An instrument that can't
-     be reached is named, but keeps the bench busy only if an output there last read
-     on, has a turn-on begun since or has a timer pending. ``--force`` goes on
-     regardless, and says so. If start-up is all that keeps the
+     be reached doesn't by itself keep the bench busy: an idle answer names it.
+     ``--force`` goes on regardless, and says so. If start-up is all that keeps the
      bench from idle (``starting_up``: the socket was started just before, so the
      service is taking stock of the instruments), it says so in one line and asks
      the ``idle`` check, which never drains, every ``STARTUP_POLL_S`` until start-up
@@ -653,17 +652,16 @@ def control(path: str, op: str, timeout: float) -> dict:
 def idle_reasons(answer: dict) -> list[str]:
     """Why the bench isn't idle, from the idle check's answer; empty when it is.
     Anything but the service's two answers is NoAnswer: never taken as idle."""
-    if answer == {"idle": True}:
+    if answer.get("idle") is True and set(answer) <= {"idle", "unreached"}:
         return []
-    idle = answer.get("idle") is True
-    lines = answer.get("unreached" if idle else "reasons")
+    reasons = answer.get("reasons")
     if (
-        (idle or answer.get("idle") is False)
-        and len(answer) == 2
-        and isinstance(lines, list)
-        and all(isinstance(line, str) for line in lines)
+        answer.get("idle") is False
+        and set(answer) == {"idle", "reasons"}
+        and isinstance(reasons, list)
+        and all(isinstance(reason, str) for reason in reasons)
     ):
-        return [] if idle else lines or ["the service gave no reason"]
+        return reasons or ["the service gave no reason"]
     raise NoAnswer("the service's answer isn't an idle check's")
 
 

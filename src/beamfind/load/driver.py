@@ -509,7 +509,7 @@ class LoadDriver(LoadHooks, Driver):
             "channels": {INPUT: channel},
         }
         ctx.unit.snapshot_at = observed
-        ctx.unit.read_outputs({INPUT: live}, observed)
+        ctx.unit.read_outputs({INPUT: live})
         if live == "off":
             ctx.unit.turned_on_by = {}
             self._notice(ctx, self._unconfirmed(), None)
@@ -640,7 +640,7 @@ class LoadDriver(LoadHooks, Driver):
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         entry = (snapshot.get("channels") or {}).get(INPUT)
         live = entry.get("live") if isinstance(entry, dict) else None
-        absent = state.unreachable  # then the idle check goes by last_outputs
+        absent = state.unreachable  # then the idle check goes by maybe_on
         reasons = [] if absent else super().busy_reasons(state)
         found = None
         if absent:

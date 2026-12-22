@@ -1277,8 +1277,8 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
 class RestartResult(ToolResult):
     applies: list[str] = Field(description="The bench file edits the restart loads")
     unreached: list[str] = Field(
-        description="Each instrument Beamfind couldn't reach before the restart, with"
-        " what it last read there. Tell the user: its outputs may be on"
+        description="Each instrument Beamfind couldn't reach, and whether its outputs"
+        " may be on. Tell the user"
     )
     next: str
 
