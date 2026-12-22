@@ -73,7 +73,7 @@ Check current path decisions with `tests/meter/test_effects.py` and the family t
 
 Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator tests/instruments/test_tek_afg.py tests/sim/test_sim_tek_afg.py tests/e2e/test_generator_bridge.py`. The family tests run the [generator conformance checks](DRIVERS.md#generator-families). The bridge test uses the example bench with the simulated daemon.
 
-With [`--simulate` and the example bench](guide/simulator.md#the-simulator), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
+With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
 
 Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read `SIM_ASSUMPTIONS` before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
 

@@ -1,5 +1,79 @@
 # The simulator
 
+**The [demo on the front page](../README.md#try-the-demo) is the quicker way to try Beamfind.** It starts five simulated instruments with one command. The steps on this page run the simulator by hand: first with one supply, then with all five instruments.
+
+## Run one supply by hand
+
+It takes about five minutes. You need Linux or macOS, git, [uv](https://docs.astral.sh/uv/) and Claude Code, but no instruments or `sudo`. First check that `claude --version` says 2.1.246 or newer.
+
+**1. Get the code.** `uv sync` downloads Python 3.14 if needed. It worked if it ends without an error.
+
+```sh
+git clone https://github.com/timothybrown/beamfind.git
+cd beamfind
+uv sync
+```
+
+**2. Make a bench file.** Paste this whole block, with these example values unchanged.
+
+```sh
+mkdir -p /tmp/beamfind-sim
+cat > /tmp/beamfind-sim/bench.toml <<'END'
+state_dir = "/tmp/beamfind-sim/state"
+socket_path = "/tmp/beamfind-sim/mcp.sock"
+
+[units.supply]
+driver = "keithley2230"
+usb_serial = "1234567"
+instrument_serial = "1234567"
+wiring_date = 2026-12-22
+
+[units.supply.limits]
+CH1 = { volts = 5.5, amps = 0.5 }
+CH2 = { volts = 5.5, amps = 0.5 }
+CH3 = { volts = 5.5, amps = 0.5 }
+"V1+V2" = { volts = 0, amps = 0 }
+"I1+I2" = { volts = 0, amps = 0 }
+
+[units.supply.wiring]
+CH1 = "simulated 10 ohm load"
+CH2 = "nothing"
+CH3 = "nothing"
+END
+```
+
+**3. Start the service.** It keeps this terminal busy. It worked if the last line says `supply is ok`.
+
+```sh
+uv run beamfindd --simulate --config /tmp/beamfind-sim/bench.toml
+```
+
+**4. Check it,** in a second terminal in the same `beamfind` folder. This should print `supply (keithley2230): health ok` and show every output `off`.
+
+```sh
+uv run beamfind --socket /tmp/beamfind-sim/mcp.sock status
+```
+
+**5. Connect Claude Code,** from the same folder. In Claude Code, `/mcp` should show `beamfind-sim` as connected.
+
+```sh
+claude mcp add beamfind-sim -- uv run --project "$PWD" beamfind-bridge --socket /tmp/beamfind-sim/mcp.sock
+claude
+```
+
+**6. Ask Claude:** "Use beamfind-sim to read the supply's status." Claude Code asks its ordinary permission, as for any new tool: allow `supply_status`. It worked if Claude says CH1, CH2 and CH3 are off, each set to 1 V and 0.1 A.
+
+**7. Remove it.** Leave Claude Code with `/exit`, and press Ctrl-C in the first terminal. In the second:
+
+```sh
+claude mcp remove beamfind-sim
+rm -r /tmp/beamfind-sim
+```
+
+## Run all five instruments
+
+These steps use the same folder and the same name in Claude Code as the supply above, so do its step 7 first.
+
 `beamfindd --simulate` runs every instrument on its simulator. The example bench file selects a three-channel 2230, an MSO2024B on firmware v1.56, an AFG2021 and a DMM4020. Remove CH3 from the limits and wiring to use the two-channel 2220. Both simulated supplies have a 10 Ω load on CH1 and nothing on the other channels. The simulator runs on macOS and Linux without hardware.
 
 ```sh
