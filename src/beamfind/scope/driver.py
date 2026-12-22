@@ -151,7 +151,6 @@ from beamfind.scope.setups import (
     SetupReason,
     SetupRecord,
     SetupStore,
-    SetupUncertain,
 )
 from beamfind.scope.types import (
     TRIGGER_STATES,
@@ -618,10 +617,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     ) -> None:
         super().__init__(unit, sleep=sleep)
         self._services: DriverServices | None = None
-        # A save before the first change whose folder couldn't be synced, by
-        # unit: its lease epoch and the record, which the next write in that
-        # lease syncs again rather than keeping another.
-        self._uncertain: dict[str, tuple[int, str]] = {}
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
         # The stop record and the restore's channels, with their watches (the
@@ -1108,9 +1103,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         change still saves; nor for a write with no session
         (``ctx.authority.session`` None), which neither saves nor marks the lease, so
         the session's first write in it still saves. A save that fails refuses the
-        write: ToolError, nothing changed. A save stored whose folder couldn't be
-        synced refuses it too, naming the record; the next write in the lease syncs that record again instead of
-        keeping another."""
+        write: ToolError, nothing changed, and the next write saves again."""
         saved = self._prepare_write(ctx)
         if self._stopping is not None:
             if saved or not self._stopping.read:
@@ -1207,63 +1200,23 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return False
         if self._arm_permit == "cleanup":
             return False
-        record = self._confirm_uncertain(ctx, epoch)
-        if record is None:
-            try:
-                if text is None:
-                    text = self.setup_text(ctx)
-                record = self._save_setup(ctx, "before the first change", text)
-            except SetupUncertain as e:
-                self._uncertain[unit] = (epoch, e.record.id)
-                raise self._uncertain_refusal(ctx, e) from e
-            except (StoreRefused, OSError) as e:
-                raise ToolError(
-                    f"couldn't keep {unit}'s setup before the first change in this"
-                    f" lease ({e}); {unchanged(ctx)}",
-                    unit=unit,
-                    command="SET?",
-                    next_step="check the state directory's disk, then call again",
-                ) from e
+        try:
+            if text is None:
+                text = self.setup_text(ctx)
+            record = self._save_setup(ctx, "before the first change", text)
+        except (StoreRefused, OSError) as e:
+            raise ToolError(
+                f"couldn't keep {unit}'s setup before the first change in this"
+                f" lease ({e}); {unchanged(ctx)}",
+                unit=unit,
+                command="SET?",
+                next_step="check the state directory's disk, then call again",
+            ) from e
         self.services.mark_setup_kept(unit, epoch, record.id)
         # SET? took seconds: a caller gone meanwhile gets no write.
         if not ctx.cleaning:
             ctx.check_cancelled()
         return True
-
-    def _confirm_uncertain(
-        self, ctx: SequenceContext, epoch: int
-    ) -> SetupRecord | None:
-        """Return the earlier save once its folder sync succeeds
-        (``SetupStore.confirm``). One that still
-        can't be synced refuses the write again; one that can't be read (gone,
-        or damaged) is forgotten, and the setup is read and kept anew."""
-        unit = self.unit.name
-        pending = self._uncertain.pop(unit, None)
-        if pending is None or pending[0] != epoch:
-            return None
-        try:
-            return self.setups.confirm(pending[1])
-        except SetupUncertain as e:
-            self._uncertain[unit] = pending
-            raise self._uncertain_refusal(ctx, e) from e
-        except StoreRefused as e:
-            log.warning("%s: %s; its setup is read again", unit, e)
-            return None
-
-    def _uncertain_refusal(
-        self, ctx: SequenceContext, error: SetupUncertain
-    ) -> ToolError:
-        unit = self.unit.name
-        return ToolError(
-            f"kept {unit}'s setup before the first change in this lease as"
-            f" {error.record.id}, but {error.uncertainty}; {unchanged(ctx)}",
-            unit=unit,
-            command="SET?",
-            next_step=(
-                "check the state directory's disk, then call again: the next write"
-                f" in this lease syncs {error.record.id} again before it is sent"
-            ),
-        )
 
     def _save_setup(
         self, ctx: SequenceContext, reason: SetupReason, text: str | None = None
@@ -2524,16 +2477,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             return SetupSnapshotOut(
                 setup=SetupInfo.of(self._save_setup(ctx, "asked for"))
             )
-        except SetupUncertain as e:
-            raise ToolError(
-                f"read {self.unit.name}'s setup and kept it as {e.record.id}, but"
-                f" {e.uncertainty}",
-                unit=self.unit.name,
-                next_step=(
-                    f"{e.record.id} is listed and can be used; check the state"
-                    " directory's disk"
-                ),
-            ) from e
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {self.unit.name}'s setup, but couldn't keep it ({e})",
@@ -2679,14 +2622,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         text = self.setup_text(ctx)
         try:
             replaced = self._save_setup(ctx, "asked for", text)
-        except SetupUncertain as e:
-            raise ToolError(
-                f"read {unit}'s setup and kept it as {e.record.id}, but"
-                f" {e.uncertainty}, so setup {record.id} wasn't sent;"
-                f" {unchanged(ctx)}",
-                unit=unit,
-                next_step="check the state directory's disk, then call again",
-            ) from e
         except (StoreRefused, OSError) as e:
             raise ToolError(
                 f"read {unit}'s setup, but couldn't keep it ({e}), so setup"

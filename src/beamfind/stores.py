@@ -52,12 +52,6 @@ def _sync_directory(path: Path) -> None:
         os.close(fd)
 
 
-def sync_directory(path) -> None:
-    """Sync ``path``, a directory, so the entries made in it last: to confirm a
-    record whose write was ``PublishUncertain``."""
-    _sync_directory(Path(path))
-
-
 def write_json_atomic(path, value, *, mode: int = 0o600) -> None:
     """Write ``value`` as JSON to ``path``, so that a reader finds either the old
     file whole or the new one whole, never part of one.

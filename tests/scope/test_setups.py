@@ -43,7 +43,6 @@ from beamfind.scope.setups import (
     SetupRecord,
     SetupRefused,
     SetupStore,
-    SetupUncertain,
 )
 from beamfind.scope.types import (
     AcquisitionChange,
@@ -271,35 +270,6 @@ def test_store_syncs_each_directory_it_makes(tmp_path, monkeypatch):
     assert stat.S_IMODE(root.stat().st_mode) == 0o700
 
 
-def test_an_uncertain_save_names_its_record_and_can_be_confirmed(tmp_path, monkeypatch):
-    store, _, root = store_at(tmp_path)
-    save(store)  # the directories exist
-    real_sync = stores._sync_directory
-    fail = [True]
-
-    def sync(path):
-        if fail[0] and path == root:
-            raise OSError(5, "Input/output error")
-        real_sync(path)
-
-    monkeypatch.setattr(stores, "_sync_directory", sync)
-    with pytest.raises(SetupUncertain) as caught:
-        save(store, "*RST;:CH2:SCA 1.0")
-    record = caught.value.record
-    # The record is in place: a reader finds it.
-    assert store.get(record.id) == (record, "*RST;:CH2:SCA 1.0")
-    assert record.id in str(caught.value)
-    assert "uncertain" in str(caught.value)
-    # Confirming it syncs the folder again.
-    with pytest.raises(SetupUncertain):
-        store.confirm(record.id)
-    fail[0] = False
-    assert store.confirm(record.id) == record
-    # One that isn't there can't be confirmed.
-    with pytest.raises(SetupRefused, match="no setup"):
-        store.confirm("s-20251206-000000-abcd")
-
-
 # --- The sequence wrapper and the save, on the rig --------------------------------
 
 
@@ -507,7 +477,7 @@ async def test_an_empty_setup_reply_refuses_the_write_saying_so(tmp_path, monkey
         assert r.kept == 0
 
 
-@pytest.mark.parametrize("failure", ["empty", "disk", "uncertain", "taken back"])
+@pytest.mark.parametrize("failure", ["empty", "disk", "taken back"])
 async def test_a_refusal_after_a_setting_went_says_so(tmp_path, monkeypatch, failure):
     """A call whose first setting went, refused before its next one (a new
     lease began between them, and its save failed; or the unit was taken
@@ -529,15 +499,6 @@ async def test_a_refusal_after_a_setting_went_says_so(tmp_path, monkeypatch, fai
                     raise OSError(28, "No space left on device")
 
                 monkeypatch.setattr(r.driver.setups, "save", full)
-            elif failure == "uncertain":
-                real_sync = stores._sync_directory
-
-                def sync(path):
-                    if path == r.driver.setups.root:
-                        raise OSError(5, "Input/output error")
-                    real_sync(path)
-
-                monkeypatch.setattr(stores, "_sync_directory", sync)
             else:
                 taken[0] = True
 
@@ -560,13 +521,9 @@ async def test_a_refusal_after_a_setting_went_says_so(tmp_path, monkeypatch, fai
         assert "earlier settings" in text, text
 
 
-async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
-    tmp_path, monkeypatch
-):
-    """The record is stored but its folder couldn't be synced: the write isn't
-    sent, the refusal names the record and says its durability is uncertain, and
-    a retry in the same lease syncs that record again rather than keeping
-    another; once it is synced, the write goes."""
+async def test_a_save_that_may_not_last_refuses_the_write(tmp_path, monkeypatch):
+    """The setup is written but its folder can't be synced: the write isn't sent,
+    and the refusal names the setup. Once a save lasts, the write goes."""
     async with rig(tmp_path) as r:
         r.epoch = 1
         real_sync = stores._sync_directory
@@ -578,44 +535,18 @@ async def test_an_uncertain_save_refuses_the_write_and_a_retry_finishes_it(
             real_sync(path)
 
         monkeypatch.setattr(stores, "_sync_directory", sync)
-        for _ in range(2):
-            with pytest.raises(ToolError) as refused:
-                await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
-            [record] = r.driver.setups.list("scope")
-            assert record.id in str(refused.value)
-            assert "uncertain" in str(refused.value)
-            assert "no setting was changed" in str(refused.value)
-            assert writes_in(r.sent) == []
+        with pytest.raises(ToolError) as refused:
+            await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
+        [record] = r.driver.setups.list("scope")
+        text = str(refused.value)
+        assert record.id in text and "may not last a power cut" in text
+        assert "no setting was changed" in text
+        assert writes_in(r.sent) == [] and r.kept == 0
         failing[0] = False
         await r.call("channel_set", "CH1", ChannelChange(volts_per_div=0.5))
-        assert SAVE not in r.sent
+        assert r.sent[0] == SAVE
         assert writes_in(r.sent)[0].startswith("CH1:SCAle ")
-        assert r.driver.setups.list("scope") == [record]
-        assert r.kept == 1
-        assert r.setup_id == record.id
-
-
-async def test_an_uncertain_snapshot_names_the_record_it_left(tmp_path, monkeypatch):
-    """A snapshot stored whose folder couldn't be synced is refused, but the
-    refusal names the record a listing shows and says its durability is
-    uncertain, rather than that nothing was kept."""
-    async with scope_app(tmp_path) as (app, _sim, session, _clock):
-        real_sync = stores._sync_directory
-
-        def sync(path):
-            if path.name == "setups":
-                raise OSError(5, "Input/output error")
-            real_sync(path)
-
-        monkeypatch.setattr(stores, "_sync_directory", sync)
-        with pytest.raises(ToolError) as refused:
-            await app.drivers["scope"].setup_snapshot(
-                call_for(app, session), SetupSnapshotArgs()
-            )
-        [visible] = saved(app)
-        text = str(refused.value)
-        assert visible.id in text and "uncertain" in text
-        assert "couldn't keep" not in text
+        assert r.kept == 1 and r.setup_id != record.id
 
 
 async def test_a_cancel_during_the_save_sends_no_write(tmp_path, monkeypatch):
