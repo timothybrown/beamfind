@@ -3264,33 +3264,26 @@ class InstrumentWorker:
         first query, wait once for what the earlier run may have left running.
         Returns the time waited.
 
-        - A busy marker for this unit (``Journal.busy_until``), which a run leaves
-          only if it died inside ``SequenceContext.busy`` or couldn't journal the
-          clearing: until its time has passed on the ``wall`` clock, at most
-          ``BUSY_WAIT_MAX_S``, so nothing, the identity query included, interrupts
-          an operation such as a scope's transfer (``_busy_wait``).
-        - An intent for this unit with no outcome: the driver's ``startup_wait_s``,
-          so an operation from the earlier run can finish (Design 5.2).
-
-        The first sleep serves both waits. Recheck the wall after each
-        sleep because the monotonic clock can run ahead of it."""
+        That is a busy marker for this unit (``Journal.busy_until``), which a run
+        leaves only if it died inside ``SequenceContext.busy`` or couldn't journal
+        the clearing: until its time has passed on the ``wall`` clock, at most
+        ``BUSY_WAIT_MAX_S``, so nothing, the identity query included, interrupts an
+        operation such as a scope's transfer (``_busy_wait``). Recheck the wall
+        after each sleep because the monotonic clock can run ahead of it."""
         if self._startup_waited:
             return 0.0
         self._startup_waited = True
         marker = self._busy_wait()
-        pending = self._pending_wait()
+        if marker is None:
+            return 0.0
+        until, limit = marker
         waited = 0.0
         while True:
-            wait = pending
-            if marker is not None:
-                until, limit = marker
-                left = min(until - self._wall(), limit - self._clock())
-                wait = max(wait, left)
+            wait = min(until - self._wall(), limit - self._clock())
             if wait <= 0:
                 return waited
             self._sleep(wait)
             waited += wait
-            pending = 0.0
 
     def _busy_wait(self) -> tuple[float, float] | None:
         """The marker's wall expiry and a single monotonic deadline for the
@@ -3329,35 +3322,6 @@ class InstrumentWorker:
                 "%s: the audit log couldn't record the busy wait: %s", self.unit.name, e
             )
         return until, limit
-
-    def _pending_wait(self) -> float:
-        """How long the start-up waits for an intent for this unit with no outcome:
-        the driver's ``startup_wait_s``, or 0 if there's none (an unreadable journal
-        counts as one)."""
-        wait = float(self._driver.startup_wait_s)
-        if wait <= 0:
-            return 0.0
-        try:
-            pending = any(
-                intent["unit"] == self.unit.name
-                for intent in self._journal.incomplete()
-            )
-        except Exception as e:  # noqa: BLE001 - unreadable: wait, to be safe
-            log.warning(
-                "%s: couldn't read the journal's incomplete intents (%s); waiting anyway",
-                self.unit.name,
-                _describe(e),
-            )
-            pending = True
-        if not pending:
-            return 0.0
-        log.info(
-            "%s: an operation from an earlier run may still be running; waiting %s s"
-            " before the first query",
-            self.unit.name,
-            wait,
-        )
-        return wait
 
     def _startup(self, ctx: SequenceContext) -> None:
         """Start-up's own sequence: once opened, identified and connected, a snapshot."""

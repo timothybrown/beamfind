@@ -483,12 +483,10 @@ class FakeDriver:
         errors: Sequence[str] = (),
         error_query: str | None = None,
         idn_query: str | None = None,
-        startup_wait_s: float = 0.0,
     ) -> None:
         self.errors = list(errors)
         self.error_query = error_query
         self.idn_query = idn_query
-        self.startup_wait_s = startup_wait_s
         self.calls: list[str] = []
         self.recovered: list[BaseException] = []
         self.hooks: dict[str, Callable] = {}

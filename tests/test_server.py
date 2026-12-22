@@ -2172,13 +2172,8 @@ async def test_start_creates_the_state(tmp_path, session):
             await built.start()
 
 
-async def test_start_reads_the_journals_incomplete_intents(
-    tmp_path, session, clock, monkeypatch
-):
-    """An intent left by an earlier run is kept for bench_status (Task 19), and the
-    worker waits the driver's start-up time before its first query (Task 12) on the
-    App's sleep: 30 s of fake time, no real time."""
-    monkeypatch.setattr(Keithley2230, "startup_wait_s", 30.0)
+async def test_start_reads_the_journals_incomplete_intents(tmp_path, session, clock):
+    """An intent left by an earlier run is kept for bench_status (Task 19)."""
     config = example(tmp_path)
     journal = Journal(tmp_path)
     journal.intent(
@@ -2201,12 +2196,9 @@ async def test_start_reads_the_journals_incomplete_intents(
         monotonic=clock.monotonic,
         sleep=clock.sleep,
     )
-    fake_start, real_start = clock.now, time.monotonic()
     async with running(built, session):
         await settle(built)
         assert [i["label"] for i in built.incomplete] == ["earlier run"]
-        assert clock.now - fake_start >= 30.0
-        assert time.monotonic() - real_start < 5.0
 
 
 async def test_an_unreadable_journal_still_starts(tmp_path, session, clock):
