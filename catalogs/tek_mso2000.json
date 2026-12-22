@@ -244,7 +244,7 @@
       "header": "TRIGger:A:TYPe",
       "page": "2-341",
       "group": "Trigger",
-      "description": "Selects EDGe or LOGic for trigger A. A read reports the current type, including other types chosen at the panel.",
+      "description": "Selects EDGe or LOGic for trigger A, or reads any type, also one set at the panel. On the bench no LOGic trigger has fired yet (2026-12-21).",
       "pattern": "TRIGger:A:TYPe",
       "set": {
         "wire": "TRIGger:A:TYPe",
@@ -355,7 +355,7 @@
       "header": "TRIGger:A:LEVel:D<x>",
       "page": "2-317",
       "group": "Trigger",
-      "description": "Sets or reads the trigger level shared by D0 to D7 or D8 to D15. Enter a number from -20 to 20 V. TTL and ECL are excluded.",
+      "description": "Sets or reads the level shared by D0 to D7 or D8 to D15. D<x>:THREshold is the same setting. Enter a number from -20 to 20 V, not TTL or ECL.",
       "pattern": "TRIGger:A:LEVel:D<x>",
       "infixes": {"x": [0, 15]},
       "set": {
@@ -458,7 +458,7 @@
       "header": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "page": "2-321",
       "group": "Trigger",
-      "description": "Sets or reads the logic clock source. NONe selects a pattern trigger. A digital line clocks a state trigger.",
+      "description": "Sets or reads the clock: NONe for a pattern trigger, D<x> for a state trigger. Setting that line's input later can undo it (user manual p. 68).",
       "pattern": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
       "set": {
         "wire": "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce",
@@ -619,7 +619,7 @@
       "header": "D<x>:THREshold",
       "page": "2-146",
       "group": "MSO",
-      "description": "Sets or reads the threshold shared by D0 to D7 or D8 to D15 (p. 2-317). Enter a number from -20 to 20 V. TTL and ECL are excluded.",
+      "description": "Sets or reads the threshold D0 to D7 or D8 to D15 share (p. 2-317). TRIGger:A:LEVel:D<x> is the same setting. Enter -20 to 20 V, not TTL or ECL.",
       "pattern": "D<x>:THREshold",
       "infixes": {"x": [0, 15]},
       "set": {
@@ -934,7 +934,7 @@
       "header": "DATa:COMPosition",
       "page": "2-126",
       "group": "Waveform Transfer",
-      "description": "Sets or reads the data a transfer returns: COMPOSITE_YT (sample data) or SINGULAR_YT (16-bit averaged data).",
+      "description": "Sets or reads the data a transfer returns: COMPOSITE_YT (sample data) or SINGULAR_YT (16-bit averages, or the digital collection, p. B-2).",
       "pattern": "DATa:COMPosition",
       "set": {
         "wire": "DATa:COMPosition",
