@@ -94,6 +94,7 @@ NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
+AFTER_STOP = "try again once the turn-off has finished"
 
 # What a sequence is for, which decides how it takes and leaves remote control.
 type Purpose = Literal["stop", "write", "read", "query"]
@@ -311,25 +312,30 @@ class LoadDriver(LoadHooks, Driver):
         self._notice(
             ctx,
             f"{self.unit.name} protection in {field}",
-            " read 0. The load accepts zero. It may mean no protection."
-            if value == 0
-            else None,
+            " read 0. Zero may mean no protection." if value == 0 else None,
         )
 
     def _forget_levels(self, ctx: SequenceContext) -> None:
         self._last_levels = {}
         self._notice(ctx, f"{self.unit.name} protection in ", None)
 
-    def _record(self, ctx: SequenceContext, live: OutputState) -> None:
+    def _record(
+        self, ctx: SequenceContext, live: OutputState, *, reason: str | None = None
+    ) -> None:
         """Store the input's latest reading, or "unknown" before each new one. The
         snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
         another thread never sees half a change."""
         observed = time.time()
         pending = self.timer.pending_op(INPUT) if self.timer else None
         timer_on = pending is not None if self.timer else None
+        channel = {"live": live, "timer_on": timer_on}
+        if reason:
+            channel["input_reason"] = reason
+            if self._purpose == "write":
+                ctx.note(reason)
         ctx.unit.snapshot = {
             "observed_at": observed,
-            "channels": {INPUT: {"live": live, "timer_on": timer_on}},
+            "channels": {INPUT: channel},
         }
         ctx.unit.snapshot_at = observed
         if live == "off":
@@ -452,7 +458,9 @@ class LoadDriver(LoadHooks, Driver):
         return reasons
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
-        messages, _ = self.read_messages(ctx)
+        messages, extra = self.read_messages(ctx)
+        if extra:
+            self._record(ctx, "unknown")
         return messages
 
     # A link that failed
@@ -564,7 +572,15 @@ class LoadDriver(LoadHooks, Driver):
                 # bench_status shows a reading only if the hold was on record before it.
                 ctx.record_remote("held")
         if purpose == "write":
-            self._require_off(self._ask(ctx)[0] if not held else self._checked)
+            live = self._checked
+            if not held:
+                try:
+                    live, _ = self._ask(ctx)
+                except BaseException:
+                    # Nothing confirmed the new hold. A failed link skips end_write.
+                    ctx.record_remote("unknown")
+                    raise
+            self._require_off(live)
         return []
 
     def end_write(self, ctx: SequenceContext) -> None:
@@ -1011,7 +1027,8 @@ class LoadDriver(LoadHooks, Driver):
                     except TurnOffFirst:
                         self._record(ctx, "unknown")
                         raise ToolError(
-                            "A turn-off is waiting. Status was interrupted."
+                            "A turn-off is waiting. Status was interrupted.",
+                            next_step=AFTER_STOP,
                         ) from None
             if self._heard_reply(ctx):
                 # A second reply could have displaced a reading anywhere in the sequence.
@@ -1031,6 +1048,9 @@ class LoadDriver(LoadHooks, Driver):
         if result.input == "unknown":
             result.input_reason = "The input didn't read on or off."
         result.mode = self.read_mode(ctx)
+        if reason := ctx.unit.snapshot["channels"][INPUT].get("input_reason"):
+            result.input = "unknown"
+            result.input_reason = reason
         result.setpoints = {mode: self.read_setpoint(ctx, mode) for mode in MODES}
         result.levels = self.read_levels(ctx)
         result.remote_sense = self.read_remote_sense(ctx)
@@ -1061,15 +1081,27 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=10,
         )
 
+    def _short_advice(self, ctx: SequenceContext) -> str:
+        """Report SHORT alongside a different read-back without assuming the cause."""
+        if ctx.turn_off_waiting or self.read_short(ctx) != "on":
+            return ""
+        return (
+            " The change was not applied. SHORT is on. Turn it off at the panel first."
+        )
+
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
         check = f"check what the load holds with {self.unit.name}_status"
-        with self._sequence(ctx, "write"):
+        with ctx.report_writes_on_error(), self._sequence(ctx, "write"):
             if ctx.turn_off_waiting:
-                raise ToolError("A turn-off is waiting. No settings were sent.")
+                raise ToolError(
+                    "A turn-off is waiting. No settings were sent.",
+                    next_step=AFTER_STOP,
+                )
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(
-                    "The active mode is unknown. No setpoint was sent.", next_step=check
+                    "The active mode is unknown. No setpoint was sent.",
+                    next_step=f"{check}, then give mode as well as the setpoint",
                 )
             setting = None
             if args.setpoint is not None:
@@ -1078,39 +1110,43 @@ class LoadDriver(LoadHooks, Driver):
                 )
             if self._heard_reply(ctx):
                 self._record(ctx, "unknown")
-                self._require_off("unknown")
+                raise ToolError(
+                    "An unexpected reply made the input reading uncertain."
+                    " No settings were sent.",
+                    next_step=check,
+                )
 
             if args.mode is not None:
+                ctx.check_cancelled()
                 self.set_mode(ctx, mode)
                 actual = self.read_mode(ctx)
-                self.check_set(ctx)
+                self.check_set(ctx, "mode")
                 if actual != mode:
                     why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
-                    if (
-                        actual is not None
-                        and not ctx.turn_off_waiting
-                        and self.read_short(ctx) == "on"
-                    ):
-                        why += " Mode change not applied: SHORT is on; turn it off at the panel first."
+                    if actual is not None:
+                        why += self._short_advice(ctx)
                     raise ToolError(why, next_step=check)
             readback = None
             if setting is not None:
                 if ctx.turn_off_waiting:
                     raise ToolError(
                         f"A turn-off is waiting. The mode reads {mode}. No setpoint was sent.",
-                        next_step=check,
+                        next_step=f"{check} and {AFTER_STOP}",
                     )
                 value, step = setting
+                ctx.check_cancelled()
                 self.set_setpoint(ctx, mode, value)
                 readback = self.read_setpoint(ctx, mode)
-                self.check_set(ctx)
+                self.check_set(ctx, "setpoint")
                 if not matches(value, readback, step):
                     shown = readback if readback is not None else "unknown"
-                    raise ToolError(
+                    why = (
                         f"Requested {mode} setpoint {args.setpoint}. The load's {mode}"
-                        f" setpoint now reads {shown}.",
-                        next_step=check,
+                        f" setpoint now reads {shown}."
                     )
+                    if readback is not None:
+                        why += self._short_advice(ctx)
+                    raise ToolError(why, next_step=check)
             return ConfigureResult(mode=mode, setpoint=readback)
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)

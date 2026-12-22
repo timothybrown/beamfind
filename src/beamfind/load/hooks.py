@@ -81,8 +81,8 @@ class LoadHooks(ABC):
         """Send the checked setting for the active mode. The caller reads it back."""
 
     @abstractmethod
-    def check_set(self, ctx: SequenceContext) -> None:
-        """After read-back, report messages and raise if the setting is uncertain."""
+    def check_set(self, ctx: SequenceContext, setting: str) -> None:
+        """After read-back, report messages and name the setting in any refusal."""
 
     @abstractmethod
     def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
