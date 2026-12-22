@@ -66,6 +66,11 @@ Beamfind accepts other firmware on these models. For any combination outside the
 
 On the [issues page](https://github.com/timothybrown/beamfind/issues/new/choose), choose **Works on my model** or **Bug report**. Paste the `model` and `firmware` lines from `scope_status`, blank any serial numbers and describe what you tried.
 
+**After `scope_arm`, leave the scope's panel alone until `scope_fetch` finishes.** This goes for analog channels and digital lines. The fetch is refused if the timebase, a trigger setting that Beamfind reads, or a setting of a channel or line you armed changed in between. Some changes aren't noticed, and the record is then returned as if nothing had changed. Among them:
+
+- The conditions of a pulse, video or bus trigger, such as a pulse's width, or of a logic trigger that `scope_status` shows only as `"logic"`.
+- The threshold of a line in a pattern, or of its clock, if you armed no line in the same group of eight (D0 to D7, or D8 to D15).
+
 #### Digital lines on the MSO models
 
 The nine MSO models have sixteen digital lines, `D0` to `D15`, on the P6316 probe. The DPO models have none, and Beamfind refuses a line on them. The commands were tried on an MSO2024B with firmware v1.56. Beamfind's own digital captures have run only against the simulator so far ([what the bench has shown](#what-the-bench-has-shown)).
@@ -88,7 +93,6 @@ The probe's inputs take up to ±40 V without damage (Tektronix user manual 077-0
 
 - **Average mode doesn't average them.** The record comes from one acquisition, and which one is unknown.
 - **An on-screen record can hold older digital data.** If every line was off until Beamfind turned one on, it refuses to read the lines until it sees a new acquisition. Analog channels can still be read. Beamfind can't see a line turned on at the panel or by a direct command after the record was taken. After Beamfind restarts, it no longer knows about one it turned on itself, either.
-- **Leave the scope's panel alone between `scope_arm` and `scope_fetch`.** The fetch is refused if the trigger, the timebase or the settings of a channel or line you armed changed in between.
 
 #### The digital record's files
 

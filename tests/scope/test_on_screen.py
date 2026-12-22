@@ -1326,7 +1326,7 @@ async def test_lines_beamfind_turned_on_after_the_record_are_refused(
         assert r.sim.lines["D0"].on
         message = await screen(r, *names, refusal=why)
         assert "take a new capture" in message
-        assert ("channels can still be read" in message) != restored
+        assert "channels can still be read" in message
         read_only(r)
 
 

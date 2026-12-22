@@ -12,7 +12,7 @@
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
 12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on. Only a noted on-screen one can be older, and not if a tool turned on the first line since. A capture holds what its call asked for, in order.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning.
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone after a restore to Sample, whose count needs neither (``_lines_after_restore``).
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
