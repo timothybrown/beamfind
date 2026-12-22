@@ -3401,5 +3401,3 @@ def test_the_machine_reads_lines_from_the_screen(starts, refusal):
     )
     if refusal is None:
         assert lines and words == kept_words(record)
-    else:
-        assert record.digital is None

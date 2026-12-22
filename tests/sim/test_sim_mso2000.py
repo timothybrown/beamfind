@@ -2239,7 +2239,7 @@ SETTLED_BY = {
     "Digital settings:": "2026-12-21",
     "Digital defaults:": None,
     "Digital timebase:": None,
-    "Digital transfer:": "2026-12-21",
+    "Digital transfer:": "2026-12-21 and 2026-12-22",
     "Digital safety:": None,
     "Digital samples:": None,
     "Messages:": None,
@@ -2726,13 +2726,16 @@ def test_digital_collection_sends_all_sixteen_bits_at_width_four(scope):
 
 def test_a_digital_record_keeps_the_signals_and_settings_it_was_taken_with(scope):
     sim = scope.sim
-    scope.send("HORizontal:SCAle 200e-6;:SELect:D8 ON")
+    scope.send("SELect:D8 ON")
+    sim.acquire()
+    scope.send("SELect:D8 OFF;:HORizontal:SCAle 200e-6")
     scope.send("DATa:COMPosition SINGULAR_YT;ENCdg RPBinary;SOUrce DIGital")
-    # One pulse per bit at its own sample. Only D8 is on.
+    # One pulse per bit at its own sample, taken with every line off.
     for i in range(16):
         sim.set_digital_signal(f"D{i}", ((i, 3.3), (i + 1, 0)))
     scope.send('D0:LABel "DAV"')
     record = sim.acquire()
+    scope.send("SELect:D8 ON")
     sim.set_digital_signal("D0", ())
     scope.send('D0:LABel "";:D0:THREshold 4;:HORizontal:SCAle 1e-6')
     assert record.digital.lines["D0"].label == "DAV"
