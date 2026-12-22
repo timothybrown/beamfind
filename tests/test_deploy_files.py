@@ -486,6 +486,7 @@ def test_install_writes_a_starter_bench_file(sandbox, bench_config, monkeypatch)
     before = sandbox.bench.stat()
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
+    assert "pending" not in done.stdout  # no other release waits
     assert sandbox.bench.read_bytes() == bench_config.read_bytes()
     assert sandbox.bench.stat().st_ino == before.st_ino
     assert sandbox.bench.stat().st_mtime_ns == before.st_mtime_ns
