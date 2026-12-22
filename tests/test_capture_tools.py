@@ -838,6 +838,15 @@ async def test_digital_window_redirects_individual_lines(bench):
 async def test_digital_reads_verify_the_sample_checksum_even_with_a_change_list(bench):
     app, _, client = bench
     record = save_digital(bench, [0, 8])
+    info = await client.call_tool("capture_info", {"capture_id": record.id})
+    assert not info.is_error, text(info)
+    assert (
+        info.structured_content["digital"]["summary"]["first_changes"][0]["word"]
+        == "0x0008"
+    )
+    window = await digital_window(client, record, -1, 1)
+    assert window["word"] == ["0x0000", "0x0008"]
+
     (app.capture_store.root / record.id / "digital.bin").write_bytes(bytes(4))
     for tool, extra in [
         ("capture_info", {}),
