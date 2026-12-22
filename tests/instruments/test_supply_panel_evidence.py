@@ -275,6 +275,8 @@ async def test_advice_is_neutral_until_the_output_is_read_again(bench, why):
         assert sim.live() == {CH}
         assert await e.query(client, "CHANNEL:OUTPUT?") == 1
         assert excess(await supply_notices(client)) == [LIVE_ADVICE]
+        await client.call_tool(e.OFF, {"channels": ["CH2"]})
+        assert excess(await supply_notices(client)) == [LIVE_ADVICE]
         # A stop reads no setpoint, even as the first call on a new connection.
         sim.gone = True
         sim.gone = False
@@ -314,6 +316,7 @@ def warned(lines):
 
 
 APPLY = "APPLY CH1,2,0.5"
+STEP = "CURRENT:STEP 0.5"
 LOWER_AMPS = {"channels": {CH: {"amps": 0.5}}}
 SET_LIVE = {
     "channel": CH,
@@ -329,11 +332,26 @@ SET_LIVE = {
         ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", None, {"A"}),
         ("command_set", {"command": "VOLTAGE 4"}, "VOLTAGE 4", None, {"V"}),
         ("command_set", {"command": APPLY}, APPLY, None, {"V", "A"}),
+        ("command_set", {"command": STEP}, STEP, None, set()),
         ("supply_set_live", SET_LIVE, "CURRENT 0.5", None, {"A"}),
+        ("supply_configure", LOWER_AMPS, "CURRENT 0.5", None, {"A"}),
+        # The readings stop before the setpoints.
+        ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "stopped", {"A"}),
         # The 2230 reports an error: it may not have taken the write.
         ("command_set", {"command": "CURRENT 0.5"}, "CURRENT 0.5", "error", set()),
         # The deadline passes before the write is sent.
         ("supply_configure", LOWER_AMPS, "CURRENT 0.5", "deadline", set()),
+    ],
+    ids=[
+        "direct-amps",
+        "direct-volts",
+        "direct-apply",
+        "direct-step",
+        "live-amps",
+        "configure-amps",
+        "readings-stopped",
+        "error",
+        "deadline-before-the-write",
     ],
 )
 async def test_only_a_setting_that_was_written_ends_its_warning(
@@ -354,7 +372,7 @@ async def test_only_a_setting_that_was_written_ends_its_warning(
         assert warned(await e.status(client)) == before
         handle, deadline = sim.handle, SequenceContext._io_deadline
         unread = ["VOLTAGE?", "CURRENT?"]
-        if fault == "error":
+        if fault in ("error", "stopped"):
             unread = ["INSTRUMENT:SELECT?"]
 
         def unreadable_after(message):
@@ -377,6 +395,8 @@ async def test_only_a_setting_that_was_written_ends_its_warning(
         result = await client.call_tool(tool, args)
         assert result.is_error == (fault == "deadline"), text(result)
         assert (written in sim.received) == (fault != "deadline")
+        if fault == "error":
+            assert result.structured_content["errors"] == ['-222, "Data out of range"']
         lines = await supply_notices(client)
         assert not (await client.call_tool(e.OFF, {})).is_error
         assert warned(lines) == before - ended
