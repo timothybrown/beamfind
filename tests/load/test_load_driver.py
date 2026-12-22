@@ -93,7 +93,7 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
         return None
 
     # The sequences and the refusals stay the class's, and so does the tool list.
-    for name in ("begin_write", "make_safe", "input_off", "validate_unit"):
+    for name in ("begin_write", "make_safe", "recover", "input_off", "validate_unit"):
         changed = type("Changed", (ExampleFamily,), {name: replaced})
         with pytest.raises(TypeError, match=name):
             check_driver(changed)
@@ -188,8 +188,9 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
             ExampleFamily(load_unit(limits={"INPUT": given}))
     for name in LIMITS:
         for value in (0, 0.0, -1):
-            with pytest.raises(ConfigError, match=f"{name} must be above 0"):
+            with pytest.raises(ConfigError, match=f"{name} must be above 0") as refused:
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
+            assert "read a protection level of 0 as no protection" in str(refused.value)
         for value in ("max", True):
             with pytest.raises(ConfigError, match=f"{name}: expected"):
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
