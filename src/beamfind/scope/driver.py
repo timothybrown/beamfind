@@ -164,6 +164,7 @@ from beamfind.scope.types import (
     ChannelSettings,
     LearnCheck,
     Line,
+    LineSettings,
     RawWaveform,
     ScreenImage,
     Source,
@@ -1512,10 +1513,27 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not self.probe_ratio_settable(ctx, ch):
             raise ToolError(f"{ch}'s probe ratio can't be set", unit=self.unit.name)
 
+    def line_set(
+        self,
+        ctx: SequenceContext,
+        line: Line,
+        *,
+        enabled: bool | None = None,
+        label: str | None = None,
+        threshold_v: float | None = None,
+    ) -> LineSettings:
+        """Set a line or its shared threshold, then read the settings back."""
+        raise Unsupported("This scope has no digital lines")
+
     def level_channel(self, ctx: SequenceContext) -> str:
         """The channel whose level a change without a source would set."""
         source = self.trigger_get(ctx).source
-        if source is None or not source.startswith("CH"):
+        identity = ctx.unit.identity
+        if (
+            source is None
+            or identity is None
+            or identity.row.source_number(source) is None
+        ):
             raise ToolError(
                 f"a trigger level needs a channel source. The source is {source or 'not read'}",
                 unit=self.unit.name,
@@ -1823,10 +1841,12 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @tool(name="configure", title="Configure the scope", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: ConfigureIn) -> ConfigureOut:
         """Change the scope's settings, start recording or stop recording.
-        Set any subset of channels, timebase, edge trigger and acquisition,
-        then optionally run continuously (true) or stop (false). Any trigger
-        field selects edge. A level needs a channel source. Probe ratio is
-        attenuation (10 for a 10× probe). The first change in a lease saves the
+        Set channels, digital lines, timebase, trigger and acquisition, then
+        optionally run continuously (true) or stop (false). An edge source,
+        slope or level selects edge. Mode and holdoff alone keep the type.
+        A D0–D15 level sets the threshold for its whole pod of eight inputs.
+        Use digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl or ecl).
+        Probe ratio is attenuation (10 for a 10× probe). The first change in a lease saves the
         setup. Compare requested with accepted, the read-back or "not read".
         Run reports acquisition state, stop_after the continuous mode setting.
         Use <instrument>_status for trigger state and its limitations."""
@@ -1840,6 +1860,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         cancel = (
             args.run is False
             and not args.channels
+            and "digital" not in args.model_fields_set
             and not any(
                 section.model_dump(exclude_none=True)
                 for section in (args.timebase, args.trigger, args.acquisition)

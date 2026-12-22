@@ -99,6 +99,8 @@ from beamfind.scope.types import (
     ChannelChange,
     ChannelSettings,
     LearnCheck,
+    Line,
+    LineSettings,
     OffsetBasis,
     RawWaveform,
     Timebase,
@@ -436,14 +438,18 @@ def _offset_basis(scale_bounds: Bounds, gain_bounds: Bounds) -> OffsetBasis | No
     )
 
 
-def _unquoted(reply: str) -> str | None:
+def _unquoted(reply: str, *, allow_empty: bool = False) -> str | None:
     """A quoted string's text (bench: ``"No Probe Detected"``); None for a reply
-    that isn't one, or is empty."""
+    that isn't one, or is empty unless allowed."""
     text = reply.strip(_REPLY_SPACE)
     if not re.fullmatch(r'"(?:[^"]|"")*"', text):
         return None
     text = text[1:-1].replace('""', '"')
-    return text if text.isprintable() and text.strip(_REPLY_SPACE) else None
+    return (
+        text
+        if text.isprintable() and (allow_empty or text.strip(_REPLY_SPACE))
+        else None
+    )
 
 
 # ALLEv?'s reply: <code>,<quoted string> pairs, with a header first while headers
@@ -1028,7 +1034,51 @@ class TekMSO2000Family(ScopeDriver):
             ctx.send("horizontal.delay", {"seconds": change.delay_s})
         return self.timebase_get(ctx)
 
+    # Digital inputs
+
+    def _line_get(self, ctx: SequenceContext, n: int) -> LineSettings:
+        return LineSettings(
+            enabled=_switch(self._q(ctx, "digital.select", n)),
+            label=_unquoted(self._q(ctx, "digital.label", n), allow_empty=True),
+            threshold_v=_setting_number(self._q(ctx, "digital.threshold", n)),
+        )
+
+    def line_set(
+        self,
+        ctx: SequenceContext,
+        line: Line,
+        *,
+        enabled: bool | None = None,
+        label: str | None = None,
+        threshold_v: float | None = None,
+    ) -> LineSettings:
+        row = self._row(ctx)
+        n = row.source_number(line)
+        if n is None or not line.startswith("D"):
+            raise ToolError(
+                f"{row.idn_model} has no digital line {line}", unit=self.unit.name
+            )
+        if threshold_v is not None:
+            ctx.send("digital.threshold", {"x": n, "volts": threshold_v})
+        if label is not None:
+            ctx.send("digital.label", {"x": n, "label": label})
+        if enabled is not None:
+            ctx.send("digital.select", {"x": n, "state": "ON" if enabled else "OFF"})
+        return self._line_get(ctx, n)
+
     # Trigger
+
+    def _level(self, ctx: SequenceContext, source: str) -> tuple[str, int]:
+        row = self._row(ctx)
+        n = row.source_number(source)
+        if n is None:
+            raise ToolError(
+                f"{row.idn_model} has no input {source}", unit=self.unit.name
+            )
+        return (
+            "trigger.digital_level" if source.startswith("D") else "trigger.level",
+            n,
+        )
 
     def _source(self, ctx: SequenceContext, reply: str) -> str | None:
         """Only confirm inputs established for this row. EXT and AUX both
@@ -1043,7 +1093,7 @@ class TekMSO2000Family(ScopeDriver):
         # Even under a panel trigger such as video, the stored edge source
         # decides which level to set when switching back to edge.
         source = self._source(ctx, ctx.query("trigger.source"))
-        if source is None or not source.startswith("CH"):
+        if source is None or source == "line":
             raise ToolError(
                 f"the trigger level needs a channel source. The source is"
                 f" {source or 'not read'}",
@@ -1063,10 +1113,8 @@ class TekMSO2000Family(ScopeDriver):
         if kind == "edge":
             source = self._source(ctx, ctx.query("trigger.source"))
             slope = _word(ctx.query("trigger.slope"), _SLOPES)
-            if source is not None and source.startswith("CH"):
-                level, bounds = _read_setting(
-                    ctx.query("trigger.level", {"x": int(source[2:])})
-                )
+            if source is not None and source != "line":
+                level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
         holdoff = _setting_number(ctx.query("trigger.holdoff"))
         return TriggerSettings(
             type=kind,
@@ -1101,7 +1149,7 @@ class TekMSO2000Family(ScopeDriver):
             )
         source = change.source
         if source is not None and source != "line":
-            self._channel(ctx, source)
+            self._level(ctx, source)
         edge_fields = [
             name
             for name, value in (
@@ -1129,7 +1177,17 @@ class TekMSO2000Family(ScopeDriver):
                     "a trigger level needs a channel source. The source is line",
                     unit=unit,
                 )
-            level_channel = int((source or self.level_channel(ctx))[2:])
+            level_channel = source or self.level_channel(ctx)
+            if (
+                change.expected_source is not None
+                and level_channel != change.expected_source
+            ):
+                raise ToolError(
+                    "the edge source changed before setting the level", unit=unit
+                )
+            entry, n = self._level(ctx, level_channel)
+            if entry == "trigger.digital_level" and not -20 <= change.level_v <= 20:
+                raise ToolError("the digital threshold must be within ±20 V", unit=unit)
         if change.type is not None:
             ctx.send("trigger.type", {"type": _SET_TRIGGER_TYPE[change.type]})
         if change.mode is not None:
@@ -1139,11 +1197,11 @@ class TekMSO2000Family(ScopeDriver):
         if change.slope is not None:
             ctx.send("trigger.slope", {"slope": _SET_SLOPE[change.slope]})
         if level_channel is not None:
-            ctx.send("trigger.level", {"x": level_channel, "volts": change.level_v})
+            ctx.send(entry, {"x": n, "volts": change.level_v})
         if change.holdoff_s is not None:
             ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
         result = self.trigger_get(ctx)
-        if level_channel is not None and result.source != f"CH{level_channel}":
+        if level_channel is not None and result.source != level_channel:
             # The source write may have been ignored, or the panel changed it.
             # The active channel's level says nothing about the one we set.
             return dataclasses.replace(result, level_v=None)

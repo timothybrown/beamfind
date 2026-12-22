@@ -23,6 +23,7 @@ from beamfind.scope.types import (
     Channel,
     ChannelChange,
     ChannelSettings,
+    Line,
     TimebaseChange,
     TriggerChange,
 )
@@ -45,6 +46,30 @@ class ChannelIn(ToolInput):
     bandwidth_limit: Literal["20mhz", "full"] | None = None
 
 
+Pod = Literal["D0-D7", "D8-D15"]
+PODS: dict[Pod, Line] = {"D0-D7": "D0", "D8-D15": "D8"}
+THRESHOLDS = {"ttl": 1.4, "ecl": -1.3}
+Threshold = Annotated[Number, Field(ge=-20, le=20)] | Literal["ttl", "ecl"]
+
+
+class LineIn(ToolInput):
+    enabled: StrictBool | None = None
+    # Prog 2-145 gives 30. The bench accepted 31 on 2026-12-21.
+    label: str | None = Field(None, max_length=31)
+
+    @field_validator("label")
+    @classmethod
+    def _printable(cls, label: str | None) -> str | None:
+        if label is not None and any(c in '";' or not " " <= c <= "~" for c in label):
+            raise ValueError("use printable ASCII without double quotes or semicolons")
+        return label
+
+
+class DigitalIn(ToolInput):
+    lines: dict[Line, LineIn] = Field(default_factory=dict)
+    thresholds: dict[Pod, Threshold] = Field(default_factory=dict)
+
+
 class TimebaseIn(ToolInput):
     seconds_per_div: Number | None = None
     delay_s: Number | None = None
@@ -52,7 +77,8 @@ class TimebaseIn(ToolInput):
 
 
 class TriggerIn(ToolInput):
-    source: Channel | Literal["line"] | None = None
+    type: Literal["edge"] | None = None
+    source: Channel | Line | Literal["line"] | None = None
     level_v: Number | None = None
     slope: Literal["rising", "falling"] | None = None
     mode: Literal["auto", "normal"] | None = None
@@ -76,14 +102,18 @@ class AcquisitionIn(ToolInput):
 
 class ConfigureIn(ToolInput):
     channels: dict[Channel, ChannelIn] = Field(default_factory=dict)
+    digital: DigitalIn | None = None
     timebase: TimebaseIn = TimebaseIn()
     trigger: TriggerIn = TriggerIn()
     acquisition: AcquisitionIn = AcquisitionIn()
     run: StrictBool | None = None
 
     def empty(self) -> bool:
+        if self.digital and self.digital.thresholds:
+            return False
         sections = (
             *self.channels.values(),
+            *(self.digital.lines.values() if self.digital else ()),
             self.timebase,
             self.trigger,
             self.acquisition,
@@ -98,9 +128,15 @@ class Setting(BaseModel):
     accepted: bool | int | float | str
 
 
+class DigitalOut(BaseModel):
+    lines: dict[str, dict[str, Setting]] = Field(default_factory=dict)
+    thresholds: dict[str, Setting] = Field(default_factory=dict)
+
+
 class ConfigureOut(ToolResult):
     _generation: int = PrivateAttr()
     channels: dict[str, dict[str, Setting]] = Field(default_factory=dict)
+    digital: DigitalOut = Field(default_factory=DigitalOut)
     timebase: dict[str, Setting] = Field(default_factory=dict)
     trigger: dict[str, Setting] = Field(default_factory=dict)
     acquisition: dict[str, Setting] = Field(default_factory=dict)
@@ -255,6 +291,7 @@ def check_models(
     row: ScopeModelRow | None,
     *,
     channels: tuple[str, ...] = (),
+    digital: bool = False,
     seconds_per_div: float | None = None,
     record_length: int | Literal["auto"] | None = None,
 ) -> None:
@@ -262,9 +299,16 @@ def check_models(
     The worker checks again against the row it identified before framing."""
     unit = driver.unit.name
     rows = driver.models if row is None else (row,)
+    if digital:
+        rows = tuple(r for r in rows if r.digital_channels)
+        if not rows:
+            name = row.idn_model if row else driver.family_label
+            raise ToolError(f"{name} has no digital lines", unit=unit)
     for ch in channels:
         rows = tuple(r for r in rows if r.source_number(ch) is not None)
         if not rows:
+            if row and ch.startswith("D"):
+                raise ToolError(f"{row.idn_model} has no digital line {ch}", unit=unit)
             why = (
                 f"this model has {row.analog_channels} channels"
                 if row
@@ -304,6 +348,21 @@ def check_averages(driver: ScopeDriver, count: int | None) -> None:
         raise ToolError(f"averages must be one of {choices}", unit=driver.unit.name)
 
 
+def _level_pod(args: ConfigureIn, source: str, unit: str) -> Pod | None:
+    level = args.trigger.level_v
+    if level is None or not source.startswith("D"):
+        return None
+    # One threshold per eight inputs (User pp. 59–60, Prog 2-317).
+    pod = "D0-D7" if int(source[1:]) < 8 else "D8-D15"
+    if args.digital and pod in args.digital.thresholds:
+        raise ToolError(
+            f"give either the {pod} threshold or trigger.level_v, not both", unit=unit
+        )
+    if not -20 <= level <= 20:
+        raise ToolError(f"{pod} threshold must be within ±20 V", unit=unit)
+    return pod
+
+
 def check_request(
     driver: ScopeDriver, args: ConfigureIn, row: ScopeModelRow | None
 ) -> None:
@@ -312,12 +371,16 @@ def check_request(
     unit = driver.unit.name
     trigger = args.trigger
     channels = tuple(args.channels)
+    if args.digital:
+        channels += tuple(args.digital.lines)
+        channels += tuple(PODS[pod] for pod in args.digital.thresholds)
     if trigger.source and trigger.source != "line":
         channels += (trigger.source,)
     check_models(
         driver,
         row,
         channels=channels,
+        digital=args.digital is not None,
         seconds_per_div=args.timebase.seconds_per_div,
         record_length=LENGTHS.get(args.timebase.record_length),
     )
@@ -325,6 +388,8 @@ def check_request(
         raise ToolError(
             "a trigger level needs a channel source. The source is line", unit=unit
         )
+    if trigger.source:
+        _level_pod(args, trigger.source, unit)
     check_averages(driver, args.acquisition.averages)
     for ch, change in args.channels.items():
         bw = change.bandwidth_limit
@@ -345,7 +410,9 @@ def check_request(
         check_offset(driver, ch, change)
 
 
-def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
+def _check_live(
+    driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
+) -> str | None:
     """Check every dependency before writing even the first channel."""
     channel_s = 0.0
     for ch, change in args.channels.items():
@@ -356,8 +423,9 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
             start = ctx.clock()
             check_offset(driver, ch, change, driver.channel_get(ctx, ch))
             channel_s = max(channel_s, ctx.clock() - start)
-    if args.trigger.level_v is not None and args.trigger.source is None:
-        driver.level_channel(ctx)
+    source = args.trigger.source
+    if args.trigger.level_v is not None and source is None:
+        source = driver.level_channel(ctx)
     if channel_s:
         # Budget at the slowest channel just read. Allow a full read-back
         # for each set, rounding the live offset and run checks up to one
@@ -370,6 +438,7 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
                 if change.volts_per_div is not None or change.probe_ratio is not None:
                     reads += 1
         driver.readback_reserve_s = reads * channel_s
+    return source
 
 
 def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | None:
@@ -387,7 +456,8 @@ def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | 
 def apply_changes(
     driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
 ) -> ConfigureOut:
-    _check_live(driver, ctx, args)
+    source = _check_live(driver, ctx, args)
+    level_pod = _level_pod(args, source, driver.unit.name) if source else None
     result = ConfigureOut()
     result._generation = ctx.unit.generation
     for ch, channel in args.channels.items():
@@ -410,6 +480,21 @@ def apply_changes(
             asked, driver.channel_set(ctx, ch, change)
         )
 
+    if digital := args.digital:
+        for pod, value in digital.thresholds.items():
+            volts = THRESHOLDS[value] if isinstance(value, str) else value
+            read = driver.line_set(ctx, PODS[pod], threshold_v=volts)
+            result.digital.thresholds[pod] = _setting(value, read.threshold_v)
+            if read.threshold_v is not None and read.threshold_v != volts:
+                result.notes.append(
+                    f"{pod} threshold read back as {read.threshold_v} V instead of {volts} V."
+                )
+        for line, settings in digital.lines.items():
+            if asked := settings.model_dump(exclude_none=True):
+                result.digital.lines[line] = _settings(
+                    asked, driver.line_set(ctx, line, **asked)
+                )
+
     if timebase := args.timebase.model_dump(exclude_none=True):
         length = timebase.pop("record_length", None)
         read = driver.timebase_set(
@@ -424,10 +509,21 @@ def apply_changes(
             result.notes.append(f"Delay mode was {mode} on read-back.")
 
     if trigger := args.trigger.model_dump(exclude_none=True):
-        trigger["type"] = "edge"
-        result.trigger = _settings(
-            trigger, driver.trigger_set(ctx, TriggerChange(**trigger))
+        if trigger.keys() & {"source", "level_v", "slope"}:
+            trigger.setdefault("type", "edge")
+        expected = source if args.trigger.source is None else None
+        read = driver.trigger_set(
+            ctx, TriggerChange(**trigger, expected_source=expected)
         )
+        result.trigger = _settings(trigger, read)
+        if level_pod:
+            result.notes.append(
+                f"The trigger level sets the threshold for all eight lines on {level_pod}."
+            )
+            if read.level_v is not None and read.level_v != args.trigger.level_v:
+                result.notes.append(
+                    f"{level_pod} threshold read back as {read.level_v} V instead of {args.trigger.level_v} V."
+                )
 
     if acquisition := args.acquisition.model_dump(exclude_none=True):
         change = AcquisitionChange(**acquisition)

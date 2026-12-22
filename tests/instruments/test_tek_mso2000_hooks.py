@@ -394,6 +394,7 @@ CATALOG_ENTRIES_READ = (
     "trigger.source",
     "trigger.slope",
     "trigger.level",
+    "trigger.digital_level",
     "trigger.holdoff",
     "trigger.state",
     "select",

@@ -90,6 +90,7 @@ _KINDS: dict[str, tuple[str, object, bool]] = {
         False,
     ),
     "word": ("non-empty text", _word, False),
+    "label": ("text", lambda v: isinstance(v, str), False),
     "word_or_frequency": (
         "non-empty text, or a frequency above 0",
         lambda v: _word(v) or (_real(v) and v > 0),
@@ -262,6 +263,18 @@ class ChannelChange:
         _check(self, _CHANNEL)
 
 
+@dataclass(frozen=True)
+class LineSettings:
+    """An empty label is a reading. Only None means the label wasn't read."""
+
+    enabled: bool | None = None
+    label: str | None = None
+    threshold_v: float | None = None
+
+    def __post_init__(self) -> None:
+        _check(self, {"enabled": "flag", "label": "label", "threshold_v": "number"})
+
+
 _TIMEBASE = {
     "seconds_per_div": "positive",
     "delay_s": "number",
@@ -316,6 +329,7 @@ _TRIGGER = {
     "slope": "word",
     "level_v": "number",
     "holdoff_s": "duration",
+    "expected_source": "word",
 }
 
 
@@ -355,6 +369,8 @@ class TriggerChange:
     slope: str | None = None
     level_v: float | None = None
     holdoff_s: float | None = None
+    # Recheck a level-only request against the source used in preflight.
+    expected_source: str | None = None
 
     def __post_init__(self) -> None:
         _check(self, _TRIGGER)
