@@ -199,13 +199,14 @@ def _supply_grant_schema(schema, handler):
     """Describe the shared channel limit as it applies to a grant."""
     result = handler(schema)
     handler.resolve_ref_schema(result)["description"] = (
-        "A supply channel's maximum volts and amps, both given as numbers."
+        "A supply channel's or a load input's maximum volts and amps, both given as"
+        " numbers."
     )
     return result
 
 
-# A grant's entry for one channel: a supply's most volts and amps, or a generator's
-# signed range at its declared load.
+# A grant's entry for one channel: the most volts and amps for a supply or a load, or
+# a generator's signed range at its declared load.
 GrantBound = Annotated[
     Annotated[
         ChannelLimit,
@@ -394,8 +395,9 @@ class UnitStatus(BaseModel):
         default_factory=list,
         exclude_if=_empty,
         description=(
-            "A generator's limits as shown everywhere, each channel's signed range"
-            " at its declared load; left out for other instruments"
+            "The limits in words, as shown everywhere, for an instrument whose driver"
+            " writes them: a generator's signed ranges at the declared load, or a"
+            " load's volts, amps and watts; left out for others"
         ),
     )
     lease: LeaseInfo | None
@@ -625,7 +627,7 @@ class ArmArgs(ToolInput):
         description=(
             "Give bounds by instrument and channel, within the bench limits."
             " For a generator give low and high voltages at its declared load."
-            " For a supply give maximum volts and amps."
+            " For a supply or a load give maximum volts and amps."
         )
     )
     minutes: float = Field(
@@ -637,8 +639,8 @@ class ArmArgs(ToolInput):
     notes: list[str] | None = Field(
         default=None,
         description=(
-            "For a generator, copy grant_notes exactly and in order from either"
-            " preview with grant supplied. Omit notes for supplies alone."
+            "For a generator or a load, copy grant_notes exactly and in order from"
+            " its preview with grant supplied. Omit notes for supplies alone."
         ),
     )
 
@@ -1501,14 +1503,18 @@ def _notes_problem(
     gives its lines for its part of the envelope (``grant_notes``), in the order of
     the instruments' names; the given notes must be exactly those, compared after
     NFKC with a minus sign read as a hyphen. A grant whose drivers give none needs
-    none. Run once the envelope has no other problem."""
-    expected = [
-        line
-        for unit in sorted(envelope)
-        for line in app.drivers[unit].grant_notes(envelope[unit])
-    ]
+    none, and one that can't use such a grant says why. Run once the envelope has no
+    other problem."""
+    try:
+        expected = [
+            line
+            for unit in sorted(envelope)
+            for line in app.drivers[unit].grant_notes(envelope[unit])
+        ]
+    except ToolError as error:
+        return error.what.rstrip(".")
     mismatch = (
-        "Copy grant_notes from the generator preview. The user must see these"
+        "Copy grant_notes from the instrument's preview. The user must see these"
         f" lines in this order in the prompt: {json.dumps(expected, ensure_ascii=False)}"
         if expected
         else "this grant needs no notes: leave notes out"
@@ -1577,9 +1583,38 @@ def _notes_first[E: BaseException](error: E, notes: list[str]) -> E:
     return error
 
 
+def _unidentified(
+    app: App, envelope: dict[str, dict[str, ChannelLimit | LevelRange]]
+) -> ToolError | None:
+    """Why an instrument in the envelope has no limits in numbers yet, or None: a
+    load's can depend on its model, which isn't known until it has been identified."""
+    for unit, channels in envelope.items():
+        config = app.config.units.get(unit)
+        for channel in channels if config is not None else ():
+            if channel not in config.limits:
+                continue
+            try:
+                app.drivers[unit].ceilings(channel)
+            except Exception as error:  # noqa: BLE001 - _envelope_problems meets it again
+                if isinstance(error, ToolError):
+                    return error
+    return None
+
+
 async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     app = call.app
     session = call.session
+    # Before anything ends: this says nothing about the grant the user approved.
+    if error := _unidentified(app, args.envelope):
+        stands = (
+            "this session's earlier grant still stands"
+            if app.arming.active(session.token) is not None
+            else "this session has no grant in force"
+        )
+        raise Refused(
+            f"bench_arm refused: {error.what} Next step: {error.next_step}. Nothing"
+            f" was granted or ended, and {stands}"
+        )
     # Asking for a grant ends the one before, whatever happens next (ruling R41).
     app.arming.revoke_session(session.token)
     # Then, before any wait: the epochs the grant is made against, read before the
@@ -1597,8 +1632,8 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
     revisions = {unit: app.limits_revision.get(unit) for unit in args.envelope}
     problems = _envelope_problems(app, args.envelope, args.minutes, taken_back)
     if not problems:
-        # Armed calls are never prompted, so what a generator's grant means is in
-        # its notes, which the user sees in this call's prompt.
+        # Armed calls are never prompted, so what a generator's or a load's grant
+        # means is in its notes, which the user sees in this call's prompt.
         problem = _notes_problem(app, args.envelope, args.notes)
         if problem is not None:
             problems.append(problem)
@@ -1928,17 +1963,19 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
         spec(
             "bench_arm",
             "Approve repeated output changes without further prompts",
-            "Let this session turn on or change supply or generator outputs without asking again."
+            "Let this session turn on or change supply or generator outputs or a load's input"
+            " without asking again."
             " Approval covers only the channels and limits shown for 1 to 60 minutes."
             " For a generator, approve the low and high voltages"
-            " at the declared load. Copy the grant notes"
-            " from either generator preview. For a supply, approve maximum volts"
-            " and amps. Stay within the bench limits. This session can then use"
+            " at the declared load. For a supply or a load, approve maximum volts"
+            " and amps. For a generator or a load, copy the grant notes from its"
+            " preview. Stay within the bench limits. This session can then use"
             " bench_armed_call within those bounds without another prompt."
             " At approval the grant allows timer_s up to the number of seconds"
             " it has left. Sleep counts toward expiry for grants covering a"
             " generator. A new bench_arm ends this session's grant first, even"
-            " if refused. The grant also ends on expiry, bench_safe, a covered"
+            " if refused, unless a load hasn't been identified yet."
+            " The grant also ends on expiry, bench_safe, a covered"
             " instrument reconnecting, session end or service restart."
             " Returns the grant ID and expiry.",
             _bench_arm,

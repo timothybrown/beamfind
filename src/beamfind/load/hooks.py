@@ -2,6 +2,7 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import Mapping
+from typing import ClassVar, Literal
 
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
@@ -13,6 +14,14 @@ from beamfind.workers import SequenceContext
 
 
 class LoadHooks(ABC):
+    # How long the load's own trips can take to turn its input off, in words.
+    trip_time: ClassVar[str]
+    # How many steps a constant-current setpoint stays under the current trip level.
+    cc_margin_steps: ClassVar[int]
+    # What the class is sending that the family otherwise refuses: the trip levels, or
+    # the turn-on. Only an approved, committed turn-on sets it (``_energizing``).
+    energizing: Literal["levels", "input"] | None = None
+
     def limit_notices(
         self, *, policies: Mapping[str, ChannelPolicy] | None = None
     ) -> list[str]:
@@ -59,6 +68,15 @@ class LoadHooks(ABC):
     @abstractmethod
     def send_off(self, ctx: SequenceContext) -> None:
         """Turn the input off, and send nothing else."""
+
+    @abstractmethod
+    def send_on(self, ctx: SequenceContext) -> None:
+        """Turn the input on, once, and send nothing else. Refuse unless the call has
+        committed. A refusal means that nothing was sent."""
+
+    @abstractmethod
+    def set_level(self, ctx: SequenceContext, quantity: str, value: float) -> None:
+        """Send one trip level in volts, amps or watts. The caller reads it back."""
 
     def read_problem(self) -> str | None:
         """None for a supported model, else why only identification and stops work."""

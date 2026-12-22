@@ -20,7 +20,7 @@ import anyio
 import pytest
 
 from beamfind.benchfile import BenchFileChanged
-from beamfind.config import load_bench
+from beamfind.config import ChannelLimit, load_bench
 from beamfind.daemon import build_app
 from beamfind.instruments.base import ToolError
 from beamfind.load.driver import LoadDriver
@@ -33,6 +33,7 @@ from beamfind.workers import (
     Refused,
 )
 from tests.conftest import FakeClock
+from tests.load import turn_on_checks
 from tests.test_benchfile import write_bench
 from tests.test_server import connected, new_session, running, settle, text
 
@@ -87,6 +88,11 @@ class Adapter:
     other_model: Callable  # makes the simulator a model with another panel stop
     other_stop: str
     clear: str  # how the audit log names a clear of the link
+    on: str
+    set_number: dict[str, str]  # each setpoint's and level's command, by mode or unit
+    set_source: Callable  # the source's volts, and the most amps it gives
+    other_mode: bytes  # a mode other than cc
+    program_reply: bytes  # a test program selected
 
 
 class Tap:
@@ -238,25 +244,58 @@ class Rig:
         await self.write()
         assert self.state.remote == "held" and self.adapter.is_remote(self.sim)
 
-    def turn_on(self):
-        """Turn the input on at the panel, and leave the panel as it was."""
+    def toggle(self):
+        """Press On/Off at the panel, and leave the panel as it was."""
         locked = self.adapter.is_remote(self.sim)
         if locked:
             self.adapter.take_panel(self.sim)
         self.adapter.on_off(self.sim)
         if locked:
             self.adapter.take_panel(self.sim)
-        assert self.sim.input_on and self.adapter.is_remote(self.sim) == locked
+        assert self.adapter.is_remote(self.sim) == locked
 
-    async def arm(self):
+    def turn_on(self):
+        """Turn the input on at the panel, and leave the panel as it was."""
+        self.toggle()
+        assert self.sim.input_on
+
+    async def arm(self, volts=10.0, amps=1.0, minutes=10.0):
+        grant = ChannelLimit(volts=volts, amps=amps)
         armed = await self.tool(
             "bench_arm",
-            envelope={"load": {"INPUT": {"volts": 10.0, "amps": 1.0}}},
-            minutes=10.0,
+            envelope={"load": {"INPUT": grant.model_dump()}},
+            minutes=minutes,
             label="test",
+            notes=self.driver.grant_notes({"INPUT": grant}),
         )
         assert not armed.is_error, text(armed)
         assert self.app.arming.active(self.session.token) is not None
+
+    async def preview(self, **arguments):
+        result = await self.tool("load_preview_input_on", **arguments)
+        assert not result.is_error, text(result)
+        return result.structured_content
+
+    async def arguments(self, **asked):
+        """A turn-on that the preview proposes: 0.1 A in cc unless asked otherwise."""
+        preview = await self.preview(**{"mode": "cc", "setpoint": 0.1} | asked)
+        assert preview["blocked"] == [], preview["blocked"]
+        return preview["arguments"]
+
+    async def input_on(self, **asked):
+        """Turn the input on through the prompt's route."""
+        result = await self.tool("load_input_on", **await self.arguments(**asked))
+        assert not result.is_error, text(result)
+        assert self.sim.input_on and self.live == "on"
+        return result.structured_content
+
+    async def direct(self, command):
+        return await self.tool("command_query", instrument="load", command=command)
+
+    async def raise_amps(self, amps):
+        return await self.tool(
+            "load_limits_raise", **await _raise_args(self, amps=amps)
+        )
 
     async def found_taken_back(self, result, takeovers):
         """What every stop that found the panel taken back must leave: the input read
@@ -1015,9 +1054,9 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert not result.is_error, text(result)
     assert result.structured_content["input"] == "on"
     assert any(
-        "Beamfind didn't turn" in n for n in result.structured_content["notices"]
+        "Beamfind has no record" in n for n in result.structured_content["notices"]
     )
-    assert any("Beamfind didn't turn" in n for n in r.state.notices)
+    assert any("Beamfind has no record" in n for n in r.state.notices)
     a.on_off(r.sim)
     r.tap.answers[a.measure] = [a.trip_reply]
     r.tap.answers[a.levels["amps"]] = [a.zero_level]
@@ -1025,7 +1064,7 @@ async def an_input_found_on_is_reported_as_not_beamfinds(r):
     assert status["levels"]["amps"] == 0
     assert status["trip_flags"] == {"ovp": False, "ocp": True, "opp": False}
     assert status["readings"] == {"volts": 5, "amps": 0.1, "watts": 0.5}
-    assert not any("Beamfind didn't turn" in n for n in status["notices"])
+    assert not any("Beamfind has no record" in n for n in status["notices"])
     for notices in (status["notices"], r.state.notices):
         assert any("OCP" in n and "trip" in n for n in notices)
         assert any("read 0. Zero may mean no protection." in n for n in notices)
@@ -1819,7 +1858,7 @@ CHECKS = {
         a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on,
         a_load_that_stops_answering_is_absent_until_it_answers,
     )
-}
+} | turn_on_checks.CHECKS
 CHECKS["limits_lower_after_a_recorded_takeover"] = partial(
     limits_lower_while_the_user_has_the_panel_names_bench_reclaim, recorded=True
 )
@@ -1841,4 +1880,6 @@ async def run_conformance(adapter, *, tmp_path, only):
     async with load_rig(
         adapter, tmp_path, switched_off=check in SWITCHED_OFF_AT_START
     ) as rig:
+        if only in turn_on_checks.CHECKS:
+            adapter.set_source(rig.sim, 5, 0.2)
         await check(rig)

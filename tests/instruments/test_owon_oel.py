@@ -85,6 +85,19 @@ ADAPTER = Adapter(
         " ON. If unsure, disconnect the source."
     ),
     clear="a wait for quiet on the load's serial port",
+    on="INP 1",
+    set_number={
+        "cc": "CURR {}",
+        "cv": "VOLT {}",
+        "cr": "RES {}",
+        "cp": "POW {}",
+        "volts": "VOLT:PROT {}",
+        "amps": "CURR:PROT {}",
+        "watts": "POW:PROT {}",
+    },
+    set_source=lambda sim, volts, amps: sim.set_source(volts, amps),
+    other_mode=b"voltage\n",
+    program_reply=b"3\n",
 )
 
 
@@ -288,3 +301,29 @@ async def test_func_dyn_and_mode_are_refused_on_every_route(tmp_path):
         normal = await r.tool("command_query", instrument="load", command="MODE?")
         assert not normal.is_error and normal.structured_content["reply"] == "0"
         assert r.sent == ["INP?", "MODE?"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    "send, wire",
+    [
+        (lambda load, ctx: load.set_setpoint(ctx, "cc", 1e-3), "CURR 0.001"),
+        (lambda load, ctx: load.set_setpoint(ctx, "cr", 7500.0), "RES 7500"),
+        (lambda load, ctx: load.set_level(ctx, "volts", 150.0), "VOLT:PROT 150"),
+        (lambda load, ctx: load.set_level(ctx, "amps", 1e-3), "CURR:PROT 0.001"),
+        (lambda load, ctx: load.set_level(ctx, "watts", 299.999), "POW:PROT 299.999"),
+    ],
+)
+async def test_levels_and_setpoints_go_out_as_plain_decimals(
+    tmp_path, monkeypatch, send, wire
+):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        # What an approved turn-on sets while it sends the levels.
+        monkeypatch.setattr(r.driver, "energizing", "levels")
+
+        def sequence(ctx):
+            with r.driver._sequence(ctx, "change"):
+                send(r.driver, ctx)
+
+        await r.submit(sequence, writes=True)
+        assert wire in r.sent

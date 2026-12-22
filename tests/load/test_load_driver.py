@@ -8,6 +8,7 @@ import beamfind.load
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import ToolError, check_driver, tool_effects
+from beamfind.load.approval import Levels, input_on_notes
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
 from beamfind.transports.serial import LineFraming
@@ -39,6 +40,8 @@ class ExampleFamily(LoadDriver):
     local_key = "Local"
     transport_kind = "serial"
     line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
+    trip_time = "a second"
+    cc_margin_steps = 1
 
     @classmethod
     def open_transport(cls, unit):
@@ -50,7 +53,8 @@ class ExampleFamily(LoadDriver):
     def read_input(self, ctx):
         self._no_io()
 
-    read_measurements = read_messages = send_off = read_input
+    read_measurements = read_messages = send_off = send_on = read_input
+    set_level = _no_io
     read_mode = read_levels = read_short = read_remote_sense = read_test_program = (
         read_input
     )
@@ -361,3 +365,61 @@ def test_a_lower_takes_none_to_a_number_and_a_raise_takes_it_back(load_unit):
         with pytest.raises(ToolError, match="load_limits_raise"):
             driver._lower_policies({"INPUT": {field: "none"}})
     assert driver.policy("INPUT") == after["INPUT"]
+
+
+@pytest.mark.parametrize(
+    "changes, line",
+    [
+        ({}, "The load draws 0.1 A."),
+        (
+            {"mode": "cv", "setpoint": 4.0},
+            (
+                "The load pulls the source down toward 4 V and draws whatever current that"
+                " takes."
+            ),
+        ),
+        ({"mode": "cr", "setpoint": 50.0}, "The load acts as a 50 Ω resistor."),
+        (
+            {"mode": "cp", "setpoint": 0.5},
+            "The load draws 0.5 W, so its current rises as the voltage falls.",
+        ),
+        (
+            {"levels": Levels(1000.001, 0.25, 1.5)},
+            (
+                "The load turns its own input off within a second of seeing more than"
+                " 1000.001 V, 0.25 A or 1.5 W. More can flow until then, so limit the source"
+                " too."
+            ),
+        ),
+        (
+            {"timer_s": 600.0},
+            (
+                "Beamfind turns the input off after 600 s. It can do that only while"
+                " Beamfind is running, the computer is awake and the USB link is up."
+            ),
+        ),
+        ({"timer_s": "none"}, "Beamfind won't turn the input off by itself."),
+        (
+            {"tripped": ["ocp"]},
+            (
+                "The load tripped on over-current earlier. Turning the input on clears that"
+                " trip."
+            ),
+        ),
+        (
+            {"policy": LIMITS},
+            "No power limit is set, so the L1's 300 W rating applies.",
+        ),
+    ],
+)
+def test_the_notes_are_written_by_the_server(changes, line):
+    asked = {
+        "policy": {"volts": 30, "amps": 2, "watts": 30},
+        "mode": "cc",
+        "setpoint": 0.1,
+        "levels": Levels(6.0, 0.25, 1.5),
+        "timer_s": 60.0,
+        "tripped": [],
+        "trip_time": "a second",
+    }
+    assert line in input_on_notes(ROW, **asked | changes)
