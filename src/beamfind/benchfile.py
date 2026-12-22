@@ -26,8 +26,8 @@ file while it runs.
      (device, inode, size, both times and mode) is kept.
   2. Those bytes are copied to ``bench-history/<time>-<op ID>.toml`` in the state
      directory: mode 0600, a copy, never a rename, since the state directory may be
-     on another filesystem. The copy and each folder made for it are synced in
-     their parents, the history folder's entry on every commit.
+     on another filesystem. The copy is synced, with its folder and that folder's
+     own entry.
   3. The new text is written to a temporary file beside the target, given the
      target's mode (after the write, which can clear the set-user-ID bit), and
      synced.
@@ -61,7 +61,6 @@ file while it runs.
 
 import difflib
 import hashlib
-import logging
 import os
 import re
 import signal
@@ -81,14 +80,10 @@ from tomlkit.exceptions import TOMLKitError
 from tomlkit.items import Comment, InlineTable, Table, Whitespace
 
 from beamfind.config import OPTIONAL_FIELDS, BenchConfig, ConfigError, UnitConfig
-
-log = logging.getLogger(__name__)
+from beamfind.stores import make_directories, sync_directory
 
 HISTORY_FOLDER = "bench-history"
 HISTORY_MODE = 0o600
-# Any folder the writer makes for the history, the state directory included (the
-# App makes it with this mode too).
-FOLDER_MODE = 0o700
 # The test-only variables the service reads, in simulate mode only, to set the hooks.
 KILL_BEFORE_RENAME_ENV = "BEAMFIND_TEST_KILL_BEFORE_RENAME"
 KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
@@ -322,7 +317,7 @@ class BenchFile:
                 if self._kill_after_rename:
                     _kill()
                 step = "syncing its folder"
-                _sync_folder(final.target.parent)
+                sync_directory(final.target.parent)
                 step = "reporting the rename"
                 self._on_rename(op_id)
                 step = "publishing the new configuration"
@@ -453,9 +448,9 @@ class BenchFile:
 
     def _keep(self, data: bytes, op_id: str) -> Path:
         """``data`` copied to the history folder, named by time and ``op_id``, and
-        synced, as is the history folder's entry and each folder made for it."""
+        synced, as is the history folder's entry."""
         folder = self.state_dir / HISTORY_FOLDER
-        _make_folder(folder)
+        make_directories(folder)
         stamp = datetime.fromtimestamp(self._wall(), UTC).strftime("%Y%m%dT%H%M%SZ")
         path = folder / f"{stamp}-{op_id}.toml"
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, HISTORY_MODE)
@@ -466,7 +461,8 @@ class BenchFile:
                 os.fsync(fd)
             finally:
                 os.close(fd)
-            _sync_folder(folder)
+            sync_directory(folder)
+            sync_directory(self.state_dir)
         except BaseException:
             path.unlink(missing_ok=True)
             raise
@@ -818,58 +814,6 @@ def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view) :]
-
-
-def _make_folder(folder: Path, *, sync_ancestors: bool = False) -> None:
-    """``folder`` and any missing parents, each one's entry synced in its parent,
-    so it outlives a power cut. ``folder``'s entry is synced every time, made now
-    or not: a try that made it may have failed before syncing it, and the next try
-    finds it there. At service startup, ``sync_ancestors`` syncs the entire path
-    from the root, including existing entries a previous start could not sync.
-    Those older ancestors are synced only where they can be: one that can't be
-    opened, such as a folder Beamfind didn't make that it may search but not read,
-    is skipped; a failed fsync of one that opened still raises. ``folder``'s entry and each entry made now are synced or raise."""
-    missing = []
-    above = folder
-    while not above.is_dir():
-        missing.append(above)
-        above = above.parent
-    for new in reversed(missing):
-        try:
-            new.mkdir(mode=FOLDER_MODE)
-        except FileExistsError:
-            if not new.is_dir():
-                raise
-        if not sync_ancestors and new != folder:
-            _sync_folder(new.parent)
-    if not sync_ancestors:
-        _sync_folder(folder.parent)
-        return
-    required = {folder.parent, *(new.parent for new in missing)}
-    for parent in reversed(folder.parents):
-        if parent in required:
-            _sync_folder(parent)
-            continue
-        try:
-            _sync_folder(parent)
-        except _UnopenableFolder as e:
-            log.debug("skipped syncing %s, which can't be opened: %s", parent, e)
-
-
-class _UnopenableFolder(PermissionError):
-    """A folder that couldn't be opened to sync it: still a PermissionError, so it
-    fails a sync that must happen, but told apart from a failed fsync."""
-
-
-def _sync_folder(folder: Path) -> None:
-    try:
-        fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)
-    except PermissionError as e:
-        raise _UnopenableFolder(e.errno, e.strerror, e.filename) from e
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
 
 
 def _kill() -> None:
