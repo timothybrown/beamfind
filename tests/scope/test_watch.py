@@ -29,6 +29,11 @@ bench = test_capture.bench
 KEY = "arm-watch:scope"
 ERROR_READS = ("*ESR?", "EVMsg?", "ALLEv?", "*STB?", "EVENT?")
 NO_STIMULUS = "no Beamfind stimulus to compare"
+# What a fetch's note can't know: it looked for a stimulus before it waited.
+LATER = (
+    "A timer turning an output off while this fetch waited could also be the cause."
+    " Beamfind didn't check."
+)
 STOPPED_NOTICE = "the scope was sent a STOP and its trigger mode"
 
 
@@ -398,6 +403,7 @@ async def test_trigger_after_stimulus_triggered(bench):
         assert data["stimulus"] == ["psu", s, "psu_output_on"]
         notes = " ".join(data["notes"])
         assert hms(lower) in notes and hms(upper) in notes and hms(s) in notes
+        assert LATER in notes
 
 
 async def test_straddle_triggered_with_window_note(bench):
@@ -427,6 +433,7 @@ async def test_no_stimulus_triggered_with_note(bench):
         assert data["trigger"] == "triggered" and data["stimulus"] is None
         notes = " ".join(data["notes"])
         assert NO_STIMULUS in notes and "not yet admitted" in notes
+        assert "the start of this fetch" in notes and LATER in notes
 
 
 async def test_stray_trigger_between_configure_and_output_on_refused(bench):

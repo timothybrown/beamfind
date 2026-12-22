@@ -317,11 +317,20 @@ class Verdict:
     note: str | None
 
 
+# A service timer can turn an output off while the fetch waits, and that can set off
+# the trigger.
+LATER = (
+    "A timer turning an output off while this fetch waited could also be the cause."
+    " Beamfind didn't check."
+)
+
+
 def verdict(
     arm: PendingArm, stimulus: tuple[str, float, str] | None, forced: bool
 ) -> Verdict:
     """The fetched record's label from the watch's bracket and the session's
-    last stimulus elsewhere since the arm (``stimulus_snapshot``'s ``last``):
+    last stimulus elsewhere from the arm to the fetch's start (``stimulus_snapshot``'s
+    ``last``, one look before the wait, so a timer's later turn-off isn't in it):
     forced whenever Beamfind forced it; refused when the bracket ends before
     the stimulus; triggered otherwise, with a note giving the times."""
     bracket = arm.watch.bracket
@@ -334,9 +343,9 @@ def verdict(
         return Verdict(
             "triggered",
             None,
-            "There was no Beamfind stimulus to compare the trigger against: no"
-            " write to another instrument since the arm. A call made in parallel and"
-            " not yet admitted isn't counted.",
+            "There was no Beamfind stimulus to compare the trigger against: this"
+            " session wrote to no other instrument between the arm and the start of"
+            f" this fetch. A call made in parallel and not yet admitted isn't counted. {LATER}",
         )
     _, at, label = stimulus
     if bracket is None:
@@ -360,7 +369,7 @@ def verdict(
             "triggered",
             None,
             f"The trigger came between {_hms(lower)} and {_hms(upper)}, after"
-            f" {label} at {_hms(at)}.",
+            f" {label} at {_hms(at)}. {LATER}",
         )
     return Verdict(
         "triggered",
