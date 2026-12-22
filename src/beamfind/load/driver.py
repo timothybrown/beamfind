@@ -24,6 +24,7 @@ from beamfind.instruments.base import (
     tool_effects,
 )
 from beamfind.limit_changes import (
+    FailedRaise,
     Policies,
     complete_policies,
     lower_policies,
@@ -55,6 +56,7 @@ from beamfind.load.types import (
     LoadStatus,
     LowerArgs,
     NoArgs,
+    RaiseArgs,
     StatusArgs,
 )
 from beamfind.transports.base import (
@@ -1125,14 +1127,92 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=30,
         )
 
+    def _raise(
+        self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
+    ) -> LoadLimitsResult | FailedRaise:
+        # Follow GeneratorDriver._raise, without its impedance change checks.
+        app, unit = call.app, self.unit.name
+        yield_to_turn_off(ctx)
+        app.check_writable_bench()
+        before = complete_policies(self, args.before, LIMITS_WORDS)
+        after = complete_policies(self, args.after, LIMITS_WORDS)
+        app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
+        identity = ctx.unit.identity
+        change = self._change_line(before, after)
+        if args.change != change:
+            raise ToolError(
+                f"Copy the change line exactly from {unit}_status. Expected {change}"
+            )
+        yield_to_turn_off(ctx)
+        pending = prepare_limits(call, unit, "limits_raise", before, after, change)
+
+        def recheck() -> str | None:
+            # Identity alone needs no remote control. Check for a takeover
+            # first if the load was left in remote, as for a direct query.
+            with self._sequence(ctx, "query"):
+                current = self.identify(ctx)
+            if self._heard_reply(ctx) or current != identity:
+                return (
+                    f"The load's identity changed or is uncertain."
+                    f" Read {unit}_status with the proposed limits again."
+                )
+            if before != {INPUT: self.policy(INPUT)}:
+                return (
+                    f"Current limits for {unit} {self.limit_lines()[0]}."
+                    " The limits changed while Beamfind was checking this call."
+                    f" Read {unit}_status with the proposed limits again."
+                )
+            return None
+
+        cleared = tuple(app.hand_raised.get(unit, ()))
+        yield_to_turn_off(ctx)
+        op_id = ctx.commit_limits(before, after, pending.detail(), recheck=recheck)
+        outcome = {"file": "unchanged"}
+        try:
+            result = pending.publish(
+                ctx, call, op_id, outcome, revoke=None, result=LoadLimitsResult
+            )
+        except ToolError as e:
+            outcome["reason"] = str(e)
+            ctx.set_outcome(
+                "failed" if outcome["file"] == "unchanged" else "unknown", outcome
+            )
+            ctx.note(f"Limits in force for {unit} {self.limit_lines()[0]}.")
+            return FailedRaise(e)
+        ctx.set_outcome("done", outcome)
+        for line in cleared:
+            ctx.note(
+                f"This raise cleared the notice '{line}'. "
+                "Beamfind recorded the new limits as its own."
+            )
+        return result
+
     @tool(
         name="limits_raise",
         title="Raise the load's limits",
         effect=Effect.ENERGIZE,
         armable=False,
     )
-    async def limits_raise(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def limits_raise(
+        self, call: CallContext, args: RaiseArgs
+    ) -> LoadLimitsResult:
         """Loosen the load's voltage, current and power limits.
-        Not available yet. It takes remote control, which can interrupt someone at the
-        panel."""
-        self._not_yet("limits_raise")
+        Each raise needs prompt approval. It updates the bench file and
+        applies at once. Give volts, amps and watts for INPUT in before and
+        after. Use "none" for the model's rating. Copy change exactly from
+        status with the proposed after. That preview takes remote control,
+        which can interrupt someone at the panel. Tighten limits separately."""
+        self._rated()
+        unit = self.unit.name
+        result = await call.app.workers[unit].submit(
+            lambda ctx: self._raise(ctx, call, args),
+            label=f"{unit}_limits_raise",
+            authority=call.authority,
+            writes=True,
+            deadline_s=30,
+        )
+        if isinstance(result, FailedRaise):
+            for note in result.notes:
+                result.error.add_note(note)
+            raise result.error
+        return result

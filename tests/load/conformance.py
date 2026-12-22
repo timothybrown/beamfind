@@ -12,11 +12,13 @@ from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from hashlib import sha256
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import anyio
 import pytest
 
+from beamfind.benchfile import BenchFileChanged
 from beamfind.config import load_bench
 from beamfind.daemon import build_app
 from beamfind.instruments.base import ToolError
@@ -27,6 +29,7 @@ from beamfind.workers import (
     TREATED_AS_TAKEN_BACK,
     Authority,
     Health,
+    Refused,
 )
 from tests.conftest import FakeClock
 from tests.test_benchfile import write_bench
@@ -1496,12 +1499,151 @@ async def a_lower_yields_to_a_waiting_turn_off_before_disk_work(r):
     await _waiting_turn_off(r, "load_limits_lower", limits={"INPUT": {"amps": 1}})
 
 
+async def _raise_args(r, **changes):
+    before = r.driver.unit.limits
+    after = {"INPUT": before["INPUT"] | changes}
+    preview = await r.tool("load_status", after=after)
+    assert not preview.is_error, text(preview)
+    return {
+        "before": before,
+        "after": after,
+        "change": preview.structured_content["change"],
+    }
+
+
+async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
+    path = r.app.bench_file.path
+    original = path.read_bytes()
+    args = await _raise_args(r, amps=2.000001)
+    change = args["change"]
+    rating = f"300 W (the {r.driver.row.idn_model}'s rating)"
+    assert change == (
+        f"load INPUT up to 30 V, 2 A and {rating} → up to 30 V, 2.000001 A and {rating}"
+    )
+    spec = r.app.registry.get("load_limits_raise")
+    for route in ("none", "arming"):
+        call = SimpleNamespace(
+            app=r.app, authority=Authority(r.session.token, r.session.label, route)
+        )
+        with pytest.raises((ToolError, Refused), match="prompt"):
+            await spec.handler(call, spec.input_model(**args))
+    before, after = args["before"], args["after"]
+    for wrong, why in (
+        ({"change": change + " "}, change),
+        ({"change": change.replace("2.000001", "2")}, change),
+        ({"change": change.replace("2", "２")}, change),
+        ({"before": after}, "in force"),
+        ({"before": {"INPUT": {"amps": 2}}}, "required"),
+        ({"after": {"INPUT": {"amps": 3}}}, "required"),
+        ({"after": {"INPUT": after["INPUT"] | {"volts": 20}}}, "split"),
+        (
+            {"after": {"INPUT": after["INPUT"] | {"volts": r.driver.row.volts + 1}}},
+            "rating",
+        ),
+        ({"after": {"INPUT": after["INPUT"] | {"amps": 0}}}, "above 0"),
+        ({"after": before}, "nothing to raise"),
+    ):
+        refused = await r.tool("load_limits_raise", **(args | wrong))
+        assert refused.is_error and why in text(refused), text(refused)
+        if "after" in wrong:
+            bad = await r.tool("load_status", **wrong)
+            assert bad.is_error and why in text(bad), text(bad)
+    assert not r.app.journal.operations() and path.read_bytes() == original
+
+    # A change during the intent sync must be caught by the recheck itself.
+    intent = r.app.journal.intent
+    with pytest.MonkeyPatch.context() as patcher:
+
+        def stale(*a, **kw):
+            intent(*a, **kw)
+            patcher.setattr(r.driver, "policy", lambda ch: after[ch])
+
+        patcher.setattr(r.app.journal, "intent", stale)
+        refused = await r.tool("load_limits_raise", **args)
+    assert refused.is_error and "limits changed while" in text(refused), text(refused)
+    assert "load_status" in text(refused)
+    assert r.app.journal.operations()[-1]["status"] == "failed"
+
+    notice = "INPUT amps raised by hand from 1 to 2"
+    r.app.hand_raised["load"] = [notice]
+    r.worker._edit_notices(lambda standing: [*standing, notice])
+    with patch.object(
+        r.app.bench_file, "commit", side_effect=BenchFileChanged("file changed")
+    ):
+        refused = await r.tool("load_limits_raise", **args)
+    assert refused.is_error and "file changed" in text(refused)
+    assert f"INPUT up to 30 V, 2 A and {rating}" in text(refused)
+    assert notice in r.app.hand_raised["load"] and "cleared" not in text(refused)
+    op = r.app.journal.operations()[-1]
+    assert op["status"] == "failed" and op["outcome_detail"]["file"] == "unchanged"
+    assert not r.app.limits_revision["load"] and path.read_bytes() == original
+
+    # Only a committed raise with a fresh identity can publish and clear the notice.
+    r.mark()
+    with patch.object(r.app.journal, "intent", wraps=intent) as synced:
+        r.tap.after[r.adapter.identify] = lambda sim: synced.assert_called_once()
+        result = await r.tool("load_limits_raise", **args)
+    assert not result.is_error, text(result)
+    assert r.sent == [r.adapter.identify]
+    assert notice not in r.state.notices and "load" not in r.app.hand_raised
+    data = result.structured_content
+    assert any(notice in note and "cleared" in note for note in data["notes"])
+    assert (
+        data["change"] == change and data["before"] == before and data["after"] == after
+    )
+    assert (
+        load_bench(path).units["load"].limits
+        == r.app.config.units["load"].limits
+        == after
+    )
+    op = r.app.journal.operations()[-1]
+    assert (op["effect"], op["route"], op["status"]) == ("ENERGIZE", "prompt", "done")
+    assert op["op_id"] == data["op_id"] and op["outcome_detail"]["file"] == "written"
+    assert op["detail"]["change"] == change
+    assert op["detail"]["before"] == before and op["detail"]["after"] == after
+
+    # Even another listed model with the same serial can have a different rating.
+    args = await _raise_args(r, amps=3)
+    r.adapter.other_model(r.sim)
+    refused = await r.tool("load_limits_raise", **args)
+    assert refused.is_error and "identity" in text(refused), text(refused)
+    assert r.app.journal.operations()[-1]["status"] == "failed"
+    assert load_bench(path).units["load"].limits == after
+
+
+async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r):
+    lowered = await r.tool("load_limits_lower", limits={"INPUT": {"watts": 30}})
+    assert not lowered.is_error, text(lowered)
+    await r.arm()
+    grant = r.app.arming.active(r.session.token)
+    r.turn_on()
+    args = await _raise_args(r, amps=5, watts="none")
+    assert args["change"] == (
+        "load INPUT up to 30 V, 2 A and 30 W → up to 30 V, 5 A and"
+        f" 300 W (the {r.driver.row.idn_model}'s rating)"
+    )
+    r.mark()
+    result = await r.tool("load_limits_raise", **args)
+    assert not result.is_error, text(result)
+    assert r.sent == [r.adapter.identify] and r.sim.input_on
+    assert r.app.arming.active(r.session.token).id == grant.id
+    assert r.driver.policy("INPUT") == args["after"]["INPUT"]
+    assert load_bench(r.app.bench_file.path).units["load"].limits == args["after"]
+
+
+async def a_raise_yields_to_a_waiting_turn_off_before_disk_work(r):
+    await _waiting_turn_off(r, "load_limits_raise", **await _raise_args(r, amps=3))
+
+
 CHECKS = {
     check.__name__: check
     for check in (
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
+        limits_raise_needs_the_prompt_its_change_line_and_the_gate,
+        a_raise_writes_nothing_to_the_load_and_ends_no_grant,
+        a_raise_yields_to_a_waiting_turn_off_before_disk_work,
         configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back,
         configure_refuses_a_setpoint_past_the_bench_limits,
         an_err_after_a_set_is_reported_and_nothing_is_assumed,
