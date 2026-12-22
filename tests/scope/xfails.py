@@ -2,10 +2,6 @@
 
 import pytest
 
-REPLUG = (
-    "Open Questions 29: rule 19 ignores a Single across a USB replug of the same scope"
-)
-
 
 def assert_no_findings(findings):
     # Keep the list intact, independent of pytest's assertion rewriting.
@@ -26,7 +22,7 @@ def finding_xfail(finding, reason):
     )
 
 
-def stopped_xfail(step, reason=REPLUG):
+def stopped_xfail(step, reason):
     return finding_xfail(
         f"Rule 19 at {step}: scope_capture on-screen stopped warning disagrees"
         " with the acquisition history",
