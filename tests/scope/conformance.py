@@ -117,14 +117,15 @@ These three run only on a family with digital lines (``digital_channels``):
 
 - ``digital_capture_returns_the_lines``: with two lines driven differently, one in
   each half of the word, a capture (``capture_new``) stores each line's levels as
-  driven, and no other line changes. The transfer is marked busy as a channel's
+  driven, at the samples where it was driven, and no other line changes. The transfer is marked busy as a channel's
   is: once, around the last on-checks and the transfer and nothing else.
 - ``off_line_is_never_transferred``: a line that is off is refused (a ToolError)
   after its on-check alone, with nothing else asked. One turned off at the panel
   between any two messages of a read, except just after an on-check, gets the read
   refused, with no query unanswered and no record sent.
-- ``change_list_matches_the_samples``: the change list a capture stores is the one
-  its samples give for the lines asked for, and leaves out a line that wasn't.
+- ``change_list_matches_the_samples``: the change list a capture stores has the
+  edges driven on the lines asked for, at their times, as its samples do, and
+  leaves out a line that wasn't asked for.
 
 The suite reads what it can from the family's own declarations: its rows,
 capabilities and flags, the preamble its transfer read and the provenance its
@@ -162,6 +163,7 @@ to widen when a family can't:
   trigger being ready, and ``channel_off`` turns a line off too. An edge trigger
   takes a line as its source, and 3.3 V reads high at the thresholds the device
   starts with. The family has ``line_on``, whose message is the read's on-check.
+  With the delay on at 0 s a record is ten divisions with its trigger halfway.
 - ``?GARBLED?`` is a reply no read-back takes for a value. While replies are
   garbled, only the hook's own are (``garbled``): ``*IDN?`` and the worker's own
   messages around the hook, its error read included, are left alone.
@@ -1750,7 +1752,8 @@ async def check_outputs_inventory(family, make_sim, tmp_path, **_) -> None:
 async def _digital_rig(family, make_sim, tmp_path):
     """A rig on a model with digital lines, one 0 to 7 and one 8 to 15 (bits a
     wrong byte order would swap), both on. D1 triggers 1000 samples after the
-    trigger is ready, D10 rises 250 samples later, and every other line is low."""
+    trigger is ready, D10 rises 250 samples later, and every other line is low.
+    The trigger is halfway through the record (``_driven``)."""
     async with scope_rig(family, make_sim, tmp_path) as rig:
         if not rig.row.digital_channels:
             pytest.skip(f"{family.family_label} has no digital lines")
@@ -1761,7 +1764,16 @@ async def _digital_rig(family, make_sim, tmp_path):
         for line in ("D1", "D10"):
             assert (await rig.call("line_set", line, enabled=True)).enabled is True
         await rig.call("trigger_set", TriggerChange(type="edge", source="D1"))
+        await rig.call("timebase_set", TimebaseChange(delay_on=True, delay_s=0.0))
         yield rig
+
+
+def _driven(points: int) -> list[tuple[int, int, int]]:
+    """What ``_digital_rig`` drives, as a change list of ``points`` samples: each
+    row's sample, the word then and the bits that changed. From the signals alone."""
+    d1, d10 = 1 << 1, 1 << 10
+    middle = points // 2
+    return [(0, 0, 0), (middle, d1, d1), (middle + 250, d1 | d10, d10)]
 
 
 async def _capture_lines(rig: ScopeRig, tmp_path: Path) -> tuple[CaptureOut, Path]:
@@ -1804,11 +1816,15 @@ async def check_digital_capture_returns_the_lines(
 
         await _marked(rig, "the digital lines", "digital", on_checks, read)
         assert rig.health is Health.OK
-    rise = next((i for i, word in enumerate(words) if word), len(words))
-    levels = [0] * rise + [1 << 1] * 250
-    levels += [1 << 1 | 1 << 10] * (len(words) - len(levels))
+    driven = _driven(len(words))
+    ends = [start for start, _, _ in driven[1:]] + [len(words)]
+    levels = [
+        word
+        for (start, word, _), end in zip(driven, ends, strict=True)
+        for _ in range(start, end)
+    ]
     wrong = next(
-        (i for i, pair in enumerate(zip(words, levels)) if pair[0] != pair[1]), None
+        (i for i, (a, b) in enumerate(zip(words, levels, strict=True)) if a != b), None
     )
     assert wrong is None, (
         f"sample {wrong} is {words[wrong]:#06x}, not {levels[wrong]:#06x} as driven"
@@ -1868,21 +1884,32 @@ async def check_change_list_matches_the_samples(
         # A line that isn't asked for changes too.
         rig.sim.set_digital_signal("D4", ((1100, 3.3),))
         _, folder = await _capture_lines(rig, tmp_path)
+        timebase = await rig.call("timebase_get")
     words = _words(folder)
     assert any(word & 1 << 4 for word in words), "D4 isn't in the samples"
+    driven = _driven(len(words))
     asked = [word & (1 << 1 | 1 << 10) for word in words]
-    expected = [(0, asked[0], 0)] + [
+    sampled = [(0, asked[0], 0)] + [
         (i, after, before ^ after)
         for i, (before, after) in enumerate(itertools.pairwise(asked), 1)
         if before != after
     ]
+    assert sampled == driven, f"the samples change at {sampled}, not {driven}"
     header, *rows = (folder / "digital-changes.csv").read_text().splitlines()
     assert header == "index,time_s,word,changed"
+    cells = [row.split(",") for row in rows]
     listed = [
         (int(index), int(word, 16), int(changed, 16))
-        for index, _, word, changed in (row.split(",") for row in rows)
+        for index, _, word, changed in cells
     ]
-    assert listed == expected, f"the change list holds {listed}, not {expected}"
+    assert listed == driven, f"the change list holds {listed}, not {driven}"
+    # Ten divisions, with the trigger at 0 s.
+    interval = 10 * timebase.seconds_per_div / len(words)
+    times = [float(time) for _, time, _, _ in cells]
+    expected = [(index - len(words) // 2) * interval for index, _, _ in driven]
+    assert times == pytest.approx(expected, rel=1e-6, abs=interval / 1000), (
+        f"the change list gives the times {times}, not {expected}"
+    )
 
 
 CHECKS: dict[str, Callable[..., Awaitable[None]]] = {

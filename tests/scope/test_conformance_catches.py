@@ -17,6 +17,7 @@ from beamfind.instruments import tek_mso2000
 from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.scope import captures
+from beamfind.scope.captures import digital_time
 from beamfind.scope.waveform import signed_rails, validity
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 
@@ -339,6 +340,15 @@ class SwapsThePods(TekMSO2000Family):
         return dataclasses.replace(samples, data=words.astype(">u2").tobytes())
 
 
+class LinesStuckLow(TekMSO2000Family):
+    """Loses the two lines the checks drive."""
+
+    def to_digital(self, raw):
+        samples = super().to_digital(raw)
+        words = np.frombuffer(samples.data, dtype="<u2") & ~np.uint16(1 << 1 | 1 << 10)
+        return dataclasses.replace(samples, data=words.astype("<u2").tobytes())
+
+
 class NoLineRecheck(TekMSO2000Family):
     """Checks the digital lines once, at the start, and never again."""
 
@@ -473,6 +483,16 @@ class SendsTheLinesUnmarked(TekMSO2000Family):
             "is 0x0200, not 0x0002 as driven",
         ),
         (
+            LinesStuckLow,
+            "digital_capture_returns_the_lines",
+            "sample 62500 is 0x0000, not 0x0002 as driven",
+        ),
+        (
+            LinesStuckLow,
+            "change_list_matches_the_samples",
+            "the samples change at [(0, 0, 0)]",
+        ),
+        (
             SendsTheLinesUnmarked,
             "digital_capture_returns_the_lines",
             "the digital lines: the transfer 'WAVFrm?' wasn't inside the busy marker",
@@ -517,10 +537,28 @@ async def check(tmp_path, name, *, family=TekMSO2000Family, sim=make_sim):
     )
 
 
-async def test_the_change_list_check_fails_a_list_of_every_line(tmp_path, monkeypatch):
-    everything = property(lambda lines: 0xFFFF)
-    monkeypatch.setattr(captures.DigitalLines, "mask", everything)
-    with pytest.raises(AssertionError, match="the change list holds"):
+def one_sample_late(t0_s, dt_s):
+    return digital_time(t0_s + dt_s, dt_s)
+
+
+@pytest.mark.parametrize(
+    ("where", "name", "broken", "message"),
+    [
+        (
+            captures.DigitalLines,
+            "mask",
+            property(lambda lines: 0xFFFF),
+            "the change list holds",
+        ),
+        (captures, "digital_time", one_sample_late, "the change list gives the times"),
+    ],
+    ids=["every_line", "late_times"],
+)
+async def test_the_change_list_check_fails_a_wrong_list(
+    tmp_path, monkeypatch, where, name, broken, message
+):
+    monkeypatch.setattr(where, name, broken)
+    with pytest.raises(AssertionError, match=message):
         await check(tmp_path, "change_list_matches_the_samples")
 
 
