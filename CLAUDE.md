@@ -20,7 +20,7 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
 
 - **Writing a driver.** Follow [DRIVERS.md](DRIVERS.md) when adding an instrument family.
 - **uv only.** `uv sync`, `uv run …`, `uv add`. Never pip. `uv.lock` is committed, and `mcp` is pinned exactly. Python 3.14.
-- **Test first.** Write or change the test, see it fail, then change the code.
+- **Test first.** Write or change the test, see it fail, then change the code. [How much to test](#how-much-to-test) says when a test is worth having.
 - **Before calling work done,** run all four and read the results:
   - `uv run pytest -W error` (the whole suite, with warnings as errors)
   - `uv run python tools/safety_mutants.py` (every mutant must be caught)
@@ -28,6 +28,19 @@ Beamfind is an MCP server that lets Claude Code drive Keithley 2220/2230 supplie
   - `uv run ruff format --check`
 - **Property depth.** While you work, and at a task's own gate, you may run `BEAMFIND_PROPERTY=light uv run pytest -W error`, which runs the property machines with a fifth of their examples. Before a merge or a release, run all the checks with `BEAMFIND_PROPERTY=full`, and check that pytest prints `property machines: full`. Never change `SETTINGS`: the mutation check builds its runs from it.
 - **Test hygiene.** Tests never touch the real state directory: every bench config they build sets `state_dir` under `tmp_path`. Build `UnitConfig`s with the `unit_config` fixture. Fake time with one fake clock passed to the `App`. Unix sockets go under `/tmp` (`short_socket_path`), because macOS limits socket paths to 104 bytes.
+
+## How much to test
+
+We're controlling bench test equipment, not a nuclear reactor. Perfect is the enemy of done. These tenets are the maintainer's: suggest a change to them, but don't make one.
+
+1. **Test what would hurt:** power let out without approval, a blocked turn-off, unknown reported as off, a valid request refused, or wrong data.
+2. **Write one test for each kind of mistake.** Another example of the same mistake is another case in that test.
+3. **A review finding doesn't need a new test by itself.** Add one only when the first tenet applies.
+4. **Test shared behavior once,** in the shared tests or the class's conformance checks, not again for each instrument.
+5. **Give every task a test budget,** counted in test functions and set before the task starts. Going over it means merging tests, or saying why in one line.
+6. **Run the related tests while you work,** the light checks once for each batch of tasks, and all four checks at full before a merge.
+
+They limit ordinary tests. They're never a reason to trim or weaken the safety oracle, the property test, the mutation check or the conformance checks.
 
 ## Safety rules for code
 
