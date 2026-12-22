@@ -1,4 +1,4 @@
-"""The load's service timer: what it turns off, what ends it and what outlasts it."""
+"""The load's service timer, and what a clean stop of the service does to its input."""
 
 import asyncio
 import json
@@ -8,18 +8,21 @@ from unittest.mock import patch
 
 import pytest
 
-from beamfind.app import App
+from beamfind.app import CLEAN_STOP_LABEL, App
 from beamfind.config import BenchConfig, ChannelLimit, load_bench
 from beamfind.effects import Effect
 from beamfind.generator import timer as generator_timer
 from beamfind.instruments.base import ToolError
 from beamfind.service_timer import TIMER_LABEL, TimerBook
+from beamfind.sim.keithley2230 import Sim2230
 from beamfind.workers import Authority, Health
+from tests.generator.test_timer import turn_on as start_timer
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import Rig, Tap, drain_in_real_time
 from tests.test_benchfile import write_bench
 from tests.test_generator_grants import SleepingClock
 from tests.test_server import (
+    FIXTURE,
     connected,
     new_session,
     open_connection,
@@ -33,6 +36,7 @@ pytestmark = pytest.mark.anyio
 DRAIN_S = 20
 IDENTIFY, REMOTE, LOCAL = ADAPTER.identify, ADAPTER.remote, ADAPTER.local
 ASK, OFF, MEASURE = ADAPTER.input, ADAPTER.off, ADAPTER.measure
+ON = "INP 1"
 
 
 class Bench(Rig):
@@ -70,7 +74,7 @@ class Bench(Rig):
             return []
         return [e["op_id"] for e in json.loads(self.book.path.read_text())["ended"]]
 
-    async def input_on(self, timer_s=600):
+    async def input_on(self, timer_s=600, *, before_the_timer=lambda: None):
         """Turn the input on as the class will: plan the timer, commit, record the
         timer, turn on, read, and settle the timer whatever happened."""
         driver, book = self.driver, self.book
@@ -86,6 +90,7 @@ class Bench(Rig):
                         {"INPUT": ChannelLimit(volts=5, amps=0.5)},
                         timer_s=timer_s,
                     )
+                    before_the_timer()
                     book.begin(op_id, plan)
                     ctx.send("input", {"state": 1})
                     live, _ = driver._ask(ctx)
@@ -187,6 +192,11 @@ async def serving(r):
     assert stopped or stopped_before, r.app.unfinished
 
 
+async def stop(r, drain_s=DRAIN_S):
+    drain_in_real_time(r.worker, r.clock)
+    return await r.app.stop(drain_s)
+
+
 def afg_unit(unit_config):
     return unit_config(
         name="afg",
@@ -208,6 +218,8 @@ async def test_a_load_gets_a_timer_book_and_a_generator_keeps_its_own(
         assert (book.instrument, book.off_tool) == ("load", "load_input_off")
         assert (afg.instrument, afg.off_tool) == ("generator", "afg_output_off")
         assert book.clock == r.app.boot and book.connections == r.state.generation
+        assert r.driver.service_timer().clean_stop is not None
+        assert r.app.drivers["afg"].service_timer().clean_stop is None
 
         # What people are shown follows the timer.
         shown = r.state.snapshot["channels"]["INPUT"]
@@ -334,6 +346,192 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
         assert not r.sim.input_on and r.ended == ["start"]
         assert r.book.connections == r.state.generation > 1
         assert r.driver.busy_reasons(r.state) == []
+
+
+@pytest.mark.parametrize("busy", [False, True])
+async def test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead(
+    bench, clock, busy
+):
+    supply = load_bench(FIXTURE).units["supply"]
+    sim = Sim2230(clock=clock.monotonic)
+    r = bench(units={"supply": supply}, sims={"supply": sim})
+    async with serving(r):
+        op_id = await r.input_on(600)
+        r.mark()
+        r.show_the_timer()
+        commands = len(sim.received)
+        other = r.app.workers["supply"]
+        resume, looked, late = threading.Event(), [], []
+        reading = None
+        if busy:
+            # Another instrument is busy for the whole drain.
+            held = threading.Event()
+
+            def hold(ctx):
+                held.set()
+                assert resume.wait(10)
+
+            def poll(seconds):
+                if not looked:
+                    looked.append(r.worker._exited.wait(3))
+                    late.append(r.sim.input_on)
+                clock.sleep(seconds)
+
+            reading = asyncio.create_task(
+                other.submit(
+                    hold,
+                    label="reading",
+                    authority=Authority(r.session.token, r.session.label, "none"),
+                    writes=False,
+                    deadline_s=90,
+                )
+            )
+            await wait_for(held.is_set)
+            other._sleep = poll
+        try:
+            assert await stop(r, 10) is True, r.app.unfinished
+            if busy:
+                # The load didn't wait for it, and stopped while it was still busy.
+                assert looked == [True] and late == [False]
+                assert not other._exited.is_set()
+        finally:
+            resume.set()
+        if reading is not None:
+            await reading
+        # The load was held in remote, so it is asked first. Then the worker hands
+        # the panel back, once the turn-off is confirmed.
+        off = ["mark", OFF, ASK, MEASURE, "end", "save"]
+        assert r.sent == [ASK, *off, ASK, LOCAL]
+        assert not r.sim.input_on and not ADAPTER.is_remote(r.sim)
+        assert r.worker._exited.is_set() and r.state.remote == "local"
+        assert r.pending is None and r.ended == [op_id]
+        assert r.last_unasked() == ("load", CLEAN_STOP_LABEL)
+        # Another instrument gets nothing but its own call's last steps.
+        assert set(sim.received[commands:]) <= {"SYSTEM:ERROR?", "SYSTEM:LOCAL"}
+
+    async with serving(bench(r.sim)) as again:
+        assert again.pending is None and again.live == "off"
+
+
+async def test_a_clean_stop_catches_an_input_on_that_was_in_flight(bench):
+    async with serving(bench()) as r:
+        committed, resume = threading.Event(), threading.Event()
+
+        def pause():
+            committed.set()
+            assert resume.wait(10)
+
+        call = asyncio.create_task(r.input_on(600, before_the_timer=pause))
+        await wait_for(committed.is_set)
+        r.mark()
+        stopping = asyncio.create_task(stop(r))
+        try:
+            # The stop waits behind the input-on, which hasn't recorded its timer.
+            await wait_for(lambda: r.worker.state.queued == 1)
+            assert r.pending is None and r.sent == []
+        finally:
+            resume.set()
+        assert await stopping is True, r.app.unfinished
+        with pytest.raises(AssertionError):  # by now the input is off again
+            await call
+        assert r.sent == [ON, ASK, ASK, OFF, ASK, MEASURE, ASK, LOCAL]
+        assert not r.sim.input_on and r.pending is None and len(r.ended) == 1
+
+
+@pytest.mark.parametrize("why", ["set aside", "plugged in again"])
+async def test_a_clean_stop_turns_off_a_set_aside_load(bench, why):
+    async with serving(bench()) as r:
+        op_id = await r.input_on(600)
+        if why == "set aside":
+            await r.quarantine()
+        else:
+            await r.unplug()
+        assert r.sim.input_on and r.pending == op_id
+        r.mark()
+        assert await stop(r) is True, r.app.unfinished
+        # Identity comes before any write, and the panel has control in the end.
+        assert r.sent == [IDENTIFY, ASK, OFF, ASK, MEASURE, LOCAL]
+        assert not r.sim.input_on and not ADAPTER.is_remote(r.sim)
+        assert r.ended == [op_id]
+
+
+async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone_and_names_what_it_could_not_confirm(
+    bench,
+):
+    for turned_on in ("none", "panel"):
+        async with serving(bench()) as r:
+            if turned_on == "none":
+                await r.input_on("none")
+            else:
+                r.turn_on()
+            r.mark()
+            assert await stop(r) is True, r.app.unfinished
+            # Only the hand-back of a load that Beamfind had kept in remote.
+            assert r.sent == ([ASK, LOCAL] if turned_on == "none" else [])
+            assert r.sim.input_on and not ADAPTER.is_remote(r.sim)
+            assert r.last_unasked() is None
+
+    async def named(r, op_id, drain_s=DRAIN_S):
+        assert await stop(r, drain_s) is False
+        [(name, why)] = r.app.unfinished.items()
+        assert name == "load" and "INPUT" in why and "may still be on" in why
+        assert ADAPTER.panel_stop in why and "bench_safe" in why
+        assert r.pending == op_id and op_id not in r.ended
+
+    for meets in ("a lost turn-off", "a doubtful reply", "no load", "another load"):
+        r = bench()
+        async with serving(r):
+            op_id = await r.input_on(600)
+            if meets == "a lost turn-off":
+                r.tap.answers[OFF] = [b""]
+            elif meets == "a doubtful reply":
+                r.tap.answers[ASK] = [ADAPTER.not_off[0]]
+            else:
+                await r.unplug()
+                r.sim.gone = meets == "no load"
+                r.sim.serial = "7654321"
+            r.mark()
+            await named(r, op_id)
+            if meets == "another load":
+                assert set(r.sent) == {IDENTIFY}
+        # The next start still has the timer.
+        r.sim.gone = False
+        r.sim.serial = "1234567"
+        async with serving(bench(r.sim)) as again:
+            assert again.pending == op_id
+
+    # The drain can run out before the stop gets its turn. The turn-off still goes out
+    # if the worker lives to send it.
+    async with serving(bench()) as r:
+        op_id = await r.input_on(600)
+        held, resume = threading.Event(), threading.Event()
+
+        def hold(ctx):
+            held.set()
+            assert resume.wait(10)
+
+        reading = asyncio.create_task(r.submit(hold, writes=False))
+        await wait_for(held.is_set)
+        try:
+            await named(r, op_id, 1)
+        finally:
+            resume.set()
+        await reading
+        await wait_for(r.worker._exited.is_set)
+        assert not r.sim.input_on and r.pending is None
+
+
+async def test_a_generator_is_still_left_on_at_a_clean_stop(bench, unit_config):
+    async with serving(bench(units={"afg": afg_unit(unit_config)})) as r:
+        afg, sim = r.app.workers["afg"], r.app.sims["afg"]
+        sim.panel_channel_on_off()
+        book = r.app.drivers["afg"].timer
+        start_timer(book, "start", 600)
+        await r.input_on(600)
+        drain_in_real_time(afg, r.clock)
+        assert await stop(r) is True, r.app.unfinished
+        assert sim.output_on and book.pending_op("CH1") == "start"
+        assert not r.sim.input_on and r.pending is None
 
 
 @pytest.mark.parametrize("label", [TIMER_LABEL, "bench_safe", "load_input_off"])

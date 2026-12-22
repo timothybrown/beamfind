@@ -1083,10 +1083,16 @@ class NewBook(Protocol):
 class TimerHooks:
     """What a driver whose outputs have a service timer gives the App
     (``Driver.service_timer``): ``new_book``, which makes and keeps its book,
-    and ``turn_off``, its turn-off of one channel for the timer's item."""
+    and ``turn_off``, its turn-off of one channel for the timer's item.
+
+    ``clean_stop`` is for a driver whose outputs mustn't outlast the service: as
+    the service stops, it runs on the worker, turns off every channel with a
+    timer pending, its deadline still ahead or not, and returns whether it had
+    any to turn off. Without it, the outputs stay as they are."""
 
     new_book: NewBook
     turn_off: ChannelTurnOff
+    clean_stop: Callable[[SequenceContext], bool] | None = None
 
 
 def sync_notices(ctx: SequenceContext, book: TimerBook) -> None:

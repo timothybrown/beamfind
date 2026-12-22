@@ -266,7 +266,10 @@ async def load_rig(adapter, tmp_path):
     rig = Rig(adapter, tmp_path)
     async with running(rig.app, rig.session, rig.other):
         await settle(rig.app)
-        yield rig
+        try:
+            yield rig
+        finally:
+            drain_in_real_time(rig.worker, rig.clock)
 
 
 async def connect_identifies_before_any_write(r):

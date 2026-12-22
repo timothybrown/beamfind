@@ -472,8 +472,13 @@ class LoadDriver(LoadHooks, Driver):
     # The service timer
 
     def service_timer(self) -> TimerHooks:
-        """The input's timer."""
-        return TimerHooks(new_book=self._new_timer, turn_off=self._timer_off)
+        """The input's timer. A clean stop of the service ends it early, since a load
+        left on goes on drawing with nothing to turn it off."""
+        return TimerHooks(
+            new_book=self._new_timer,
+            turn_off=self._timer_off,
+            clean_stop=self._clean_stop,
+        )
 
     def _new_timer(
         self,
@@ -525,6 +530,14 @@ class LoadDriver(LoadHooks, Driver):
         one with ``sending`` and ends the timer itself."""
         report = self._turn_off(ctx, emergency=emergency, sending=sending)
         return report.outputs[channel]
+
+    def _clean_stop(self, ctx: SequenceContext) -> bool:
+        """Turn the input off if a timer is pending (``TimerHooks.clean_stop``). An
+        input on without one was left on by choice, or turned on at the panel."""
+        if self.timer is None or self.timer.pending_op(INPUT) is None:
+            return False
+        self._turn_off(ctx, emergency=ctx.identity_delegated)
+        return True
 
     # Turning off
 
