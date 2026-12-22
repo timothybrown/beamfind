@@ -538,7 +538,7 @@ Ask Claude to compare `bench_status` with `bench_file_read`. The first shows the
   - The instrument hasn't passed its identity check since the service started.
   - No timer stands for it.
   - The journal can be read whole, with no damaged line.
-  - The journal has no energizing operation, even a failed one, under the instrument's name or serial. An operation that recorded no serial counts against every instrument, whatever name it's under. A supply's turn-on or a meter's current-path change records none, so correct a wrong serial before you first use the bench.
+  - The journal has no energizing operation, even a failed one, under the instrument's name, or its old or new serial. One that recorded no serial counts too, unless its name is still another instrument's in the bench file.
 
   Beamfind hasn't read the outputs of such an instrument, so they could be on. Look at the instrument. If Beamfind refuses and can't read the instrument either, check that its outputs are off and [edit the file by hand](#editing-the-file-by-hand).
 

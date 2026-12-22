@@ -46,6 +46,7 @@ async def test_a_wrong_serial_is_corrected_and_the_instrument_then_works(tmp_pat
         found = text(await client.call_tool("supply_status"))
         assert f"expected '{WRONG}', found '{RIGHT}'" in found
         whole = await table(client, "supply")
+        await operated("scope", {})(app, client, None)  # on another instrument
         if way == "change":
             # The second time, the journal holds the first edit under its name.
             for old, new in ((WRONG, STILL_WRONG), (STILL_WRONG, RIGHT)):
@@ -159,22 +160,28 @@ async def taken_back(app, client, monkeypatch):
     app.on_taken_back("afg", "the panel")
 
 
-@pytest.mark.parametrize("action", ["change", "remove"])
+CASES = [
+    (passed_and_gone, "afg has passed its identity check since"),
+    (passes_in_the_last_check, "afg has passed its identity check since"),
+    (the_rename_fails, "no room for the bench file"),
+    (operated("afg", {"serial": "7654322"}), "an operation on afg"),
+    (operated("old", {"serial": WRONG}), f"an operation on serial {WRONG}"),
+    (operated("old", {}), "doesn't say which serial"),
+    (a_timer, "afg CH1's timer is pending"),
+    (a_damaged_line, "line 1 isn't a record"),
+    (no_journal, "is missing"),
+    (an_unreadable_journal, "can't read it"),
+    (held, "another session"),
+    (taken_back, "took afg's front panel back"),
+]
+
+
 @pytest.mark.parametrize(
-    ("missing", "reason"),
+    ("missing", "reason", "action"),
     [
-        (passed_and_gone, "afg has passed its identity check since"),
-        (passes_in_the_last_check, "afg has passed its identity check since"),
-        (the_rename_fails, "no room for the bench file"),
-        (operated("afg", {"serial": "7654322"}), "an operation on afg"),
-        (operated("old", {"serial": WRONG}), f"an operation on serial {WRONG}"),
-        (operated("old", {}), "doesn't say which serial"),
-        (a_timer, "afg CH1's timer is pending"),
-        (a_damaged_line, "line 1 isn't a record"),
-        (no_journal, "is missing"),
-        (an_unreadable_journal, "can't read it"),
-        (held, "another session"),
-        (taken_back, "took afg's front panel back"),
+        *((*case, action) for case in CASES for action in ("change", "remove")),
+        # The serial it would be given.
+        (operated("old", {"serial": "7654321"}), "on serial 7654321", "change"),
     ],
 )
 async def test_a_serial_or_an_unread_entry_stays_if_beamfind_may_have_controlled_it(

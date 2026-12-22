@@ -932,7 +932,14 @@ def _check_never_controlled(app: App, authority: Authority, plan: _Plan) -> None
     service timer stands for it, and the journal, read whole, has no energizing
     operation on it. Its holder is checked as for any removal. Sends nothing."""
     _check_holder(app, authority, plan)
-    reason = app.controlled_since_start(plan.unit) or _operated(app, plan.unit)
+    serial = plan.after.get("instrument_serial")
+    for name, other in app.file_config.units.items():
+        if name != plan.unit and other.instrument_serial == serial:
+            raise ToolError(
+                f"{name} already has instrument serial {serial}. Each instrument needs"
+                " its own."
+            )
+    reason = app.controlled_since_start(plan.unit) or _operated(app, plan)
     if reason is not None:
         raise _controlled(plan, reason)
 
@@ -964,17 +971,20 @@ def _controlled(plan: _Plan, reason: str) -> ToolError:
     )
 
 
-def _operated(app: App, unit: str) -> str | None:
-    """Why the journal can't show that no energizing operation was ever on ``unit``:
-    one under its name or its serial, whatever its outcome; one that recorded no serial,
-    under any name, since an instrument can move to another; or a journal that can't
-    be read whole. None if it shows that. An edit of the bench file is journaled as
-    ENERGIZE too, but sends nothing."""
+def _operated(app: App, plan: _Plan) -> str | None:
+    """Why an energizing operation may have been on the plan's unit, or None: one
+    under its name or serials (loaded, filed or new), even failed; one without a serial,
+    unless its name has another instrument's, loaded and filed (blind to one changed by
+    hand, or a name reused for another instrument); or a journal that can't be read
+    whole. An edit of the bench file sends nothing."""
     assert app.journal is not None
-    # The entry the service loaded, and the file's, which an earlier edit may have
-    # changed since.
-    entries = (app.config.units.get(unit), app.file_config.units.get(unit))
-    serials = {entry.instrument_serial for entry in entries if entry is not None}
+
+    def entered(name: str) -> list[str | None]:
+        entries = (app.config.units.get(name), app.file_config.units.get(name))
+        return [None if e is None else e.instrument_serial for e in entries]
+
+    unit = plan.unit
+    serials = {*entered(unit), plan.after.get("instrument_serial")}
     try:
         operations = app.journal.operations(whole=True)
     except JournalError as e:
@@ -986,10 +996,10 @@ def _operated(app: App, unit: str) -> str | None:
         found = f"the journal has an operation on {{}} ({op['op_id']})"
         if op["unit"] == unit:
             return found.format(unit)
-        recorded = _recorded_serials(detail)
-        if not recorded:
+        found_on = _recorded_serials(detail) or entered(op["unit"])
+        if None in found_on:
             return f"{found.format(op['unit'])} that doesn't say which serial it was on"
-        if both := sorted(serials.intersection(recorded)):
+        if both := sorted(serials.intersection(found_on)):
             return found.format(f"serial {both[0]}")
     return None
 
@@ -1191,14 +1201,6 @@ def _allowed(
             if "wiring" in plan.after:
                 update["wiring"] = old.wiring | plan.after["wiring"]
             units = {**current.units, unit: old.model_copy(update=update)}
-    serial = plan.after.get("instrument_serial")
-    if plan.action == "change" and serial is not None:
-        for name, other in current.units.items():
-            if name != unit and other.instrument_serial == serial:
-                return (
-                    f"{name} already has instrument serial {serial}. Each instrument"
-                    " needs its own."
-                )
     port = plan.after.get("usb_port")
     if port is not None and (old is None or old.usb_port != port):
         for name, other in current.units.items():
