@@ -95,20 +95,17 @@ async def test_an_armed_input_on_beyond_its_grant_is_refused(load, asked, before
 
 
 @pytest.mark.parametrize(
-    "reply, says",
-    [
-        (ADAPTER.trip_reply, "A grant doesn't cover it"),
-        (ADAPTER.unread_flag, "A grant doesn't cover it"),
-    ],
-    ids=["set", "unreadable"],
+    "reply", [ADAPTER.trip_reply, ADAPTER.unread_flag], ids=["set", "unreadable"]
 )
-async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply, says):
-    call = await load.arguments()
-    await load.arm(6.0, 0.2)
+async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply):
+    # The preview's notes name the trip, so this call would clear it with no prompt.
     load.tap.answers[ADAPTER.measure] = [reply]
+    call = await load.arguments(timer_s=60)
+    await load.arm(6.0, 0.2)
     refused = await armed(load, call)
-    assert refused.is_error and says in text(refused), text(refused)
-    assert ADAPTER.on not in load.sent and not load.app.journal.operations()
+    assert ADAPTER.on not in load.sent
+    assert refused.is_error and "A grant doesn't cover it" in text(refused)
+    assert not load.app.journal.operations()
 
 
 @pytest.mark.parametrize(

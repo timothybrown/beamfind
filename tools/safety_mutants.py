@@ -3056,7 +3056,7 @@ MUTANTS = (
             f"test_an_armed_input_on_is_refused_while_a_trip_is_latched[{flag}]"
             for flag in ("set", "unreadable")
         ),
-        "assert refused.is_error and says in text(refused), text(refused)",
+        "assert ADAPTER.on not in load.sent",
     ),
     Mutant(
         "LOAD_LIVE_UNCOMPARED",
