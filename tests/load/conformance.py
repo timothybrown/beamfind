@@ -64,7 +64,7 @@ class Tap:
         self.sim = sim
         self.received: list[str] = []
         self.times: list[float] = []
-        self.answers: dict[str, list[bytes]] = {}
+        self.answers: dict[str, list[bytes | None]] = {}
         self.after: dict[str, Callable] = {}
         self._sent: list[tuple[float, bytes]] = []
 
