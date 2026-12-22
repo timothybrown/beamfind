@@ -148,7 +148,7 @@ A release is a version tag on `main` that passed all four checks at full.
 
 **What you do:**
 
-1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py`, `tests/test_smoke.py` and the README's introduction, then run `uv lock`.
+1. Set the new version in `pyproject.toml`, `src/beamfind/__init__.py` and the README's introduction, then run `uv lock`.
 2. If you want to say something about the release, write it in `.github/release-notes/v0.2.0.md`, named for the tag. It goes above GitHub's generated notes, which list only merged pull requests.
 3. Merge to `main`, push it, and wait for its checks to pass.
 4. Tag that commit and push the tag:
