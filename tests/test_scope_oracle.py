@@ -2956,7 +2956,7 @@ def digital_outcome(transcript, name, **fields):
     )
 
 
-def on_screen_lines(transcript, *names):
+def on_screen_lines(transcript, *names, count="1"):
     """An on-screen capture, up to its count. It names D0 and D9 unless told."""
     channels = {"record": "on_screen", "channels": list(names or ("D0", "D9"))}
     call = transcript.sequence("call", "scope_capture", arguments=channels)
@@ -2964,8 +2964,18 @@ def on_screen_lines(transcript, *names):
         for n in range(16):
             reply = "1" if n in (0, 9) else "0"
             transcript.command(call, f"SELect:D{n}?", reply, t=2.41 + n / 1000)
-    transcript.command(call, "ACQuire:NUMACq?", "1", t=2.5)
+    transcript.command(call, "ACQuire:NUMACq?", count, t=2.5)
     return call
+
+
+def replay(transcript, name, setup, t):
+    """A restored setup's one command, then the identity read it waits for."""
+    transcript.journal("busy", t - 0.01, until_wall=40, reason="restore")
+    transcript.command(name, setup, t=t)
+    seq = transcript.command(name, "*IDN?", t=t + 0.01)
+    read = ReadEvent(t + 0.02, 1, 30, "ok", seq, t + 0.03)
+    transcript.observed.reads.append(read)
+    transcript.journal("busy_cleared", t + 0.04)
 
 
 ON = (("D0", "1"), ("D9", "1"))
@@ -3196,11 +3206,7 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
     for n in range(16):
         t.command(other, f"SELect:D{n}?", replies.get(n, "0"), t=2.22 + n / 1000)
     if tool == "scope_setup_restore":
-        t.journal("busy", 2.34, until_wall=40, reason="restore")
-        t.command(other, "*RST;:SELect:D0 1;D3 0", t=2.35)
-        seq = t.command(other, "*IDN?", t=2.36)
-        t.observed.reads.append(ReadEvent(2.37, 1, 30, "ok", seq, 2.38))
-        t.journal("busy_cleared", 2.39)
+        replay(t, other, "*RST;:SELect:D0 1;D3 0", 2.35)
     else:
         t.command(other, "SELect:D0 ON", t=2.35)
     call = on_screen_lines(t)
@@ -3208,6 +3214,59 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
     t.busy()
     digital_outcome(t, call)
     t.judge(12, reason is not None, reason)
+
+
+@pytest.mark.parametrize(
+    ("fault", "also"),
+    [
+        (None, ()),
+        ("channel_too", ()),
+        ("average_read", ()),
+        ("no_mode_read", ()),
+        ("no_restore", ()),
+        ("restored_before", ()),
+        ("not_reused", (5, 19)),
+        ("no_note", (5,)),
+        ("count_too_high", ()),
+    ],
+)
+def test_13_lines_kept_by_a_restore_to_sample_need_no_numavg(catalog, fault, also):
+    # Two averages finished. The restore set Sample, and kept the record and count.
+    t = Transcript(catalog)
+    restored = t.sequence("restored", "scope_setup_restore")
+    setup = "*RST;:ACQ:MOD SAM;:SELect:D0 1;D9 1"
+    if fault == "restored_before":
+        replay(t, restored, setup, 0.5)
+    prepare = t.sequence("prepare", "scope_configure")
+    t.command(prepare, "ACQuire:MODe AVERAGE", t=0.8)
+    t.command(prepare, "ACQuire:NUMAVg 2", t=0.9)
+    t.run(prepare)
+    channels = ("CH1",) if fault == "channel_too" else ()
+    digital_record(t, mode="AVE", channels=channels, trigger_t=1.4, end_t=1.6)
+    digital_record(
+        t, 2, mode="AVE", channels=channels, start_t=1.6, trigger_t=1.8, end_t=2.0
+    )
+    if fault not in ("no_restore", "restored_before"):
+        replay(t, restored, setup, 2.3)
+    count = 3 if fault == "count_too_high" else 2
+    call = on_screen_lines(t, *channels, "D0", "D9", count=str(count))
+    if fault != "no_mode_read":
+        t.command(call, "ACQuire:MODe?", "SAM", t=2.55)
+    if fault == "average_read":
+        t.command(call, "ACQuire:MODe?", "AVE", t=2.56)
+    samples = {"digital": DIGITAL_BIN}
+    if channels:
+        t.transfer(call, record=2, current=2)
+        samples["CH1"] = CODES
+    digital_transfer(t, call, record=2, current=2, start=5.0)
+    t.busy(end=6.0)
+    published = {"count": count, "samples": samples}
+    if fault == "no_note":
+        published["notes"] = ()
+    elif fault == "not_reused":
+        published["label"] = "forced"
+    digital_outcome(t, call, **published)
+    t.judge(13, fault is not None, "Average count disagrees with NUMAVG", also=also)
 
 
 def test_12_a_new_record_had_every_published_line_on(catalog):

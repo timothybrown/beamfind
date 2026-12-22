@@ -2712,9 +2712,12 @@ class _Transcript:
             matches = (
                 outcome.count == 0 and COUNT_ZERO_WARNING in outcome.warnings
             ) or (
-                target is not None
-                and outcome.count is not None
-                and target <= outcome.count <= finished
+                outcome.count is not None
+                and outcome.count <= finished
+                and (
+                    (target is not None and target <= outcome.count)
+                    or self._lines_after_restore(outcome, commands, record)
+                )
             )
         else:
             matches = target is not None and outcome.count == target == finished
@@ -2723,6 +2726,38 @@ class _Transcript:
                 13,
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
+
+    def _lines_after_restore(
+        self,
+        outcome: ToolOutcome,
+        commands: list[_Command],
+        record: Acquisition | None,
+    ) -> bool:
+        """Whether an on-screen read needs no NUMAVG: it published only digital
+        lines, which are never averaged, as reused and with the note on older data,
+        and read only Sample, and a setup restore was sent after the record completed.
+        The restore can set Sample, and it keeps the record and its count."""
+        modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
+        if (
+            set(outcome.samples) != {_STORED}
+            or not modes
+            or not _SAMPLE.issuperset(modes)
+            or outcome.label != "reused"
+            or OLDER_LINES_NOTE not in outcome.notes
+            or record is None
+            or not record.complete
+            or record.id not in self.acquisitions
+        ):
+            return False
+        completed, _ = self.acquisitions[record.id]
+        return any(
+            command.has("*RST")
+            and not command.lost
+            and completed < command.index < commands[0].index
+            for name, sequence in self.observed.sequences.items()
+            if sequence.kind == "scope_setup_restore"
+            for command in self._commands_for(name)
+        )
 
     def _modes(
         self,
