@@ -260,6 +260,9 @@ _CONDITIONS = {
     "LESSTHAN": "shorter_than",
 }
 _SET_CONDITION = {"true": "TRUe", "longer_than": "MOREThan", "shorter_than": "LESSThan"}
+# The holdoff's step: 25 ns read back as 24, and 125 as 124 (bench 2026-12-22). A
+# pattern's limit of 11, 25 or 125 ns read back as asked.
+_HOLDOFF_STEP = Fraction(4, 10**9)
 _SET_TRIGGER_TYPE = {"edge": "EDGe"}
 _SET_TRIGGER_MODE = {"auto": "AUTO", "normal": "NORMal"}
 _SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
@@ -1185,17 +1188,24 @@ class TekMSO2000Family(ScopeDriver):
             )
 
     def _verify_logic_time(
-        self, name: str, reply: str, actual: float | None, expected: float
+        self,
+        name: str,
+        reply: str,
+        actual: float | None,
+        expected: float,
+        *,
+        step: Fraction = Fraction(0),
     ) -> None:
         if actual is not None:
-            # Allow half a last place of the reply, plus the larger of 0.1% of the
-            # request and 2 ns for the scope's own step. That step isn't known. The
-            # only short times the bench has shown are 2, 8 and 70 ns, so 2 ns is a
-            # guess until it is tried there.
+            # Allow half a last place of the reply plus 0.1% of the request, or any
+            # difference smaller than the scope's own step for this setting.
             low, high = _reading_bounds(reply)
             requested = Fraction(str(expected))
-            margin = max(requested / 1000, Fraction(2, 10**9))
-            if low - margin <= requested <= high + margin:
+            margin = requested / 1000
+            if (
+                low - margin <= requested <= high + margin
+                or abs(Fraction(str(actual)) - requested) < step
+            ):
                 return
         shown = actual if actual is not None else reply.strip() or "nothing readable"
         raise ToolError(
@@ -1238,7 +1248,11 @@ class TekMSO2000Family(ScopeDriver):
                 self._verify_logic("mode", trigger.mode, verify.mode)
             if verify.holdoff_s is not None:
                 self._verify_logic_time(
-                    "holdoff_s", holdoff_reply, trigger.holdoff_s, verify.holdoff_s
+                    "holdoff_s",
+                    holdoff_reply,
+                    trigger.holdoff_s,
+                    verify.holdoff_s,
+                    step=_HOLDOFF_STEP,
                 )
         if kind == "logic" and self._row(ctx).digital_channels:
             return self._logic_get(ctx, trigger, verify=verify)

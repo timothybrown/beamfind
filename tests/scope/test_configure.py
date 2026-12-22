@@ -1800,9 +1800,7 @@ LOGIC_TIMES = {
         pytest.param(
             PATTERN, "longer_than", 0.0002, b"200.1000E-6\n", 0.0002001, id="step"
         ),
-        pytest.param(
-            PATTERN, "longer_than", 25e-9, b"24.0000E-9\n", 24e-9, id="ns-step"
-        ),
+        pytest.param(PATTERN, "longer_than", 25e-9, None, 25e-9, id="ns"),
         pytest.param(PATTERN, "shorter_than", 2e-9, None, 2e-9, id="shortest"),
         pytest.param(PATTERN, "shorter_than", 4, None, 4, id="longest"),
         pytest.param(
@@ -1813,7 +1811,7 @@ LOGIC_TIMES = {
             PATTERN, "holdoff", 0.0002, b"199.9000E-6\n", 0.0001999, id="holdoff-step"
         ),
         pytest.param(
-            STATE, "holdoff", 25e-9, b"27.0000E-9\n", 27e-9, id="holdoff-ns-step"
+            STATE, "holdoff", 25e-9, b"24.0000E-9\n", 24e-9, id="holdoff-ns-step"
         ),
     ],
 )
@@ -1845,10 +1843,15 @@ async def test_rounded_logic_time_is_accepted_with_a_note(
             assert str(accepted) in note and str(seconds) in note
 
 
-@pytest.mark.parametrize("kind", ["longer_than", "holdoff"])
 @pytest.mark.parametrize(
-    ("seconds", "reply", "read"),
-    [(0.0002, b"5.0000E-3\n", "0.005"), (25e-9, b"28.0000E-9\n", "2.8e-08")],
+    ("kind", "seconds", "reply", "read"),
+    [
+        ("longer_than", 0.0002, b"5.0000E-3\n", "0.005"),
+        ("longer_than", 25e-9, b"27.0000E-9\n", "2.7e-08"),
+        ("holdoff", 0.0002, b"5.0000E-3\n", "0.005"),
+        # A whole step off. The scope's own rounding is always less.
+        ("holdoff", 25e-9, b"29.0000E-9\n", "2.9e-08"),
+    ],
 )
 async def test_wrong_logic_time_is_refused_before_run(
     bench, kind, seconds, reply, read
