@@ -527,6 +527,8 @@ async def off_is_only_a_read_of_off(r):
         assert safe.structured_content["units"]["load"]["outputs"] == {"INPUT": live}
         if live != "off":
             assert a.panel_stop in text(result) and a.panel_stop in text(safe)
+        standing = any(a.panel_stop in notice for notice in r.state.notices)
+        assert standing == (live != "off")
         return live
 
     assert await stop() == "off"

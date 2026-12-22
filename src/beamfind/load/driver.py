@@ -276,6 +276,7 @@ class LoadDriver(LoadHooks, Driver):
         ctx.unit.snapshot_at = observed
         if live == "off":
             ctx.unit.turned_on_by = {}
+            self._notice(ctx, self._unconfirmed(), None)
         elif live == "on" and pending is not None:
             # A new connection forgets what turned the input on. Its timer doesn't.
             ctx.unit.turned_on_by = {INPUT: pending}
@@ -349,7 +350,8 @@ class LoadDriver(LoadHooks, Driver):
             if any(restarted):
                 # Finding it in local is no takeover then.
                 ctx.record_remote("local")
-        self._withdraw_panel_notice(ctx)
+        # The panel's stop in it may have been for another model than this one's.
+        self._notice(ctx, self._unconfirmed(), None)
         return identity
 
     def on_connect(self, ctx: SequenceContext) -> None:
@@ -422,28 +424,21 @@ class LoadDriver(LoadHooks, Driver):
         ctx.note(NOT_ANSWERING)
         raise DeviceGone(NOT_ANSWERING) from error
 
-    def _panel_notice(self) -> str:
-        return (
-            f"Beamfind can't reach {self.unit.name} to send or verify a turn-off."
-            f" {INPUT} stays unknown until read. {self.panel_stop()}"
-        )
+    def _unconfirmed(self) -> str:
+        """How the notice begins that gives the panel's own stop."""
+        return f"Beamfind can't confirm that {self.unit.name} {INPUT} is off"
 
     def on_link_failure(self, ctx: SequenceContext) -> None:
         """The worker couldn't establish or recover the connection."""
         self._record(ctx, "unknown")
         ctx.unit.off_verified = False
-        text = self._panel_notice()
-        ctx.edit_notices(
-            lambda notices: notices if text in notices else [*notices, text]
+        start = self._unconfirmed()
+        detail = (
+            ". It can't be reached to send or verify a turn-off, and stays unknown"
+            f" until read. {self.panel_stop()}"
         )
-        ctx.note(text)
-
-    def _withdraw_panel_notice(self, ctx: SequenceContext) -> None:
-        # The stop it gave may have been for another model than this one's.
-        start = self._panel_notice().removesuffix(self.panel_stop())
-        ctx.edit_notices(
-            lambda notices: [n for n in notices if not n.startswith(start)]
-        )
+        self._notice(ctx, start, detail)
+        ctx.note(start + detail)
 
     # Remote control
 
@@ -699,8 +694,28 @@ class LoadDriver(LoadHooks, Driver):
         emergency: bool,
         sending: Callable[[], AbstractContextManager[None]] | None = None,
     ) -> SafeReport:
-        """Every Beamfind turn-off. Once it runs, no lease, drain, quarantine, limit
-        or reading stops it.
+        """Every Beamfind turn-off (``_switch_off``). Unless it ends with a reading of
+        off that can be trusted, a notice then gives the panel's own stop."""
+        live: OutputState = "unknown"
+        try:
+            report = self._switch_off(ctx, emergency=emergency, sending=sending)
+            live = report.outputs[INPUT]
+            return report
+        finally:
+            if live != "off":
+                self._notice(
+                    ctx, self._unconfirmed(), f" after a turn-off. {self.panel_stop()}"
+                )
+
+    def _switch_off(
+        self,
+        ctx: SequenceContext,
+        *,
+        emergency: bool,
+        sending: Callable[[], AbstractContextManager[None]] | None,
+    ) -> SafeReport:
+        """Turn the input off and read it back. Once this runs, no lease, drain,
+        quarantine, limit or reading stops it.
 
         1. A poisoned link, or any with ``emergency``, is cleared and its identity
            checked before any write.

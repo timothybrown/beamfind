@@ -141,6 +141,10 @@ class Bench(Rig):
         assert running == []
         return last and (last[0], last[2])
 
+    def panel_way(self):
+        """Whether a notice says how to turn the input off at the panel."""
+        return any(ADAPTER.panel_stop in notice for notice in self.state.notices)
+
     def found_on(self):
         """Whether people are told that Beamfind didn't turn the input on."""
         return any("INPUT was found on" in notice for notice in self.state.notices)
@@ -657,7 +661,7 @@ async def test_only_a_read_of_off_after_a_turn_off_ends_the_timer(bench, clock, 
             r.mark()
             await turn_off()
             assert OFF in r.sent and r.pending == op_id, reply
-            assert "end" not in r.sent and r.ended == [], reply
+            assert "end" not in r.sent and r.ended == [] and r.panel_way(), reply
         r.tap.answers.clear()
 
         # Nor does a read of off if the link fails before the stop is over.
@@ -671,7 +675,7 @@ async def test_only_a_read_of_off_after_a_turn_off_ends_the_timer(bench, clock, 
         # second one's own read ends the timer.
         clock.sleep(10)
         await turn_off()
-        assert r.pending is None and r.ended == [op_id]
+        assert r.pending is None and r.ended == [op_id] and not r.panel_way()
         for info in (r.session, r.other):
             await r.tool("bench_release", info, instruments=["load"])
         op_id = await r.input_on(60)
