@@ -312,6 +312,10 @@ def _prepared(
             unit=unit,
             next_step=f"{NOTHING_SENT}; {closest}{SEARCH_FIRST}",
         ) from None
+    # An internal form is always refused. Let the driver explain an unsafe
+    # argument first, before the general refusal hides the reason.
+    if parsed.form.internal is not None and any(arg.safety for arg in parsed.form.args):
+        driver.check_parsed(parsed)
     check_form(tool, catalog, parsed, unit, profile=profile)
     driver.check_parsed(parsed)
     try:

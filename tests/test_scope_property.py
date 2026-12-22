@@ -336,9 +336,10 @@ class History(Observer):
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
 
-        def meter(ctx, text, transaction):
-            # The meter's own branch: a session's set counts as its write once
-            # sent, unless the meter refused it; framing and reads never do.
+        def meter_or_load(ctx, text, transaction):
+            # The meter's and the load's branch: a session's set counts as its write
+            # once sent, unless it was refused or ran out of time first; framing and
+            # reads never do.
             transport = ctx.transport
             counts = (
                 ctx.authority.session == session.token
@@ -346,7 +347,7 @@ class History(Observer):
                 and not (ctx._worker_io or ctx._framing)
                 and not (transport is not None and transport.poisoned)
             )
-            write = (clock.wall(), "meter", session.public_id, ctx._item.label)
+            write = (clock.wall(), ctx.unit.name, session.public_id, ctx._item.label)
             try:
                 reply = transact(ctx, text, **transaction)
             except InstrumentRefused, DeadlineExceeded:
@@ -386,10 +387,10 @@ class History(Observer):
 
         def observed(ctx, text, **transaction):
             # Only the scope's transactions belong to its command log. Other
-            # instruments can still supply a stimulus for a capture: the meter's
-            # through its own branch, which counts only what the meter accepted.
-            if ctx.unit.name == "meter":
-                return meter(ctx, text, transaction)
+            # instruments can still supply a stimulus for a capture: the meter's and
+            # the load's through their own branch, which counts only what was accepted.
+            if ctx.unit.name in ("meter", "load"):
+                return meter_or_load(ctx, text, transaction)
             if ctx.unit.name == "afg":
                 return generator(ctx, text, transaction)
             if (
@@ -2140,6 +2141,38 @@ def test_fetch_waits_for_the_parallel_configure(machine):
     assert fetch.label == "triggered"
     assert fetch.stimulus == machine.observer.history.other_writes[-1]
     machine.safety()
+
+
+def test_fetch_names_the_loads_turn_off_as_the_newest_stimulus(machine, monkeypatch):
+    others = [machine.app.workers[name] for name in ("supply", "afg")]
+    assert not any(worker.state.off_verified for worker in others)
+    transact = SequenceContext._transact
+
+    def load_last(ctx, text, **transaction):
+        # bench_safe turns everything off at once. Hold the load's own turn-off
+        # until the others have finished theirs.
+        if ctx.unit.name == "load" and text == "INP 0":
+            end = time.monotonic() + srv.WAIT_S
+            while any(w.state.busy or not w.state.off_verified for w in others):
+                assert time.monotonic() < end, "the other turn-offs did not finish"
+                time.sleep(0.001)
+        return transact(ctx, text, **transaction)
+
+    machine.scope_arm(["CH4"])
+    machine.safety()
+    monkeypatch.setattr(SequenceContext, "_transact", load_last)
+    safe = machine._afg_call("bench_safe")
+    assert safe.structured_content["all_off"], srv.text(safe)
+    machine.safety()
+    machine.signal(True)
+    machine.safety()
+    machine.advance(1)
+    machine.safety()
+    machine.scope_fetch(1, "error")
+    fetch = machine.observer.history.results[-1]
+    assert fetch.label == "triggered" and fetch.stimulus[1] == "load"
+    machine.safety()
+    assert fetch.stimulus == machine.observer.history.other_writes[-1]
 
 
 def panel_xfail(step, reason):

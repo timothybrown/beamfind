@@ -11,14 +11,16 @@ panel has control. It is never a reading.
 
 import re
 import time
-from collections.abc import Callable
-from typing import Final
+from collections.abc import Callable, Mapping
+from typing import Any, Final
 
+from beamfind.catalog.model import Form
+from beamfind.catalog.scpi import ParsedCommand, quantize
 from beamfind.config import UnitConfig
-from beamfind.instruments.base import OutputState
+from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
-from beamfind.load.types import Measurements
+from beamfind.load.types import TRIPS, Measurements, Mode
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.transports import discovery
 from beamfind.transports.base import (
@@ -41,7 +43,31 @@ _LINE: Final = {
     "flow_control": "none",
 }
 _PORT: Final = {"usb_vid": "1a86", "usb_pid": "7523"}  # the load's own USB port
-_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
+_FUNCTIONS: dict[Mode, str] = {
+    "cc": "current",
+    "cv": "voltage",
+    "cr": "resistance",
+    "cp": "power",
+}
+_SETTERS = {
+    "cc": ("CURR", "amps"),
+    "cv": ("VOLT", "volts"),
+    "cr": ("RES", "ohms"),
+    "cp": ("POW", "watts"),
+}
+_LEVEL_SETS = ("VOLT:PROT", "CURR:PROT", "POW:PROT")
+_PROTECTION = {
+    "volts": "voltage.protection",
+    "amps": "current.protection",
+    "watts": "power.protection",
+}
+_PROGRAMS = {"0": "normal", "2": "ocp", "3": "opp", "4": "battery"}  # P pp. 15–16
+_UNSUPPORTED = (
+    "The OEL85 is not supported yet. Only identification is verified."
+    " To help add support, send a bench report. Turn the input off at the panel"
+    " and remove the load from the bench file by hand."
+)
+
 # The trip codes of the load's fault message (U p. 22 and the bench).
 _TRIPS = {"2": "overvoltage", "8": "overcurrent", "16": "overpower"}
 _FAULT = re.compile(r"CH1 Output_Fault_Code (\d+)")
@@ -56,6 +82,30 @@ _OEL85_STOP = (  # H p. 13
     "Hold LOCK until the panel unlocks. Then press On/Off once if the screen shows ON."
     " If unsure, disconnect the source."
 )
+
+
+def _number(
+    reply: str | None, places: int = 3, *, signed: bool = False
+) -> float | None:
+    """None for a missing reply or anything outside the observed decimal format."""
+    sign = "-?" if signed else ""
+    if reply is None or not re.fullmatch(rf"{sign}[0-9]+[.][0-9]{{{places}}}", reply):
+        return None
+    return float(reply)
+
+
+def _measurements(reply: str | None) -> Measurements | None:
+    """P p. 55. None for an incomplete record or a field we can't read."""
+    fields = (reply or "").split(",")
+    if len(fields) != 6:
+        return None
+    return Measurements(
+        *(_number(v, signed=True) for v in fields[:3]),
+        trip_flags={
+            k: {"ON": True, "OFF": False}.get(v)
+            for k, v in zip(TRIPS, fields[3:], strict=True)
+        },
+    )
 
 
 def _row(
@@ -78,6 +128,12 @@ def _row(
         amps=amps,
         watts=watts,
         profile=profile,
+        # U pp. 37–38. The bench showed the OEL1520 takes finer power steps.
+        volts_step=0.001 if profile == COMPACT else None,
+        amps_step=0.001 if profile == COMPACT else None,
+        watts_step=0.001 if profile == COMPACT else None,
+        ohms_step=0.01 if profile == COMPACT else None,
+        ohms_range=(0.05, 7500) if profile == COMPACT else None,
     )
 
 
@@ -122,9 +178,10 @@ class OwonOELFamily(LoadDriver):
         " turns on."
     )
     instructions_paragraph = (
-        "Electronic load: a call that takes remote control, a read included, returns"
-        " the panel to its home screen and cancels an edit there. If someone may be"
-        " working at the panel, ask first. A stop never waits for that."
+        "The load's input keeps drawing if Beamfind or the link stops. Only its"
+        " input_off tool, bench_safe or the panel stops it. Beamfind clears a latched"
+        " trip only through the input_on prompt. Taking control returns the panel to"
+        " its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
@@ -161,6 +218,7 @@ class OwonOELFamily(LoadDriver):
         return OwonOELTransport.for_node(node, cls.line_settings_for(unit))
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
+        """None for the front port with the verified line settings."""
         ids = {name: str(getattr(unit, name)).lower() for name in _PORT}
         if ids != _PORT:
             return (
@@ -177,8 +235,32 @@ class OwonOELFamily(LoadDriver):
 
     @classmethod
     def parse_firmware(cls, field: str) -> str | None:
+        """None means the field lacks a version immediately after FV:."""
         version = field.removeprefix("FV:")
-        return version if version != field and version.strip() == version else None
+        return (
+            version
+            if version and version != field and version.strip() == version
+            else None
+        )
+
+    @classmethod
+    def untested(cls, identity: Identity) -> str | None:
+        """None only for checked firmware. An OEL85 can't be tried yet."""
+        if identity.row.profile == OEL85:
+            return untested_notice(
+                family=cls.family_label,
+                checked=cls.checked_text,
+                identity=identity,
+                sentence=_UNSUPPORTED,
+                instrument=cls.instrument_label,
+            )
+        return super().untested(identity)
+
+    def read_problem(self) -> str | None:
+        """None for compact loads. No OEL85 setting or reading is verified."""
+        return (
+            _UNSUPPORTED if self.row is not None and self.row.profile == OEL85 else None
+        )
 
     def _query(self, ctx: SequenceContext, entry: str) -> str:
         """The reply, asked for again once if a fault message ran into it."""
@@ -192,25 +274,72 @@ class OwonOELFamily(LoadDriver):
         raises."""
         try:
             return self._query(ctx, entry)
-        except ContractViolation, InstrumentRefused, DeadlineExceeded, Refused:
+        except InstrumentRefused as error:
+            ctx.note(str(error))
+            return None
+        except ContractViolation, DeadlineExceeded, Refused:
             return None
 
     def read_identity(self, ctx: SequenceContext) -> str:
         return self._query(ctx, IDN_ENTRY)
 
     def read_input(self, ctx: SequenceContext) -> str | None:
+        """None when the query failed. Keep a local reply for the takeover check."""
         return self._ask_for(ctx, "input")
 
     def reads_input(self, entry_id: str) -> bool:
         return entry_id == "input"
 
     def input_state(self, reply: str) -> OutputState:
+        """Anything but the two observed words is unknown, including a local reply."""
         return {"ON": "on", "OFF": "off"}.get(reply, "unknown")
 
     def found_local(self, reply: str) -> bool:
         """Remote and the panel's own lock are one state, so a panel that was
         unlocked, used and locked again between two reads goes unseen."""
         return reply == ""
+
+    def _check_value(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Refuse unsupported programs and a level the renderer would send as zero."""
+        if form.wire == "MODE":
+            raise ToolError("Selecting a test program is not supported yet.")
+        if form.wire == "FUNC" and str(args.get("mode")).upper() not in {
+            word for word, _ in _SETTERS.values()
+        }:
+            raise ToolError("Changing to dynamic mode is not supported yet.")
+        if form.wire in _LEVEL_SETS:
+            value = args.get(form.args[0].name)
+            if isinstance(value, int | float) and quantize(value) == 0:
+                raise ToolError(
+                    f"{form.wire} wasn't sent. A protection level of 0 may mean no protection."
+                )
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Explain forbidden values before a direct command can be queued."""
+        self._check_value(parsed.form, parsed.args)
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Check every sender. The only input switch command available is off."""
+        self._check_value(form, args)
+        if form.wire == "INP" and args.get("state") != 0:
+            raise ToolError(f"{self.unit.name}_input_on isn't available yet.")
+        if form.wire in _LEVEL_SETS:
+            raise ToolError("Setting protection levels isn't available yet.")
+        if form.wire in ("FUNC", "VOLT", "CURR", "RES", "POW") and (
+            why := self.read_problem()
+        ):
+            raise ToolError(why)
+
+    def check_query_reply(
+        self, entry_id: str, reply: str, checked: OutputState | None
+    ) -> None:
+        """An empty reply can be genuine in remote. None or unknown from the
+        takeover check gives no such assurance. Only INP? can show a takeover."""
+        if reply == "" and (self.reads_input(entry_id) or checked not in ("on", "off")):
+            raise ToolError(
+                "The load answered as it does in local. A direct query doesn't take control.",
+                next_step=f"use {self.unit.name}_status to read the load",
+            )
 
     def enter_remote(self, ctx: SequenceContext) -> None:
         ctx.send("system.remote")
@@ -223,28 +352,93 @@ class OwonOELFamily(LoadDriver):
     def send_off(self, ctx: SequenceContext) -> None:
         ctx.send("input", {"state": 0})
 
+    def read_mode(self, ctx: SequenceContext) -> Mode | None:
+        """None for a missing reply or anything but a constant mode (P p. 15)."""
+        reply = self._ask_for(ctx, "function")
+        return next((mode for mode, word in _FUNCTIONS.items() if word == reply), None)
+
+    def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:
+        """None for a missing or malformed setting. Only resistance has two places."""
+        return _number(self._ask_for(ctx, _FUNCTIONS[mode]), 2 if mode == "cr" else 3)
+
+    def set_mode(self, ctx: SequenceContext, mode: Mode) -> None:
+        """Send a constant mode (P p. 15). A silent load may have ignored it."""
+        ctx.send("function", {"mode": _SETTERS[mode][0]})
+
+    def set_setpoint(self, ctx: SequenceContext, mode: Mode, value: float) -> None:
+        """Send one setting. The bench showed only the active mode accepts it."""
+        ctx.send(_FUNCTIONS[mode], {_SETTERS[mode][1]: value})
+
+    def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
+        """None per unreadable level. Keep zero and readings above the rating."""
+        return {
+            q: _number(self._ask_for(ctx, entry)) for q, entry in _PROTECTION.items()
+        }
+
+    def read_short(self, ctx: SequenceContext) -> OutputState:
+        """Unknown unless the load answers ON or OFF (bench, unlike P pp. 17–18)."""
+        return self.input_state(self._ask_for(ctx, "input.short") or "")
+
+    def read_remote_sense(self, ctx: SequenceContext) -> OutputState:
+        """Unknown unless the load answers ON or OFF (bench, unlike P pp. 10–11)."""
+        return self.input_state(self._ask_for(ctx, "system.sense") or "")
+
+    def read_test_program(self, ctx: SequenceContext) -> str | None:
+        """None unless the reply identifies normal operation or a known test."""
+        return _PROGRAMS.get(self._ask_for(ctx, "mode") or "")
+
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
-        reply = self._ask_for(ctx, "measure.all")
-        numbers = (reply or "").split(",")[:3]
-        if len(numbers) < 3 or not all(map(_NUMBER.fullmatch, numbers)):
-            return None
-        return Measurements(*map(float, numbers))
+        """None for an unreadable record or field, including a malformed flag."""
+        return _measurements(self._ask_for(ctx, "measure.all"))
+
+    def observe_protection(
+        self, ctx: SequenceContext, entry_id: str, reply: str
+    ) -> None:
+        """Keep notices current on stops and direct queries. Ignore unreadable fields."""
+        if entry_id == "measure.all" and (sample := _measurements(reply)):
+            self._record_trips(ctx, sample.trip_flags)
+        for quantity, entry in _PROTECTION.items():
+            if entry_id == entry:
+                self._record_level(ctx, quantity, _number(reply))
+
+    def check_set(self, ctx: SequenceContext) -> None:
+        """A drained ERR refuses the setting even if its old value matched."""
+        messages, extra, refused = self._messages(ctx)
+        for message in messages:
+            ctx.note(message)
+        if extra:
+            self._record(ctx, "unknown")
+        if refused or extra:
+            raise ToolError(
+                "The load refused a setting (ERR)."
+                if refused
+                else "An unexpected reply made the setting uncertain.",
+                next_step=f"check what the load holds with {self.unit.name}_status",
+            )
 
     def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
+        """Report unasked messages and whether any could be a late reply."""
+        messages, extra, _ = self._messages(ctx)
+        return messages, extra
+
+    def _messages(self, ctx: SequenceContext) -> tuple[list[str], bool, bool]:
         """The lines the transport set aside. A code is trusted only in a message
         that came on its own: one that ran into a reply can't be told from the
         reply's own digits. A whole line could be a reply, unless it is a refusal or
         only a fault message."""
         take = getattr(ctx.transport, "take_unsolicited", None)
         messages = []
-        restarted = could_be_reply = False
+        restarted = could_be_reply = refused = False
         for kind, text in take() if take is not None else ():
             fault = _FAULT.fullmatch(text)
             if kind == "startup":
                 restarted = True
             elif kind == "refusal":
+                refused = True
                 messages.append("The load refused a setting (ERR).")
-            elif kind == "tail" and fault is not None and fault[1] in _TRIPS:
+            elif kind == "tail" and fault is not None and fault[1] not in _TRIPS:
+                messages.append(f"The load reported fault code {fault[1]}.")
+            elif kind == "tail" and fault is not None:
                 messages.append(
                     f"The load reported an {_TRIPS[fault[1]]} trip (code {fault[1]})."
                 )
@@ -257,7 +451,7 @@ class OwonOELFamily(LoadDriver):
                 could_be_reply |= kind == "line" and fault is None
         if restarted:
             messages.append("The load restarted: it sent its startup lines.")
-        return messages, could_be_reply
+        return messages, could_be_reply, refused
 
     def restarted(self, transport: Transport) -> bool:
         """The load powers up in local. Each restart counts once: one already dealt with

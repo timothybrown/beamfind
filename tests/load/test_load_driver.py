@@ -51,6 +51,10 @@ class ExampleFamily(LoadDriver):
         self._no_io()
 
     read_measurements = read_messages = send_off = read_input
+    read_mode = read_levels = read_short = read_remote_sense = read_test_program = (
+        read_input
+    )
+    read_setpoint = observe_protection = set_mode = set_setpoint = check_set = _no_io
     enter_remote = leave_remote = restarted = read_input
     read_identity = reads_input = input_state = found_local = read_input
 
@@ -89,7 +93,7 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
         return None
 
     # The sequences and the refusals stay the class's, and so does the tool list.
-    for name in ("begin_write", "make_safe", "input_off", "validate_unit"):
+    for name in ("begin_write", "make_safe", "recover", "input_off", "validate_unit"):
         changed = type("Changed", (ExampleFamily,), {name: replaced})
         with pytest.raises(TypeError, match=name):
             check_driver(changed)
@@ -184,8 +188,9 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
             ExampleFamily(load_unit(limits={"INPUT": given}))
     for name in LIMITS:
         for value in (0, 0.0, -1):
-            with pytest.raises(ConfigError, match=f"{name} must be above 0"):
+            with pytest.raises(ConfigError, match=f"{name} must be above 0") as refused:
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
+            assert "read a protection level of 0 as no protection" in str(refused.value)
         for value in ("max", True):
             with pytest.raises(ConfigError, match=f"{name}: expected"):
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
@@ -230,3 +235,79 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
     unlimited = dict.fromkeys(LIMITS, "none")
     limit = driver.resolve("INPUT", unlimited)
     assert (limit.volts, limit.amps, driver.resolve_watts(unlimited)) == (150, 20, 300)
+
+
+def test_opening_sentences_fit_and_never_say_unit(load_unit):
+    from beamfind.instruments.loader import load_drivers
+    from beamfind.server import INSTRUCTIONS_LIMIT, instructions_for
+
+    families = set(load_drivers(None).values())
+    assert len(instructions_for(families)) < INSTRUCTIONS_LIMIT
+    for spec in ExampleFamily(load_unit()).tool_specs("load"):
+        assert len(spec.description.splitlines()[0]) <= 100
+        assert "unit" not in spec.description.lower()
+    for family in families:
+        if issubclass(family, LoadDriver):
+            words = family.instructions_paragraph
+            assert "unit" not in words.lower()
+            assert words.index("keeps drawing") < words.index("input_off")
+            assert words.index("input_off") < words.index("bench_safe")
+            assert words.index("bench_safe") < words.index("latched trip")
+            assert (
+                words.index("latched trip")
+                < words.index("input_on")
+                < words.index("prompt")
+            )
+
+
+def test_none_limits_show_and_resolve_to_the_identified_models_rating(load_unit):
+    driver = ExampleFamily(load_unit(limits={"INPUT": dict.fromkeys(LIMITS, "none")}))
+    [notice] = driver.limit_notices()
+    assert notice.count("the model's rating") == 3
+    driver.row = ROW
+    policy = driver.policy("INPUT")
+    limit = driver.ceilings("INPUT")
+    assert (limit.volts, limit.amps, driver.resolve_watts(policy)) == (150, 20, 300)
+    assert (
+        driver.limit_notices()
+        == driver.limit_lines()
+        == [
+            "INPUT up to 150 V (the L1's rating), 20 A (the L1's rating) and 300 W (the L1's rating)"
+        ]
+    )
+
+
+def test_limits_are_shown_on_one_line(load_unit):
+    driver = ExampleFamily(load_unit())
+    driver.row = ROW
+    policy = {"volts": 150.001, "amps": 2, "watts": 300}
+    assert driver.limit_lines(policies={"INPUT": policy}) == [
+        "INPUT up to 150.001 V, 2 A and 300 W"
+    ]
+    [warning] = driver.limit_notices_for({"INPUT": policy})
+    assert (
+        "150.001 V" in warning and "150 V" in warning and "load_limits_lower" in warning
+    )
+    assert not driver.limit_notices_for({"INPUT": policy | {"volts": 150}})
+
+
+def test_a_value_is_formatted_as_a_plain_decimal_at_the_step():
+    from beamfind.load import limits
+
+    for value, step, shown in (
+        (0.1, 0.001, "0.100"),
+        (10, 0.01, "10.00"),
+        (1e-7, 1e-7, "0.0000001"),
+    ):
+        assert limits.format_value(value, step) == shown
+    with pytest.raises(ValueError):
+        limits.format_value(0.1234, 0.001)
+
+
+def test_a_readback_within_half_a_step_matches():
+    from beamfind.load import limits
+
+    for actual in (1.0005, 1, 0.9995):
+        assert limits.matches(1, actual, 0.001)
+    for actual in (None, 1.000501, 0.999499):
+        assert not limits.matches(1, actual, 0.001)

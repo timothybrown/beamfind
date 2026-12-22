@@ -120,7 +120,7 @@ class OwonOELTransport(Transport):
         self._command = ""
         self.poisoned = False
         self._why = ""
-        self._pending = bytearray()  # for the next drain only
+        self._pending = bytearray()  # received, and no part of a returned reply
         self._quiet_due = False
         self._written = False  # whether a write began on this connection
         self._starting = False  # a startup line came, and its wait isn't over
@@ -305,10 +305,7 @@ class OwonOELTransport(Transport):
         A startup line makes the wait longer (``_wait_out_startup``)."""
         self._quiet_due |= quiet
         while self._clock() < deadline:
-            while (lf := self._pending.find(b"\n")) >= 0:
-                line = self._pending[:lf]
-                del self._pending[: lf + 1]
-                self._keep("refusal" if line == b"ERR" else "line", line)
+            self._set_aside_lines()
             if self._starting:
                 self._wait_out_startup(port, when)
                 return True
@@ -354,6 +351,13 @@ class OwonOELTransport(Transport):
             raise LoadRestarted("the load restarted: it sent its startup lines")
         self._starting = False
 
+    def _set_aside_lines(self) -> None:
+        """Set aside each complete line that came after a reply. No I/O."""
+        while (lf := self._pending.find(b"\n")) >= 0:
+            line = self._pending[:lf]
+            del self._pending[: lf + 1]
+            self._keep("refusal" if line == b"ERR" else "line", line)
+
     def _keep(self, kind: SetAside, data: bytes | bytearray) -> None:
         if _STARTUP.search(data):
             kind = "startup"
@@ -363,10 +367,13 @@ class OwonOELTransport(Transport):
         self._aside.append((kind, _text(data)))
 
     def take_unsolicited(self) -> list[tuple[SetAside, str]]:
-        """Take the lines, refusals and unterminated tails drained since last time.
+        """Take the lines, refusals and unterminated tails set aside since last time,
+        with any whole line already received after the last reply. Nothing is read
+        from the port.
 
         A spoiled reply is kept whole. Its digits cannot identify a fault code.
         """
+        self._set_aside_lines()
         taken = list(self._aside)
         self._aside.clear()
         return taken

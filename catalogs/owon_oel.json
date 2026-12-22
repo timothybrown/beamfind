@@ -170,7 +170,7 @@
       "header": "[SOURce:]INPut:SHORt",
       "page": "17",
       "group": "Input Command",
-      "description": "Short circuit setting (pp. 17–18).",
+      "description": "Short circuit setting (pp. 17–18). The OEL1520 returned ON and OFF where the manual shows a numeric flag.",
       "pattern": "INP:SHOR",
       "set": {
         "wire": "INP:SHOR",
@@ -182,7 +182,12 @@
         "effect": "PASSIVE",
         "reply": "line",
         "max_bytes": 256,
-        "deadline_s": 2.0
+        "deadline_s": 2.0,
+        "verified_by_profile": {
+          "compact": {
+            "INP:SHOR?": "2026-12-21 OEL1520 fw V1.5.0"
+          }
+        }
       }
     },
     {

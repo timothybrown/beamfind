@@ -1,10 +1,11 @@
 """A load's bench limits: the most volts, amps and watts at its one input."""
 
+import re
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
 
-from beamfind.instruments.base import ModelRow
+from beamfind.instruments.base import ModelRow, ToolError
 from beamfind.limits import (
     NONE,
     ChannelPolicy,
@@ -20,12 +21,75 @@ _FIELDS: Final = (("volts", "V"), ("amps", "A"), ("watts", "W"))
 @dataclass(frozen=True)
 class LoadModelRow(ModelRow):
     """One load model: what its input is rated for, and the catalog profile that
-    says which of its queries are verified."""
+    says which of its queries are verified. None means the range or step isn't
+    known for this model."""
 
     volts: float
     amps: float
     watts: float
     profile: str
+    volts_step: float | None = None
+    amps_step: float | None = None
+    watts_step: float | None = None
+    ohms_step: float | None = None
+    ohms_range: tuple[float, float] | None = None
+
+
+def format_value(value: float | Decimal, step: float) -> str:
+    """Show the exact setting at its resolution. Never round a request to fit."""
+    number, tick = Decimal(str(value)), Decimal(str(step))
+    if not number.is_finite() or number % tick:
+        raise ValueError(f"{value} isn't a multiple of {step}")
+    return format(number.quantize(tick), "f")
+
+
+def matches(value: float, actual: float | None, step: float) -> bool:
+    """Only a reading gets the half-step allowance, never a request."""
+    return (
+        actual is not None
+        and abs(Decimal(str(value)) - Decimal(str(actual))) <= Decimal(str(step)) / 2
+    )
+
+
+_SETTINGS = {
+    "cc": ("amps", "A"),
+    "cv": ("volts", "V"),
+    "cr": ("ohms", "Ω"),
+    "cp": ("watts", "W"),
+}
+
+
+def checked_setpoint(
+    row: LoadModelRow, policy: ChannelPolicy, mode: str, value: float | str
+) -> tuple[float, float]:
+    """Validate before changing mode. Return the setting and the step for read-back."""
+    field, symbol = _SETTINGS[mode]
+    step = getattr(row, f"{field}_step")
+    if step is None or (mode == "cr" and row.ohms_range is None):
+        raise ToolError(f"The {row.idn_model}'s {mode} range or step is unknown.")
+    if mode == "cr":
+        low, high = row.ohms_range
+    else:
+        low, high = 0, min(bound(policy, field, row), getattr(row, field))
+
+    def refused() -> ToolError:
+        return ToolError(
+            f"Refused {mode} setpoint {value!r}. The bench limits and {row.idn_model}"
+            f" allow a plain decimal from {_exact(low)} to {_exact(high)} {symbol}"
+            f" in steps of {_exact(step)} {symbol}."
+        )
+
+    if isinstance(value, str) and not re.fullmatch(
+        r"[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)", value
+    ):
+        raise refused()
+    number = Decimal(str(value))
+    if not number.is_finite() or not Decimal(str(low)) <= number <= Decimal(str(high)):
+        raise refused()
+    try:
+        return float(format_value(number, step)), step
+    except ValueError:
+        raise refused() from None
 
 
 def _above_zero(policy: ChannelPolicy) -> str | None:
@@ -74,3 +138,21 @@ def limit_line(policy: ChannelPolicy, row: LoadModelRow | None) -> str:
             shown.append(f"{rating} (the {row.idn_model}'s rating)")
     volts, amps, watts = shown
     return f"{INPUT} up to {volts}, {amps} and {watts}"
+
+
+def limit_warnings(
+    policy: ChannelPolicy, row: LoadModelRow | None, name: str
+) -> list[str]:
+    """A missing ceiling resolves on identification. An excessive one needs a lower."""
+    warnings = [limit_line(policy, row)] if NONE in policy.values() else []
+    if row is not None:
+        for field, symbol in _FIELDS:
+            allowed = getattr(row, field)
+            value = bound(policy, field, row)
+            if value > allowed:
+                warnings.append(
+                    f"The bench limit of {_exact(value)} {symbol} exceeds the"
+                    f" {row.idn_model}'s rating of {_exact(allowed)} {symbol}."
+                    f" Use {name}_limits_lower before turning the input on."
+                )
+    return warnings
