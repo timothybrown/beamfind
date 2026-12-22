@@ -159,6 +159,9 @@ OFF_READ_S = 0.2
 # How often it looks for a waiting turn-off between those reads, so that none waits
 # longer for the wait than for a read (2026-12-22).
 STOP_LOOK_S = 0.05
+# Longer than a command waits after its last check, for the link's gap after a reply
+# (20 ms on the one family so far). What a deadline still allows is judged as of then.
+SEND_WAIT_S = 0.05
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -481,8 +484,12 @@ class LoadDriver(LoadHooks, Driver):
             INPUT,
             arming,
             name=self.unit.name,
-            clock=None if self.timer is None else self.timer.clock,
+            clock=None if self.timer is None else self._sent_by,
         )
+
+    def _sent_by(self) -> float:
+        """When a command begun now has surely gone out, on the timer's clock."""
+        return self.timer.clock() + SEND_WAIT_S
 
     def _forget_levels(self, ctx: SequenceContext) -> None:
         self._last_levels = {}
@@ -1874,7 +1881,7 @@ class LoadDriver(LoadHooks, Driver):
         """The checks right before the turn-on, empty if it may go: the paced writes
         since the commit take a while. ``optional_io`` adds one more check, for a
         turn-off that is waiting."""
-        if self.timer.expired(plan):
+        if plan.deadline is not None and self._sent_by() >= plan.deadline:
             return "the timer's deadline passed"
         if self.timer.is_stopped():
             return "the service timer stopped"

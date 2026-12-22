@@ -46,6 +46,23 @@ def _deadline_passes(r, seconds):
     r.clock.sleep(seconds)
 
 
+def _deadline_in_the_links_gap(r):
+    """A change begun now passes its last check before the deadline, and the link's gap
+    before its command ends after it."""
+    timer = r.driver.timer
+    cover = r.driver._cover_book().covers["INPUT"]
+    _deadline_passes(r, cover.deadline - timer.clock() - 0.29)
+
+
+def _deadline_in_the_gap_before_on(r):
+    """As above, for a turn-on just committed with 10 s: its last reading comes in time."""
+    clock = r.driver.timer.clock
+    deadline = clock() + 10
+    r.tap.after[r.adapter.levels["watts"]] = lambda sim: _deadline_passes(
+        r, deadline - clock() - 0.015
+    )
+
+
 def never_committed(r):
     return not (changes(r) or r.sim.input_on or r.app.journal.operations())
 
@@ -537,6 +554,11 @@ async def a_readback_that_differs_stops_before_inp_1(
     deadline={
         "happens": lambda r: _deadline_passes(r, 10),
         "says": "send the turn-on. The timer's deadline passed.",
+        "timer_s": 10,
+    },
+    deadline_in_the_links_gap={
+        "happens": _deadline_in_the_gap_before_on,
+        "says": "The timer's deadline passed.",
         "timer_s": 10,
     },
     waiting_turn_off={
@@ -1063,6 +1085,7 @@ async def _taken_back_during_a_status(r):
     input_off={"ends": partial(_turned_off, name="load_input_off")},
     bench_safe={"ends": partial(_turned_off, name="bench_safe")},
     deadline={"ends": partial(_deadline_passes, seconds=600)},
+    deadline_in_the_links_gap={"ends": _deadline_in_the_links_gap},
     reconnect={"ends": lambda r: r.unplug()},
     failed_identity={"ends": _identity_fails},
     takeover={"ends": _taken_back},
