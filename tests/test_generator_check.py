@@ -83,7 +83,18 @@ class Story:
     # The service
 
     def call(self, label: str, route: str = "prompt", session: str = SESSION):
-        self.see("call", label=label, route=route, session=session, grant_id=None)
+        grant = "g-1" if route == "arming" else None
+        self.see("call", label=label, route=route, session=session, grant_id=grant)
+
+    def grant(self, session=SESSION, channel="CH1", high=0.6, lasts=60) -> None:
+        """A grant that ``session`` was given, for ``lasts`` seconds."""
+        ranges = {channel: {"high": high, "low": -0.5}}
+        expires = self.t + lasts
+        self.see("grant", id="g-1", session=session, ranges=ranges, expires=expires)
+
+    def new_grant_asked(self) -> None:
+        """The session asked for another grant, which ends its own."""
+        self.see("arm", session=SESSION)
 
     def end(self) -> None:
         self.see("end")
@@ -158,6 +169,8 @@ def test_g1_an_on_before_the_intent():
 
 
 LIVE_LOW = "SOURce1:VOLTage:LEVel:IMMediate:LOW -0.45"
+ARMED = {"route": "arming"}
+UNAPPROVED = ["in afg_output_on (arming) unapproved"]
 UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovered"
 
 
@@ -178,6 +191,20 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
             SESSION,
             ["in afg_output_on (arming) unapproved"],
         ),
+        (ARMED | {"grant": {}}, 1.0, None, SESSION, []),
+        (ARMED | {"grant": {}, "ended": True}, 1.0, None, SESSION, UNAPPROVED),
+        # Its timer ends with it, so only its own end is past.
+        (
+            ARMED | {"grant": {"lasts": 0}, "timer_s": 0},
+            1.0,
+            None,
+            SESSION,
+            UNAPPROVED,
+        ),
+        (ARMED | {"grant": {"session": OTHER}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {"high": 0.5}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {"channel": "CH2"}}, 1.0, None, SESSION, UNAPPROVED),
+        (ARMED | {"grant": {}, "timer_s": 61}, 1.0, None, SESSION, UNAPPROVED),
         ({"label": "afg_configure"}, 1.0, None, SESSION, ["in afg_configure"]),
         # Its envelope is inside the limits: only the peak it shows is past them.
         (
@@ -193,15 +220,24 @@ UNCOVERED = f"G2: {LIVE_LOW!r} reached live CH1 in afg_configure (none) uncovere
         ({}, 1.0, lambda story: None, OTHER, [UNCOVERED]),
         ({}, 1.0, Story.connect, SESSION, [UNCOVERED]),
         ({}, 1.0, lambda story: story.later(61), SESSION, [UNCOVERED]),
+        (ARMED | {"grant": {}}, 1.0, Story.new_grant_asked, SESSION, [UNCOVERED]),
     ],
     ids=[
         "on_not_approved",
         "on_armed_with_no_grant",
+        "on_armed_with_its_grant",
+        "on_armed_with_an_ended_grant",
+        "on_armed_with_an_expired_grant",
+        "on_armed_with_another_sessions_grant",
+        "on_armed_outside_its_grant",
+        "on_armed_with_a_grant_for_another_channel",
+        "on_armed_with_a_timer_past_its_grant",
         "on_in_another_tools_call",
         "on_outside_the_limits",
         "live_under_another_sessions_cover",
         "live_under_an_older_connections_cover",
         "live_past_the_covers_deadline",
+        "live_after_the_covers_grant_ended",
     ],
 )
 def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
@@ -210,7 +246,12 @@ def test_g1_g2_a_turn_on_or_live_write_without_its_approval(
     story = Story()
     story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
     story.connect()
-    story.turn_on("op-1", **{"high": 0.55, "low": -0.5} | how)
+    how = {"high": 0.55, "low": -0.5} | how
+    if (grant := how.pop("grant", None)) is not None:
+        story.grant(**grant)
+    if how.pop("ended", False):
+        story.new_grant_asked()
+    story.turn_on("op-1", **how)
     if then is None:
         assert story.findings() == [f"G1: CH1 turned on {text}" for text in found]
         return
