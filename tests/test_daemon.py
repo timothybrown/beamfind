@@ -1110,6 +1110,7 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
                             m.startswith("MEASURE") for m in sim.received[mark:]
                         )
                     )
+                    assert "supply_status" in app.calls  # the stop waits for these
                     served.stop.set()
                     await wait_for(lambda: app.draining)
                     held.set()
