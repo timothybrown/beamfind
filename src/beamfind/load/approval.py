@@ -203,7 +203,8 @@ def tight_amps_note(
 ) -> str | None:
     """A warning if ``max_amps`` is under a tenth above the current that the setting
     implies, or None. The current can pass a level that close as it rises. The tenth
-    is rounded down to the load's step, as the preview's own proposal is."""
+    is rounded down to the load's step, as the preview's own proposal is, so that one
+    warns only if a bench limit or a grant holds it lower."""
     implied = _implied_amps(mode, setpoint, volts)
     if implied is None:
         return None

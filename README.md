@@ -762,7 +762,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 
 **Preview with the source on.** Below 0.5 V, a `max_volts` you leave out becomes the highest allowed. So does `max_amps` in `cv`, `cr` and `cp` above 0 W. A grant can lower either. The preview's own notes say so. The prompt doesn't. If you give `max_volts` yourself, make it at least 1 mV above what the source reads.
 
-**If you give `max_amps` yourself, leave at least 10% above the current you expect.** The preview warns you when it's closer, since the load may shut itself off while its current rises. The OEL1520 we tested did that at 0.101 A for a 0.1 A target, and ran at 0.11 A.
+**If you give `max_amps` yourself, leave at least 10% above the current you expect.** The preview warns you when it's closer, or when a bench limit or a grant holds it closer, since the load may shut itself off while its current rises. The OEL1520 we tested did that at 0.101 A for a 0.1 A target, and ran at 0.11 A.
 
 Beamfind won't turn the input on after [the load has shut itself off](#if-the-load-shuts-itself-off), until you switch it off and on. It won't either while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change those at the panel, after the session that holds the load, if any, releases it with `bench_release`. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then.
 

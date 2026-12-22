@@ -157,7 +157,17 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     a_tenth={"asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.11}},
     rounded_down={"asked": {"mode": "cc", "setpoint": 0.105, "max_amps": 0.115}},
     left_out={"asked": {"mode": "cc", "setpoint": 0.105}},
-    left_out_under_a_grant={"asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT}},
+    left_out_at_the_least_cc={"asked": {"mode": "cc", "setpoint": 0.001}},
+    left_out_at_the_least_cr={"asked": {"mode": "cr", "setpoint": 7500}},
+    left_out_at_the_least_cp={"asked": {"mode": "cp", "setpoint": 0.001}},
+    held_by_a_grant={
+        "asked": {"mode": "cc", "setpoint": 0.19, "grant": GRANT},
+        "says": "max_amps is 0.2 A, less than 10% above the 0.19 A",
+    },
+    held_by_the_bench_limit={
+        "asked": {"mode": "cc", "setpoint": 1.9},
+        "says": "max_amps is 2 A, less than 10% above the 1.9 A",
+    },
 )
 async def preview_warns_if_max_amps_leaves_the_rising_current_under_a_tenth(
     r, asked, says=None
