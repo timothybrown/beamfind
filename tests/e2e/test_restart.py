@@ -2,8 +2,10 @@
 
 Each test runs a daemon as a process of its own on a simulated 2230 whose state
 outlives it, the real bridge over real stdio, and the SDK's client. The kill test runs
-in both protocol eras, so it covers the bridge's reconnection in each. After each crash or restart it checks that the journal, the instrument and
-``bench_status`` tell the same story, and that no session token reached any output.
+in both protocol eras, so it covers the bridge's reconnection in each. After a kill, or
+a client lost mid-call, the journal, the instrument and ``bench_status`` must tell the
+same story. After a restart by tool, the new daemon must run on the edited bench file.
+No session token may reach any output.
 """
 
 import os
@@ -508,7 +510,7 @@ async def test_restart_tool_then_reconnect(
             added = await ok(client, "bench_file_edit", ADD_SUPPLY2)
             waiting = [f"supply2 added (op {added['op_id']})"]
             restarted = await ok(client, "bench_restart", {})
-            assert restarted["applies"] == waiting
+            assert restarted["applies"] == waiting and "/mcp" in restarted["next"]
             assert await first.exited() == 0, first.stderr()
             assert "every committed sequence finished" in first.stderr()
 
@@ -521,5 +523,6 @@ async def test_restart_tool_then_reconnect(
 
     [event] = [e for e in audit(state) if e["type"] == "restart"]
     assert event["detail"] == {"label": "bridge", "waiting_for_restart": waiting}
+    assert event["session_id"] in OPENED.findall(first.stderr())
     assert AGAIN in bridges.stderr(0)
     assert_no_token(tmp_path, {event["session_id"]}, replies)

@@ -35,6 +35,8 @@ async def test_the_example_bench_through_the_bridge(
         async with bridges.client(MODERN) as client:
             status = {name: await ok(client, name, {}) for name in STATUS}
             assert {name: s["model"] for name, s in status.items()} == STATUS
+            assert status["afg_status"]["channels"]["CH1"]["output"] == "off"
+            assert status["load_status"]["input"] == "off"
 
             [trigger] = status["afg_status"]["fixed_outputs"].values()
             assert "Trigger Out" in trigger and "3.5 V" in trigger
