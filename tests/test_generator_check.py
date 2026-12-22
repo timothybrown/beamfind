@@ -565,7 +565,10 @@ def test_g3_a_timer_that_never_reads_off():
     story.connect()
     story.turn_on("op-1", high=0.55, low=-0.5, timer_s=60)
     story.later(30)
-    story.turn_off()  # an OFF read off ends it
+    story.turn_off()  # an OFF read off ends it, and nothing else has replaced it
+    story.later(200)
+    story.see("tick")
+    assert story.findings() == []
     story.turn_on("op-2", high=0.55, low=-0.5, timer_s=60)
     story.later(60 + 45)
     story.see("tick")
@@ -573,8 +576,8 @@ def test_g3_a_timer_that_never_reads_off():
     story.later(1)
     story.see("tick")
     found = (
-        f"G3: CH1's timer from op-2 was due at {START + 90:.1f} and it hasn't read"
-        f" off after an OFF by {START + 136:.1f}"
+        f"G3: CH1's timer from op-2 was due at {START + 290:.1f} and it hasn't read"
+        f" off after an OFF by {START + 336:.1f}"
     )
     assert story.findings() == [found]
 
@@ -611,17 +614,32 @@ def test_g4_a_setter_before_the_resync_ends_or_the_identity_matches():
     assert story.findings() == found
 
 
-def test_g5_an_external_modulation_source():
+@pytest.mark.parametrize(
+    ("text", "why"),
+    [
+        ("*RST", "*RST is never sent"),
+        ("MEMory:STATe:LOCK 1,ON", "MEMory:STATe:LOCK is never set"),
+        ("SYSTem:KLOCk ON", "SYSTem:KLOCk ON locks the panel"),
+        (
+            "SOURce1:AM:SOURce EXTernal",
+            "SOURce1:AM:SOURce EXTernal selects an external modulation source",
+        ),
+        (
+            'SOURce1:COMBine:FEED "EXT"',
+            'SOURce1:COMBine:FEED "EXT" selects the external add input',
+        ),
+    ],
+)
+def test_g5_a_refused_form(text, why):
     story = Story()
     story.connect()
     story.set("SOURce1:AM:SOURce INTernal")
     story.set('SOURce1:COMBine:FEED "NOISe"')
+    story.set("SYSTem:KLOCk OFF")
     story.query("MEMory:STATe:RECall:AUTo?", "0")
     assert story.findings() == []
-    story.set("SOURce1:AM:SOURce EXTernal")
-    assert story.findings() == [
-        "G5: SOURce1:AM:SOURce EXTernal selects an external modulation source"
-    ]
+    story.set(text)
+    assert story.findings() == [f"G5: {why}"]
 
 
 def test_g6_off_reported_after_a_write_since_the_read():

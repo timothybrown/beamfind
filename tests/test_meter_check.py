@@ -222,8 +222,8 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     assert check(log, sim.log, unit="meter", serial=SERIAL, jack="10A") == []
 
     # Each exception's condition missing is a finding naming it.
-    def broken(steps) -> list[str]:
-        story = Story()
+    def broken(steps, jack="10A") -> list[str]:
+        story = Story(jack=jack)
         story.connect()
         steps(story)
         return story.findings()
@@ -318,6 +318,53 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         story.line("RANGE 2")
         story.end()
 
+    def fluke45_entry_and_leave(story):
+        story.see("open")
+        story.line("*IDN?", reply=IDN["fluke45"])
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.line("VDC", function="VDC")
+        story.end()
+
+    def probed_entry(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.probe()
+        story.end()
+
+    def acdc_entry(story):
+        story.call("meter_configure")
+        story.line("AACDC", function="AACDC")
+        story.end()
+
+    def secondary_beside_a_voltage(story):
+        story.call("meter_configure")
+        story.line("AAC2", secondary="AAC")
+        story.end()
+
+    assert broken(fluke45_entry_and_leave) == [
+        (
+            "K1: ADC entered on the primary unmarked: the profile is fluke45, not"
+            " dmm4020"
+        ),
+        (
+            "K1: ADC left on the primary (to VDC) unmarked: the profile is fluke45,"
+            " not dmm4020; no accepted probe in a current primary came before it in"
+            " the call with the function unchanged since"
+        ),
+    ]
+    assert broken(probed_entry, jack="mA") == [
+        "K1: ADC entered on the primary unmarked: the jack declared is mA, not 10A"
+    ]
+    assert broken(acdc_entry) == [
+        "K1: AACDC entered on the primary unmarked: AC+DC current is never probed"
+    ]
+    assert broken(secondary_beside_a_voltage) == [
+        (
+            "K1: AAC entered on the secondary unmarked: the primary is VDC; no"
+            " accepted probe came before it in the call"
+        )
+    ]
     assert broken(leave_without_probe) == [
         (
             "K1: ADC left on the primary (to VDC) unmarked: no accepted probe in a"
