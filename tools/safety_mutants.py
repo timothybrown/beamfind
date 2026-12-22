@@ -1659,6 +1659,30 @@ MUTANTS = (
         ),
         'assert op["status"] == "failed", op',
     ),
+    Mutant(
+        "SUPPLY_CAP_ON_WHEN_LIVE",
+        "a cap is switched on although its channel went live after the cap's value"
+        " was written",
+        None,
+        (
+            (
+                _KEITHLEY,
+                '        if live != "off":\n            raise _CapEnableRefused(\n',
+                "        if False:\n            raise _CapEnableRefused(\n",
+            ),
+        ),
+        # A group for each case, so every one must catch it.
+        tuple(
+            (
+                (
+                    "tests/instruments/test_supply_cap_notices.py::test_a_cap_is_not"
+                    f"_switched_on_once_its_channel_is_live[2230-{change}]"
+                ),
+            )
+            for change in ("lower", "reconnect", "unread")
+        ),
+        'assert not sim.channels["CH1"].vlimit_on, change',
+    ),
     # supply_limits_raise's own guards (Design 7.2), through the tool.
     Mutant(
         "SETUP_RAISE_LIVE_PASSES",
