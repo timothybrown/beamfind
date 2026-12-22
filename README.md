@@ -513,7 +513,7 @@ The example bench includes [twelve tools for the generator](#using-the-generator
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
-| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and the changes on its digital lines |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
 | `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |
 | `command_search` | PASSIVE | Find a command in the instrument's catalog and index |
 | `command_query` | PASSIVE | Send a verified query |
