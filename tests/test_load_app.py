@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -415,8 +416,9 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
 
 @pytest.mark.parametrize("why", ["alone", "beside a busy one", "unplugged at first"])
 async def test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead(
-    bench, clock, why
+    bench, clock, caplog, why
 ):
+    caplog.set_level(logging.INFO, "beamfind.app")
     supply = load_bench(FIXTURE).units["supply"]
     sim = Sim2230(clock=clock.monotonic)
     r = bench(units={"supply": supply}, sims={"supply": sim})
@@ -456,6 +458,7 @@ async def test_a_clean_stop_turns_off_a_timed_load_whose_deadline_is_still_ahead
             assert r.sent == [*off, "end", "save", ASK, LOCAL]
         assert not r.sim.input_on and not ADAPTER.is_remote(r.sim)
         assert r.pending is None and r.ended == [op_id]
+        assert ("while its timer was still running" in caplog.text) != away
         assert r.last_unasked() == ("load", TIMER_LABEL if away else CLEAN_STOP_LABEL)
     async with serving(bench(r.sim)) as again:
         assert again.pending is None and again.live == "off"
@@ -515,8 +518,9 @@ UNCONFIRMED = [
 
 @pytest.mark.parametrize("meets", LEFT_ALONE + UNCONFIRMED)
 async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone_and_names_what_it_could_not_confirm(
-    bench, meets
+    bench, caplog, meets
 ):
+    caplog.set_level(logging.INFO, "beamfind.app")
     r = bench()
     async with serving(r):
         if meets == "a panel turn-on":
@@ -543,7 +547,8 @@ async def test_a_clean_stop_leaves_a_none_timer_and_a_panel_turn_on_alone_and_na
             # At most the hand-back of a load that Beamfind had kept in remote.
             assert r.sent == ([ASK, LOCAL] if meets == "a none timer" else [])
             assert r.sim.input_on == (meets != "an unplugged load")
-            assert r.last_unasked() is None
+            assert r.last_unasked() is None and "still pending" not in caplog.text
+            assert ("had no timer pending" in caplog.text) == r.sim.gone
             return
         [(name, why)] = r.app.unfinished.items()
         assert name == "load" and "INPUT" in why and "may still be on" in why

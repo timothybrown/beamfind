@@ -1141,11 +1141,11 @@ class App:
         self, worker: InstrumentWorker, clean_stop: Callable[[SequenceContext], bool]
     ) -> None:
         """Run ``clean_stop`` on the worker as the service stops, counted as a stimulus
-        no session sent. If this wait is cancelled, it still runs if the worker gets to
-        it."""
+        no session sent, and log how it went. If this wait is cancelled, it still runs
+        if the worker gets to it."""
         name = worker.unit.name
 
-        def item(ctx: SequenceContext) -> None:
+        def item(ctx: SequenceContext) -> bool:
             self.sessionless_started(name, label=CLEAN_STOP_LABEL)
             sent = True
             try:
@@ -1156,9 +1156,11 @@ class App:
                     label=CLEAN_STOP_LABEL,
                     stimulus_wall=self.wall() if sent else None,
                 )
+            return sent
 
+        failure, sent = None, False
         try:
-            await worker.submit(
+            sent = await worker.submit(
                 item,
                 label=CLEAN_STOP_LABEL,
                 authority=TIMER_AUTHORITY,
@@ -1168,7 +1170,28 @@ class App:
                 allow_unhealthy=True,
             )
         except Exception as e:  # noqa: BLE001 - logged, and the stop goes on
-            log.warning("%s: the turn-off at the stop failed: %r", name, e)
+            failure = e
+        channels = self.drivers[name].unit.limits
+        if _overdue(self._timer_books[name], channels, ahead=True):
+            log.warning(
+                "%s: the turn-off at the service's stop wasn't confirmed, and its timer"
+                " is still pending%s",
+                name,
+                "" if failure is None else f": {failure!r}",
+            )
+        elif failure is not None:
+            log.info(
+                "%s: couldn't be reached at the service's stop, and had no timer"
+                " pending: %r",
+                name,
+                failure,
+            )
+        elif sent:
+            log.info(
+                "%s: turned off at the service's stop, while its timer was still"
+                " running",
+                name,
+            )
 
     def _worker(self, name: str, unit: UnitConfig) -> InstrumentWorker:
         driver = self.drivers[name]
