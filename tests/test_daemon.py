@@ -1093,6 +1093,7 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
     results = {}
     async with serving(app, short_socket_path) as served:
         await settle(app)
+        mark = len(sim.received)
         held = sim.hold_next("MEASURE")
         try:
             async with client(short_socket_path, "reading") as c:
@@ -1102,7 +1103,13 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
 
                 async with anyio.create_task_group() as tg:
                     tg.start_soon(status)
-                    await wait_for(lambda: "supply_status" in app.calls)
+                    # Held at the instrument. A call only registered, or queued, is
+                    # refused by the drain as the service restarts.
+                    await wait_for(
+                        lambda: any(
+                            m.startswith("MEASURE") for m in sim.received[mark:]
+                        )
+                    )
                     served.stop.set()
                     await wait_for(lambda: app.draining)
                     held.set()
