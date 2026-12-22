@@ -835,7 +835,7 @@ async def test_restore_reenabled_channel_refused_before_transfer(bench):
         read_only(r)
 
 
-@pytest.mark.parametrize("completion", ["panel", "capture"])
+@pytest.mark.parametrize("completion", ["panel", "capture", "then_first_line"])
 async def test_restored_channel_waits_for_observed_acquisition(bench, completion):
     async with bench() as r:
         r.sim.turn("SELect:CH1", "ON")
@@ -854,11 +854,13 @@ async def test_restored_channel_waits_for_observed_acquisition(bench, completion
         r.clock.sleep(2)
         assert r.sim.numacq == 0
         await screen(r, "CH1", refusal="a setup restore turned on CH1")
-        if completion == "panel":
+        if completion == "capture":
+            await r.call()
+        else:
             panel_single(r)
             assert r.sim.numacq == 1
-        else:
-            await r.call()
+        if completion == "then_first_line":  # which starts the lines' own watch
+            await turn_on_d0(r)
         assert r.sim.record.complete and "CH1" in r.sim.record.channels
         await screen(r, "CH1", "CH4")
 
@@ -1273,9 +1275,9 @@ async def test_on_screen_refuses_a_line_that_doesnt_read_on(
 FIRST_LINE = "every digital line was off until Beamfind turned on D0"
 
 
-async def turn_on_d0(r):
+async def turn_on_d0(r, **options):
     lines = {"D0": {"enabled": True}}
-    await tool(r, "scope_configure", digital={"lines": lines})
+    await tool(r, "scope_configure", digital={"lines": lines}, **options)
 
 
 @pytest.mark.parametrize("path", ["configure", "capture", "arm", "restore"])
@@ -1298,20 +1300,33 @@ async def test_lines_beamfind_turned_on_after_the_record_are_refused(bench, path
             await tool(r, "scope_configure", run=False)
         assert r.sim.lines["D0"].on
         why = "a setup restore turned on D0" if path == "restore" else FIRST_LINE
-        assert "take a new capture" in await screen(r, "D0", refusal=why)
+        message = await screen(r, "D0", refusal=why)
+        assert "take a new capture" in message
+        assert ("channels can still be read" in message) == (path != "restore")
         read_only(r)
 
 
-@pytest.mark.parametrize("case", ["completed", "another_on", "one_unread"])
+@pytest.mark.parametrize(
+    "case", ["completed", "another_on", "one_unread", "running", "run_too", "single"]
+)
 async def test_lines_that_may_be_in_the_record_are_read(bench, case):
     async with bench() as r:
+        r.sim.time_scale = 0.001  # no rolling, which leaves the count at 1
         r.sim.lines["D1"].on = case == "another_on"
-        panel_single(r)
+        if case != "single":  # one after a count of 0
+            panel_single(r)
         if case == "one_unread":
             r.reply("SELect:D5?", b"?")
-        await turn_on_d0(r)
+        elif case == "running":
+            r.sim.press_run()
+        await turn_on_d0(r, **({"run": True} if case == "run_too" else {}))
         r.tap.rewrite = None
         if case == "completed":
             await screen(r, "D0", refusal=FIRST_LINE)
             await r.call()
+        elif case == "single":
+            panel_single(r)
+        elif r.sim.running:
+            r.clock.sleep(4)
+            r.sim.press_stop()
         assert LINES_REUSED in (await screen(r, "D0"))["notes"]

@@ -569,6 +569,7 @@ _CLASS_LAYER = (
     "fetch",
     "screenshot",
     "_channels_check",
+    "change_line",
     "_prune",
     "setup_snapshot",
     "setup_list",
@@ -646,14 +647,16 @@ def unchanged(ctx: SequenceContext) -> str:
 #   scope running or couldn't read its run state, every channel. A Single it
 #   stopped is a stop record as above.
 # - A digital line turned on by a tool while all of them read off (change_line).
-#   Establishes: the restore watch, for every line, from the first settled read.
-#   Toggling a line kept the record and the count (bench 2026-12-21). What the
-#   scope sends for a record taken with no line on hasn't been seen, and the
-#   simulator guesses an older collection, or zeros. All lines off and then one
-#   back on refuses a record that did hold them (the stricter guess). Doesn't: a
-#   line turned on at the panel or by a direct command, which nothing here sees,
-#   nor one turned on with another line's state unread. Every on-screen read of
-#   lines says their data may be older.
+#   Establishes: the restore watch, for every line, from the count read just
+#   before the write if it has settled, else from the first settled read. That
+#   count is first the standing watch's, so it can still end a restore's. A new
+#   record with the same count is refused. Toggling a line kept the record and the
+#   count (bench 2026-12-21). What the scope sends for a record taken with no line
+#   on hasn't been seen, and the simulator guesses an older collection, or zeros.
+#   All lines off and then one back on refuses a record that did hold them (the
+#   stricter guess). Doesn't: a line turned on at the panel or by a direct
+#   command, which nothing here sees, nor one turned on with another line's state
+#   unread. Every on-screen read of lines says their data may be older.
 # - A reconnect. The same maker, model and serial can still have the stopped
 #   record. A different scope, a recovery probe or a power-on report ends it.
 #   Exception: recovery from an unread watch count keeps the record on the
@@ -780,9 +783,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         # a positive count.
         self._restored_channels: dict[str, str] = {}
         self._restore_since: _Since | None = None
-        # Whether every digital line read off just before the first one this
-        # write sequence turns on. None: not read.
-        self._no_line_on: bool | None = None
+        # Whether this write sequence has turned a digital line on, and so looked
+        # at all of them first (change_line).
+        self._lines_checked = False
         # The unit's pending arm (Task 22), and the lock held only to swap it, so
         # ending it waits on nothing else.
         self._pending_arm: PendingArm | None = None
@@ -1075,7 +1078,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not turning_off and arm is not None and self._arm_permit is None:
             raise self._armed(ctx, arm)
         self._count_checked = False
-        self._no_line_on = None
+        self._lines_checked = False
         self.readback_reserve_s = 0.0
         return []
 
@@ -1576,25 +1579,38 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         taken with no line on, so none is read from it until a later acquisition
         completes (the evidence table above _Since). With a line's state unread they
         didn't all read off, so there's no mark."""
-        if enabled and self._no_line_on is None:
-            self._no_line_on = all(
-                self.line_on(ctx, other) is False for other in self.digital_lines(ctx)
-            )
+        since = None
+        if enabled and not self._lines_checked:
+            self._lines_checked = True
+            lines = self.digital_lines(ctx)
+            if all(self.line_on(ctx, other) is False for other in lines):
+                count = self._settled_count(ctx)
+                since = _Since() if count is None else _Since((0, count))
         try:
             return self.line_set(ctx, line, enabled=enabled, label=label)
         finally:
             # Marked even if the read-back failed, but not if nothing was sent.
-            if enabled and self._no_line_on and ctx.wrote:
-                self._no_line_on = False
+            if since is not None and ctx.wrote:
                 why = (
                     f"every digital line was off until Beamfind turned on {line}, and"
                     " no later acquisition has been observed, so the record on screen"
-                    " may hold no digital data of its own"
+                    " may hold no digital data of its own. Its channels can still be"
+                    " read, and a new capture overwrites it"
                 )
-                self._restored_channels.update(
-                    dict.fromkeys(self.digital_lines(ctx), why)
-                )
-                self._restore_since = _Since()
+                self._restored_channels.update(dict.fromkeys(lines, why))
+                self._restore_since = since
+
+    def _settled_count(self, ctx: SequenceContext) -> int | None:
+        """The acquisition count, which its reply also offers to the standing watches
+        (``observe_reply``). None if it can't be read or hasn't settled."""
+        self._settle_counts(ctx)
+        if self._settle_until is not None or not self.supports("acquisition_counter"):
+            return None
+        try:
+            return self.acquisition_counter(ctx)
+        except ContractViolation, Refused:
+            # As before a write: a bad reply read whole, or a query not sent.
+            return None
 
     def level_channel(self, ctx: SequenceContext) -> str:
         """The channel whose level a change without a source would set."""
