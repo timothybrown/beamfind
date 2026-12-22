@@ -315,9 +315,10 @@ PREAMBLE_FIELDS = (
 TRANSFER_START_S = 1.0
 TRANSFER_BPS = 400e3
 BUSY_FACTOR = 3
-# The digital record: four bytes a point (Prog 2-130, B-2), and no more points
-# than the longest analog record. With both pods on it can have half as many
-# (bench 2026-12-21), so its length isn't checked against the known counts above.
+# The digital record: four bytes a point (Prog 2-130, B-2), and no more points than
+# the longest analog record. With both pods on, the scope's settings read half as many
+# (bench 2026-12-21). No record of that length has been fetched, but one may come, so
+# the length isn't checked against the known counts above.
 DIGITAL_BYTES = 4
 DIGITAL_MAX_POINTS = max(_NOMINAL_BY_ACTUAL)
 _NR1 = re.compile(r"\+?[0-9]+")
