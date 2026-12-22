@@ -1699,8 +1699,8 @@ async def test_logic_pattern_then_state(bench):
         result = await configure(client, trigger=STATE)
         assert settings(tap.received) == [
             *LOGIC_START,
-            LOGIC + "PATtern:WHEn TRUE",
             NO_CLOCK,
+            LOGIC + "PATtern:WHEn TRUE",
             *logic_inputs({11}),
             LOGIC + "INPut:CLOCk:EDGE FALL",
             LOGIC + "INPut:CLOCk:SOUrce D8",
