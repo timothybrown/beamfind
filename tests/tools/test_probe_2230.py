@@ -495,7 +495,7 @@ def test_a_run_skips_items_that_arent_their_entrys(cat, plan):
     ],
 )
 def test_a_reading_it_cant_trust_is_never_written_back(plan, query, reply, unwritten):
-    items = [i for i in plan if i.channel == "CH1"]
+    items = [i for i in plan if i.channel == "CH1" or i.entry_id == "output.state"]
     transport, dev, clock = rig()
     if reply == "an error":
         dev.errors_on[query] = '-113,"Undefined header"'
@@ -517,12 +517,13 @@ def test_a_reading_it_cant_trust_is_never_written_back(plan, query, reply, unwri
         ({"idn": IDN.replace(SERIAL, OTHER_SERIAL)}, "identity", 1),
         ({"idn": IDN.replace(FIRMWARE, "")}, "identity", 1),
         ({"idn": IDN.replace("2230-30-1", "2230G-30-6")}, "not listed", 1),
+        ({"idn": IDN.replace("Keithley instruments", "TEKTRONIX")}, "not listed", 1),
         ({"idn": IDN.replace("2230-30-1", "2220-30-1")}, "layout", 1),
         ({"layout": LAYOUT_2220}, "layout", 1),  # a 2230 where a 2220 should be
         ({"output": "1"}, probe.OUTPUTS_ON, 2),
         ({"unanswered": {"OUTPUT?"}}, probe.UNCERTAIN, 2),
         ({"volts": {"CH1": 0.0, "CH2": 5.0, "CH3": 0.0}}, "CH2", 3),
-        ({"volts": {"CH1": 0.0, "CH2": 0.0, "CH3": -0.06}}, "CH3", 3),
+        ({"volts": {"CH1": 0.0, "CH2": 0.0, "CH3": -0.051}}, "CH3", 3),
         ({"measure_all": "0.000, 0.000"}, probe.UNCERTAIN, 3),
     ],
 )
@@ -548,7 +549,7 @@ def test_it_starts_on_any_firmware_after_old_errors(plan):
     idn = f"KEITHLEY INSTRUMENTS, 2230-30-1, {SERIAL}, 2.0-2.0"
     transport, dev, clock = rig(idn=idn)
     dev.errors = ['-200,"Execution error"'] * 3
-    dev.volts["CH3"] = probe.PROBE_OFF_VOLTS
+    dev.volts["CH3"] = 0.05  # the most that counts as off
     report, _ = run(transport, clock, plan[:1])
     assert report["complete"], report["stopped"]
     assert report["identity"]["firmware"] == "2.0-2.0"
