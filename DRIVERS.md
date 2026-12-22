@@ -1,12 +1,87 @@
 # Writing a Beamfind driver
 
-Open an issue before starting a new family. Read the [safety model](guide/safety.md#the-safety-model)
-and [bench safety rules](guide/safety.md#bench-safety-rules). A person at the bench checks the hardware.
-An agent works from the reports and simulator. Use uv. Write each test first and see it fail
-before changing the code.
+This guide is for the agent that writes a driver and the person who checks it at the bench. Both
+start with the [safety model](guide/safety.md#the-safety-model) and
+[bench safety rules](guide/safety.md#bench-safety-rules).
 
-Follow the Keithley 2220/2230 example for switchable outputs and the Tek MSO2000 example for
-scopes.
+**A driver has full control of its instrument.** It's trusted code that runs inside the service, and
+it can reach the other instruments too. **Don't turn anything on with a new driver before the
+[checks at the bench](#the-checks-at-the-bench).** Its first turn-on is one of them.
+
+## Which path is yours?
+
+- **Your model is missing from [INSTRUMENTS.md](INSTRUMENTS.md), but its family is there:**
+  [a new model in a family we support](#a-new-model-in-a-family-we-support).
+- **You want a driver for yourself, and don't mean to share it:**
+  [a private driver, just for you](#a-private-driver-just-for-you).
+- **Others could use it too:** [a new family to contribute](#a-new-family-to-contribute).
+
+The instrument has to connect through Linux's `usbtmc` driver or a serial port. For loads, generators,
+scopes and meters, a shared equipment class holds most of the safety rules. Supplies have none yet, so
+a new family of supplies is a bigger job.
+
+### A new model in a family we support
+
+- **The agent** compares the model's manual with the family's catalog: commands, replies, channels,
+  ratings and USB IDs. If the commands differ, it's a new family. If not, add its row to the
+  [model table](#fill-the-model-table) with `bench_checked` empty, and add it to INSTRUMENTS.md. A new
+  USB product ID also needs a line in the udev rule
+  ([section 10](#10-keep-the-untested-notice-accurate)). Run the family's tests, then commit, since
+  `deploy/install.sh` installs only what's committed.
+- **The person** does the [checks at the bench](#the-checks-at-the-bench).
+- **Before it's trusted,** the person's checks have to pass. Only then add the firmware to
+  `bench_checked`. Until then each connection shows the untested notice.
+
+### A private driver, just for you
+
+- **The agent** follows sections 1 to 5 and 8, and writes one Python file with the driver class. Build on
+  the closest family's class, or on the equipment class. Give it a `model` name no other driver has and
+  a model table of its own, with `bench_checked` empty and `checked_text = None`. Beamfind looks for
+  catalogs in its own `catalogs/` folder. To keep yours beside the driver, override the classmethod
+  `catalog_path` to return its path. `command_search` also needs an index there, named
+  `<catalog>.index.json`. With a [simulator](#6-build-the-simulator), you can try the driver with no
+  instrument.
+- **The person** reads the driver before Beamfind loads it, even for a check. Then put the files in
+  `~/.config/beamfind/instruments/` on the lab machine and run
+  `beamfindd --check --config ~/.config/beamfind/bench.toml`, which opens no instrument. If it passes,
+  restart Beamfind and do the [checks at the bench](#the-checks-at-the-bench). An instrument on `usbtmc`
+  that Beamfind doesn't know also needs a line in the udev rule.
+- **Before it's trusted,** both checks have to pass. `--check` covers the shape of the class and its
+  tools, that no two drivers share a name, and that a tool name is marked in every driver or in none. It
+  can't tell whether a command is right or a turn-off works. Only the bench can.
+
+**One bad file in that folder stops the service from starting,** and every other instrument with it, so
+run the check before each restart. Every `.py` file there has to define a driver.
+
+### A new family to contribute
+
+- **The agent** follows this whole guide, in order, and works from the bench reports and the simulator.
+  Use uv. Write each test first and see it fail before changing the code. Follow the Keithley 2220/2230
+  example for switchable outputs and the Tek MSO2000 example for scopes.
+- **The person** opens an issue before the work starts, runs the probe with the outputs off
+  ([section 2](#2-check-the-instrument-before-designing-the-driver)), and does the
+  [checks at the bench](#the-checks-at-the-bench).
+- **Before it's trusted,** the bench has to verify the exact text of every query it sends, and the tests
+  and the pull request have to meet sections [7](#7-test-the-driver-and-the-safety-checks) and
+  [13](#13-submit-the-pull-request). Models nobody has checked keep the untested notice.
+
+### The checks at the bench
+
+A person does these checks, never the agent ([section 11](#11-leave-hardware-and-approvals-to-the-person-at-the-bench)).
+Stop at the first that fails.
+
+1. **Learn the panel's stop action** and how to tell that it worked. Many output keys toggle.
+2. **With the outputs off and nothing connected,** compare the model, firmware and every reading with the
+   instrument itself.
+3. **Turn on once,** at low limits and with a short timer, into something that can take the instrument's
+   full output. For a load, limit its source too. Stay within reach of the stop action. Compare the
+   readings with the display.
+4. **Turn off** with the instrument's own tool. Turn on once more, and turn off with `bench_safe`. Check
+   at the instrument each time.
+5. **With the outputs off, unplug USB and plug it back in.** Check that Beamfind finds the instrument.
+
+A scope or meter has no output to turn off, so it needs only 2 and 5. Check a meter's leads before any
+call.
 
 ## 1. Research the family
 
