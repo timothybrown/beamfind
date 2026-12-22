@@ -908,7 +908,7 @@ class LoadDriver(LoadHooks, Driver):
 
     def _configure(self, ctx: SequenceContext, args: ConfigureArgs) -> ConfigureResult:
         check = f"check what the load holds with {self.unit.name}_status"
-        with self._sequence(ctx, "write"):
+        with ctx.report_writes_on_error(), self._sequence(ctx, "write"):
             if ctx.turn_off_waiting:
                 raise ToolError("A turn-off is waiting. No settings were sent.")
             mode = args.mode or self.read_mode(ctx)
@@ -930,6 +930,7 @@ class LoadDriver(LoadHooks, Driver):
                 )
 
             if args.mode is not None:
+                ctx.check_cancelled()
                 self.set_mode(ctx, mode)
                 actual = self.read_mode(ctx)
                 self.check_set(ctx)
@@ -950,6 +951,7 @@ class LoadDriver(LoadHooks, Driver):
                         next_step=check,
                     )
                 value, step = setting
+                ctx.check_cancelled()
                 self.set_setpoint(ctx, mode, value)
                 readback = self.read_setpoint(ctx, mode)
                 self.check_set(ctx)

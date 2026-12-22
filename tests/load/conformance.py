@@ -1064,6 +1064,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
         interrupted = await r.tool("load_configure", mode="cv", setpoint=30)
     assert interrupted.is_error and "turn-off" in text(interrupted)
     assert r.sent == [a.input, a.select["cv"], a.mode]
+    assert f"Settings sent before the failure: {a.select['cv']}" in text(interrupted)
 
     assert not (await r.tool("bench_release", instruments=["load"])).is_error
     a.switch_short(r.sim)
