@@ -22,6 +22,7 @@ from scope_oracle import ScopeObserved, ScopeOracle, ScopeSequence
 from beamfind import app as app_module
 from beamfind.app import App
 from beamfind.catalog.model import load_catalog
+from beamfind.catalog.scpi import parse
 from beamfind.config import BenchConfig
 from beamfind.instruments.base import Identity, ToolError
 from beamfind.instruments.tek_mso2000 import (
@@ -197,6 +198,41 @@ async def test_checked_combination_has_no_notice(scope_app):
     assert identity.bench_checked
     assert FAMILY.untested(identity) is None
     assert not [n for n in notices if FAMILY.family_label in n]
+
+
+@pytest.mark.parametrize(
+    "text,missing",
+    [
+        ("SEL:D0?", "D0"),
+        ("D15:THRE?", "D15"),
+        ('D0:LAB "CH4"', "D0"),
+        ("TRIG:A:LEV:D8 1.4", "D8"),
+        ("TRIG:A:LOGI:INP:D15 HIGH", "D15"),
+        ("TRIG:A:EDGE:SOU d0", "D0"),
+        ("TRIG:A:LOGI:INP:CLOC:SOU D15", "D15"),
+        ("HOR:DIG:RECO:MAIN?", "digital"),
+        ("HOR:DIG:SAMPLER:MAIN?", "digital"),
+    ],
+)
+def test_direct_digital_lines_checked_before_io(text, missing):
+    driver = FAMILY(scope_unit(FAMILY))
+    parsed = parse(load_catalog(FAMILY.catalog_path()), text)
+
+    def context(model):
+        row = FAMILY.row_for("TEKTRONIX", model)
+        identity = Identity(row, SERIAL, "v1.56")
+        return SimpleNamespace(unit=SimpleNamespace(identity=identity))
+
+    # Neither context can send anything, even a snapshot query before a set.
+    dpo = context("DPO2012B")
+    with pytest.raises(ToolError, match=rf"DPO2012B.*{missing}"):
+        if parsed.kind == "query":
+            driver.before_query(dpo, parsed)
+        else:
+            driver.direct_snapshot(dpo, parsed)
+
+    mso = context("MSO2012B")
+    driver._direct_channels(mso, parsed)
 
 
 # --- on_connect: headers off, and the panel ---------------------------------------
@@ -933,3 +969,37 @@ async def test_filter_above_model_bandwidth_is_unread_even_if_repeated(tmp_path)
         r.tap.rewrite = rewrite
         raw = await r.call("waveform_read", "CH1", width=1)
         assert raw.filter_hz is None and len(raw.codes) == 125_000
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "TRIG:A:LOGI:CLA?",
+        "TRIG:A:LOGI:INP:CH1 X",
+        "TRIG:A:TYP LOG",
+        "TRIG:A:LOGI:INP:CH2?",
+    ],
+)
+async def test_direct_logic_without_a_line_refused_on_dpo(tmp_path, text):
+    async with rig(tmp_path, model="DPO2024B") as r:
+        parsed = parse(load_catalog(FAMILY.catalog_path()), text)
+        start = len(r.tap.received)
+        with pytest.raises(ToolError, match="DPO2024B"):
+            if parsed.kind == "query":
+                await r.call("before_query", parsed)
+            else:
+                await r.call("direct_snapshot", parsed)
+            r.driver.check_wire(parsed.form, parsed.args)
+        assert not any("LOGI" in w for w in r.tap.received[start:])
+
+
+async def test_dpo_logic_guard_also_applies_at_the_wire(tmp_path):
+    async with rig(tmp_path, model="DPO2002B") as r:
+        for cmd in (
+            "TRIG:A:LOGI:INP:CH1 X",
+            "TRIG:A:LOGI:INP:CH2?",
+            "TRIG:A:LOGI:CLA?",
+        ):
+            parsed = parse(load_catalog(FAMILY.catalog_path()), cmd)
+            with pytest.raises(ToolError, match="DPO2002B"):
+                r.driver.check_wire(parsed.form, parsed.args)

@@ -6,7 +6,8 @@ import dataclasses
 import pytest
 import test_server as srv
 from scope import test_capture
-from scope.test_capture import FORCE, RUN, STOP, TRIGGER, WAVE
+from scope.test_capture import ALL, FORCE, LIMIT, RUN, STOP, TRIGGER, WAVE
+from scope_oracle import kept_words
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext
@@ -566,3 +567,66 @@ async def test_unknown_state_reply_during_a_fetch_quarantines(bench, query):
         await tool(r, "scope_fetch", refusal="while waiting")
         assert r.worker.state.generation > previous
         assert r.driver.pending_arm is None
+
+
+# --- The digital lines ----------------------------------------------------------------
+
+
+async def arm_lines(r, *names):
+    """D0 and D9 on, D9 rising after READY, and a Single left waiting on CH4."""
+    r.digital("D0", "D9")
+    r.quiet()
+    await tool(r, "scope_arm", channels=list(names))
+    # The watch is held still, so what the fetch reads is the only evidence.
+    r.worker.cancel_background("arm-watch:scope")
+    r.sim.signals["CH4"] = LINE
+    r.clock.sleep(1)
+    assert not r.sim.running and r.sim.record.complete
+
+
+async def test_the_arm_keeps_the_lines_it_was_asked_for(bench):
+    async with bench() as r:
+        await arm_lines(r, "digital", "CH4")
+        r.sim.turn("SELect:D3", "ON")  # after the record: not one of the arm's
+        data = await tool(r, "scope_fetch")
+        assert data["trigger"] == "triggered"
+        record = r.store.get(data["capture_id"])
+        assert record.digital.lines.asked == ("D0", "D9")
+        assert record.digital.lines.on == ("D0", "D3", "D9")
+        words = r.store.load(record.id, "digital").tobytes()
+        assert words == kept_words(r.sim.record) and any(words)
+        assert [w.detail["source"] for w in r.events("waveform")] == ["CH4", "DIG"]
+
+
+@pytest.mark.parametrize(
+    ("query", "reply", "refusal"),
+    [
+        ("D9:THREshold?", b"2.0000", "D9's threshold changed since the arm"),
+        ("D9:LABel?", b'"CLK"', "D9's label changed since the arm"),
+        ("SELect:D9?", b"0", "D9 is off"),
+        ("D9:THREshold?", b"?", None),
+        ("D9:LABel?", b"?", None),
+    ],
+)
+async def test_a_line_changed_while_armed_refuses_the_fetch(
+    bench, query, reply, refusal
+):
+    # A label or threshold that can't be read shows no change, so it costs nothing.
+    async with bench() as r:
+        await arm_lines(r, "D0", "D9")
+        r.reply(query, reply)
+        await tool(r, "scope_fetch", refusal=refusal)
+        assert (WAVE in r.sent) == (refusal is None)
+        assert r.driver.pending_arm is None
+
+
+async def test_the_largest_fetch_with_lines_takes_42_seconds(bench):
+    async with bench() as r:
+        r.sim.time_scale = 0.001
+        r.sim.record_length = 1_000_000
+        r.quiet()
+        await tool(r, "scope_arm", channels=ALL)
+        message = await tool(r, "scope_fetch", timeout_s=43, refusal=LIMIT)
+        assert "1250000 points × 4 bytes for the digital lines" in message
+        assert r.sent == [] and r.driver.pending_arm is not None
+        await tool(r, "scope_fetch", timeout_s=42, refusal="no trigger in 42 s")

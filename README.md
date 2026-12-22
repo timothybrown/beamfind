@@ -513,8 +513,8 @@ The example bench includes [twelve tools for the generator](#using-the-generator
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |
-| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each channel |
-| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows |
+| `capture_info` | PASSIVE | Read a saved capture's metadata, voltage statistics and preview for each analog channel, and its digital lines' statistics, first 16 changes and file paths |
+| `capture_window` | PASSIVE | Read samples over a time range relative to the trigger, with minima and maxima for longer windows, or the changes on digital lines |
 | `command_search` | PASSIVE | Find a command in the instrument's catalog and index |
 | `command_query` | PASSIVE | Send a verified query |
 | `command_set` | CONFIGURE | Send an ordinary setting. Meter tests can pass current |
@@ -634,9 +634,9 @@ For a steady signal, start it and confirm it's running before calling `scope_cap
 
 | Tool | Effect | What it does |
 |---|---|---|
-| `scope_status` | PASSIVE | Read the channels, timebase, trigger, acquisition and any pending arm |
-| `scope_configure` | CONFIGURE | Set channels, timebase, edge trigger or acquisition, and run or stop the scope |
-| `scope_capture` | CONFIGURE | Take a Single in Sample or Average, enabling requested channels as needed, and leave the scope stopped |
+| `scope_status` | PASSIVE | Read the channels, digital lines, timebase, trigger, acquisition and any pending arm |
+| `scope_configure` | CONFIGURE | Set channels, digital lines, timebase, trigger or acquisition, and run or stop the scope |
+| `scope_capture` | CONFIGURE | Take a Single in Sample or Average, enabling requested channels and digital lines as needed, and leave the scope stopped |
 | `scope_arm` | CONFIGURE | Start a Sample Single and wait until the scope is ready for a transient |
 | `scope_fetch` | CONFIGURE | Retrieve this session's armed record and report the trigger timing |
 | `scope_setup_snapshot` | PASSIVE | Save the current setup on the lab machine |
@@ -746,8 +746,8 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **The scope property machine.** Hypothesis runs `ScopeBench` with and without USB hangs. It mixes captures, changes at the panel and connection faults. An independent check compares reported captures with the simulator's acquisition history, including when the trigger occurred and whether a trace was reused (`tests/test_scope_property.py`, `tests/scope_oracle.py`).
 - **The meter rule** in that machine interleaves short sequences of meter calls with changes to the panel, lead, power and serial link. After each step, `tests/meter_check.py` compares the simulated meter's log with the commands and approvals the service recorded. It checks current path changes, including the [10 A exceptions](#using-the-meter).
 - **End-to-end crash and restart tests.** The service runs as a real process on a simulated 2230 whose state outlives it, with the real bridge and an MCP client, in both MCP protocol eras. The tests kill the service between an output-on and its readback, power-cycle the supply while the service is down, restart it under the bridge, and drop the client mid-call, then check that the journal, the instrument and `bench_status` tell the same story (`tests/e2e/`).
-- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the supply did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 49 behaviors. The bench has settled 18 and 31 are still assumptions. The scope simulator lists 53 behaviors, 20 settled and 33 still assumptions. All three behaviors listed for the USB simulator are assumptions.
-- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 164 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, taking a scope family's own transport, which the guard can't bar, and sending a meter's current path change before its commit. A test fails if a code change leaves a mutant with nothing to break.
+- **Simulators held to the bench.** Each query the supply catalog allows was sent to the bench-checked 2230 by the probe. The simulator answers as the supply did, including in local mode. The supply's `SIM_ASSUMPTIONS` lists 49 behaviors. The bench has settled 18 and 31 are still assumptions. The scope simulator lists 63 behaviors, 24 settled and 39 still assumptions. All three behaviors listed for the USB simulator are assumptions.
+- **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 165 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, taking a scope family's own transport, which the guard can't bar, and sending a meter's current path change before its commit. A test fails if a code change leaves a mutant with nothing to break.
 - **Independent review.** Each implementation task was reviewed separately before it merged, and the finished code had three independent final reviews, each by a different AI model, merged into one round of fixes.
 - **MSO2024B bench runs (firmware v1.56)** checked acquisition and trigger timing, waveform transfers, setup restore and screenshots. A hung scope stayed stuck after the USBTMC driver was rebound. Reauthorizing the USB device restored communication and kept the settings.
 - **DMM4020 bench runs (firmware 2.5 D2.0)** checked serial replies, triggers, both displays and current ranges with the lead in each jack in turn. For example, in DC current the meter accepted range 6 on the 10 A jack and refused it on the mA jack. With a panel menu open, the meter dropped commands without replying.

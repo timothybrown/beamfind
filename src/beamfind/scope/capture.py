@@ -4,17 +4,34 @@ from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, get_args
 
-from pydantic import Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field
 
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
-from beamfind.scope.captures import CaptureStaging, CaptureStore
-from beamfind.scope.configure import Channel, Number
-from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
+from beamfind.scope.captures import (
+    CaptureRecord,
+    CaptureStaging,
+    CaptureStore,
+    DigitalChanges,
+    DigitalPaths,
+)
+from beamfind.scope.configure import LOGIC_NOTE, PODS, Number
+from beamfind.scope.summary import (
+    ChannelSummary,
+    DigitalSummary,
+    Preview,
+    channel_summary,
+    digital_summary,
+    preview,
+)
 from beamfind.scope.types import (
     AcquisitionSettings,
     ChannelChange,
+    DigitalSamples,
+    Line,
+    LineSettings,
+    Source,
     Timebase,
     TriggerChange,
 )
@@ -54,6 +71,15 @@ FORCE_S = 0.4
 HOLD_S = 0.5
 HOLD_POLLS = 2
 MAX_SECONDS = 120.0
+# What the digital lines add to a call, from the bench's 13 ms a query (2026-12-21):
+# turning sixteen on, reading their settings and a logic trigger's, and checking
+# them during the transfer. Allowed on top of a call's time where the limit has
+# room. Near the limit, three times a long transfer covers it, or with a short
+# record at a slow time/div the 10 s margin does.
+LINES_SETTINGS_S = 6.0
+# The part of it that is still to come before a digital transfer, and the time to
+# count and write the changes (0.4 s on a Mac).
+LINES_TRANSFER_S = 2.0
 NOT_NEW = "can't tell this record is new"
 MODE_CHANGED = (
     "the trigger mode was changed at the panel during the capture, so how this "
@@ -120,18 +146,50 @@ ARM_NOTE = (
 )
 
 
+# Added to REUSED_NOTE for digital lines.
+LINES_REUSED_NOTE = (
+    "The digital lines' labels and thresholds were read now too. Beamfind can't see a "
+    "line turned on at the panel, so if one was turned on after this record was taken, "
+    "the digital data may be older than the record."
+)
+NOT_AVERAGED_NOTE = (
+    "The digital lines aren't averaged. Their record is from a single acquisition, and "
+    "which one is unknown."
+)
+_LINES: tuple[str, ...] = get_args(Line)
+
+
+def _distinct(names: list[Source]) -> list[Source]:
+    if len(set(names)) != len(names):
+        raise ValueError("name each channel once")
+    if "digital" in names and not set(names).isdisjoint(_LINES):
+        raise ValueError(
+            '"digital" is every line that\'s on: give it or single lines, not both'
+        )
+    return names
+
+
+# Four channels and sixteen lines are every input there is.
+Sources = Annotated[
+    list[Source], Field(min_length=1, max_length=20), AfterValidator(_distinct)
+]
+
+
 class CaptureIn(ToolInput):
-    channels: list[Channel] = Field(min_length=1, max_length=4)
+    channels: Sources
     timeout_s: Number | None = Field(None, ge=0, le=60)
     if_no_trigger: Literal["error", "force"] | None = None
     record: Literal["new", "on_screen"] = "new"
 
-    @field_validator("channels")
-    @classmethod
-    def unique(cls, channels: list[Channel]) -> list[Channel]:
-        if len(set(channels)) != len(channels):
-            raise ValueError("name each channel once")
-        return channels
+
+class DigitalCapture(BaseModel):
+    """The lines' statistics, first changes and files. The note says why there is no
+    change list, when the record has too many changes for one."""
+
+    summary: DigitalSummary
+    changes: DigitalChanges
+    note: str | None = Field(None, exclude_if=lambda note: note is None)
+    paths_on_beamfind: DigitalPaths
 
 
 class CaptureOut(ToolResult):
@@ -142,6 +200,9 @@ class CaptureOut(ToolResult):
     channels_turned_on: list[str]
     summaries: dict[str, ChannelSummary]
     previews: dict[str, Preview]
+    digital: DigitalCapture | None = Field(
+        None, exclude_if=lambda digital: digital is None
+    )
     settings: dict
     bracket: tuple[float, float] | None = None
     stimulus: tuple[str, float, str] | None = None
@@ -149,14 +210,7 @@ class CaptureOut(ToolResult):
 
 
 class ArmIn(ToolInput):
-    channels: list[Channel] = Field(min_length=1, max_length=4)
-
-    @field_validator("channels")
-    @classmethod
-    def unique(cls, channels: list[Channel]) -> list[Channel]:
-        if len(set(channels)) != len(channels):
-            raise ValueError("name each channel once")
-        return channels
+    channels: Sources
 
 
 class ArmOut(ToolResult):
@@ -607,8 +661,55 @@ def _spans(base: Timebase, unit: str) -> _Spans:
 
 
 @dataclass(frozen=True)
+class _Asked:
+    """What a call asked for, in its order, with the lines "digital" meant in their
+    place. Each channel has a transfer of its own, and one holds every line."""
+
+    names: tuple[str, ...] = ()
+
+    @property
+    def lines(self) -> tuple[str, ...]:
+        return tuple(name for name in self.names if name in _LINES)
+
+    @property
+    def channels(self) -> tuple[str, ...]:
+        return tuple(name for name in self.names if name not in _LINES)
+
+
+def _is_on(driver: ScopeDriver, ctx: SequenceContext, name: str) -> bool:
+    """Refuse a reply that says neither. Unknown is never taken as off."""
+    if name not in _LINES:
+        return driver.channel_on(ctx, name)
+    on = driver.line_on(ctx, name)
+    if on is None:
+        raise ToolError(f"couldn't read whether {name} is on", unit=ctx.unit.name)
+    return on
+
+
+def _asked(driver: ScopeDriver, ctx: SequenceContext, names: list[Source]) -> _Asked:
+    """Settle what the call asked for as it starts. "digital" is the lines on now."""
+    if "digital" not in names:
+        return _Asked(tuple(names))
+    on = [line for line in driver.digital_lines(ctx) if _is_on(driver, ctx, line)]
+    if not on:
+        raise ToolError(
+            "no digital line is on",
+            unit=ctx.unit.name,
+            next_step=(
+                "for a new capture or arm, name the lines to record, such as D0. An"
+                " on-screen read needs lines that were already on"
+            ),
+        )
+    at = names.index("digital")
+    return _Asked((*names[:at], *on, *names[at + 1 :]))
+
+
+@dataclass(frozen=True)
 class _Transfer:
-    """The point budget, bytes per point and count that must hold throughout."""
+    """The point budget, bytes per point and count that must hold throughout.
+    ``points`` bounds the digital record too, which can have half as many as a
+    channel's. ``width`` is a channel's, and follows the acquisition mode. The
+    lines' is always 4."""
 
     points: int
     width: Literal[1, 2]
@@ -617,14 +718,59 @@ class _Transfer:
     # not coincide, and points is an upper bound, not a length we armed.
     screen_target: int | None = field(default=None, kw_only=True)
     after_lease_stop: bool = field(default=False, kw_only=True)
+    asked: _Asked = field(default=_Asked(), kw_only=True)
+
+    @property
+    def average(self) -> bool:
+        """The acquisition mode, also with no channel to read."""
+        return self.width == 2
 
     @property
     def transfer_s(self) -> float:
         # Per-channel rates measured on the bench, 2026-12-13.
         return self.points * self.width / (454000 if self.width == 1 else 505000)
 
-    def check_space(self, store: CaptureStore, channels: int) -> None:
-        store.check_space((self.points * self.width + 64 * 1024) * channels)
+    def allowed_s(self, seconds: float) -> float:
+        """A call's deadline, given its admitted time."""
+        extra = LINES_SETTINGS_S if self.asked.lines else 0.0
+        return min(MAX_SECONDS, seconds + extra)
+
+    @property
+    def line_points(self) -> int:
+        return self.points if self.asked.lines else 0
+
+    @property
+    def lines_s(self) -> float:
+        # The bench took 9.1 s for 1.25M points, 2026-12-21.
+        return self.line_points * 4 / 505000
+
+    @property
+    def total_s(self) -> float:
+        return len(self.asked.channels) * self.transfer_s + self.lines_s
+
+    @property
+    def carries(self) -> str:
+        """The transfers, for a refusal."""
+        parts = []
+        if channels := len(self.asked.channels):
+            parts.append(
+                f"{self.points} points × {self.width} bytes × {channels} channels"
+            )
+        if self.asked.lines:
+            parts.append(f"{self.points} points × 4 bytes for the digital lines")
+        return " + ".join(parts)
+
+    def check_space(
+        self, store: CaptureStore, channels: int, *, digital_points: int = 0
+    ) -> None:
+        """Count analog channels and, if present, one digital collection."""
+        from beamfind.scope.captures import MAX_CHANGE_ROWS
+
+        expected = (self.points * self.width + 64 * 1024) * channels
+        if digital_points:
+            # Two bytes per stored word and up to 48 bytes per change row.
+            expected += digital_points * 2 + MAX_CHANGE_ROWS * 48
+        store.check_space(expected)
 
 
 @dataclass(frozen=True)
@@ -708,7 +854,7 @@ class _Plan(_Transfer):
         # natural edge can trigger overlaps the force wait.
         return max(FORCE_S, self.spans.longest + 0.35)
 
-    def budget(self, ctx: SequenceContext, channels: int) -> None:
+    def budget(self, ctx: SequenceContext) -> None:
         if self.force or self.expected == 1:
             extra = self.force_gap_s * (self.expected - 1) if self.force else 0
             more = f"{extra:g} s for forces, {self.expected} acquisitions"
@@ -719,7 +865,7 @@ class _Plan(_Transfer):
                 f"{self.spans.longest * later:g} s for the {later} records after the first"
                 f" + {self.spans.rearm_s * later:g} s to rearm, {self.expected} acquisitions"
             )
-        transfer = channels * self.transfer_s
+        transfer = self.total_s
         if self.placed:
             pre, fill = self.pretrigger_s, self.fill_s
             filling = f"{pre:g} s pre-trigger + {fill:g} s fill"
@@ -738,38 +884,38 @@ class _Plan(_Transfer):
             )
             raise ToolError(
                 f"capture needs {duration} s, over the 120 s limit "
-                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"({self.carries}, "
                 f"5 s preparation + {self.timeout_s:g} s timeout + {filling} "
                 f"+ 3 × {transfer:.3f} s transfer + 10 s margin + {more})",
                 unit=ctx.unit.name,
             )
         # The worker admitted this call with the ceiling. Charge the preflight
         # to this same item's deadline, beginning before HEADer OFF.
-        ctx.deadline -= MAX_SECONDS - seconds
+        ctx.deadline -= MAX_SECONDS - self.allowed_s(seconds)
 
-    def fetch_seconds(self, channels: int) -> float:
+    def fetch_seconds(self) -> float:
         """A fetch's time, from its call: 5 s preparation, its timeout, the most
         of a record after the trigger (``_spans``: the trigger can be anywhere
-        in it), 3 transfer estimates per channel and a 10 s margin."""
-        transfer = channels * self.transfer_s
+        in it), 3 times its transfers' estimate and a 10 s margin."""
+        transfer = self.total_s
         return 5 + self.timeout_s + self.spans.after + 3 * transfer + 10
 
-    def check_fetch(self, unit: str, channels: int) -> float:
-        """Refuse a fetch over the 120 s limit; otherwise its time."""
-        seconds = self.fetch_seconds(channels)
+    def check_fetch(self, unit: str) -> float:
+        """Refuse a fetch over the 120 s limit; otherwise the time it may take."""
+        seconds = self.fetch_seconds()
         if seconds > MAX_SECONDS:
             duration = (
                 f"{seconds:.2f}" if round(seconds, 2) > MAX_SECONDS else str(seconds)
             )
             raise ToolError(
                 f"the fetch needs {duration} s, over the 120 s limit "
-                f"({self.points} points × {self.width} bytes × {channels} channels, "
+                f"({self.carries}, "
                 f"5 s preparation + {self.timeout_s:g} s timeout + "
                 f"{self.spans.after:g} s after the trigger "
-                f"+ 3 × {channels * self.transfer_s:.3f} s transfer + 10 s margin)",
+                f"+ 3 × {self.total_s:.3f} s transfer + 10 s margin)",
                 unit=unit,
             )
-        return seconds
+        return self.allowed_s(seconds)
 
 
 def _acquisitions_per_record(driver: ScopeDriver, ctx: SequenceContext) -> int:
@@ -799,6 +945,7 @@ def _preflight(
     driver: ScopeDriver, ctx: SequenceContext, args: CaptureIn, store: CaptureStore
 ) -> _Plan:
     unit = driver.unit.name
+    asked = _asked(driver, ctx, args.channels)
     count = _acquisitions_per_record(driver, ctx)
     base = driver.timebase_get(ctx)
     points, scale = base.record_length_actual, base.seconds_per_div
@@ -814,9 +961,10 @@ def _preflight(
         args.if_no_trigger == "force",
         _spans(base, unit),
         ctx.deadline,
+        asked=asked,
     )
-    plan.check_space(store, len(args.channels))
-    plan.budget(ctx, len(args.channels))
+    plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
+    plan.budget(ctx)
     return plan
 
 
@@ -839,7 +987,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
     # the first natural trigger may have preceded the first READY poll.
     if not ready.ready and not ready.triggered_first and seq.settled_at is None:
         return
-    if plan.width == 1 and seq.triggered_at is not None:
+    if not plan.average and seq.triggered_at is not None:
         # A signal can arrive during the extra wait for a trustworthy READY.
         # It still gets its post-trigger fill, without a force from us.
         wait_done(
@@ -887,7 +1035,7 @@ def _force(seq: CaptureSequence, plan: _Plan) -> None:
             deadline=min(ctx.deadline - 2, last + plan.fill_s + 1),
             ready=ready,
         )
-        if plan.width == 1 or seq.count >= plan.expected:
+        if not plan.average or seq.count >= plan.expected:
             return
         # A slow Average can need longer to rearm than to finish its last
         # record. Only a retry incurs this extra wait. It can run past the
@@ -1020,7 +1168,7 @@ def _check_record(
         raise ToolError(PANEL, unit=ctx.unit.name)
 
 
-def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dict:
+def _settings(seq: CaptureSequence, plan: _Plan) -> dict:
     driver, ctx = seq.driver, seq.ctx
     trigger = driver.trigger_get(ctx)
     if trigger.mode is None:
@@ -1035,8 +1183,8 @@ def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dic
     if (
         acq.running is not False
         or acq.numacq != plan.expected
-        or acq.mode != ("average" if plan.width == 2 else "sample")
-        or (plan.width == 2 and acq.averages != plan.expected)
+        or acq.mode != ("average" if plan.average else "sample")
+        or (plan.average and acq.averages != plan.expected)
         or base.record_length_actual != plan.points
     ):
         raise ToolError(NOT_NEW, unit=ctx.unit.name)
@@ -1044,8 +1192,78 @@ def _settings(seq: CaptureSequence, plan: _Plan, channels: list[Channel]) -> dic
         "trigger": asdict(trigger),
         "acquisition": asdict(acq),
         "timebase": asdict(base),
-        "channels": {ch: asdict(driver.channel_get(ctx, ch)) for ch in channels},
+        "channels": {
+            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+        },
     }
+
+
+def _line_settings(
+    driver: ScopeDriver, ctx: SequenceContext, asked: _Asked
+) -> dict[str, LineSettings]:
+    """Every digital line's settings, read once for all of them, or none if no line
+    was asked for. Refuse unless each line asked for reads as on: the scope sends an
+    off line's samples too, but they aren't meant to be read."""
+    if not asked.lines:
+        return {}
+    settings = driver.digital_get(ctx, timebase=False).lines
+    for line in asked.lines:
+        on = settings[line].enabled
+        if on is None:
+            raise ToolError(f"couldn't read whether {line} is on", unit=ctx.unit.name)
+        if not on:
+            raise ToolError(
+                f"{line} is off, so its samples can't be used",
+                unit=ctx.unit.name,
+                next_step=f"turn {line} on, then take a new capture",
+            )
+    return settings
+
+
+def _store_lines(
+    stage: CaptureStaging,
+    asked: _Asked,
+    samples: DigitalSamples,
+    settings: dict[str, LineSettings],
+    trigger: dict,
+) -> list[str]:
+    """Stage the digital record, and return what couldn't be read of its settings.
+    A label or threshold among that is left out, never made up."""
+    labels = {
+        line: label
+        for line in asked.lines
+        if (label := settings[line].label) is not None
+    }
+    thresholds = {}
+    for pod, first in PODS.items():
+        # The eight lines share one setting, so any that read gives it.
+        n = int(first[1:])
+        volts = {settings[line].threshold_v for line in _LINES[n : n + 8]} - {None}
+        if len(volts) == 1:
+            thresholds[pod] = volts.pop()
+    active = {
+        "edge": ("source", "slope"),
+        "pattern": ("pattern", "when"),
+        "state": ("pattern", "clock"),
+    }.get(trigger["type"], ())
+    stage.add_digital(
+        samples.data,
+        asked=asked.lines,
+        on=[line for line, read in settings.items() if read.enabled],
+        labels=labels,
+        thresholds_v=thresholds,
+        t0_s=samples.t0_s,
+        dt_s=samples.dt_s,
+        points=samples.points,
+        record_length=samples.record_length,
+        trigger={name: trigger[name] for name in ("type", *active)},
+        raw=samples.raw,
+    )
+    return [
+        *(f"{line}'s label" for line in asked.lines if line not in labels),
+        *(f"the {pod} threshold" for pod in PODS if pod not in thresholds),
+        *(f"whether {n} is on" for n, read in settings.items() if read.enabled is None),
+    ]
 
 
 class _ScreenRead:
@@ -1076,23 +1294,39 @@ class _ScreenRead:
                 ctx.deadline = deadline
 
 
+@dataclass
+class _Waves:
+    """A record as fetched: each channel's waveform, the digital samples if lines were
+    asked for, and what couldn't be read of the lines' settings."""
+
+    channels: dict[str, Waveform] = field(default_factory=dict)
+    digital: DigitalSamples | None = None
+    unread: list[str] = field(default_factory=list)
+
+
 def _fetch(
     driver: ScopeDriver,
     ctx: SequenceContext,
     plan: _Transfer,
     stage: CaptureStaging,
     settings: dict,
-) -> dict[str, Waveform]:
-    waves = {}
+    lines: dict[str, LineSettings],
+) -> _Waves:
+    """Transfer and stage each channel, then the digital lines all at once."""
+    waves = _Waves()
     transfer = ctx if plan.screen_target is None else _ScreenRead(ctx)
-    for ch, channel in settings["channels"].items():
+
+    def check(what: str, seconds: float) -> None:
         _check_record(
             driver, ctx, plan.expected, after_lease_stop=plan.after_lease_stop
         )
-        if ctx.remaining_s() < 3 * plan.transfer_s + 2:
+        if ctx.remaining_s() < seconds + 2:
             raise ToolError(
-                f"not enough time left to fetch {ch} safely", unit=ctx.unit.name
+                f"not enough time left to fetch {what} safely", unit=ctx.unit.name
             )
+
+    for ch, channel in settings["channels"].items():
+        check(ch, 3 * plan.transfer_s)
         raw = driver.waveform_read(transfer, ch, width=plan.width)
         _check_record(driver, ctx, plan.expected)
         wf = driver.to_waveform(raw)
@@ -1102,11 +1336,11 @@ def _fetch(
             # The composition follows the live mode (Prog 2-126, B-2).
             # WFID can still describe a record from before a restore. Do
             # not keep a narrow transfer of an Average, or the converse.
-            composition = "COMPOSITE_YT" if plan.width == 1 else "SINGULAR_YT"
+            composition = "SINGULAR_YT" if plan.average else "COMPOSITE_YT"
             if wf.provenance["composition"] != composition:
                 raise ToolError(PANEL, unit=ctx.unit.name)
             description = wf.provenance["wfid"].rsplit(",", 1)[-1].strip()
-            other = "Average" if plan.width == 1 else "Sample"
+            other = "Sample" if plan.average else "Average"
             if description.lower() == f"{other.lower()} mode":
                 raise ToolError(
                     f"{ch}'s record says {other} but the current acquisition mode"
@@ -1126,7 +1360,17 @@ def _fetch(
             filter_hz=raw.filter_hz,
             settings=channel,
         )
-        waves[ch] = replace(wf, provenance=wf.provenance | {"settings": channel})
+        waves.channels[ch] = replace(
+            wf, provenance=wf.provenance | {"settings": channel}
+        )
+    if plan.asked.lines:
+        check("the digital lines", 3 * plan.lines_s + LINES_TRANSFER_S)
+        raw = driver.digital_read(transfer, plan.asked.lines)
+        _check_record(driver, ctx, plan.expected)
+        waves.digital = driver.to_digital(raw)
+        waves.unread = _store_lines(
+            stage, plan.asked, waves.digital, lines, settings["trigger"]
+        )
     # A RUN can leave the previous count visible for 0.46 s (bench 2026-12-13).
     driver.sleep(0.5)
     if (
@@ -1203,6 +1447,16 @@ def _cleanup(
                     driver.trigger_put_back(ctx, restore)
 
 
+def _turn_on(driver: ScopeDriver, ctx: SequenceContext, names: list[str]) -> None:
+    for name in names:
+        if name in _LINES:
+            read = driver.change_line(ctx, name, enabled=True)
+        else:
+            read = driver.channel_set(ctx, name, ChannelChange(enabled=True))
+        if read.enabled is not True:
+            raise ToolError(f"couldn't confirm {name} is on", unit=ctx.unit.name)
+
+
 def capture_new(
     driver: ScopeDriver,
     ctx: SequenceContext,
@@ -1213,9 +1467,9 @@ def capture_new(
     identity = ctx.unit.identity
     assert identity is not None
     plan = _preflight(driver, ctx, args, store)
-    # The family refuses unknown selection replies. Resolve every channel
+    # An unknown selection reply refuses. Resolve every channel and line
     # before the first enable so a later refusal leaves all of them alone.
-    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    turn_on = [name for name in plan.asked.names if not _is_on(driver, ctx, name)]
     original = driver.trigger_get(ctx).mode
     if original is None:
         raise ToolError(
@@ -1229,12 +1483,7 @@ def capture_new(
         before_stop = None
         seq = None
         try:
-            for ch in turn_on:
-                if (
-                    driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
-                    is not True
-                ):
-                    raise ToolError(f"couldn't confirm {ch} is on", unit=ctx.unit.name)
+            _turn_on(driver, ctx, turn_on)
             _stop(driver, ctx)
             restore = original
             if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
@@ -1249,7 +1498,7 @@ def capture_new(
                 plan.pretrigger_s,
                 earliest_s=plan.spans.earliest,
                 shortest_record_s=plan.spans.shortest,
-                average=plan.width == 2,
+                average=plan.average,
                 expected=plan.expected,
                 normal_set=True,
             )
@@ -1258,14 +1507,16 @@ def capture_new(
             waited = _wait(seq, plan)
             driver.completed_acquisition()
             taken = driver.services.wall()
-            settings = _settings(seq, plan, args.channels)
-            waves = _fetch(driver, ctx, plan, stage, settings)
+            settings = _settings(seq, plan)
+            lines = _line_settings(driver, ctx, plan.asked)
+            waves = _fetch(driver, ctx, plan, stage, settings, lines)
         finally:
             if ctx.wrote and ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, restore, seq, planned=plan.expected)
 
         return _publish(
             ctx,
+            store,
             plan,
             stage,
             before_stop,
@@ -1296,6 +1547,7 @@ def capture_on_screen(
             unit=unit,
             next_step="press Single or Stop, or take a new capture",
         )
+    asked = _asked(driver, ctx, args.channels)
     # NUMACq can lag both a completion and a stopped change (up to 1 s on
     # the bench, 2026-12-13), including our own trigger-mode put-back. Let
     # it settle before the first count, except immediately after a lease
@@ -1347,7 +1599,7 @@ def capture_on_screen(
 
     warning = screen_warning()
     channels = {}
-    for ch in args.channels:
+    for ch in asked.channels:
         channel = driver.channel_get(ctx, ch)
         if channel.enabled is None:
             raise ToolError(f"couldn't read whether {ch} is on", unit=unit)
@@ -1355,6 +1607,9 @@ def capture_on_screen(
             raise ToolError(f"{ch} is off, so its record can't be read", unit=unit)
         driver.check_restored_channel(ch)
         channels[ch] = asdict(channel)
+    lines = _line_settings(driver, ctx, asked)
+    for line in asked.lines:
+        driver.check_restored_channel(line)
     settings = {
         "trigger": asdict(driver.trigger_get(ctx)),
         "acquisition": asdict(acq),
@@ -1369,17 +1624,19 @@ def capture_on_screen(
         count,
         screen_target=target,
         after_lease_stop=after_lease_stop,
+        asked=asked,
     )
-    plan.check_space(store, len(channels))
-    ctx.deadline -= MAX_SECONDS - (5 + 3 * len(channels) * plan.transfer_s + 10)
+    plan.check_space(store, len(channels), digital_points=plan.line_points)
+    ctx.deadline -= MAX_SECONDS - (5 + 3 * plan.total_s + 10)
     taken = driver.services.wall()
     with store.stage() as stage:
-        waves = _fetch(driver, ctx, plan, stage, settings)
+        waves = _fetch(driver, ctx, plan, stage, settings, lines)
         if driver.stopped_single(ctx.unit.generation):
             driver.check_stop_reset(ctx)
             warning = screen_warning()
         return _publish(
             ctx,
+            store,
             plan,
             stage,
             None,
@@ -1396,12 +1653,63 @@ def capture_on_screen(
         )
 
 
+def _line_notes(
+    plan: _Transfer, waves: _Waves, trigger: dict, *, reused: bool
+) -> list[str]:
+    """What a reader of the lines' record needs to know, each once."""
+    digital = waves.digital
+    if digital is None:
+        return []
+    notes = []
+    if reused:
+        notes.append(LINES_REUSED_NOTE)
+    if plan.average:
+        notes.append(NOT_AVERAGED_NOTE)
+    for wf in waves.channels.values():
+        if (wf.codes.size, wf.dt) != (digital.points, digital.dt_s):
+            notes.append(
+                f"The digital lines have {digital.points} samples {digital.dt_s:g} s"
+                f" apart, and the channels have {wf.codes.size} samples {wf.dt:g} s"
+                " apart. Match them by time, never by sample number."
+            )
+            break
+    if trigger["type"] in ("pattern", "state", "logic"):
+        notes.append(LOGIC_NOTE)
+    if waves.unread:
+        notes.append(
+            f"Couldn't read {', '.join(waves.unread)}, so the capture leaves that out."
+        )
+    return notes
+
+
+def _digital_capture(
+    store: CaptureStore, record: CaptureRecord, samples: DigitalSamples
+) -> DigitalCapture:
+    import numpy as np
+
+    digital = record.digital
+    assert digital is not None
+    note = None
+    if digital.changes.state == "too busy":
+        note = (
+            f"The lines asked for change at {digital.changes.rows - 1} samples, too"
+            " often for a change list. digital.bin has every sample."
+        )
+    return DigitalCapture(
+        summary=digital_summary(np.frombuffer(samples.data, dtype="<u2"), digital),
+        changes=digital.changes,
+        note=note,
+        paths_on_beamfind=store.digital_paths(record.id, digital),
+    )
+
+
 def _publish(
     ctx: SequenceContext,
+    store: CaptureStore,
     plan: _Transfer,
     stage: CaptureStaging,
     before_stop: bool | None,
-    waves: dict[str, Waveform],
+    waves: _Waves,
     *,
     taken: float,
     session: str,
@@ -1425,13 +1733,14 @@ def _publish(
             unit=ctx.unit.name,
         )
     ctx.check_cancelled()
-    summaries = {ch: channel_summary(wf) for ch, wf in waves.items()}
-    previews = {ch: preview(wf) for ch, wf in waves.items()}
+    summaries = {ch: channel_summary(wf) for ch, wf in waves.channels.items()}
+    previews = {ch: preview(wf) for ch, wf in waves.channels.items()}
     notes = [] if label == "forced" else [PANEL_NOTE]
     if label == "reused":
         notes.insert(0, REUSED_NOTE)
     if note is not None:
         notes.append(note)
+    notes += _line_notes(plan, waves, settings["trigger"], reused=label == "reused")
     warnings = [] if warning is None else [warning]
     for ch, stats in summaries.items():
         if stats.clipped:
@@ -1449,7 +1758,7 @@ def _publish(
         bracket=bracket,
         stimulus=stimulus,
         numacq=plan.expected,
-        averages=settings["acquisition"]["averages"] if plan.width == 2 else None,
+        averages=settings["acquisition"]["averages"] if plan.average else None,
         settings=settings,
         notes=notes,
         warnings=warnings,
@@ -1462,6 +1771,7 @@ def _publish(
         channels_turned_on=turn_on,
         summaries=summaries,
         previews=previews,
+        digital=waves.digital and _digital_capture(store, record, waves.digital),
         settings=settings,
         bracket=bracket,
         stimulus=stimulus,
@@ -1490,9 +1800,10 @@ def _arm_plan(
         raise ToolError(
             "couldn't read the time per division and record length", unit=unit
         )
-    plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline)
-    store.check_space((points + 64 * 1024) * len(args.channels))
-    plan.check_fetch(unit, len(args.channels))
+    asked = _asked(driver, ctx, args.channels)
+    plan = _Plan(points, 1, 1, 10, False, _spans(base, unit), ctx.deadline, asked=asked)
+    plan.check_space(store, len(asked.channels), digital_points=plan.line_points)
+    plan.check_fetch(unit)
     # The arm's own wait must fit too: 5 s preparation, the pre-trigger fill
     # with its margin, 3 s for a slow display, the READY hold, and 5 s left.
     seconds = 5 + plan.pretrigger_s + 3 + HOLD_S + 5
@@ -1560,9 +1871,9 @@ def arm_new(
     went stops the scope and puts its trigger mode back."""
     unit = ctx.unit.name
     plan, mode, base = _arm_plan(driver, ctx, args, store)
-    # As capture_new: every channel resolved, and the mode and run state read,
-    # before the first write.
-    turn_on = [ch for ch in args.channels if driver.channel_on(ctx, ch) is False]
+    # As capture_new: every channel and line resolved, and the mode and run state
+    # read, before the first write.
+    turn_on = [name for name in plan.asked.names if not _is_on(driver, ctx, name)]
     original = driver.trigger_get(ctx).mode
     if original is None:
         raise ToolError("couldn't read the trigger mode before arming", unit=unit)
@@ -1572,14 +1883,12 @@ def arm_new(
     armed = False
     seq = None
     try:
-        for ch in turn_on:
-            if (
-                driver.channel_set(ctx, ch, ChannelChange(enabled=True)).enabled
-                is not True
-            ):
-                raise ToolError(f"couldn't confirm {ch} is on", unit=unit)
+        _turn_on(driver, ctx, turn_on)
         # What the fetch compares its record's settings with.
-        channels = {ch: asdict(driver.channel_get(ctx, ch)) for ch in args.channels}
+        channels = {
+            ch: asdict(driver.channel_get(ctx, ch)) for ch in plan.asked.channels
+        }
+        lines = _line_settings(driver, ctx, plan.asked)
         _stop(driver, ctx)
         restore = original
         if driver.trigger_set(ctx, TriggerChange(mode="normal")).mode != "normal":
@@ -1628,12 +1937,13 @@ def arm_new(
     pending = PendingArm(
         session_key=session_key,
         session_public_id=session_public_id,
-        channels=list(args.channels),
+        channels=list(plan.asked.names),
         trigger_mode_to_restore=original,
         settings_at_arm={
             "acquisition_mode": mode,
             "timebase": asdict(base),
             "channels": channels,
+            "lines": {line: lines[line] for line in plan.asked.lines},
         },
         armed_wall=armed_wall,
         generation=ctx.unit.generation,
@@ -1696,6 +2006,32 @@ def _check_unchanged(at_arm: dict, read: dict, unit: str) -> None:
                 f"{NOT_NEW}: {what}'s {', '.join(changed)} changed since the arm,"
                 " so the scope began another acquisition",
                 unit=unit,
+            )
+
+
+def _check_lines_unchanged(
+    at_arm: dict[str, LineSettings], read: dict[str, LineSettings], unit: str
+) -> None:
+    """The same for the digital lines, which _line_settings already read as on. A
+    label or threshold that can't be read shows no change, so it refuses nothing."""
+    for line, before in at_arm.items():
+        after = read[line]
+        changed = [
+            what
+            for what, was, now in (
+                ("label", before.label, after.label),
+                ("threshold", before.threshold_v, after.threshold_v),
+            )
+            if None not in (was, now) and was != now
+        ]
+        if changed:
+            raise ToolError(
+                f"{NOT_NEW}: {line}'s {' and '.join(changed)} changed since the arm,"
+                " so the panel was used while the scope waited",
+                unit=unit,
+                next_step=(
+                    "arm again, and leave the panel's settings alone until the fetch finishes"
+                ),
             )
 
 
@@ -1797,9 +2133,11 @@ def fetch_new(
             waited = ctx.clock() - started
             driver.completed_acquisition()
             taken = driver.services.wall()
-            settings = _settings(seq, plan, arm.channels)
+            settings = _settings(seq, plan)
+            lines = _line_settings(driver, ctx, plan.asked)
             _check_unchanged(arm.settings_at_arm, settings, unit)
-            waves = _fetch(driver, ctx, plan, stage, settings)
+            _check_lines_unchanged(arm.settings_at_arm["lines"], lines, unit)
+            waves = _fetch(driver, ctx, plan, stage, settings, lines)
         finally:
             if ctx.transport is not None and not ctx.transport.poisoned:
                 before_stop = _cleanup(driver, ctx, arm.trigger_mode_to_restore, seq)
@@ -1811,6 +2149,7 @@ def fetch_new(
         ]
         return _publish(
             ctx,
+            store,
             plan,
             stage,
             before_stop,

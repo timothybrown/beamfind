@@ -64,6 +64,7 @@ def test_mutant_a_and_the_scratch_mutants_are_kept():
         "SCOPE_WATCH_DONE",
         "SCOPE_COUNT_ZERO",
         "SCOPE_SELECT",
+        "SCOPE_SELECT_DIGITAL",
         "SCOPE_SAVE_FIRST",
         "SCOPE_REAUTHORIZE_IDENTITY",
         "SCOPE_DRAIN",

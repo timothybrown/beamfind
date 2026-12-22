@@ -197,8 +197,13 @@ async def test_trigger_field_sets_edge(bench, field, value):
     async with bench() as (client, sim, tap, *_rest):
         sim.trigger_type, sim.trigger_source = "VID", "CH1"
         result = await configure(client, trigger={field: value})
-        assert settings(tap.received)[0] == "TRIGger:A:TYPe EDGE"
-        assert result["trigger"]["type"]["accepted"] == "edge"
+        if field in ("mode", "holdoff_s"):
+            assert sim.trigger_type == "VID"
+            assert not any("TYPe" in w for w in settings(tap.received))
+            assert "type" not in result["trigger"]
+        else:
+            assert settings(tap.received)[0] == "TRIGger:A:TYPe EDGE"
+            assert result["trigger"]["type"]["accepted"] == "edge"
         assert result["trigger"][field]["accepted"] == (
             0.26 if field == "level_v" else value
         )
@@ -1466,3 +1471,355 @@ async def test_snapped_gain_reports_partial_change_without_offset(bench):
             "exceeds" in text
             and "Settings sent before the failure: CH1:PRObe:GAIN" in text
         )
+
+
+async def test_digital_thresholds_by_pod(bench):
+    async with bench() as (client, sim, tap, *_):
+        result = await configure(
+            client, digital={"thresholds": {"D0-D7": 2.51, "D8-D15": "ecl"}}
+        )
+        assert result["digital"]["thresholds"] == {
+            "D0-D7": {"requested": 2.51, "accepted": 2.52},
+            "D8-D15": {"requested": "ecl", "accepted": -1.3},
+        }
+        assert any("D0-D7" in note and "2.52" in note for note in result["notes"])
+        assert settings(tap.received) == [
+            "D0:THREshold 2.510000E+00",
+            "D8:THREshold -1.300000E+00",
+        ]
+        assert sim.lines["D7"].threshold == 2.52 and sim.lines["D15"].threshold == -1.3
+        await configure(client, digital={"thresholds": {"D8-D15": "ttl"}})
+        assert settings(tap.received)[-1] == "D8:THREshold 1.400000E+00"
+
+
+async def test_digital_limits_and_conflicts_precede_writes(bench):
+    async with bench() as (client, sim, tap, *_):
+        tap.received.clear()
+        for value in [-20.01, 20.01, True]:
+            await refused(
+                client,
+                channels={"CH1": CHANNEL},
+                digital={"thresholds": {"D0-D7": value}},
+            )
+        await refused(
+            client, channels={"CH1": CHANNEL}, trigger={"source": "D0", "level_v": -21}
+        )
+        args = {
+            "channels": {"CH1": CHANNEL},
+            "digital": {"thresholds": {"D8-D15": 1.4}},
+        }
+        assert "D8-D15" in await refused(
+            client, **args, trigger={"source": "D15", "level_v": 1.4}
+        )
+        assert not tap.received
+        sim.trigger_source = "D11"
+        assert "D8-D15" in await refused(client, **args, trigger={"level_v": 1.4})
+        await refused(client, channels={"CH1": CHANNEL}, trigger={"level_v": 21})
+        assert not settings(tap.received)
+
+
+async def test_digital_label_and_enable(bench):
+    async with bench() as (client, sim, tap, *_):
+        for label in ["L" * 31, "it's data", "", " "]:
+            result = await configure(
+                client, digital={"lines": {"D0": {"label": label, "enabled": True}}}
+            )
+            assert result["digital"]["lines"]["D0"] == {
+                "label": {"requested": label, "accepted": label},
+                "enabled": {"requested": True, "accepted": True},
+            }
+            assert sim.lines["D0"].on and not sim.running
+        assert "SELect:D0 ON" in tap.received
+        tap.received.clear()
+        for bad in ['a"b', "x" * 32, "x;y", "µ", "\x7f", "\n"]:
+            await refused(
+                client,
+                channels={"CH1": CHANNEL},
+                digital={"lines": {"D1": {"enabled": True}, "D2": {"label": bad}}},
+            )
+        assert not tap.received
+        tap.rewrite = lambda w: (lambda _: b"?\n") if w == "SELect:D0?" else None
+        result = await configure(client, digital={"lines": {"D0": {"enabled": False}}})
+        assert result["digital"]["lines"]["D0"]["enabled"]["accepted"] == "not read"
+
+
+@pytest.mark.parametrize("cancel", [{}, {"digital": None}])
+async def test_digital_with_stop_keeps_pending_arm(bench, cancel):
+    async with bench() as (client, sim, tap, app, _):
+        sim.trigger_source = "CH4"
+        armed = await client.call_tool("scope_arm", {"channels": ["CH4"]})
+        assert not armed.is_error, srv.text(armed)
+        driver = app.drivers["scope"]
+        pending = driver.pending_arm
+        assert pending is not None
+        tap.received.clear()
+        for digital in [{}, {"lines": {"D0": {"enabled": True}}}]:
+            assert "pending arm" in await refused(client, run=False, digital=digital)
+            assert driver.pending_arm is pending and sim.running
+        assert not settings(tap.received)
+        await configure(client, run=False, **cancel)
+        assert driver.pending_arm is None and not sim.running
+
+
+async def test_digital_edge_and_channel_write_order(bench):
+    async with bench() as (client, sim, tap, *_):
+        result = await configure(
+            client,
+            channels={"CH1": {"enabled": True}},
+            digital={
+                "thresholds": {"D0-D7": 1.2},
+                "lines": {"D8": {"enabled": True, "label": "clk"}},
+            },
+            trigger={"source": "D8", "slope": "falling", "level_v": 2.51},
+        )
+        assert settings(tap.received) == [
+            "SELect:CH1 ON",
+            "D0:THREshold 1.200000E+00",
+            'D8:LABel "clk"',
+            "SELect:D8 ON",
+            "TRIGger:A:TYPe EDGE",
+            "TRIGger:A:EDGE:SOUrce D8",
+            "TRIGger:A:EDGE:SLOpe FALL",
+            "TRIGger:A:LEVel:D8 2.510000E+00",
+        ]
+        assert result["trigger"]["source"]["accepted"] == "D8"
+        assert result["trigger"]["level_v"] == {"requested": 2.51, "accepted": 2.52}
+        assert any("D8-D15" in n and "eight" in n for n in result["notes"])
+        assert sim.lines["D15"].threshold == 2.52
+        result = await configure(client, trigger={"level_v": -1})
+        assert result["trigger"]["level_v"]["accepted"] == -1
+        assert sim.lines["D8"].threshold == -1
+        tap.after = lambda w: (
+            setattr(sim, "trigger_source", "CH2")
+            if w.startswith("TRIGger:A:LEVel:D8 ")
+            else None
+        )
+        result = await configure(client, trigger={"source": "D8", "level_v": 1})
+        assert result["trigger"]["level_v"]["accepted"] == "not read"
+
+
+async def test_digital_dpo_refusal_and_status(bench):
+    async with bench(model="DPO2024B") as (client, sim, tap, *_):
+        tap.received.clear()
+        for args in [
+            {"digital": {}},
+            {"digital": {"lines": {"D1": {"enabled": True}}}},
+            {"digital": {"thresholds": {"D0-D7": "ttl"}}},
+            {"trigger": {"source": "D8"}},
+            {"trigger": {"type": "pattern", "pattern": {"D0": "low"}}},
+        ]:
+            assert "DPO2024B" in await refused(
+                client, channels={"CH1": CHANNEL}, **args
+            )
+        assert not tap.received
+        sim.trigger_type = "LOG"
+        status = await read(client)
+        assert "digital" not in status and status["trigger"]["type"] == "logic"
+        assert not any(
+            "LOGI" in w or "DIGital" in w or ":D0" in w for w in tap.received
+        )
+
+
+@pytest.mark.parametrize("tool", ["scope_capture", "scope_arm"])
+@pytest.mark.parametrize("source", ["D0", "digital"])
+async def test_dpo_refuses_to_record_digital_lines(bench, tool, source):
+    async with bench(model="DPO2024B") as (client, _, tap, *_):
+        tap.received.clear()
+        result = await client.call_tool(tool, {"channels": ["CH4", source]})
+        assert result.is_error and "DPO2024B has no" in srv.text(result)
+        assert not tap.received
+
+
+LOGIC = "TRIGger:A:LOGIc:"
+LOGIC_START = ["TRIGger:A:TYPe LOGIC", LOGIC + "CLAss LOGIC", LOGIC + "FUNCtion AND"]
+PATTERN = {
+    "type": "pattern",
+    "pattern": {"D11": "low", "D8": "low"},
+    "when": {"longer_than_s": 0.0002},
+}
+STATE = {
+    "type": "state",
+    "pattern": {"D11": "low"},
+    "clock": {"line": "D8", "edge": "falling"},
+}
+UNVERIFIED = "this trigger type hasn't yet been seen to fire on this scope"
+
+
+def logic_inputs(low):
+    return [LOGIC + f"INPut:D{i} {'LOW' if i in low else 'X'}" for i in range(16)] + [
+        LOGIC + f"INPut:CH{i} X" for i in range(1, 5)
+    ]
+
+
+async def test_logic_pattern_then_state_and_edge(bench):
+    async with bench() as (client, sim, tap, *_):
+        sim.trigger_source = "D8"
+        result = await configure(client, trigger=PATTERN)
+        assert settings(tap.received) == LOGIC_START + logic_inputs({8, 11}) + [
+            LOGIC + "PATtern:WHEn MORETHAN",
+            LOGIC + "PATtern:DELTatime 2.000000E-04",
+            LOGIC + "INPut:CLOCk:SOUrce NONE",
+        ]
+        assert UNVERIFIED in result["notes"]
+        assert result["trigger"] == {
+            key: {"requested": val, "accepted": val}
+            for key, val in {
+                "type": "pattern",
+                "pattern": "D8=low D11=low",
+                "when": "longer_than 0.0002",
+            }.items()
+        }
+        for change in ({"mode": "normal"}, {"holdoff_s": 1e-6}):
+            await configure(client, trigger=change)
+            assert sim.trigger_type == "LOG" and sim.logic_when == "MORET"
+        tap.received.clear()
+        result = await configure(client, trigger=STATE)
+        assert settings(tap.received) == LOGIC_START + [
+            LOGIC + "PATtern:WHEn TRUE"
+        ] + logic_inputs({11}) + [
+            LOGIC + "INPut:CLOCk:EDGE FALL",
+            LOGIC + "INPut:CLOCk:SOUrce D8",
+        ]
+        assert UNVERIFIED in result["notes"]
+        assert result["trigger"] == {
+            key: {"requested": val, "accepted": val}
+            for key, val in {
+                "type": "state",
+                "pattern": "D11=low",
+                "clock": "D8 falling",
+            }.items()
+        }
+        assert (await configure(client, trigger={"level_v": 1}))["trigger"]["type"][
+            "accepted"
+        ] == "edge"
+        await configure(client, trigger=STATE)
+        assert (await configure(client, trigger={"source": "CH1"}))["trigger"]["type"][
+            "accepted"
+        ] == "edge"
+
+
+async def test_logic_limits_and_invalid_combinations(bench):
+    async with bench() as (client, _, tap, *_):
+        tap.received.clear()
+        for bad in [
+            PATTERN | {"when": {"longer_than_s": t}} for t in (1e-9, 4.01, True)
+        ] + [
+            PATTERN | {"source": "D0"},
+            PATTERN | {"clock": STATE["clock"]},
+            STATE | {"when": "true"},
+            STATE | {"pattern": {"D8": "high"}},
+            {"type": "state", "pattern": {"D1": "low"}},
+            {"type": "pattern"},
+            {"pattern": {"D0": "high"}},
+            {"type": "edge", "when": "true"},
+        ]:
+            await refused(client, channels={"CH1": CHANNEL}, trigger=bad)
+        assert not tap.received
+        for sec in (2e-9, 4):
+            result = await configure(
+                client, trigger=PATTERN | {"when": {"shorter_than_s": sec}}
+            )
+            value = f"shorter_than {sec}"
+            assert result["trigger"]["when"] == {"requested": value, "accepted": value}
+
+
+@pytest.mark.parametrize(
+    "field,value,setting",
+    [
+        ("logic_class", "SETH", "class"),
+        ("logic_function", "OR", "function"),
+        ("CH2", "HIGH", "CH2"),
+        ("logic_when", "LESST", "condition"),
+        ("D8", "HIGH", "D8"),
+        ("D15", "LOW", "D15"),
+        ("D11", "HIGH", "D11"),
+        ("logic_clock", "NON", "clock source"),
+        ("logic_edge", "RIS", "clock edge"),
+        ("trigger_type", "EDG", "type"),
+    ],
+)
+async def test_logic_panel_change_refused_before_run(bench, field, value, setting):
+    async with bench() as (client, sim, tap, *_):
+
+        def panel(wire):
+            if wire == LOGIC + "INPut:CLOCk:SOUrce D8":
+                if field.startswith("D"):
+                    sim.logic_inputs[field] = value
+                elif field == "CH2":
+                    sim.logic_channels[field] = value
+                else:
+                    setattr(sim, field, value)
+
+        tap.after = panel
+        text = await refused(client, trigger=STATE, run=True)
+        assert f"{setting} setting: the scope reported {value}" in text
+        assert not sim.running and "ACQuire:STATE RUN" not in tap.received
+
+
+async def test_logic_limit_readback_mismatch(bench):
+    async with bench() as (client, _, tap, *_):
+        tap.rewrite = lambda w: (
+            (lambda _: b"5.0000E-3\n") if w == LOGIC + "PATtern:DELTatime?" else None
+        )
+        text = await refused(client, trigger=PATTERN, run=True)
+        assert "0.005" in text and "0.0002" in text
+        assert "ACQuire:STATE RUN" not in tap.received
+
+
+@pytest.mark.parametrize(
+    "condition,seconds,accepted",
+    [
+        ("longer_than", 8.680556e-6, 8.6806e-6),
+        ("longer_than", 0.00123456, 0.0012346),
+        ("shorter_than", 1 / 3, 0.3333333),
+    ],
+)
+async def test_logic_rounded_pattern_limit(bench, condition, seconds, accepted):
+    async with bench() as (client, sim, *_):
+        trigger = PATTERN | {"when": {condition + "_s": seconds}}
+        out = await configure(client, trigger=trigger, run=True)
+        assert sim.running
+        assert out["trigger"]["when"] == {
+            "requested": f"{condition} {seconds}",
+            "accepted": f"{condition} {accepted}",
+        }
+        assert any(str(accepted) in n and str(seconds) in n for n in out["notes"])
+
+
+@pytest.mark.parametrize("trigger", [PATTERN, STATE])
+async def test_logic_rounded_holdoff(bench, trigger):
+    async with bench() as (client, sim, *_):
+        out = await configure(
+            client, trigger=trigger | {"holdoff_s": 0.00123456}, run=True
+        )
+        assert sim.running
+        assert out["trigger"]["holdoff_s"] == {
+            "requested": 0.00123456,
+            "accepted": 0.0012346,
+        }
+        assert any("holdoff" in n and "0.0012346" in n for n in out["notes"])
+
+
+async def test_logic_step_and_wrong_condition(bench):
+    async with bench() as (client, sim, tap, *_):
+        replies = {
+            LOGIC + "PATtern:DELTatime?": b"200.1000E-6\n",
+            "TRIGger:A:HOLDoff:TIMe?": b"199.9000E-6\n",
+        }
+        tap.rewrite = lambda w: (lambda _: replies[w]) if w in replies else None
+        trigger = PATTERN | {"holdoff_s": 0.0002}
+        out = await configure(client, trigger=trigger)
+        assert out["trigger"]["when"]["accepted"] == "longer_than 0.0002001"
+        assert out["trigger"]["holdoff_s"]["accepted"] == 0.0001999
+        assert any("0.0002001" in n for n in out["notes"])
+        assert any("0.0001999" in n for n in out["notes"])
+        replies[LOGIC + "PATtern:WHEn?"] = b"LESST\n"
+        assert "condition setting: the scope reported LESST" in await refused(
+            client, trigger=trigger, run=True
+        )
+        del replies[LOGIC + "PATtern:WHEn?"]
+        replies["TRIGger:A:HOLDoff:TIMe?"] = b"5.0000E-3\n"
+        assert "holdoff" in await refused(client, trigger=trigger, run=True)
+        assert not sim.running and "ACQuire:STATE RUN" not in tap.received
+        edge = await configure(client, trigger={"type": "edge", "holdoff_s": 0.0002})
+        assert edge["trigger"]["holdoff_s"]["accepted"] == 0.005

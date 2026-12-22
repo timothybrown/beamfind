@@ -92,6 +92,7 @@ class Command:
     pattern: str
     set: Handler | None
     query: Handler | None
+    replay_only: bool = False
 
     @property
     def nodes(self) -> tuple[Node, ...]:
@@ -99,12 +100,16 @@ class Command:
 
 
 def _c(
-    pattern: str, on_set: str | Handler | None, on_query: str | Handler | None
+    pattern: str,
+    on_set: str | Handler | None,
+    on_query: str | Handler | None,
+    *,
+    replay_only: bool = False,
 ) -> Command:
     def handler(given: str | Handler | None) -> Handler | None:
         return (given,) if isinstance(given, str) else given
 
-    return Command(pattern, handler(on_set), handler(on_query))
+    return Command(pattern, handler(on_set), handler(on_query), replay_only)
 
 
 COMMON = {
@@ -157,6 +162,8 @@ TABLE = [
     _c("CH<x>:PRObe:GAIN", "_set_gain", "_gain"),
     _c("CH<x>:PRObe:ID:TYPE", None, "_probe_type"),
     _c("CH<x>:SCAle", "_set_scale", "_scale"),
+    _c("D<x>:LABel", "_set_digital_label", "_digital_label"),
+    _c("D<x>:THREshold", "_set_threshold", "_threshold"),
     _c("DATa:COMPosition", "_set_composition", "_composition"),
     _c("DATa:COMPosition:AVAILable", None, "_available"),
     _c("DATa:ENCdg", "_set_encoding", "_encoding"),
@@ -170,17 +177,50 @@ TABLE = [
     _c("HEADer", "_set_header", "_header"),
     _c("HORizontal:DELay:MODe", "_set_delay_mode", "_delay_mode"),
     _c("HORizontal:DELay:TIMe", "_set_delay_time", "_delay_time"),
+    _c("HORizontal:DIGital:RECOrdlength:MAIN", None, "_digital_length"),
+    _c("HORizontal:DIGital:SAMPLERate:MAIN", None, "_digital_rate"),
     _c("HORizontal:RECOrdlength", "_set_record_length", "_record_length"),
     _c("HORizontal:SCAle", "_set_time_scale", "_time_scale"),
     _c("LOCk", "_set_lock", "_lock"),
     _c("SAVe:IMAGe:FILEFormat", "_set_image_format", "_image_format"),
     _c("SELect:CH<x>", "_set_select", "_select"),
+    _c("SELect:CONTROl", "_set_control", "_control"),
+    _c("SELect:D<x>", "_set_line", "_line"),
     _c("SET", None, "_learn"),
     _c("TRIGger", "_set_trigger", None),
     _c("TRIGger:A:EDGE:SLOpe", "_set_slope", "_slope"),
     _c("TRIGger:A:EDGE:SOUrce", "_set_trigger_source", "_trigger_source"),
     _c("TRIGger:A:HOLDoff:TIMe", "_set_holdoff", "_holdoff"),
+    _c("TRIGger:A:LEVel", None, "_source_level"),
     _c("TRIGger:A:LEVel:CH<x>", "_set_level", "_level"),
+    _c("TRIGger:A:LEVel:D<x>", "_set_threshold", "_threshold"),
+    # The bench (2026-12-21) saw these aliases only in the learn string.
+    _c("TRIGger:A:LOW:D<x>", "_set_threshold", None, replay_only=True),
+    _c("TRIGger:A:SETH:THR:D<x>", "_set_threshold", None, replay_only=True),
+    _c("TRIGger:A:LOGIc:THReshold:D<x>", "_set_threshold", "_threshold"),
+    _c(
+        "TRIGger:A:LOGIc:CLAss",
+        ("_set_logic_constant", "LOGIC"),
+        ("_logic_constant", "LOGIC"),
+    ),
+    _c(
+        "TRIGger:A:LOGIc:FUNCtion",
+        ("_set_logic_constant", "AND"),
+        ("_logic_constant", "AND"),
+    ),
+    _c(
+        "TRIGger:A:LOGIc:INPut:CH<x>",
+        ("_set_logic_constant", "X"),
+        ("_logic_constant", "X"),
+    ),
+    _c("TRIGger:A:LOGIc:INPut:D<x>", "_set_logic_input", "_logic_input"),
+    _c("TRIGger:A:LOGIc:INPut:CLOCk:SOUrce", "_set_clock_source", "_clock_source"),
+    _c("TRIGger:A:LOGIc:INPut:CLOCk:EDGE", "_set_clock_edge", "_clock_edge"),
+    _c("TRIGger:A:LOGIc:PATtern:WHEn", "_set_when", "_when"),
+    *(
+        _c(f"TRIGger:A:LOGIc:PATtern:{path}", "_set_logic_time", "_logic_time")
+        for path in ("DELTatime", "WHEn:LESSLimit", "WHEn:MORELimit")
+    ),
     _c("TRIGger:A:MODe", "_set_trigger_mode", "_trigger_mode"),
     _c("TRIGger:A:TYPe", "_set_trigger_type", "_trigger_type"),
     _c("TRIGger:STATE", None, "_trigger_state"),
@@ -289,6 +329,10 @@ class Call:
     @property
     def channel(self) -> str:
         return f"CH{self.suffix}"
+
+    @property
+    def line(self) -> str:
+        return f"D{self.suffix}"
 
     def refuse(self, code: int, message: str) -> Refused:
         return Refused(code, f"{message}; {self.header}")

@@ -5,6 +5,7 @@ import logging
 import shutil
 import threading
 from contextlib import asynccontextmanager
+from functools import partial
 from types import SimpleNamespace
 
 import pytest
@@ -18,6 +19,7 @@ from beamfind.config import BenchConfig
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.scope import captures
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.tek_mso2000 import LINE, Signal, SimMSO2000
 from beamfind.workers import Authority, Health
@@ -30,6 +32,7 @@ COUNT = "ACQuire:NUMACq?"
 TRIGGER = "TRIGger:STATE?"
 FORCE = "TRIGger FORCE"
 WAVE = "WAVFrm?"
+LINES = [f"D{n}" for n in range(16)]
 FORCING = {"timeout_s": 0, "if_no_trigger": "force"}
 NOT_NEW = "can't tell this record is new"
 PANEL = "the panel was used during the fetch"
@@ -97,6 +100,16 @@ class Rig:
         self.sim.time_scale = 0.001
         self.sim.acq_mode = "AVE"
         self.sim.num_avg = n
+
+    def digital(self, *lines):
+        """Turn these lines on. Every line stays low but D0, which rises 1000
+        samples after READY and triggers, and D9, which rises 500 samples later."""
+        for name, line in self.sim.lines.items():
+            line.on = name in lines
+            self.sim.set_digital_signal(name, ())
+        self.sim.set_digital_signal("D0", ((1000, 3.3),))
+        self.sim.set_digital_signal("D9", ((1500, 3.3),))
+        self.sim.trigger_source = "D0"
 
 
 @pytest.fixture
@@ -168,6 +181,12 @@ async def test_capture_triggered_on_line(bench):
         {"timeout_s": -1},
         {"timeout_s": True},
         {"record": "on_screen", "timeout_s": 10},
+        {"channels": ["D0", "D0"]},
+        {"channels": ["digital", "digital"]},
+        {"channels": ["digital", "D0"]},
+        {"channels": ["D16"]},
+        # Twenty names are every input there is.
+        {"channels": ["CH1", "CH2", "CH3", "CH4", *LINES, "digital"]},
     ],
 )
 async def test_local_refusal_sends_nothing(bench, args):
@@ -1081,3 +1100,284 @@ async def test_average_progress_preserves_transfer_time_at_the_ceiling(bench):
         assert 90 < r.clock.now - start < 120 - 3 * 4 * 250000 / 505000
         assert WAVE not in r.sent
         r.stopped()
+
+
+# --- The digital lines ----------------------------------------------------------------
+
+# The observer's oracle compares every published word, time and line with the
+# simulator's own record, so these tests check what the result says about them.
+
+LOGIC_NOTE = "this trigger type hasn't yet been seen to fire on this scope"
+NOT_AVERAGED = "The digital lines aren't averaged"
+OWN_TIMES = "Match them by time, never by sample number"
+
+
+@pytest.mark.parametrize(
+    ("trigger", "read"),
+    [
+        (
+            {"source": "D9", "slope": "rising"},
+            {"type": "edge", "source": "D9", "slope": "rising"},
+        ),
+        (
+            {"type": "pattern", "pattern": {"D9": "low", "D0": "high"}},
+            {"type": "pattern", "pattern": "D0=high D9=low", "when": "true"},
+        ),
+        (
+            {
+                "type": "state",
+                "pattern": {"D9": "low"},
+                "clock": {"line": "D0", "edge": "rising"},
+            },
+            {"type": "state", "pattern": "D9=low", "clock": "D0 rising"},
+        ),
+    ],
+    ids=["edge", "pattern", "state"],
+)
+async def test_capture_lines_alone_under_each_trigger(bench, trigger, read):
+    async with bench() as r:
+        r.digital("D9", "D0")
+        r.sim.channels["CH4"].on = False
+        result = await r.client.call_tool("scope_configure", {"trigger": trigger})
+        r.observer.check({"trigger": trigger}, result, "scope_configure")
+        assert not result.is_error, srv.text(result)
+        if "type" in trigger:
+            r.sim.script_logic_trigger(1000)
+        data = await r.call(channels=["D9", "D0"])
+        assert data["trigger"] == "triggered" and data["summaries"] == {}
+        digital = r.store.get(data["capture_id"]).digital
+        assert digital.trigger == read
+        assert digital.lines.asked == ("D9", "D0") and digital.lines.on == ("D0", "D9")
+        assert data["notes"].count(LOGIC_NOTE) == ("type" in trigger)
+        assert r.sent.count(WAVE) == 1 and "DATa:SOUrce DIGITAL" in r.sent
+        r.stopped()
+
+
+async def test_digital_result_has_the_summary_and_the_files(bench):
+    async with bench() as r:
+        r.digital("D0", "D9")
+        r.sim.lines["D0"].label = "DIO1"
+        data = await r.call(channels=["D0", "D9"])
+        digital = data["digital"]
+        folder = r.store.root.absolute() / data["capture_id"]
+        assert digital["paths_on_beamfind"] == {
+            "samples": str(folder / "digital.bin"),
+            "changes": str(folder / "digital-changes.csv"),
+        }
+        assert digital["changes"] == {"state": "written", "rows": 3}
+        summary = digital["summary"]
+        assert (summary["points"], summary["t0_s"], summary["dt_s"]) == (
+            125000,
+            -0.2,
+            3.2e-6,
+        )
+        assert [
+            (line["line"], line["label"], line["transitions"])
+            for line in digital["summary"]["lines"]
+        ] == [("D0", "DIO1", 1), ("D9", "", 1)]
+        # D0 at the trigger, then D9 500 samples later: each in its own pod.
+        assert digital["summary"]["first_changes"] == [
+            {"index": 62500, "time_s": 0.0, "word": "0x0001", "changed": "0x0001"},
+            {"index": 63000, "time_s": 0.0016, "word": "0x0201", "changed": "0x0200"},
+        ]
+
+
+@pytest.mark.parametrize("average", [False, True])
+async def test_lines_and_channels_keep_their_own_times(bench, average):
+    # With both pods on at 10 us/div the lines have half as many samples.
+    async with bench() as r:
+        r.digital("D0", "D9")
+        if average:
+            r.average()
+        r.sim.time_scale = 10e-6
+        data = await r.call(channels=["D0", "CH4", "D9"])
+        channel, lines = data["summaries"]["CH4"], data["digital"]["summary"]
+        assert (channel["points"], channel["dt"]) == (100_000, 1e-9)
+        assert (lines["points"], lines["dt_s"]) == (50_000, 2e-9)
+        assert lines["first_changes"][0]["time_s"] == 0
+        record = r.store.get(data["capture_id"])
+        assert record.channels["CH4"].dtype == (">i2" if average else "int8")
+        assert record.digital.raw["BYT_NR"] == "4"
+        notes = " ".join(data["notes"])
+        assert notes.count(OWN_TIMES) == 1
+        assert notes.count(NOT_AVERAGED) == average
+        assert [w.detail["source"] for w in r.events("waveform")] == ["CH4", "DIG"]
+
+
+async def test_capture_turns_on_the_lines_it_names(bench):
+    async with bench() as r:
+        r.digital("D9")
+        data = await r.call(channels=["D0", "CH1", "D9"])
+        assert data["channels_turned_on"] == ["D0", "CH1"]
+        enabled = [c for c in r.sent if c.startswith("SELect:") and "?" not in c]
+        assert enabled == ["SELect:D0 ON", "SELect:CH1 ON"]
+        assert r.sent.index("SELect:CH1 ON") < r.sent.index(RUN)
+
+
+@pytest.mark.parametrize(
+    ("on", "garbled", "names", "refusal"),
+    [
+        (["D9"], "SELect:D0?", ["D9", "D0", "D1"], "couldn't read whether D0 is on"),
+        (["D9"], "SELect:D5?", ["digital"], "couldn't read whether D5 is on"),
+        ([], None, ["digital", "CH1"], "no digital line is on"),
+    ],
+)
+async def test_lines_that_cant_be_settled_change_nothing(
+    bench, on, garbled, names, refusal
+):
+    async with bench() as r:
+        r.digital(*on)
+        r.reply(garbled, b"?")
+        await r.call(channels=names, refusal=refusal)
+        r.unchanged()
+
+
+async def test_a_busy_record_says_it_has_no_change_list(bench):
+    async with bench() as r:
+        r.sim.lines["D0"].on = r.sim.lines["D1"].on = True  # square waves
+        r.sim.trigger_source = "D0"
+        r.sim.record_length = 1_000_000
+        digital = (await r.call(channels=["D0", "D1"]))["digital"]
+        assert digital["changes"]["state"] == "too busy"
+        assert "too often for a change list" in digital["note"]
+        assert "digital.bin has every sample" in digital["note"]
+        assert digital["paths_on_beamfind"]["changes"] is None
+
+
+LIMIT = "over the 120 s limit"
+ALL = ["CH1", "CH2", "CH3", "CH4", *LINES]
+
+
+@pytest.mark.parametrize(
+    ("names", "averages", "timeout", "refusal"),
+    [
+        (LINES, None, 60, "no trigger in 60 s"),  # one transfer, not sixteen
+        (ALL, None, 40, "no trigger in 40 s"),
+        (ALL, None, 41, LIMIT),
+        (ALL, 64, None, LIMIT),
+    ],
+)
+async def test_the_lines_count_as_one_transfer_in_the_time_limit(
+    bench, names, averages, timeout, refusal
+):
+    # A capture that fits is admitted, and then its trigger never comes.
+    async with bench() as r:
+        if averages:
+            r.average(averages)
+        r.sim.time_scale = 0.001
+        r.sim.record_length = 1_000_000
+        r.quiet()
+        message = await r.call(channels=names, timeout_s=timeout, refusal=refusal)
+        if refusal == LIMIT:
+            width = 2 if averages else 1
+            assert f"1250000 points × {width} bytes × 4 channels" in message
+            assert "1250000 points × 4 bytes for the digital lines" in message
+            r.unchanged()
+
+
+@pytest.mark.parametrize("tool", ["scope_capture", "scope_arm", "on_screen"])
+async def test_the_disk_check_counts_the_lines_once(bench, monkeypatch, tool):
+    async with bench() as r:
+        r.digital("D0", "D9")
+        r.sim.acquire()
+        sizes = []
+
+        def full(size):
+            sizes.append(size)
+            raise OSError("full")
+
+        monkeypatch.setattr(r.store, "check_space", full)
+        args = {"channels": ["D0", "CH4", "D9"]}
+        if tool == "on_screen":
+            tool, args["record"] = "scope_capture", "on_screen"
+        result = await r.client.call_tool(tool, args)
+        assert result.is_error and "full" in srv.text(result)
+        points = 1_250_000 if "record" in args else 125_000
+        # The channel's codes, the lines' words and the longest change list.
+        assert sizes == [points + 65536 + 2 * points + 250_000 * 48]
+
+
+@pytest.mark.parametrize(
+    ("fault", "refusal"),
+    [
+        ("line_off", "D9 read as off before the record's length was read"),
+        ("panel_run", PANEL),
+        ("garbled", "wasn't in WAVFrm?'s form"),
+        ("late", "not enough time left to fetch the digital lines safely"),
+        ("disk", "capture store failure"),
+    ],
+)
+async def test_a_failed_digital_transfer_keeps_nothing(
+    bench, monkeypatch, fault, refusal
+):
+    # CH4's transfer is done and staged by then.
+    async with bench() as r:
+        r.digital("D0", "D9")
+
+        def digital():
+            return "DATa:SOUrce DIGITAL" in r.sent
+
+        if fault == "line_off":
+            off = partial(r.sim.turn, "SELect:D9", "OFF")
+            r.after("DATa:STARt 1", off, when=digital)
+        elif fault == "panel_run":
+            r.after(WAVE, r.sim.press_run, when=digital)
+        elif fault == "garbled":
+            r.reply(WAVE, b"unparseable", when=digital)
+        elif fault == "late":
+            r.after(COUNT, lambda: r.clock.sleep(25), when=lambda: WAVE in r.sent)
+        else:
+
+            def full(*args, **kwargs):
+                raise OSError("full")
+
+            monkeypatch.setattr(captures.CaptureStaging, "add_digital", full)
+        await r.call(channels=["CH4", "D0", "D9"], refusal=refusal)
+        assert r.events("waveform")[0].detail["source"] == "CH4"
+        assert r.store.list() == []
+        assert not r.sim.running
+
+
+async def test_an_unread_label_or_threshold_is_left_out_with_a_note(bench):
+    async with bench() as r:
+        r.digital("D0", "D9")
+        unread = {"D9:LABel?", *(f"{line}:THREshold?" for line in LINES[8:])}
+        r.tap.rewrite = lambda c: (lambda _: b"?\n") if c in unread else None
+        data = await r.call(channels=["D0", "D9"])
+        digital = r.store.get(data["capture_id"]).digital
+        assert digital.labels == {"D0": ""}
+        assert digital.thresholds_v == {"D0-D7": 1.4}
+        [note] = [n for n in data["notes"] if n.startswith("Couldn't read")]
+        assert "D9's label" in note and "the D8-D15 threshold" in note
+
+
+async def test_a_logic_trigger_leaves_time_for_every_transfer(bench):
+    # Its settings add about 100 queries. At 20 ms each, more than the bench took,
+    # a capture that also turns all sixteen lines on must fit its own budget.
+    async with bench() as r:
+        r.digital()
+        r.sim.trigger_type = "LOG"
+        r.sim.logic_inputs["D0"] = "HIGH"
+        r.sim.time_scale = 0.001
+        r.sim.script_logic_trigger(round(9.5 / 8e-8))  # just inside the timeout
+        r.tap.before = lambda command: r.clock.sleep(0.02)
+        data = await r.call(channels=ALL)
+        assert data["channels_turned_on"] == [*ALL[:3], *LINES]
+        assert LOGIC_NOTE in data["notes"]
+        assert r.sent.count("TRIGger:A:LOGIc:INPut:D0?") == 4
+
+
+async def test_no_reply_to_a_poll_ends_a_digital_capture_unsent(bench):
+    async with bench(reauthorize_recovers=False) as r:
+        r.digital("D0")
+        r.tap.drop = lambda command: command == TRIGGER and RUN in r.sent
+        result = await r.client.call_tool("scope_capture", {"channels": ["D0"]})
+        assert result.is_error
+        # Then only the probe of the re-authorized link.
+        assert r.sent[r.sent.index(TRIGGER) + 1 :] == ["*IDN?"]
+        assert len(r.events("reauthorize")) == 1
+        assert r.store.list() == []
+        # What the user must do, and what it costs.
+        message = srv.text(result)
+        assert "power-cycle the scope" in message
+        assert "loses the record on screen" in message and "settings" in message

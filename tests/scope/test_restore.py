@@ -8,6 +8,7 @@ the server sends and reads, not what the scope does with it.
 """
 
 import json
+import re
 
 import pytest
 import scope.bench as bench_module
@@ -18,6 +19,7 @@ from scope.conformance import SERIAL, DeviceTap, scope_unit
 
 from beamfind.app import App
 from beamfind.config import BenchConfig
+from beamfind.instruments.base import ToolError
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
 from beamfind.journal import AUDIT as AUDIT_FILE
 from beamfind.journal import JournalError
@@ -613,8 +615,8 @@ async def test_a_setting_unread_before_or_on_both_sides_says_so(bench, side):
         ], out["changed"]
 
 
-# An edge trigger's level is a channel's (TRIGger:A:LEVel:CH<x>): on LINE, AUX or
-# a digital source no level applies. It is listed only where it applies on one
+# An edge trigger's level belongs to a channel or digital pod. On LINE
+# no level applies. It is listed only where it applies on one
 # side ("doesn't apply" on the other), and is never "not read" for not applying.
 DOESNT_APPLY = "doesn't apply"
 
@@ -1173,3 +1175,144 @@ async def test_restore_uses_the_actual_digits_either_side_of_a_power(bench, sign
                 )
                 out = await restored(client, target)
                 assert any("CH1 offset" in n for n in out["notes"]) == expected
+
+
+async def test_digital_restore_changes_in_both_directions(bench):
+    async with bench() as (client, sim, _tap, app, _):
+        edge = await snapshot(client)
+        sim.trigger_type = "LOG"
+        sim.logic_inputs["D11"] = "LOW"
+        sim.lines["D11"].on = True
+        sim.lines["D11"].label = "data"
+        sim.turn("D8:THRE", "2")
+        first = await restored(client, edge)
+        second = await restored(client, first["replaced"]["id"])
+        for out, side in [(first, "before"), (second, "after")]:
+            fields = {v["setting"]: v[side] for v in out["changed"]}
+            assert fields["trigger.type"] == "pattern"
+            assert fields["trigger.pattern"] == "D11=low"
+            assert fields["trigger.when"] == "true"
+            assert fields["D11.enabled"] is True and fields["D11.label"] == "data"
+            assert fields["D11.threshold_v"] == 2
+            assert "trigger.clock" not in fields
+            assert not any("clock source" in n for n in out["notes"])
+        assert any("hasn't yet been seen to fire" in n for n in second["notes"])
+        driver = app.drivers["scope"]
+        with pytest.raises(ToolError, match="turned on D11"):
+            driver.check_restored_channel("D11")
+        driver.check_restored_channel("D10")
+
+
+async def test_logic_restore_warns_about_lost_clock_without_rewriting(bench):
+    async with bench() as (client, sim, _tap, _app, _):
+        sim.trigger_type = "LOG"
+        sim.logic_clock = "D8"
+        sim.logic_inputs["D11"] = "HIGH"
+        saved = await snapshot(client)
+        out = await restored(client, saved)
+        assert sim.logic_clock == "NON"
+        assert any(
+            "clock source" in n and "D8" in n and "NONE" in n for n in out["notes"]
+        )
+        assert {
+            "setting": "trigger.clock",
+            "before": "D8 rising",
+            "after": DOESNT_APPLY,
+        } in out["changed"]
+
+
+async def test_restore_identifies_inactive_logic_clock(bench):
+    async with bench() as (client, sim, *_):
+        sim.trigger_type = "EDG"
+        sim.logic_clock = "D8"
+        saved = await snapshot(client)
+        out = await restored(client, saved)
+        assert sim.trigger_type == "EDG" and sim.logic_clock == "NON"
+        warning = next(n for n in out["notes"] if "clock source" in n)
+        assert "D8" in warning and "NONE" in warning
+        assert "inactive" in warning and "edge" in warning
+
+
+async def test_logic_restore_with_unsupported_readback(bench):
+    async with bench() as (client, sim, tap, _app, _):
+        sim.trigger_type = "LOG"
+        sim.logic_inputs["D0"] = "HIGH"
+        saved = await snapshot(client)
+        sim.trigger_type = "EDG"
+        supported = await restored(client, saved)
+        assert {
+            "setting": "trigger.type",
+            "before": "edge",
+            "after": "pattern",
+        } in supported["changed"]
+        assert {
+            "setting": "trigger.pattern",
+            "before": DOESNT_APPLY,
+            "after": "D0=high",
+        } in supported["changed"]
+        sim.trigger_type = "EDG"
+
+        def panel(wire):
+            if wire.startswith("*RST"):
+                sim.logic_function = "OR"
+
+        tap.after = panel
+        out = await restored(client, saved)
+        assert {"setting": "trigger.type", "before": "edge", "after": "logic"} in out[
+            "changed"
+        ]
+        assert not any(c["after"] in ("pattern", "state") for c in out["changed"])
+
+
+async def test_digital_restore_unread_edge_level(bench):
+    async with bench() as (client, sim, tap, _app, _):
+        sim.trigger_source = "D8"
+        saved = await snapshot(client)
+        tap.rewrite = lambda w: (
+            (lambda _: b"?\n") if w == "TRIGger:A:LEVel:D8?" else None
+        )
+        out = await restored(client, saved)
+        assert {
+            "setting": "trigger.level_v",
+            "before": "not read",
+            "after": "not read",
+        } in out["changed"]
+
+
+@pytest.mark.parametrize("active", [True, False])
+async def test_dpo_restores_own_analog_logic_setup(bench, active):
+    async with bench(model="DPO2024B") as (client, sim, tap, _app, _):
+        sim.trigger_type = "LOG" if active else "EDG"
+        # A saved edge setup can include inactive analog logic (Prog 2-289).
+        inactive = b";:TRIG:A:LOGI:CLA LOGIC;FUNC AND;:TRIG:A:LOGI:INP:CH1 X"
+        if not active:
+            # The DPO simulator doesn't model these saved settings. Model
+            # their round trip behind the tap, which sees the complete write.
+            class AnalogLogicSetup(DeviceTap):
+                def handle(self, message):
+                    if message.startswith(b"*RST"):
+                        assert message.endswith(inactive + b"\n")
+                        message = message.removesuffix(inactive + b"\n") + b"\n"
+                    super().handle(message)
+
+            tap.device = AnalogLogicSetup(sim)
+            tap.rewrite = lambda w: (
+                (lambda data: data.rstrip() + inactive + b"\n") if w == SAVE else None
+            )
+        saved = await snapshot(client)
+        tap.rewrite = None
+        sim.trigger_type = "EDG" if active else "LOG"
+        out = await restored(client, saved)
+        assert sim.trigger_type == ("LOG" if active else "EDG")
+        assert not any("Undefined header" in note for note in out["notes"]), out[
+            "notes"
+        ]
+        assert {
+            "setting": "trigger.type",
+            "before": "edge" if active else "logic",
+            "after": "logic" if active else "edge",
+        } in out["changed"]
+        if not active:
+            assert any(w.endswith(inactive.decode()) for w in tap.received)
+        queries = [w for w in tap.received if w.endswith("?")]
+        assert not any(re.search(r"LOGI|DIGital|\bD\d+\b", w) for w in queries)
