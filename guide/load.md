@@ -24,7 +24,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 
 **Learn this before you turn anything on. On/Off is a toggle: pressed while the input is off, it turns it on.** SHIFT alone doesn't switch the input.
 
-**To stop an OWON OEL15, OEL30 or OEL60 load. Not sure? Disconnect the source,** or switch the load off, which stopped the current on the OEL1520 we tested. Otherwise:<br>
+**To stop an OWON OEL15, OEL30 or OEL60 load. Not sure? Disconnect the source,** or switch the load off, which stopped the current on the OEL1520 we tested. If you only disconnect the source, the input stays on, and draws again as soon as the source comes back. Otherwise:<br>
 **1.** Look for the lock icon on the screen. If it shows, press **SHIFT**, then **On/Off**, to unlock the panel. If it doesn't, skip this: SHIFT then On/Off would lock the panel.<br>
 **2.** Press **On/Off** once, but only if the screen shows **ON**. That key toggles, and also turns the input on (OWON *OEL15/30/60 Series User Manual*, V1.0.5, pp. 5 and 17).
 
@@ -153,7 +153,7 @@ Follow the first line that fits what Beamfind reports. If another problem shows 
 - **The panel has control or was taken back:** approve `bench_reclaim` when you're ready to give control back. A power cycle can look the same to Beamfind.
 - **On, or a timer pending:** call `load_input_off` and verify off.
 
-Then call `bench_release` and try `bench_restart` again. If the load has to stay off, [force the restart](install.md#updating).
+Then call `bench_release` and try `bench_restart` again. If the load has to stay off, do the whole-bench checks before [forcing the restart](install.md#forcing-a-restart).
 
 The load's power switch stops its current. Switched off with its input on, the OEL1520 we tested came back with the input off, the panel unlocked and its settings kept.
 

@@ -1,5 +1,7 @@
 # Install
 
+**Before you connect anything,** read [Read this first](safety.md#read-this-first) and your instrument's stop action: [supply](supply.md#read-this-first), [generator](generator.md#read-this-first) or [load](load.md#read-this-first). For a meter, [check the wiring](meter.md) first. **For a supply,** turn its outputs off, disconnect everything from them, and turn [Output Recall](supply.md#read-this-first) off, as in [the front page's steps](../README.md#connect-a-real-instrument).
+
 Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 4 to 6 set up the bench with Claude Code, on the lab machine itself or on another computer.
 
 ## Requirements
@@ -21,6 +23,8 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 The test suite runs on macOS and Linux. The service itself is Linux-only. It's meant to run on any Linux with systemd user sessions, but Arch is the only one tried so far.
 
 ## 1. Clone
+
+Skip this if you have the `beamfind` folder already, for instance from the demo.
 
 ```sh
 git clone https://github.com/timothybrown/beamfind.git
@@ -47,6 +51,8 @@ A load's own USB port gets a `/dev/ttyUSBn` node too, and the service needs the 
 Then **reboot.** The service runs under your systemd user manager, which picks up a new group only when it restarts: a reboot, or with lingering off, a full logout. The reboot also applies the udev rule. Until then the service can't open the instrument, and says so.
 
 ## 3. Install
+
+After the reboot, go back to the `beamfind` folder.
 
 ```sh
 sh deploy/install.sh
@@ -128,9 +134,15 @@ Claude Code would otherwise ask before every Beamfind call. On the lab machine, 
 beamfindd --print-permissions
 ```
 
-Merge its `permissions.allow` list into `~/.claude/settings.json` on the machine where Claude Code runs. It names every unmarked tool, one by one, never a wildcard. The marked tools aren't in it, and would prompt anyway. Tool names follow your instrument names, so regenerate it when you add or rename an instrument or upgrade to get new unmarked tools such as `supply_limits_lower`. `deploy/claude/permissions.json` shows the output for the supply alone. Run the command above for your own bench. Review [live generator changes](generator.md#using-the-generator) before allowing `afg_configure` or `afg_trigger`. Review the [meter's effects](meter.md#using-the-meter) before allowing `meter_configure` or `command_set` without asking.
+**Review what these can do before you allow them.** They're ordinary settings, but they can act on a live circuit:
 
-Review [what a load's approval allows](load.md#what-a-loads-approval-allows) before allowing `load_configure` without asking.
+- **`afg_configure` and `afg_trigger`:** [live generator changes](generator.md#using-the-generator).
+- **`meter_configure` and `command_set`:** the [meter's effects](meter.md#using-the-meter), such as passing current through the circuit.
+- **`load_configure`:** [what a load's approval allows](load.md#what-a-loads-approval-allows).
+
+Then merge the tools you want from its `permissions.allow` list into `~/.claude/settings.json` on the machine where Claude Code runs. **Allow at least `bench_safe` and each instrument's off tool,** such as `supply_output_off`, `afg_output_off` or `load_input_off`, so that Claude Code doesn't stop to ask before a turn-off.
+
+The list names every unmarked tool, one by one, never a wildcard. The marked tools aren't in it, and would prompt anyway. Tool names follow your instrument names, so regenerate it when you add or rename an instrument or upgrade to get new unmarked tools such as `supply_limits_lower`. `deploy/claude/permissions.json` shows the output for the supply alone. Run the command above for your own bench.
 
 ## Updating
 
@@ -142,17 +154,19 @@ beamfind restart
 
 `install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
 
-**An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then use `--force`.
+**An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then follow the whole-bench checks for [forcing a restart](#forcing-a-restart).
 
 Beamfind notices that an instrument has gone, or is back, only when it next talks to it. This check reads a supply and a load again, but goes by a generator's last reading.
 
 **With a load on the bench,** the idle check reads its input if nobody holds it. `beamfind status --idle` and `bench_restart` do the same. That [interrupts its panel](load.md#the-loads-panel) for under a second. If the load blocks the restart, [follow the line for its state](load.md#if-the-load-doesnt-answer-or-blocks-a-restart).
 
-**`beamfind restart --force` can restart a busy bench.** First finish other calls and run `bench_safe`, which ends every grant. Verify that every output reads off, and check at the panel any instrument Beamfind can't reach. Release every hold and account for each reason the restart was refused. Check the bench again afterwards.
-
 If your installed udev rule lacks the `05e6:2220` line, the AFG2021 line (`0699:0349`), the Tek scope product IDs (vendor `0699`, including `03a4` for the MSO2024B) or their `authorized` rules, reinstall it with the `sudo install` command in [step 2](#2-prepare-the-machine-once-with-sudo). The user installer `sh deploy/install.sh` leaves the system rule alone.
 
 Reboot, or run `sudo udevadm control --reload` and `sudo udevadm trigger` to update the device nodes, then replug the scope. A plain trigger sends a `change` event. The scope's `authorized` permissions need an `add` event.
+
+### Forcing a restart
+
+**`beamfind restart --force` can restart a busy bench.** It skips the checks for every instrument, not only the one in the way. First finish other calls and run `bench_safe`, which ends every grant. Verify that every output reads off, and check at the panel any instrument Beamfind can't reach. Release every hold and account for each reason the restart was refused. Check the bench again afterwards.
 
 ## What lives where on the lab machine
 
