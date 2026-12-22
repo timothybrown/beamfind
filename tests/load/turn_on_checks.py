@@ -175,10 +175,19 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
         " session's approval before using load_configure",
         "on": True,
     },
+    short_with_the_panel_free={
+        "asked": {"mode": "cc", "setpoint": 0.1},
+        "says": "SHORT is on. Turn it off at the panel.",
+        "short": True,
+    },
 )
-async def preview_names_what_stops_a_call_and_the_way_past_it(r, asked, says, on=False):
+async def preview_names_what_stops_a_call_and_the_way_past_it(
+    r, asked, says, on=False, short=False
+):
     if on:
         r.turn_on()
+    if short:
+        r.adapter.switch_short(r.sim)
     preview = await r.preview(**asked)
     assert preview["arguments"] is None
     said = " ".join(preview["blocked"])
@@ -290,18 +299,21 @@ async def input_on_accepts_values_exactly_at_the_bounds(
     short={
         "what": "short",
         "reply": "on_reply",
-        "says": "SHORT is on. Turn it off at the panel",
+        "says": "SHORT is on. Release the load with bench_release, then turn SHORT off"
+        " at the panel.",
     },
     short_unread={"what": "short", "reply": "local_reply", "says": "SHORT couldn't"},
     sense={
         "what": "sense",
         "reply": "on_reply",
-        "says": "Remote sense is on. Turn it off at the panel",
+        "says": "Remote sense is on. Release the load with bench_release, then turn"
+        " remote sense off at the panel.",
     },
     program={
         "what": "program",
         "reply": "program_reply",
-        "says": "Select the normal mode at the panel",
+        "says": "Release the load with bench_release, then select the normal mode at the"
+        " panel.",
     },
     program_unread={
         "what": "program",
@@ -622,14 +634,18 @@ async def _lower_the_limits(r):
         "notice": "load's current shutoff last read 0 A",
     },
     unread_level={"answers": lambda a: {a.levels["amps"]: [a.local_reply]}},
-    short={"answers": lambda a: {a.short: [a.on_reply]}},
+    short={
+        "answers": lambda a: {a.short: [a.on_reply]},
+        "says": "SHORT is on. Turn the input off with load_input_off and release the"
+        " load with bench_release, then turn SHORT off at the panel.",
+    },
     sense={"answers": lambda a: {a.sense: [a.on_reply]}},
     program={"answers": lambda a: {a.program: [a.program_reply]}},
     input_off_by_now={"answers": lambda a: {a.input: [a.on_reply, a.off_reply]}},
     limits_lowered_since={"answers": lambda a: {}, "before": _lower_the_limits},
 )
 async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved(
-    r, answers, before=None, notice=""
+    r, answers, before=None, notice="", says=""
 ):
     await r.input_on(max_amps=1.5)
     if before is not None:
@@ -638,7 +654,7 @@ async def a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense
     r.tap.answers.update(answers(r.adapter))
     refused = await r.tool("load_configure", setpoint=0.05)
     assert refused.is_error and "the approval has ended" in text(refused)
-    assert "load_input_off" in text(refused)
+    assert "load_input_off" in text(refused) and says in text(refused)
     assert notice in " ".join(r.state.notices)
     r.tap.answers.clear()
     again = await r.tool("load_configure", setpoint=0.05)
