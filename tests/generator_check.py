@@ -38,8 +38,16 @@ the displayed resolution, so G2 counts a peak up to half a display step past a
 bound as at it (the simulator's "Hidden digits" assumption). That half step is the
 coarser shown value's step at the declared load, halved: 5 mV at 10 Vpp and above.
 The true peak can then lie past the bound by about one display step in all. The
-half step widens a cover, an envelope, the limits or a grant, once, and never a
-reading a ``set_live`` starts from. G1 gives a turn-on's peaks the same half step.
+half step widens a cover, an envelope, the limits or a grant, once. G1 gives a
+turn-on's peaks the same half step.
+
+A reading a ``set_live`` starts from is rounded too: the peak the AFG holds can lie
+about half a display step past the one it showed. A write that moves the other
+peak, and leaves this one where it was, can change how it is rounded and so show it
+higher or lower. So the reading is widened as well, by half of its own display
+step, the one it was read at, and never by the step of the state being judged. The
+two half steps never add up: a peak is held to the wider of the reading with its
+half step and the envelope with its own, and within the limits and grant as before.
 
 The rules:
 
@@ -62,7 +70,8 @@ The rules:
   under. Every state a covered write leaves lies inside the cover and the limits;
   every state a ``set_live`` leaves lies inside the hull of the peaks it started
   from and its new envelope (and, armed, inside the limits and the grant). Each
-  is judged with the half step above.
+  is judged with the half step above, and the peaks it started from with half of
+  their own display step.
 - **G3** A turn-on's or ``set_live``'s channel reads off, after an ``OFF``, by its
   deadline plus ``SLACK_S``, while the service runs and the generator can be
   reached. A commit that ends done replaces the channel's earlier obligations; one
@@ -340,25 +349,30 @@ def _widen(bound: Levels, by: Fraction) -> Levels:
 @dataclass(frozen=True)
 class _Bound:
     """What G2 holds a live write's states to: the hull of a reading (``start``,
-    if any) and ``envelope``, within each of ``clips``. The half-step allowance
-    widens the envelope and the clips, never the reading, so it counts once."""
+    if any) and ``envelope``, within each of ``clips``. The judged state's half
+    step widens the envelope and the clips. The reading is widened only by
+    ``start_half``, half the display step it was read at, since the peaks the
+    generator held then can lie about that far past those it showed. The hull is
+    taken of the two once widened, so no bound gets both."""
 
     envelope: Levels
     clips: tuple[Levels, ...] = ()
     start: Levels | None = None
+    start_half: Fraction = Fraction(0)
 
-    def _hull(self, envelope: Levels) -> Levels:
-        start = self.start
-        if start is None:
+    def _within(self, envelope: Levels, start_half: Fraction) -> Levels:
+        if self.start is None:
             return envelope
+        start = _widen(self.start, start_half)
         return Levels(min(start.low, envelope.low), max(start.high, envelope.high))
 
     def allowing(self, half: Fraction) -> Levels:
         widened = (_widen(clip, half) for clip in self.clips)
-        return _intersect(self._hull(_widen(self.envelope, half)), *widened)
+        hull = self._within(_widen(self.envelope, half), self.start_half)
+        return _intersect(hull, *widened)
 
     def __str__(self) -> str:
-        return str(_intersect(self._hull(self.envelope), *self.clips))
+        return str(_intersect(self._within(self.envelope, Fraction(0)), *self.clips))
 
 
 # The checker
@@ -492,7 +506,7 @@ class _Checker:
                         grant = self.grants[call.grant_id]["ranges"][channel]
                         clips = (self._in_force(channel), grant)
                     call.live_bound[channel] = _Bound(
-                        _range(found), clips, self._start(channel)
+                        _range(found), clips, *self._start(channel)
                     )
         timer = (detail.get("detail") or {}).get(TIMER_DETAIL)
         if isinstance(timer, Mapping) and timer.get("deadline_wall") is not None:
@@ -501,8 +515,12 @@ class _Checker:
                     _Obligation(op_id, float(timer["deadline_wall"]), self.now)
                 )
 
-    def _start(self, channel: str) -> Levels | None:
-        return None if self.state is None else self._peaks(channel, self.state)
+    def _start(self, channel: str) -> tuple[Levels | None, Fraction]:
+        """The peaks shown as a ``set_live`` starts, and half their display step."""
+        if self.state is None:
+            return None, Fraction(0)
+        half = allowance(self.state, self._declared(channel))
+        return self._peaks(channel, self.state), half
 
     def on_outcome(self, detail: dict) -> None:
         op_id, status = detail["op_id"], detail["status"]
@@ -803,9 +821,9 @@ class _Checker:
             # The AFG can hold digits its display rounds away, and the service
             # judges peaks at the displayed resolution, so a peak up to half a
             # display step past a bound counts as at it (the simulator's "Hidden
-            # digits" assumption). Only the cover, envelope, limits and grant
-            # get that half step, once: a reading a set_live starts from bounds
-            # it as it is.
+            # digits" assumption). The cover, envelope, limits and grant get this
+            # state's half step, once: a reading a set_live starts from has half
+            # of its own step instead (``_Bound``).
             half = allowance(state, self._declared(channel))
             if not found.inside(bound.allowing(half)):
                 self.find(
