@@ -659,8 +659,8 @@ class App:
                 whole = False
                 lines.append(
                     f"couldn't compare {', '.join(missing)} with {_LIMITS_WRITTEN},"
-                    " which holds no usable limits for them (an instrument just added"
-                    " has none yet); the bench file's are recorded now"
+                    " which holds no usable limits for them (an instrument added by"
+                    " hand has none yet); the bench file's are recorded now"
                 )
             if lines:
                 self.hand_raised.setdefault(unit, []).extend(lines)
@@ -806,16 +806,24 @@ class App:
     ) -> None:
         """Under the writer's lock, in rename order: a removed unit retires before
         anything else; then the file's configuration and the line saying the edit
-        waits for a restart; last, a removed unit's limits leave the limits record
-        (a failure there freezes the service, with the rest already published). The
-        running units and their drivers are untouched."""
+        waits for a restart; last, a removed unit's limits leave the limits record,
+        and an added one's enter it (a failure there freezes the service, with the
+        rest already published). The running units and their drivers are untouched."""
         if action == "remove":
             self.retiring.add(unit)
         self.file_config = config
         self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
-        if action == "remove":
+        if action in ("add", "remove"):
             limits = dict(self._limits_written)
-            if limits.pop(unit, None) is not None:
+            limits.pop(unit, None)
+            entry = config.units.get(unit)
+            driver = None if entry is None else self.driver_classes.get(entry.driver)
+            if driver is not None and driver.limits_model is not None:
+                limits[unit] = {
+                    channel: dict(driver.limits_model.parse(channel, table))
+                    for channel, table in entry.limits.items()
+                }
+            if limits != self._limits_written:
                 self._write_limits_record(limits)
                 self._limits_written = limits
 
