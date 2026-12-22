@@ -80,6 +80,11 @@ class Story:
             self.ops += 1
             self.began = self.clock.now
             self.see("intent", op_id=f"op-{self.ops}", effect="ENERGIZE", detail={})
+        elif step == "the result, as INP? waits for its answer":
+            self.port.write(b"INP?\n")
+            self.reported("load_status")
+            self.clock.sleep(0.25)
+            self.port.read(self.port.in_waiting)
         elif step in ("done", "failed"):
             self.see("outcome", op_id=f"op-{self.ops}", status=step)
         elif step == "later":
@@ -101,6 +106,12 @@ class Story:
         for step in steps:
             self.step(step)
         self.see("end")
+
+    def reported(self, tool):
+        """A result, or bench_status, that says the input is off."""
+        off = {"outputs": {"INPUT": "off"}}
+        data = {"units": [{"name": "load"} | off]} if tool == "bench_status" else off
+        self.log.answered(SESSION, tool, data)
 
     def turn_on(self, instead=None, *, route="prompt", by=SESSION, **asked):
         """A turn-on of 0.1 A, with other steps ``instead`` of some of its own."""
@@ -403,27 +414,44 @@ def test_l5_a_number_the_load_reads_differently_or_a_refused_command(command, fo
     assert story.log.check() == ([] if found is None else [f"L5: {found}"])
 
 
+OFF = ("load_input_off", *TURN_OFF)
+STATUS = ("load_status", "INP?")
+KNOWN = "bench_status"  # which says what is known now, not what its call read
+
+
 @pytest.mark.parametrize(
-    "found, call",
+    "found, tool, calls",
     [
-        (None, ("hand-back", "INP?", "SYST:LOC")),
+        (None, KNOWN, [OFF, ("hand-back", "INP?", "SYST:LOC")]),
         # In local, once Beamfind has handed the panel back, a query answers nothing.
-        (None, ("command_query", "SYST:LOC", "FUNC?")),
-        (UNKNOWN, ("load_input_off", *TURN_OFF, "INP 0")),
-        (UNKNOWN, ("load_input_on", "intent", "FUNC CURR")),
-        (UNKNOWN, ("load_status", "INP?", "unlocked", "FUNC?")),
-        (UNKNOWN, ("load_status", "lost", "FUNC?", "*IDN?")),
-        (UNKNOWN, ("load_status", "open", "*IDN?")),
-        ("which that call didn't read", ("load_input_off", FLAGS)),
+        (None, KNOWN, [OFF, ("command_query", "SYST:LOC", "FUNC?")]),
+        # Beamfind's own hand-back can be asking again as a result is recorded.
+        (
+            None,
+            "load_status",
+            [
+                OFF,
+                STATUS,
+                ("hand-back", "the result, as INP? waits for its answer", "SYST:LOC"),
+            ],
+        ),
+        (UNKNOWN, KNOWN, [OFF, ("load_input_on", "intent", "FUNC CURR")]),
+        (UNKNOWN, KNOWN, [OFF, ("load_status", "INP?", "unlocked", "FUNC?")]),
+        (UNKNOWN, KNOWN, [OFF, ("load_status", "lost", "FUNC?", "*IDN?")]),
+        (UNKNOWN, KNOWN, [OFF, ("load_status", "open", "*IDN?")]),
+        ("though that call last read it unknown", OFF[0], [(*OFF, "INP 0")]),
+        # The timer's later reading of off doesn't make an earlier result true.
+        ("though that call last read it on", STATUS[0], [STATUS, SERVICE_TIMER]),
+        ("which that call didn't read", OFF[0], [OFF, (OFF[0], FLAGS)]),
     ],
 )
-def test_l6_an_off_that_was_not_the_last_reading(found, call):
+def test_l6_an_off_that_was_not_the_last_reading(found, tool, calls):
     story = Story()
     story.turn_on()
-    story.call("load_input_off", *TURN_OFF)
-    story.call(*call)
-    story.log.answered(SESSION, "load_input_off", {"outputs": {"INPUT": "off"}})
-    said = "L6: load_input_off reported the input off"
+    for call in calls:
+        story.call(*call)
+    story.reported(tool)
+    said = f"L6: {tool} reported the input off"
     assert story.log.check() == ([] if found is None else [f"{said}, {found}"])
 
 

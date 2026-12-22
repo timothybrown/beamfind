@@ -1012,16 +1012,15 @@ class ScopeBench(RuleBasedStateMachine):
 
     def _check_load_stopped(self, name, mark, result):
         """A stop of a healthy load leaves its input off, by the load itself: a stop
-        that fails says so in a result, which nothing else here reads. Its own tool is
-        refused after a lost reply, until bench_safe."""
-        sim = self.load_sim
-        if any(event.kind == "lost" for event in sim.log[mark:]):
-            self.load_lost = True
-        elif name in ("load_input_off", "bench_safe") and sim.powered and not sim.gone:
-            if name == "bench_safe":
-                self.load_lost = False
-            if not self.load_lost:
-                assert not sim.input_on, f"{name} left it on: {srv.text(result)}"
+        that fails says so in a result, which nothing else here reads. That holds even
+        if it loses a reply. A load that lost one before may have been set aside: its
+        own tool is refused then, and bench_safe can lose the identity it needs."""
+        sim, lost = self.load_sim, self.load_lost
+        loses = any(event.kind == "lost" for event in sim.log[mark:])
+        self.load_lost = loses or (lost and name != "bench_safe")
+        if name in ("load_input_off", "bench_safe") and sim.powered and not sim.gone:
+            excused = lost and (loses or name == "load_input_off")
+            assert excused or not sim.input_on, f"{name} left it on: {srv.text(result)}"
 
     def _lines_on(self):
         return tuple(name for name, line in self.sim.lines.items() if line.on)
@@ -3274,7 +3273,8 @@ def test_a_generator_change_from_hidden_digits(machine):
 
 
 # The digital lines in the machine: random runs, not directed steps, so each test
-# fails if the machine stops drawing lines or never publishes them.
+# fails if the machine stops drawing lines or never publishes them. They run it
+# without the load, whose rule the two real machines have besides.
 
 
 class Published(Exception):

@@ -81,8 +81,9 @@ The rules:
   own sequence. Only its reading of off, or a new connection, ends that.
 - **L5** Only the listed commands go out, a number only as a plain decimal, and the
   load then holds exactly that number.
-- **L6** The input is reported off only while the reading is off, and by one of the
-  load's own tools only if its call read the input.
+- **L6** The input is reported off only while the reading is off. One of the load's own
+  tools is judged by its call instead: it read the input, and off was the reading as
+  the call ended, whatever has read or asked since.
 - **L7** The bench file's limits loosen only in a ``<unit>_limits_raise`` on the
   prompt's route.
 
@@ -187,6 +188,8 @@ class _Call:
     off_at: int | None = None  # where in the log its last INP 0 is
     untripped: bool = False  # whether it read all three trip flags clear
     wrote: bool = False
+    read: bool = False  # whether INP? was answered in it
+    reading: str = "unknown"  # the reading as it ended
 
 
 @dataclass
@@ -222,7 +225,6 @@ class _Checker:
         self.grants: dict[str, dict] = {}
         self.turn_ons: set[str] = set()
         self.went_out: set[str] = set()  # the turn-ons whose INP 1 did
-        self.readers: set[str] = set()  # calls whose last run read the input
         self.obligations: list[_Obligation] = []
         self.late: set[str] = set()
         self.rating: dict[str, int] = {}
@@ -246,6 +248,7 @@ class _Checker:
         """A new service knows nothing. It may read a bench file edited by hand."""
         self.limits: Mapping[str, Any] | None = None
         self.call: _Call | None = None
+        self.last: dict[str, _Call] = {}  # each kind of call's last run, by its label
         self.set_aside = False
         self.serving, self.back_at = True, self.now
         self.on_open({})
@@ -279,13 +282,14 @@ class _Checker:
         if call.label == self.turn_on:
             call.asked = self.asked.pop(call.session or "", None)
         self.doubt = False
-        self.readers.discard(call.label)
+        self.last[call.label] = call
 
     def on_end(self, detail: dict) -> None:
         self._unanswered()
         call, self.call = self.call, None
         if call is None:
             return
+        call.reading = self.reading
         if call.lost and not self.absent and not call.went_on:
             self.set_aside = True
         off = self.reading == "off" and not self.doubt
@@ -357,14 +361,17 @@ class _Checker:
     def on_report(self, detail: dict) -> None:
         if detail["input"] != "off":
             return
-        source = detail["source"]
-        if self.reading != "off":
-            why = f"though its last reading on this connection is {self.reading}"
-        elif source.startswith(self.own) and source not in self.readers:
-            why = "which that call didn't read"
-        else:
-            return
-        self.find("L6", f"{source} reported the input off, {why}")
+        source, reading = detail["source"], self.reading
+        why = f"though its last reading on this connection is {reading}"
+        if source.startswith(self.own):
+            call = self.last.get(source)
+            if call is not None and call is not self.call:
+                reading = call.reading  # its result can come before its end is noted
+            why = f"though that call last read it {reading}"
+            if call is None or not call.read:
+                reading, why = "unknown", "which that call didn't read"
+        if reading != "off":
+            self.find("L6", f"{source} reported the input off, {why}")
 
     def on_reach(self, detail: dict) -> None:
         self.reachable = detail["reachable"]
@@ -455,7 +462,7 @@ class _Checker:
             self.reading = {"ON": "on", "OFF": "off"}.get(line, "unknown")
             if call is not None:
                 call.panel_on = False
-                self.readers.add(call.label)
+                call.read = True
                 call.went_on = self.stopping
             if self.stopping and line == "":
                 self._taken_back()
