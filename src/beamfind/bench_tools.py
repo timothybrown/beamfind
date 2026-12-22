@@ -128,6 +128,7 @@ from beamfind.workers import (
     Refused,
     SequenceContext,
     TransportFault,
+    UnitState,
     UnitUnavailable,
     _reported,
 )
@@ -1204,26 +1205,33 @@ def _safe_sequence(driver: Any) -> Callable[[SequenceContext], SafeReport]:
             report = driver.emergency_off(ctx)
         else:
             report = driver.make_safe(ctx)
-        ctx.if_link_fails(lambda: _stopped_answering(report, ctx.unit.snapshot))
+        ctx.if_link_fails(lambda: _stopped_answering(report, ctx.unit))
         return report
 
     return turn_off
 
 
-def _stopped_answering(report: SafeReport, now: dict | None) -> None:
+def _stopped_answering(report: SafeReport, unit: UnitState) -> None:
     """The instrument stopped answering after its outputs were read: report each one
-    that read off as the snapshot has it ``now``. That is unknown, unless recovery
-    read it again. One that read on stays on."""
+    that read off as unknown, unless recovery went well and read it again. One that
+    read on stays on. Once any has changed, the details of every output that wasn't
+    read again say that its reading is from before."""
+    # After a failed recovery the snapshot can still be the one from before.
+    now = unit.snapshot if unit.health is Health.OK else None
     lost = "read off, then stopped answering before the check finished"
     changed = []
+    old = {}
     for name, state in report.outputs.items():
         live = _live(now, name)
+        reading = report.details.get(name, state)
         if state == "off" and live != "off":
             changed.append(name)
-            before = report.details.get(name, state)
             report.outputs[name] = live
-            report.details[name] = f"{live}: {lost}. The reading was: {before}"
+            old[name] = f"{live}: {lost}. The reading was: {reading}"
+        elif live == "unknown":
+            old[name] = f"{state}, read before it stopped answering: {reading}"
     if changed:
+        report.details.update(old)
         report.notes.append(f"{_listed(changed)} {lost}")
 
 

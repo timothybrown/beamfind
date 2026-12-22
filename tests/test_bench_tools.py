@@ -335,6 +335,7 @@ async def test_bench_safe_reports_every_unit_when_one_is_absent(
         ("gone", "off", Health.ABSENT, ALL_UNKNOWN),
         ("no reply", "off", Health.QUARANTINED, ALL_UNKNOWN),
         ("no reply", "held", Health.OK, ALL_OFF),
+        ("no recovery", "off", Health.QUARANTINED, ALL_UNKNOWN),
         ("gone", "stays on", Health.ABSENT, ALL_UNKNOWN | {"CH1": "on"}),
     ],
 )
@@ -343,7 +344,7 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
 ):
     """The outputs read off, then the worker's read of the error queue fails: they
     are unknown, unless recovery (in remote, under a hold) read them off again. One
-    that read on is still reported on."""
+    that read on is still reported on. The details say which readings are old."""
     sim, driver = app.sims["supply"], app.drivers["supply"]
     collect = driver.collect_errors
 
@@ -354,6 +355,9 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
             sim.ignore_next("SYSTEM:ERROR?")
         return collect(ctx)
 
+    def broken(ctx, error):
+        raise RuntimeError("recovery failed")
+
     async with Client(server=build_server(app), mode="legacy") as c:
         if start == "held":
             await configure_ch1(c)
@@ -362,17 +366,21 @@ async def test_bench_safe_reports_what_is_known_after_its_last_query_fails(
             panel_on(sim, "CH1")
             sim.ignore_next("OUTPUT OFF")
         monkeypatch.setattr(driver, "collect_errors", failing)
+        if fault == "no recovery":
+            monkeypatch.setattr(driver, "recover", broken)
         safe = await c.call_tool("bench_safe")
         status = unit_status(await c.call_tool("bench_status"))
     report = safe_report(safe)
     assert status["health"] == health
     known = health is Health.OK
-    assert status["outputs"] == (ALL_OFF if known else ALL_UNKNOWN)
     assert report["outputs"] == outputs
+    if fault != "no recovery":  # bench_status then still shows the old snapshot
+        assert status["outputs"] == (ALL_OFF if known else ALL_UNKNOWN)
     assert safe.structured_content["all_off"] is known
     lost = "read off, then stopped answering before the check finished"
     assert any(lost in note for note in report["notes"]) is not known
-    assert (lost in report["details"]["CH2"]) is not known
+    old = [n for n in outputs if "stopped answering" in report["details"][n]]
+    assert old == ([] if known else list(outputs))
 
 
 async def test_bench_safe_on_a_replugged_quarantined_unit_turns_off_first(app, session):
