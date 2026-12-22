@@ -180,6 +180,9 @@ class OwonOELFamily(LoadDriver):
     # at its cap.
     trip_time = "about half a second"
     trips_at_level = frozenset({"volts", "amps"})
+    # On the bench (2026-12-22, an OEL1520 on V1.5.0) the current was 0 and the flag
+    # set within 0.3 s of a trip, but INP? went on answering ON for 0.5 to 1.2 s.
+    off_lag_s = 1.5
     # One step may prove too small: with 0.100 A set, one reading about 0.3 s after
     # the input turned on was 0.101 A (OEL1520, V1.5.0, 2026-12-21). Change it here
     # alone if the bench shows that a turn-on trips.

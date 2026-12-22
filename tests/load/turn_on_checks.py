@@ -5,6 +5,8 @@ A source of 5 V is wired to the load, and the usual call is 0.1 A in constant cu
 with the preview's envelope: 5.5 V and 0.11 A, so 0.605 W.
 """
 
+import asyncio
+import time
 from functools import partial
 from unittest.mock import patch
 
@@ -531,6 +533,82 @@ async def input_on_journals_its_timer_and_settles_it_on_every_outcome(
     assert not any("was found on" in notice for notice in r.state.notices)
 
 
+async def _shuts_off(r, change, reads, third_read=None):
+    """Turn the input on, or change it live, on a load that shuts itself off at once:
+    its warning reads set, and its input reads on until the last of ``reads``."""
+    a = r.adapter
+    if change:
+        await r.input_on()
+    name = "load_configure" if change else "load_input_on"
+    call = {"setpoint": 0.05} if change else await r.arguments()
+    third = {a.input: third_read} if third_read else {}
+
+    def shut_off(sim):
+        r.tap.answers.update({a.measure: [a.trip_reply], a.input: reads})
+        second = lambda sim: r.tap.after.update(third)
+        r.tap.after[a.input] = lambda sim: r.tap.after.update({a.input: second})
+
+    r.tap.after[a.set_number["cc"].format("0.05") if change else a.on] = shut_off
+    r.mark()
+    data = (await r.tool(name, **call)).structured_content
+    r.tap.answers.clear()
+    return data["input"] if change else data["outputs"]["INPUT"], data["notes"]
+
+
+@cases(
+    turn_on={
+        "says": "The load reported high current at turn-on. INPUT reads off after the"
+        " turn-on. Switch the load off and on at its power switch",
+    },
+    change={
+        "change": True,
+        "says": "The load reported high current. INPUT reads off after the change. Switch"
+        " the load off and on at its power switch",
+    },
+    turn_on_never_off={
+        "live": "on",
+        "says": "The load reported high current at turn-on. INPUT still reads on. Turn it"
+        " off with load_input_off.",
+    },
+    change_never_off={
+        "live": "on",
+        "change": True,
+        "says": "The load reported high current. The approval has ended: turn it off with"
+        " load_input_off",
+    },
+)
+async def a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over(
+    r, says, live="off", change=False
+):
+    a = r.adapter
+    reads = [a.on_reply] * 5 + [a.off_reply] * (live == "off")
+    found, notes = await _shuts_off(r, change, reads)
+    assert found == r.live == live and says in " ".join(notes), notes
+    warned = max(i for i, sent in enumerate(r.sent) if sent == a.measure)
+    waited = r.tap.times[-1] - r.tap.times[warned]
+    assert live == "off" or 0 <= waited - r.driver.off_lag_s < 0.2, waited
+
+
+@cases(turn_on={"change": False}, change={"change": True})
+async def a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out(r, change):
+    a, loop, stops = r.adapter, asyncio.get_running_loop(), []
+
+    def stop(sim):
+        # On the worker's thread, with the read that it found under way.
+        r.tap.answers.clear()
+        stops.append(asyncio.run_coroutine_threadsafe(r.tool("load_input_off"), loop))
+        until = time.monotonic() + 10
+        while not r.worker._turn_off_waiting() and time.monotonic() < until:
+            time.sleep(0.001)
+
+    found, notes = await _shuts_off(r, change, [a.on_reply], third_read=stop)
+    stopped = await asyncio.wrap_future(stops[0])
+    assert found == "on" and "The load reported high current" in " ".join(notes)
+    assert stopped.structured_content["outputs"] == {"INPUT": "off"}
+    assert r.sent[-5:] == [a.input, a.input, a.off, a.input, a.measure]
+    assert r.tap.times[-3] - r.tap.times[-5] < 0.1 and not r.sim.input_on
+
+
 @cases(
     absent={"identity": b"", "way": "load_input_off", "health": Health.ABSENT},
     set_aside={"identity": None, "way": "bench_safe", "health": Health.QUARANTINED},
@@ -743,8 +821,9 @@ async def _shut_off_by_a_change(r):
     await r.tool("load_limits_lower", limits={"INPUT": {"watts": 0.3}})
     await r.input_on(setpoint=0.05, max_amps=0.11)
     says = (
-        "The load reported high power. INPUT reads off after the change. The approval has"
-        " ended. To turn it on again, start with load_preview_input_on."
+        "The load reported high power. INPUT reads off after the change. Switch the load"
+        " off and on at its power switch before you turn its input on again. The approval"
+        " has ended. To turn it on again, start with load_preview_input_on."
     )
     await _changed(r, 0.1, "off", says)
     r.toggle()
@@ -908,6 +987,8 @@ for _check in (
     a_readback_that_differs_stops_before_inp_1,
     input_on_stops_before_inp_1_if_bench_safe_ran_or_the_timer_loop_stopped,
     input_on_journals_its_timer_and_settles_it_on_every_outcome,
+    a_shutoff_is_named_once_the_input_reads_off_or_its_lag_is_over,
+    a_turn_off_goes_out_at_once_while_a_shutoff_is_waited_out,
     a_turn_on_the_load_never_confirms_is_unknown_and_names_a_way_that_works,
     input_on_refuses_an_input_already_on_or_unknown_naming_the_way,
     nothing_energizing_goes_out_before_a_commit,

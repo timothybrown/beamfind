@@ -43,6 +43,7 @@ class ExampleFamily(LoadDriver):
     line_framing = LineFraming(line_ending=b"\n", prompts=(), clear_byte=None)
     trip_time = "a second"
     trips_at_level = frozenset({"volts", "amps"})
+    off_lag_s = 1.0
     cc_margin_steps = 1
 
     @classmethod

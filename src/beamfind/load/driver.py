@@ -148,6 +148,9 @@ PANEL_HAS_CONTROL = (
 NOT_SENT = "Beamfind didn't send the turn-on."
 AFTER_STOP = "try again once the turn-off has finished"
 CHECK_IT = "Check it at the panel."
+# How long the class sleeps between two readings of an input that should read off soon
+# (``_wait_for_off``). A turn-off that comes up then waits for the sleep.
+OFF_POLL_S = 0.05
 # How the notice goes on when a turn-off reached the load but wasn't confirmed.
 AFTER_TURN_OFF = " after a turn-off."
 
@@ -251,11 +254,13 @@ class LoadDriver(LoadHooks, Driver):
         if (
             not getattr(cls, "trip_time", "")
             or not isinstance(getattr(cls, "trips_at_level", None), frozenset)
+            or getattr(cls, "off_lag_s", 0) <= 0
             or getattr(cls, "cc_margin_steps", 0) < 1
         ):
             raise TypeError(
-                "set trip_time in words, trips_at_level, and cc_margin_steps to 1 or"
-                " more, since a load may trip at its current level"
+                "set trip_time in words, trips_at_level, off_lag_s in seconds, and"
+                " cc_margin_steps to 1 or more, since a load may trip at its current"
+                " level"
             )
         for name in LoadHooks.__abstractmethods__:
             method = inspect.getattr_static(cls, name)
@@ -1617,7 +1622,7 @@ class LoadDriver(LoadHooks, Driver):
 
     def _confirm_change(self, ctx: SequenceContext) -> OutputState:
         """Read what a live change did. The cover stands only if the input reads on and
-        no shutoff warning is set. A waiting turn-off comes before these reads."""
+        no shutoff warning is set. A waiting turn-off comes before each of these reads."""
         live: OutputState = "unknown"
         local, waiting, tripped = False, False, []
         try:
@@ -1626,6 +1631,8 @@ class LoadDriver(LoadHooks, Driver):
                     self._record_trips(ctx, sample.trip_flags)
                     tripped = trips_in(sample.trip_flags)
                 live, local = self._ask(ctx)
+                if tripped:
+                    live, local = self._wait_for_off(ctx, live, local)
         except TurnOffFirst:
             waiting = True
             self._record(ctx, live)
@@ -1933,8 +1940,8 @@ class LoadDriver(LoadHooks, Driver):
             live, local = self._ask(ctx)
             sample = None if ctx.turn_off_waiting else self.read_measurements(ctx)
             tripped = trips_in(sample.trip_flags) if sample is not None else []
-            if tripped:  # after that reading, so only a new one counts
-                live, local = self._ask(ctx)
+            if tripped:
+                live, local = self._wait_for_off(ctx, live, local)
         except TransportError as error:
             raise self._lost_after_on(error) from error
         if local:
@@ -1956,6 +1963,9 @@ class LoadDriver(LoadHooks, Driver):
             self._record_trips(ctx, sample.trip_flags)
         if tripped:
             ctx.note(f"The load reported {high(tripped)} at turn-on.")
+            if live == "on":
+                off = f"{self.unit.name}_input_off"
+                ctx.note(f"{INPUT} still reads on. Turn it off with {off}.")
         if live == "on":
             grant = ctx.authority.grant_id if ctx.authority.route == "arming" else None
             self._cover_book().covers[INPUT] = Cover(
@@ -1971,6 +1981,26 @@ class LoadDriver(LoadHooks, Driver):
         self._note_unless_on(ctx, live, "turn-on", tripped=bool(tripped))
         return result
 
+    def _wait_for_off(
+        self, ctx: SequenceContext, live: OutputState, local: bool
+    ) -> tuple[OutputState, bool]:
+        """After a trip flag has read set, read the input again until it reads off, for
+        up to ``off_lag_s``: by then the current has stopped, but the load goes on
+        answering on. Return what ``_ask`` last did. A waiting turn-off goes before
+        each reading, and ends this."""
+        end = ctx.clock() + self.off_lag_s
+        while live != "off" and not local and ctx.clock() < end:
+            if ctx.turn_off_waiting:
+                break
+            self.sleep(OFF_POLL_S)
+            try:
+                with ctx.optional_io([]):
+                    live, local = self._ask(ctx)
+            except TurnOffFirst:
+                self._record(ctx, live)
+                break
+        return live, local
+
     def _note_unless_on(
         self, ctx: SequenceContext, live: OutputState, after: str, *, tripped: bool
     ) -> None:
@@ -1982,7 +2012,7 @@ class LoadDriver(LoadHooks, Driver):
                 f" at once: check {unit}_status."
             )
         elif live == "off":
-            ctx.note(f"{INPUT} reads off after the {after}.")
+            ctx.note(f"{INPUT} reads off after the {after}. {SWITCH_IT}")
         elif live == "unknown":
             ctx.note(
                 f"{INPUT} is unknown after the {after} and may be on. Turn it off with"
