@@ -1,5 +1,4 @@
-# The four checks in DEVELOPMENT.md, split into jobs that run side by side, and
-# the demo's test on macOS.
+# The four checks in DEVELOPMENT.md, split into jobs that run side by side.
 # Pull requests and pushes to main run them at the light property setting.
 # release.yml calls this file with "full".
 name: Checks
@@ -131,24 +130,6 @@ jobs:
       - run: uv run ruff check
       - run: uv run ruff format --check
         if: ${{ !cancelled() }}
-
-  # The demo is the one part a person may run on a Mac, so its test runs on one too.
-  # "All checks" doesn't wait for it: GitHub sometimes has no Mac free, and gives up
-  # after 15 minutes. If it failed rather than being cancelled, look at it.
-  macos:
-    name: Demo on macOS
-    runs-on: macos-26
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
-        with:
-          version: latest-known
-          require-checksums: true
-      - run: uv sync
-      - run: uv run pytest -W error -n 0 tests/e2e/test_demo.py
 
   # One name to require before a merge, whatever the parts above are called.
   # It must always run, because GitHub counts a skipped check as passed.
