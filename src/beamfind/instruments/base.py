@@ -29,7 +29,7 @@ declares its tools with ``@tool``.
 - **Checks.** ``check_driver`` checks a driver class whole: its attributes, its hooks
   and its tools, with the tools' models resolved, and each layer's own rules
   (``check_class``: a family's, then those of its equipment class, such as the
-  scope's; each only checks, and one that changes a class is refused).
+  scope's).
   The loader runs it on every driver before any is used, and every driver's
   construction runs it again.
 - **Services.** ``attach`` hands a driver what the App lends it beyond its
@@ -821,9 +821,7 @@ class Driver:
         calls the one each class in the driver's ancestry defines itself, so a
         subclass that defines its own can't skip a layer's rules: the families'
         first, then each equipment class's (``_check_layers``). A check only
-        checks: one that rebinds, adds or deletes a class attribute anywhere in
-        the driver's ancestry is refused, and its change undone, whether it
-        returns or raises. The base has none."""
+        checks: it leaves the class as it is. The base has none."""
 
     # Hooks: they run on the worker's thread and return plain values.
 
@@ -1546,13 +1544,7 @@ def _check_layers(cls: type[Driver]) -> None:
     whose function returns plainly, since an async or generator one would never run
     its body. The families' run first, the base-most family first; then the
     framework's layers (Driver's and each equipment class's), so an equipment
-    class's rules have the last word. Each only checks (``_run_check``): one that
-    rebinds, adds or deletes an attribute of any class in the driver's ancestry is
-    refused, naming itself and what it changed, and the change is undone however
-    the check ends, so no layer can undo what another accepted by accident, nor
-    leave a change behind for a driver loaded later. Driver code is trusted: the
-    snapshot catches an accidental rebinding, not a check that sets out to change a
-    class some other way, such as through ``__bases__`` or inside a value."""
+    class's rules have the last word."""
     layers = []
     for klass in reversed(cls.__mro__):
         own = vars(klass).get("check_class")
@@ -1572,78 +1564,7 @@ def _check_layers(cls: type[Driver]) -> None:
     for framework in (False, True):
         for is_framework, layer, function in layers:
             if is_framework is framework:
-                _run_check(cls, layer, function)
-
-
-# Filled in by Python itself the first time a class's annotations are read, so a
-# check that reads them hasn't changed the class. Reading them also sets
-# ``__annotate_func__`` to None on a class that declares none in its own body
-# (``_lazily_filled``); any other change to it still counts.
-_LAZY_ATTRIBUTES = frozenset({"__annotations_cache__"})
-
-
-def _lazily_filled(name: str, was: object, now: object) -> bool:
-    """Whether ``name`` went from ``was`` to ``now`` only because Python filled it
-    in as a class's annotations were read."""
-    return name in _LAZY_ATTRIBUTES or (
-        name == "__annotate_func__" and was is _MISSING and now is None
-    )
-
-
-def _attributes(cls: type) -> dict[type, dict[str, object]]:
-    """The attributes each class in ``cls``'s ancestry defines itself, as they are
-    now: each attribute's own object, so a rebinding shows."""
-    return {klass: dict(vars(klass)) for klass in cls.__mro__}
-
-
-def _run_check(cls: type, layer: type, function: Callable[[type], None]) -> None:
-    """Run ``layer``'s check_class on ``cls`` and leave every class in ``cls``'s
-    ancestry as it was before, however the check ends. One that rebound, added or
-    deleted an attribute of one is refused with a TypeError naming each change: if
-    the check raised an error of its own, that error is the refusal's cause. An
-    interrupt stays an interrupt."""
-    before = _attributes(cls)
-    try:
-        function(cls)
-    except Exception as error:
-        _refuse_changes(layer, _undo_changes(before), cause=error)
-        raise
-    except BaseException:
-        _undo_changes(before)
-        raise
-    _refuse_changes(layer, _undo_changes(before))
-
-
-def _undo_changes(before: dict[type, dict[str, object]]) -> list[tuple[type, str]]:
-    """Put back each attribute rebound, added or deleted since ``before``
-    (``_attributes``) in the classes it holds, and return each, in order."""
-    changed = [
-        (klass, name)
-        for klass, was in before.items()
-        for name in sorted(was.keys() | vars(klass).keys())
-        if was.get(name, _MISSING) is not vars(klass).get(name, _MISSING)
-        and not _lazily_filled(
-            name, was.get(name, _MISSING), vars(klass).get(name, _MISSING)
-        )
-    ]
-    for klass, name in changed:
-        if name in before[klass]:
-            setattr(klass, name, before[klass][name])
-        else:
-            delattr(klass, name)
-    return changed
-
-
-def _refuse_changes(
-    layer: type, changed: list[tuple[type, str]], cause: Exception | None = None
-) -> None:
-    if not changed:
-        return
-    names = ", ".join(f"{klass.__qualname__}.{name}" for klass, name in changed)
-    raise TypeError(
-        f"{layer.__qualname__}.check_class changed {names}: a check_class only checks"
-        " the class, so that no layer can undo what another accepted"
-    ) from cause
+                function(cls)
 
 
 # Driver's own methods, which a driver doesn't override: tools come only from @tool

@@ -625,8 +625,7 @@ to the base.
 
 For family rules, define `check_class(cls)` as a `@classmethod`. Raise `TypeError` naming the
 problem. Each layer's check runs, families first, then the framework and equipment classes. A
-family cannot skip scope checks. Only inspect the class. The framework rejects and undoes attempts
-to rebind, add or delete class attributes.
+family cannot skip scope checks. Only inspect the class in `check_class`; don't change it.
 
 Test invalid classes too. See `tests/instruments/test_base.py` and
 `tests/scope/test_driver_layer.py`. To check a test configuration, run

@@ -38,8 +38,7 @@ implements the hooks.
   stimulus stamps or the background schedule without them. A scope whose attach
   failed takes no call but bench_safe's (``App.unattached``).
 - **Rules.** ``check_class`` holds the class's rules. ``ScopeDriver`` is an
-  equipment class, so ``check_driver`` runs them after a family's own; and since a
-  check that changes a class is refused, no layer can undo what they accepted.
+  equipment class, so ``check_driver`` runs them after a family's own.
 - **Sequences.** Every scope tool runs its sequence through ``sequence_call``
   (``in_sequence`` on the worker's thread), reading and writing alike: it starts
   with ``HEADer OFF`` (Design 9), inside ``ctx.framing()`` so it is no write and
