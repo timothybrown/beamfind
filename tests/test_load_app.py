@@ -92,7 +92,9 @@ class Bench(Rig):
                     )
                     before_the_timer()
                     book.begin(op_id, plan)
-                    ctx.send("input", {"state": 1})
+                    # The family refuses this command until a tool can send it.
+                    with patch.object(driver, "check_wire", lambda form, args: None):
+                        ctx.send("input", {"state": 1})
                     live, _ = driver._ask(ctx)
                     status = "done" if live == "on" else "unknown"
                     ctx.set_outcome(status, {"outputs": {"INPUT": live}})
@@ -136,6 +138,10 @@ class Bench(Rig):
         running, last = self.app.stimulus_snapshot("observer", "scope", 0)
         assert running == []
         return last and (last[0], last[2])
+
+    def found_on(self):
+        """Whether people are told that Beamfind didn't turn the input on."""
+        return any("INPUT was found on" in notice for notice in self.state.notices)
 
     async def ends(self):
         await wait_for(lambda: self.pending is None)
@@ -310,7 +316,7 @@ async def test_an_overdue_timer_fires_at_the_first_connection_after_a_restart(
     # A timer that has ended never stops an input turned on at the panel.
     ADAPTER.on_off(sim)
     async with serving(bench(sim)) as again:
-        assert again.pending is None
+        assert again.pending is None and again.found_on()
     assert sim.input_on
 
 
@@ -326,7 +332,7 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
     async with serving(bench(first.sim)) as r:
         assert r.book.clock == clock.boot and r.sim.input_on
         assert r.state.snapshot["channels"]["INPUT"] == {"live": "on", "timer_on": True}
-        assert r.state.turned_on_by == {"INPUT": "start"}
+        assert r.state.turned_on_by == {"INPUT": "start"} and not r.found_on()
         assert 0 < r.book.view("INPUT")["seconds_left"] < 110
         # Nothing may change the load under the approval the last run had.
         with pytest.raises(ToolError, match="INPUT is on"):
@@ -340,6 +346,9 @@ async def test_a_pending_timer_carries_on_after_a_restart_without_its_cover(
         assert "timer is pending" in reason and "load_input_off" in reason
         await r.unplug()
         ADAPTER.on_off(r.sim)
+        # While the timer is pending, an input that reads on is still Beamfind's.
+        assert await r.read() == ["INPUT reads on"] and not r.found_on()
+        assert r.state.turned_on_by == {"INPUT": "start"}
         clock.sleep(deadline - clock.boot())
         await r.read()
         await r.ends()
