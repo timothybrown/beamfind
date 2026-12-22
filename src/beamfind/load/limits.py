@@ -19,6 +19,7 @@ from beamfind.limits import (
 
 INPUT: Final = "INPUT"
 _FIELDS: Final = (("volts", "V"), ("amps", "A"), ("watts", "W"))
+_KINDS: Final = {"volts": "voltage", "amps": "current", "watts": "power"}
 
 
 @dataclass(frozen=True)
@@ -104,7 +105,7 @@ def checked_setpoint(
     def refused(way: str | None = None) -> ToolError:
         who = f"The {row.idn_model} allows" if rated else "The bench limits allow"
         return ToolError(
-            f"Refused {mode} setpoint {value!r}. {who} a plain decimal from"
+            f"Refused {mode} setting {value!r}. {who} a plain decimal from"
             f" {_exact(low)} to {with_symbol(mode, high)} in steps of"
             f" {with_symbol(mode, step)}.",
             next_step=way,
@@ -118,7 +119,11 @@ def checked_setpoint(
     if not number.is_finite() or number < Decimal(str(low)):
         raise refused()
     if number > Decimal(str(high)):
-        raise refused(None if rated else f"{raise_tool} raises them")
+        most = with_symbol(mode, high)
+        raise refused(
+            f"choose {most} or less"
+            + ("" if rated else f". For more, raise the bench limits with {raise_tool}")
+        )
     try:
         return float(format_value(number, step)), step
     except ValueError:
@@ -131,7 +136,7 @@ def _above_zero(policy: ChannelPolicy) -> str | None:
         if value != NONE and value <= 0:
             return (
                 f'{name} must be above 0, or "none" for the model\'s rating: the load'
-                " may read a protection level of 0 as no protection"
+                " may read a shutoff setting of 0 as no protection"
             )
     return None
 
@@ -233,6 +238,11 @@ def step_problems(
     return problems
 
 
+def shutoff_last_read(name: str, quantity: str) -> str:
+    """How each notice about a shutoff setting begins."""
+    return f"{name}'s {_KINDS[quantity]} shutoff last read"
+
+
 def level_problems(
     levels: Mapping[str, float | None], policy: ChannelPolicy, row: LoadModelRow
 ) -> list[str]:
@@ -242,16 +252,16 @@ def level_problems(
         level = levels.get(field)
         ceiling = bound(policy, field, row)
         if level is None or not isfinite(level):
-            problems.append(f"Protection in {field} is unknown.")
+            problems.append(f"The {_KINDS[field]} shutoff setting is unknown.")
         elif level <= 0:
             problems.append(
-                f"Protection in {field} reads {_exact(level)} {symbol},"
-                " which may mean no protection."
+                f"The {_KINDS[field]} shutoff setting reads {_exact(level)} {symbol}, so"
+                " protection may be disabled."
             )
         elif level > ceiling:
             problems.append(
-                f"Protection in {field} reads {_exact(level)} {symbol},"
-                f" above the limit of {_exact(ceiling)} {symbol}."
+                f"The {_KINDS[field]} shutoff setting reads {_exact(level)} {symbol},"
+                f" above the {_exact(ceiling)} {symbol} limit."
             )
     return problems
 
@@ -278,8 +288,8 @@ def limit_warnings(
             ceiling = bound(policy, field, row)
             if level is not None and level > ceiling:
                 warnings.append(
-                    f"{name} protection in {field} read {_exact(level)} {symbol},"
-                    f" above the bench limit of {_exact(ceiling)} {symbol}."
-                    f" Beamfind sets it at the next {name}_input_on."
+                    f"{shutoff_last_read(name, field)} {_exact(level)} {symbol}, above the"
+                    f" {_exact(ceiling)} {symbol} bench limit. If {INPUT} is on, use"
+                    f" {name}_input_off."
                 )
     return warnings

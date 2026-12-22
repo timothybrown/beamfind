@@ -200,7 +200,7 @@
       "set": {
         "wire": "VOLT:RANG",
         "effect": "FORBIDDEN",
-        "refused": "range selection is not supported yet. Use <unit>_configure for the setpoint"
+        "refused": "range selection is not supported yet. Use <unit>_configure for the setting"
       },
       "query": {
         "wire": "VOLT:RANG?",
@@ -223,7 +223,7 @@
       "description": "Voltage rise and fall rate in constant voltage mode.",
       "pattern": "[SOURce:]VOLTage:SLEW[:BOTH]",
       "set": {"wire": "VOLTAGE:SLEW", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "voltage.slew.rise",
@@ -233,7 +233,7 @@
       "description": "Voltage rise rate in constant voltage mode.",
       "pattern": "[SOURce:]VOLTage:SLEW:RISE",
       "set": {"wire": "VOLTAGE:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "voltage.slew.fall",
@@ -243,20 +243,20 @@
       "description": "Voltage fall rate in constant voltage mode.",
       "pattern": "[SOURce:]VOLTage:SLEW:FALL",
       "set": {"wire": "VOLTAGE:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "voltage.protection",
       "header": "[SOURce:]VOLTage:PROTection[:LEVel]",
       "page": "21",
       "group": "Voltage Command",
-      "description": "Overvoltage trip level in volts.",
+      "description": "Voltage shutoff setting (OVP) in volts.",
       "pattern": "VOLT:PROT",
       "set": {
         "wire": "VOLT:PROT",
         "effect": "ENERGIZE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 600, "safety": true}],
-        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
       },
       "query": {
         "wire": "VOLT:PROT?",
@@ -286,13 +286,13 @@
       "header": "[SOURce:]VOLTage[:LEVel][:IMMediate][:AMPLitude]",
       "page": "22",
       "group": "Voltage Command",
-      "description": "Constant voltage setpoint in volts.",
+      "description": "Constant voltage setting in volts.",
       "pattern": "VOLT",
       "set": {
         "wire": "VOLT",
         "effect": "CONFIGURE",
         "args": [{"name": "volts", "type": "number", "unit": "V", "min": 0, "max": 600, "safety": true}],
-        "internal": "use <unit>_configure to change the active setpoint"
+        "internal": "use <unit>_configure to change the active setting"
       },
       "query": {
         "wire": "VOLT?",
@@ -317,7 +317,7 @@
       "set": {
         "wire": "CURR:RANG",
         "effect": "FORBIDDEN",
-        "refused": "range selection is not supported yet. Use <unit>_configure for the setpoint"
+        "refused": "range selection is not supported yet. Use <unit>_configure for the setting"
       },
       "query": {
         "wire": "CURR:RANG?",
@@ -340,7 +340,7 @@
       "description": "Current rise and fall rate in constant current mode.",
       "pattern": "[SOURce:]CURRent:SLEW[:BOTH]",
       "set": {"wire": "CURRENT:SLEW", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "current.slew.rise",
@@ -350,7 +350,7 @@
       "description": "Current rise rate in constant current mode.",
       "pattern": "[SOURce:]CURRent:SLEW:RISE",
       "set": {"wire": "CURRENT:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "current.slew.fall",
@@ -360,20 +360,20 @@
       "description": "Current fall rate in constant current mode.",
       "pattern": "[SOURce:]CURRent:SLEW:FALL",
       "set": {"wire": "CURRENT:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "current.protection",
       "header": "[SOURce:]CURRent:PROTection[:LEVel]",
       "page": "25",
       "group": "Current Command",
-      "description": "Overcurrent trip level in amps.",
+      "description": "Current shutoff setting (OCP) in amps.",
       "pattern": "CURR:PROT",
       "set": {
         "wire": "CURR:PROT",
         "effect": "ENERGIZE",
         "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 30, "safety": true}],
-        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
       },
       "query": {
         "wire": "CURR:PROT?",
@@ -393,13 +393,13 @@
       "header": "[SOURce:]CURRent[:LEVel][:IMMediate][:AMPLitude]",
       "page": "25",
       "group": "Current Command",
-      "description": "Constant current setpoint in amps (pp. 25–26).",
+      "description": "Constant current setting in amps (pp. 25–26).",
       "pattern": "CURR",
       "set": {
         "wire": "CURR",
         "effect": "CONFIGURE",
         "args": [{"name": "amps", "type": "number", "unit": "A", "min": 0, "max": 30, "safety": true}],
-        "internal": "use <unit>_configure to change the active setpoint"
+        "internal": "use <unit>_configure to change the active setting"
       },
       "query": {
         "wire": "CURR?",
@@ -444,13 +444,13 @@
       "header": "[SOURce:]RESistance[:LEVel][:IMMediate][:AMPLitude]",
       "page": "27",
       "group": "Resistance Command",
-      "description": "Constant resistance setpoint in ohms.",
+      "description": "Constant resistance setting in ohms.",
       "pattern": "RES",
       "set": {
         "wire": "RES",
         "effect": "CONFIGURE",
         "args": [{"name": "ohms", "type": "number", "unit": "ohm", "min": 0.05, "max": 7500, "safety": true}],
-        "internal": "use <unit>_configure to change the active setpoint"
+        "internal": "use <unit>_configure to change the active setting"
       },
       "query": {
         "wire": "RES?",
@@ -473,7 +473,7 @@
       "description": "Current rise rate in constant resistance mode (pp. 27–28).",
       "pattern": "[SOURce:]RESistance:SLEW:RISE",
       "set": {"wire": "RESISTANCE:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "resistance.slew.fall",
@@ -483,20 +483,20 @@
       "description": "Current fall rate in constant resistance mode.",
       "pattern": "[SOURce:]RESistance:SLEW:FALL",
       "set": {"wire": "RESISTANCE:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "power.protection",
       "header": "[SOURce:]POWer:PROTection[:LEVel]",
       "page": "29",
       "group": "Power Command",
-      "description": "Overpower trip level in watts.",
+      "description": "Power shutoff setting (OPP) in watts.",
       "pattern": "POW:PROT",
       "set": {
         "wire": "POW:PROT",
         "effect": "ENERGIZE",
         "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 300, "safety": true}],
-        "internal": "changing the envelope while on is not supported yet. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
+        "internal": "only <unit>_input_on sets the shutoff settings. Use <unit>_input_off, then <unit>_preview_input_on and <unit>_input_on"
       },
       "query": {
         "wire": "POW:PROT?",
@@ -516,13 +516,13 @@
       "header": "[SOURce:]POWer[:LEVel][:IMMediate][:AMPLitude]",
       "page": "29",
       "group": "Power Command",
-      "description": "Constant power setpoint in watts (pp. 29–30).",
+      "description": "Constant power setting in watts (pp. 29–30).",
       "pattern": "POW",
       "set": {
         "wire": "POW",
         "effect": "CONFIGURE",
         "args": [{"name": "watts", "type": "number", "unit": "W", "min": 0, "max": 300, "safety": true}],
-        "internal": "use <unit>_configure to change the active setpoint"
+        "internal": "use <unit>_configure to change the active setting"
       },
       "query": {
         "wire": "POW?",
@@ -545,7 +545,7 @@
       "description": "Current rise rate in constant power mode.",
       "pattern": "[SOURce:]POWer:SLEW:RISE",
       "set": {"wire": "POWER:SLEW:RISE", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "power.slew.fall",
@@ -555,7 +555,7 @@
       "description": "Current fall rate in constant power mode.",
       "pattern": "[SOURce:]POWer:SLEW:FALL",
       "set": {"wire": "POWER:SLEW:FALL", "effect": "FORBIDDEN"},
-      "refused": "slew settings are not supported yet. Use <unit>_configure for the setpoint"
+      "refused": "slew settings are not supported yet. Use <unit>_configure for the setting"
     },
     {
       "id": "dynamic.high",
@@ -1014,7 +1014,7 @@
       "header": "SYST:ERR?",
       "page": "Bench",
       "group": "System Command",
-      "description": "The OEL1520 returned 0x0000 even on trips. Check the flags with <unit>_status.",
+      "description": "The OEL1520 returned 0x0000 even after its own shutoff. Check the flags with <unit>_status.",
       "pattern": "SYST:ERR",
       "query": {
         "wire": "SYST:ERR?",

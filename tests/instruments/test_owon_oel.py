@@ -187,16 +187,18 @@ async def test_a_strange_inp_reply_is_unknown(tmp_path):
 async def test_fault_codes_become_notes(tmp_path):
     async with load_rig(ADAPTER, tmp_path) as r:
         for code, meaning in (
-            (2, "overvoltage"),
-            (8, "overcurrent"),
-            (16, "overpower"),
+            (2, "high voltage (code 2)"),
+            (8, "high current (code 8)"),
+            (16, "high power (code 16)"),
             (4, "code 4"),
         ):
             r.tap.say(f"CH1 Output_Fault_Code {code}".encode())
             status = await r.tool("load_status")
             assert not status.is_error, text(status)
             assert any(meaning in n for n in status.structured_content["notes"])
-            assert not any("trip" in n for n in status.structured_content["notices"])
+            assert not any(
+                "reported high" in n for n in status.structured_content["notices"]
+            )
         r.tap.answers["MEAS:ALL:INFO?"] = [
             b"CH1 Output_Fault_Code 84.991,0.000,0.000,OFF,OFF,OFF\n",
             None,
@@ -229,7 +231,7 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         r.tap.answers[ADAPTER.measure] = [ADAPTER.trip_reply]
         before = (await r.tool("load_status")).structured_content
         assert any("OCP" in n for n in before["notices"])
-        assert any("load_input_on" in n for n in before["notices"])
+        assert any("shutoff last read" in n for n in before["notices"])
         r.tap.answers.clear()
         await r.unplug()
         ADAPTER.other_model(r.sim)
@@ -238,7 +240,7 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         assert not status.is_error, text(status)
         data = status.structured_content
         assert data["model"] == "OEL8512" and data["input"] == "unknown"
-        assert not any("OCP" in n or "load_input_on" in n for n in data["notices"])
+        assert not any("OCP" in n or "shutoff" in n for n in data["notices"])
         assert "verified" in data["input_reason"]
         assert any(
             "OEL85" in n and "not supported yet" in n and "bench report" in n
@@ -287,7 +289,7 @@ async def test_func_dyn_and_mode_are_refused_on_every_route(tmp_path):
             ("voltage.protection", {"volts": 0}, "no protection"),
             ("power.protection", {"watts": 0}, "no protection"),
             ("power.protection", {"watts": 0.0000001}, "no protection"),
-            ("current.protection", {"amps": 2}, "protection"),
+            ("current.protection", {"amps": 2}, "shutoff settings"),
             ("input", {"state": 1}, "input_on"),
         ):
 

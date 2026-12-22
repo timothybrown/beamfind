@@ -125,43 +125,43 @@ def test_tools_and_effects_are_declared_once(load_unit):
         "status": (
             Effect.PASSIVE,
             False,
-            (
-                "Read the load's input, mode, setpoint, readings, protection levels"
-                " and timer."
-            ),
+            "Check whether the load is drawing and read its settings and timer.",
         ),
         "configure": (
             Effect.CONFIGURE,
             False,
-            "Change the load's mode or setpoint.",
+            "Change the load's setting, even while it is drawing if approved.",
         ),
         "preview_input_on": (
             Effect.PASSIVE,
             False,
-            "Prepare the exact arguments for turning the load's input on.",
+            "Preview turning the load on without changing its settings.",
         ),
         "input_on": (
             Effect.ENERGIZE,
             True,
             (
-                "Turn on the load's input so it draws power from the source, within"
-                " limits you approve."
+                "Turn on the load and allow this session to change its setting within the"
+                " approved range."
             ),
         ),
         "input_off": (
             Effect.CONFIGURE,
             False,
-            "Turn the load's input off and check that it stopped drawing.",
+            "Ask the load to turn its input off and check whether it reads off.",
         ),
         "limits_lower": (
             Effect.CONFIGURE,
             False,
-            "Tighten the load's voltage, current and power limits.",
+            "Lower the bench limits for the load and end grants covering it.",
         ),
         "limits_raise": (
             Effect.ENERGIZE,
             False,
-            "Loosen the load's voltage, current and power limits.",
+            (
+                "Raise the bench limits for the load. Existing shutoff settings stay"
+                " unchanged."
+            ),
         ),
     }
     effects = {name: effect for name, (effect, _, _) in expected.items()}
@@ -196,7 +196,7 @@ def test_limits_need_all_three_fields_each_a_number_or_none(load_unit):
         for value in (0, 0.0, -1):
             with pytest.raises(ConfigError, match=f"{name} must be above 0") as refused:
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
-            assert "read a protection level of 0 as no protection" in str(refused.value)
+            assert "read a shutoff setting of 0 as no protection" in str(refused.value)
         for value in ("max", True):
             with pytest.raises(ConfigError, match=f"{name}: expected"):
                 ExampleFamily(load_unit(limits={"INPUT": LIMITS | {name: value}}))
@@ -256,12 +256,12 @@ def test_opening_sentences_fit_and_never_say_unit(load_unit):
         if issubclass(family, LoadDriver):
             words = family.instructions_paragraph
             assert "unit" not in words.lower()
-            assert "timer" in words and "its own trips" in words
+            assert "timer" in words and "shut itself off" in words
             assert words.index("keep drawing") < words.index("input_off")
             assert words.index("input_off") < words.index("bench_safe")
-            assert words.index("bench_safe") < words.index("latched trip")
+            assert words.index("bench_safe") < words.index("shutoff warning")
             assert (
-                words.index("latched trip")
+                words.index("shutoff warning")
                 < words.index("input_on")
                 < words.index("prompt")
             )
@@ -370,94 +370,104 @@ def test_a_lower_takes_none_to_a_number_and_a_raise_takes_it_back(load_unit):
     assert driver.policy("INPUT") == after["INPUT"]
 
 
-FREELY = "While the input is on, this session may change the"
-ONLY_TRIPS = "In this mode only the trips above limit the current."
+FREELY = "With the input on, this session may set"
 
 
 @pytest.mark.parametrize(
-    "changes, line, shown",
+    "changes, line, place",
     [
-        ({}, "The load draws 0.1 A.", True),
-        ({}, f"{FREELY} current without asking, up to 0.249 A.", True),
+        ({}, "Turn on the load with a 0.1 A target.", 0),
+        ({}, f"{FREELY} up to 0.249 A without asking.", 1),
+        (
+            {"levels": Levels(1000.001, 0.25, 1.5)},
+            "The load itself should shut off at 0.25 A or 1000.001 V, or above 1.5 W.",
+            2,
+        ),
+        ({}, "Shutoff can take a second.", 3),
+        ({}, "Current can go higher before then, so limit it at the source.", 4),
+        (
+            {"timer_s": 600.0},
+            "Beamfind tries to turn the input off after 600 s, including setup.",
+            5,
+        ),
+        (
+            {},
+            (
+                "The input can stay on if Beamfind fails, the computer sleeps or USB"
+                " disconnects."
+            ),
+            6,
+        ),
+        ({"timer_s": "none"}, "No timer. The input can stay on indefinitely.", 5),
         (
             {"mode": "cv", "setpoint": 4.0},
             (
-                "The load pulls the source down toward 4 V and draws whatever current that"
-                " takes."
+                "Turn on the load to pull the source voltage down toward 4 V if it is"
+                " higher."
             ),
-            True,
+            0,
         ),
         (
             {"mode": "cv", "allowed": (0, 6.0)},
-            f"{FREELY} voltage without asking, to anything from 0 to 6 V. {ONLY_TRIPS}",
-            True,
+            f"{FREELY} 0 to 6 V without asking.",
+            1,
         ),
-        ({"mode": "cr", "setpoint": 50.0}, "The load acts as a 50 Ω resistor.", True),
+        (
+            {"mode": "cv"},
+            "The load can draw high current trying to lower the voltage.",
+            2,
+        ),
+        ({"mode": "cr", "setpoint": 50.0}, "Turn on the load as a 50 Ω resistor.", 0),
         (
             {"mode": "cr", "allowed": (0.05, 7500)},
-            (
-                f"{FREELY} resistance without asking, to anything from 0.05 to 7500 Ω."
-                f" {ONLY_TRIPS}"
-            ),
-            True,
+            f"{FREELY} 0.05 to 7500 Ω without asking.",
+            1,
         ),
+        ({"mode": "cr"}, "Lower resistance can draw more current.", 2),
         (
             {"mode": "cp", "setpoint": 0.5},
-            "The load draws 0.5 W, so its current rises as the voltage falls.",
-            True,
+            (
+                "Turn on the load with a 0.5 W power target. Falling voltage can increase"
+                " the current."
+            ),
+            0,
+        ),
+        (
+            {"mode": "cp", "setpoint": 0.0},
+            (
+                "Turn on the load with a 0 W power target. Above 0 W, falling voltage can"
+                " increase the current."
+            ),
+            0,
         ),
         (
             {"mode": "cp", "allowed": (0, 1.5)},
-            f"{FREELY} power without asking, up to 1.5 W.",
-            True,
+            f"{FREELY} up to 1.5 W without asking.",
+            1,
         ),
-        (
-            {"levels": Levels(1000.001, 0.25, 1.5)},
-            (
-                "The load turns its own input off within a second once it sees 1000.001 V"
-                " or 0.25 A, or more than 1.5 W. More can flow until then, so limit the"
-                " source too."
-            ),
-            True,
-        ),
-        (
-            {"timer_s": 600.0},
-            (
-                "Beamfind turns the input off after 600 s. It can do that only while"
-                " Beamfind is running, the computer is awake and the USB link is up."
-            ),
-            True,
-        ),
-        ({"timer_s": "none"}, "Beamfind won't turn the input off by itself.", True),
-        (
-            {"tripped": ["ocp"]},
-            (
-                "The load tripped on over-current earlier. Turning the input on clears that"
-                " trip."
-            ),
-            True,
-        ),
+        ({"tripped": ["ocp"]}, "The load previously shut off for high current.", 1),
+        ({"tripped": ["ocp"]}, "Turning it on clears that warning.", 2),
+        ({"tripped": ["ovp", "opp"]}, "Turning it on clears those warnings.", 2),
+        ({"unread": ["ocp"]}, "Beamfind couldn't read the high-current warning.", 1),
         (
             {"unread": ["ocp"]},
-            (
-                "The load's over-current trip flag couldn't be read. If it has tripped,"
-                " turning the input on clears that."
-            ),
-            True,
+            "Turning the input on clears that warning if present.",
+            2,
+        ),
+        (
+            {"unread": ["ovp", "ocp"]},
+            "Beamfind couldn't read the high-voltage and high-current warnings.",
+            1,
         ),
         (
             {"policy": LIMITS, "levels": Levels(150.0, 20.0, 300.0)},
-            "No power limit is set, so the L1's 300 W rating applies.",
-            True,
+            "The bench uses the L1's 300 W rating.",
+            7,
         ),
-        (
-            {"policy": LIMITS},
-            "No power limit is set, so the L1's 300 W rating applies.",
-            False,
-        ),
+        ({"policy": LIMITS}, "The bench uses the L1's 300 W rating.", None),
     ],
 )
-def test_the_notes_are_written_by_the_server(changes, line, shown):
+def test_the_notes_are_written_by_the_server(changes, line, place):
     asked = {
         "policy": {"volts": 30, "amps": 2, "watts": 30},
         "mode": "cc",
@@ -471,4 +481,5 @@ def test_the_notes_are_written_by_the_server(changes, line, shown):
         "at_level": {"volts", "amps"},
     }
     row = replace(ROW, volts_step=0.001, amps_step=0.001, watts_step=0.001)
-    assert (line in input_on_notes(row, **asked | changes)) == shown
+    notes = input_on_notes(row, **asked | changes)
+    assert (notes.index(line) if line in notes else None) == place, notes

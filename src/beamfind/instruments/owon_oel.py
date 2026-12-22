@@ -18,6 +18,7 @@ from beamfind.catalog.model import Form
 from beamfind.catalog.scpi import ParsedCommand, quantize
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
+from beamfind.load.approval import high
 from beamfind.load.driver import LoadDriver
 from beamfind.load.limits import LoadModelRow
 from beamfind.load.types import TRIPS, Measurements, Mode
@@ -69,7 +70,7 @@ _UNSUPPORTED = (
 )
 
 # The trip codes of the load's fault message (U p. 22 and the bench).
-_TRIPS = {"2": "overvoltage", "8": "overcurrent", "16": "overpower"}
+_TRIPS = {"2": "ovp", "8": "ocp", "16": "opp"}
 _FAULT = re.compile(r"CH1 Output_Fault_Code (\d+)")
 
 # U pp. 5 and 17: in remote, SHIFT then On/Off unlocks the panel. In local the same
@@ -188,10 +189,10 @@ class OwonOELFamily(LoadDriver):
         " turns on."
     )
     instructions_paragraph = (
-        "The load can keep drawing past its timer if Beamfind or the link stops. Its"
-        " input_off tool, bench_safe, panel, timer and its own trips stop it."
-        " Beamfind clears a latched trip only through the input_on prompt."
-        " Taking control returns the panel to its home screen and cancels an edit."
+        "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
+        " with input_off, bench_safe or the panel. It can also shut itself off. Beamfind"
+        " clears a shutoff warning only at the input_on prompt. Taking control returns the"
+        " panel to its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
@@ -321,7 +322,7 @@ class OwonOELFamily(LoadDriver):
             value = args.get(form.args[0].name)
             if isinstance(value, int | float) and quantize(value) == 0:
                 raise ToolError(
-                    f"{form.wire} wasn't sent. A protection level of 0 may mean no protection."
+                    f"{form.wire} wasn't sent. A shutoff setting of 0 may mean no protection."
                 )
 
     def check_parsed(self, parsed: ParsedCommand) -> None:
@@ -336,7 +337,7 @@ class OwonOELFamily(LoadDriver):
             raise ToolError(f"Only {self.unit.name}_input_on turns the input on.")
         if form.wire in _LEVEL_SETS and self.energizing != "levels":
             raise ToolError(
-                f"Only {self.unit.name}_input_on sets the protection levels."
+                f"Only {self.unit.name}_input_on sets the shutoff settings."
             )
         if form.wire in ("FUNC", "VOLT", "CURR", "RES", "POW") and (
             why := self.read_problem()
@@ -472,7 +473,7 @@ class OwonOELFamily(LoadDriver):
                 messages.append(f"The load reported fault code {fault[1]}.")
             elif kind == "tail" and fault is not None:
                 messages.append(
-                    f"The load reported an {_TRIPS[fault[1]]} trip (code {fault[1]})."
+                    f"The load reported {high([_TRIPS[fault[1]]])} (code {fault[1]})."
                 )
             elif kind == "spoiled":
                 messages.append(
