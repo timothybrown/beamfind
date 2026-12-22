@@ -686,6 +686,7 @@ class Driver:
     untested_sentence: ClassVar[str]
     stb_mode: ClassVar[StbMode] = StbMode.NONE
     output_bearing: ClassVar[bool] = False
+    turn_off_suffix: ClassVar[str] = "output_off"
     local_key: ClassVar[str | None] = None
     startup_wait_s: ClassVar[float] = 0.0
     predicates: ClassVar[frozenset[str]] = frozenset()

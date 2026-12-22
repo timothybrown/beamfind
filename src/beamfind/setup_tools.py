@@ -847,7 +847,7 @@ def _remove_on_worker(
             f"Beamfind must confirm every switchable output is off before removing {unit}."
             f" {'; '.join(lines)}",
             next_step=(
-                f"Use {unit}_output_off or bench_safe and verify off."
+                f"Use {unit}_{driver.turn_off_suffix} or bench_safe and verify off."
                 f" Check {unit}_status, then try removing {unit} again."
             ),
         )
@@ -1251,7 +1251,7 @@ async def _bench_file_edit(call: CallContext, args: EditArgs) -> EditResult:
                 "Beamfind can't confirm that all switchable outputs on"
                 f" {args.instrument} are off. Without that check, it can't remove the entry.",
                 next_step=(
-                    f"Claude Code can call `{args.instrument}_output_off` for this"
+                    f"Claude Code can call `{args.instrument}_{driver.turn_off_suffix}` for this"
                     " instrument or `bench_safe` to request a stop on all switchable"
                     " outputs on the bench. Ask the user to verify the outputs are off, remove"
                     f" {args.instrument}'s entry from the bench file by hand and run"

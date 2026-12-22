@@ -70,6 +70,7 @@ class LoadDriver(LoadHooks, Driver):
     models: ClassVar[tuple[LoadModelRow, ...]]
     instrument_label = "load"
     output_bearing = True
+    turn_off_suffix = "input_off"
     quarantine_exit = "safe"
     limits_model = LOAD_LIMITS
 
