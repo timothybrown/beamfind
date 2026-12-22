@@ -115,7 +115,7 @@ async def test_an_armed_input_on_is_refused_while_a_trip_is_latched(load, reply,
     "limit, watts",
     [
         (None, ""),
-        (1, " The current bench limit is 1 W."),
+        (1, " The bench limit is 1 W now, so that applies."),
     ],
 )
 async def test_bench_arm_needs_the_loads_notes_from_its_preview_and_they_show_the_watts(

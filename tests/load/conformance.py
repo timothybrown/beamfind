@@ -949,7 +949,9 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     assert data["levels"] == {"volts": 155, "amps": 22, "watts": 320}
     assert data["limits"] == r.driver.limit_lines()[0]
     assert any(
-        "above the 2 A bench limit. If INPUT is on" in n for n in data["notices"]
+        "last read 22 A, above the 2 A bench limit. The next load_input_on sets it. If"
+        " INPUT is on now, use load_input_off first." in n
+        for n in data["notices"]
     )
     queries = [
         a.mode,

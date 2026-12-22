@@ -119,9 +119,8 @@ def checked_setpoint(
     if not number.is_finite() or number < Decimal(str(low)):
         raise refused()
     if number > Decimal(str(high)):
-        most = with_symbol(mode, high)
         raise refused(
-            f"choose {most} or less"
+            "choose a lower setting"
             + ("" if rated else f". For more, raise the bench limits with {raise_tool}")
         )
     try:
@@ -289,7 +288,7 @@ def limit_warnings(
             if level is not None and level > ceiling:
                 warnings.append(
                     f"{shutoff_last_read(name, field)} {_exact(level)} {symbol}, above the"
-                    f" {_exact(ceiling)} {symbol} bench limit. If {INPUT} is on, use"
-                    f" {name}_input_off."
+                    f" {_exact(ceiling)} {symbol} bench limit. The next {name}_input_on"
+                    f" sets it. If {INPUT} is on now, use {name}_input_off first."
                 )
     return warnings
