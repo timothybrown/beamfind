@@ -197,6 +197,11 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
     tmp_path,
 ):
     async with load_rig(ADAPTER, tmp_path) as r:
+        r.tap.answers[ADAPTER.measure] = [ADAPTER.trip_reply]
+        before = (await r.tool("load_status")).structured_content
+        assert any("OCP" in n for n in before["notices"])
+        assert any("load_input_on" in n for n in before["notices"])
+        r.tap.answers.clear()
         await r.unplug()
         ADAPTER.other_model(r.sim)
         r.mark()
@@ -204,6 +209,7 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         assert not status.is_error, text(status)
         data = status.structured_content
         assert data["model"] == "OEL8512" and data["input"] == "unknown"
+        assert not any("OCP" in n or "load_input_on" in n for n in data["notices"])
         assert "verified" in data["input_reason"]
         assert any(
             "OEL85" in n and "not supported yet" in n and "bench report" in n
@@ -220,6 +226,15 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         stopped = await r.tool("load_input_off")
         assert stopped.structured_content["outputs"] == {"INPUT": "unknown"}
         assert "INP 0" in r.sent and "INP?" not in r.sent
+
+        # The worker accepts a direct identity too. Use its row for limits,
+        # panel advice and support, even without a new transport.
+        r.sim.model = "OEL1515"
+        identified = await r.tool("command_query", instrument="load", command="*IDN?")
+        assert not identified.is_error, text(identified)
+        assert r.driver.row == r.state.identity.row
+        data = (await r.tool("load_status")).structured_content
+        assert data["input"] == "off" and "150 W" in data["limits"]
 
 
 @pytest.mark.anyio

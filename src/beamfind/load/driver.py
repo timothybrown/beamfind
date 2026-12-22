@@ -36,6 +36,7 @@ from beamfind.load.limits import (
 )
 from beamfind.load.types import (
     MODES,
+    TRIPS,
     ConfigureArgs,
     ConfigureResult,
     InputOffArgs,
@@ -45,6 +46,7 @@ from beamfind.load.types import (
 )
 from beamfind.transports.base import DeviceGone, Transport, TransportError
 from beamfind.workers import (
+    IDN_ENTRY,
     STARTUP,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
@@ -225,7 +227,7 @@ class LoadDriver(LoadHooks, Driver):
             self._notice(
                 ctx,
                 f"{self.unit.name} {flag.upper()} trip",
-                f" flag is set. Turning the input on again with {self.unit.name}_input_on"
+                f" flag last read set. Turning the input on again with {self.unit.name}_input_on"
                 " clears it through the prompt."
                 if active
                 else None,
@@ -283,6 +285,22 @@ class LoadDriver(LoadHooks, Driver):
             self._record(ctx, "unknown")
 
     def observe_reply(self, ctx: SequenceContext, entry_id: str, reply: str) -> None:
+        if entry_id == IDN_ENTRY:
+            # The worker has accepted the identity, even on a direct query.
+            identity = ctx.unit.identity
+            assert identity is not None
+            if self.row != identity.row:
+                self._record(ctx, "unknown")
+                name = self.unit.name
+                old = (
+                    f"{name} protection in ",
+                    *(f"{name} {k.upper()} trip" for k in TRIPS),
+                )
+                ctx.edit_notices(
+                    lambda notices: [n for n in notices if not n.startswith(old)]
+                )
+                self.row = identity.row
+            return
         # Every reading of the input, the class's own and direct ones, is the latest.
         if self.reads_input(entry_id):
             self._record(ctx, self.input_state(reply))
@@ -296,7 +314,6 @@ class LoadDriver(LoadHooks, Driver):
         self._framing = None
         self._record(ctx, "unknown")
         identity = self.check_identity(self.read_identity(ctx))
-        self.row = identity.row
         if ctx.transport is not self._link:
             links = [link for link in (self._link, ctx.transport) if link is not None]
             self._link = ctx.transport
