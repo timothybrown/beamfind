@@ -11,6 +11,7 @@ import time
 from collections.abc import Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from functools import partial
 from hashlib import sha256
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -1341,6 +1342,33 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
     assert r.worker.takeovers() == takeovers and a.is_remote(r.sim)
 
 
+async def limits_lower_while_the_user_has_the_panel_names_bench_reclaim(
+    r, *, recorded=False, raise_limits=False
+):
+    tool = "load_limits_raise" if raise_limits else "load_limits_lower"
+    args = (
+        await _raise_args(r, amps=3)
+        if raise_limits
+        else {"limits": {"INPUT": {"amps": 1}}}
+    )
+    await r.hold()
+    r.adapter.take_panel(r.sim)
+    r.turn_on()
+    if recorded:
+        assert (await r.tool("load_status")).structured_content["input"] == "unknown"
+    r.mark()
+    with patch.object(
+        r.app.bench_file, "prepare", wraps=r.app.bench_file.prepare
+    ) as prepare:
+        result = await r.tool(tool, **args)
+    assert result.is_error and "bench_reclaim" in text(result), text(result)
+    assert "load_input_off" not in text(result)
+    assert r.sent == ([] if recorded else [r.adapter.input])
+    assert r.sim.input_on and not r.adapter.is_remote(r.sim)
+    prepare.assert_not_called()
+    assert not r.app.journal.operations()
+
+
 async def limits_lower_tightens_publishes_and_ends_the_loads_grants(r):
     a = r.adapter
     path = r.app.bench_file.path
@@ -1466,6 +1494,45 @@ async def limits_lower_refuses_while_on_with_a_level_above_the_new_limits(r):
     off = await r.tool("load_limits_lower", limits={"INPUT": {"volts": 5}})
     assert not off.is_error and not r.sim.input_on, text(off)
     assert r.driver.policy("INPUT")["volts"] == 5
+
+
+async def protection_notices_follow_the_limits_in_force(r):
+    a = r.adapter
+    r.turn_on()
+    r.tap.answers = {a.levels["volts"]: [a.low_level], a.levels["amps"]: [a.zero_level]}
+    limits = {"INPUT": {"volts": 0.5}}
+    refused = await r.tool("load_limits_lower", limits=limits)
+    assert refused.is_error and "load_input_off" in text(refused)
+    notices = (await r.status())["notices"]
+    assert any("amps" in n and "no protection" in n for n in notices)
+    assert any("watts" in n and "320" in n for n in notices)
+    assert not any("protection in volts" in n for n in notices)
+    for part in ("1 V", "0.5 V", "0 A", "no protection", "320 W", "300 W"):
+        assert part in text(refused), text(refused)
+
+    # Once off, the same lower changes what the last 1 V reading means.
+    a.on_off(r.sim)
+    r.mark()
+    lowered = await r.tool("load_limits_lower", limits=limits)
+    assert not lowered.is_error, text(lowered)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.remote, a.input, a.local]
+    assert any("1 V" in n and "above the bench limit of 0.5 V" in n for n in notices)
+
+    args = await _raise_args(r, volts=1)
+    r.mark()
+    raised = await r.tool("load_limits_raise", **args)
+    assert not raised.is_error, text(raised)
+    notices = (await r.status())["notices"]
+    assert r.sent == [a.identify]
+    assert not any("protection in volts" in n for n in notices)
+    assert any("no protection" in n for n in notices)
+    assert any("320 W" in n and "300 W" in n for n in notices)
+
+    # A new connection to the same model has no readings of its own yet.
+    await r.unplug()
+    assert await r.read() == []
+    assert not any("protection in " in n for n in (await r.status())["notices"])
 
 
 async def _waiting_turn_off(r, name, **arguments):
@@ -1631,25 +1698,41 @@ async def limits_raise_needs_the_prompt_its_change_line_and_the_gate(r):
     r.adapter.other_model(r.sim)
     refused = await r.tool("load_limits_raise", **args)
     assert refused.is_error and "identity" in text(refused), text(refused)
+    assert r.live == "unknown"
     assert r.app.journal.operations()[-1]["status"] == "failed"
     assert load_bench(path).units["load"].limits == after
 
 
-async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r):
+async def a_raise_writes_nothing_to_the_load_and_ends_no_grant(r, *, held=False):
     lowered = await r.tool("load_limits_lower", limits={"INPUT": {"watts": 30}})
     assert not lowered.is_error, text(lowered)
     await r.arm()
     grant = r.app.arming.active(r.session.token)
-    r.turn_on()
+    if held:
+        await r.hold()
+    else:
+        r.turn_on()
     args = await _raise_args(r, amps=5, watts="none")
     assert args["change"] == (
         "load INPUT up to 30 V, 2 A and 30 W → up to 30 V, 5 A and"
         f" 300 W (the {r.driver.row.idn_model}'s rating)"
     )
+    observed = r.state.snapshot_at
+    if held:
+        # The takeover check sees the input change since the preview.
+        assert r.live == "off"
+        r.turn_on()
     r.mark()
     result = await r.tool("load_limits_raise", **args)
     assert not result.is_error, text(result)
-    assert r.sent == [r.adapter.identify] and r.sim.input_on
+    expected = [r.adapter.input, r.adapter.identify] if held else [r.adapter.identify]
+    assert r.sent == expected and r.sim.input_on
+    status = await r.status()
+    assert status["outputs"] == {"INPUT": "on"} and status["found_on"] == ["INPUT"]
+    assert any("INPUT was found on" in note for note in status["notices"])
+    assert status["observed_at"] == r.state.snapshot_at
+    if not held:
+        assert status["observed_at"] == observed
     assert r.app.arming.active(r.session.token).id == grant.id
     assert r.driver.policy("INPUT") == args["after"]["INPUT"]
     assert load_bench(r.app.bench_file.path).units["load"].limits == args["after"]
@@ -1662,8 +1745,10 @@ async def a_raise_yields_to_a_waiting_turn_off_before_disk_work(r):
 CHECKS = {
     check.__name__: check
     for check in (
+        limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
         limits_lower_tightens_publishes_and_ends_the_loads_grants,
         limits_lower_refuses_while_on_with_a_level_above_the_new_limits,
+        protection_notices_follow_the_limits_in_force,
         a_lower_yields_to_a_waiting_turn_off_before_disk_work,
         limits_raise_needs_the_prompt_its_change_line_and_the_gate,
         a_raise_writes_nothing_to_the_load_and_ends_no_grant,
@@ -1693,6 +1778,17 @@ CHECKS = {
         a_load_that_stops_answering_is_absent_until_it_answers,
     )
 }
+CHECKS["limits_lower_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim, recorded=True
+)
+CHECKS["limits_raise_after_a_recorded_takeover"] = partial(
+    limits_lower_while_the_user_has_the_panel_names_bench_reclaim,
+    recorded=True,
+    raise_limits=True,
+)
+CHECKS["a_raise_on_a_held_load"] = partial(
+    a_raise_writes_nothing_to_the_load_and_ends_no_grant, held=True
+)
 SWITCHED_OFF_AT_START = {
     a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on
 }

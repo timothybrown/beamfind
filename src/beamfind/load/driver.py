@@ -8,6 +8,7 @@ from contextlib import AbstractContextManager, contextmanager
 from functools import partial
 from math import isfinite
 from pathlib import Path
+from types import MappingProxyType
 from typing import ClassVar, Literal, NoReturn
 
 from beamfind.arming import LevelRange
@@ -43,13 +44,14 @@ from beamfind.load.limits import (
     LoadModelRow,
     bound,
     checked_setpoint,
+    level_problems,
     limit_line,
     matches,
     rating_problems,
+    step_problems,
 )
 from beamfind.load.types import (
     MODES,
-    QUANTITIES,
     TRIPS,
     ConfigureArgs,
     ConfigureResult,
@@ -124,6 +126,8 @@ class LoadDriver(LoadHooks, Driver):
     timer: TimerBook | None = None
     # The connection identified last (``identify``).
     _link: Transport | None = None
+    # Replace on each reading. bench_status can read these on another thread.
+    _last_levels: Mapping[str, float] = MappingProxyType({})
     # The purpose the class gave the sequence about to begin (``_sequence``).
     _named: tuple[SequenceContext, Purpose] | None = None
     # The open sequence, its purpose, whether it took remote, and what the takeover
@@ -189,9 +193,15 @@ class LoadDriver(LoadHooks, Driver):
                 f" {INPUT}. You supplied {given}."
             )
         try:
-            self._read_policy(unit, INPUT)
+            policy = self._read_policy(unit, INPUT)
         except LimitsError as e:
             raise ConfigError(f"units.{unit.name}.limits: {e}") from None
+        # The model is unknown on initial load. Once identified, check new
+        # values in a replacement file without blocking repair of old ones.
+        if self.row is not None:
+            problems = step_problems(policy, self.row, before=self.policy(INPUT))
+            if problems:
+                raise ConfigError(f"units.{unit.name}.limits: {' '.join(problems)}")
         problem = self.unit_problem(unit)
         if problem is not None:
             raise ConfigError(f"Load {unit.name}: {problem}")
@@ -199,8 +209,13 @@ class LoadDriver(LoadHooks, Driver):
     def check_policy(self, channel: str, policy: ChannelPolicy) -> str | None:
         if channel != INPUT:
             return f"{self.unit.name} has no input {channel}, only {INPUT}"
-        if self.row is not None and (problems := rating_problems(policy, self.row)):
-            return " ".join(problems)
+        if self.row is None:
+            return None
+        before = self.policy(INPUT)
+        problems = rating_problems(policy, self.row, before=before)
+        problems.extend(step_problems(policy, self.row, before=before))
+        if problems:
+            return "limits are out of range. " + " ".join(problems)
         return None
 
     def _rated(self) -> LoadModelRow:
@@ -255,7 +270,7 @@ class LoadDriver(LoadHooks, Driver):
         except LimitsError as e:
             raise ToolError(str(e)) from e
         if problem := self.check_policy(INPUT, proposed[INPUT]):
-            raise ToolError(problem)
+            raise ToolError(f"Proposed {problem}")
         return self._change_line(before, proposed)
 
     # What is known of the input
@@ -289,17 +304,21 @@ class LoadDriver(LoadHooks, Driver):
     def _record_level(
         self, ctx: SequenceContext, field: str, value: float | None
     ) -> None:
-        if value is None:
+        if value is None or not isfinite(value):
             return
-        detail = None
-        if value == 0:
-            detail = " read 0. The load accepts zero. It may mean no protection."
-        elif value > bound(self.policy(INPUT), field, self._rated()):
-            detail = (
-                f" read {value:g}, above the bench limit. Beamfind sets it at"
-                f" the next {self.unit.name}_input_on."
-            )
-        self._notice(ctx, f"{self.unit.name} protection in {field}", detail)
+        self._last_levels = {**self._last_levels, field: value}
+        # Only the warning about zero is independent of the limits in force.
+        self._notice(
+            ctx,
+            f"{self.unit.name} protection in {field}",
+            " read 0. The load accepts zero. It may mean no protection."
+            if value == 0
+            else None,
+        )
+
+    def _forget_levels(self, ctx: SequenceContext) -> None:
+        self._last_levels = {}
+        self._notice(ctx, f"{self.unit.name} protection in ", None)
 
     def _record(self, ctx: SequenceContext, live: OutputState) -> None:
         """Store the input's latest reading, or "unknown" before each new one. The
@@ -318,6 +337,9 @@ class LoadDriver(LoadHooks, Driver):
         elif live == "on" and pending is not None:
             # A new connection forgets what turned the input on. Its timer doesn't.
             ctx.unit.turned_on_by = {INPUT: pending}
+        self._found_on_notice(ctx, live)
+
+    def _found_on_notice(self, ctx: SequenceContext, live: OutputState) -> None:
         self._notice(
             ctx,
             f"{self.unit.name} {INPUT} was found on",
@@ -349,11 +371,9 @@ class LoadDriver(LoadHooks, Driver):
             assert identity is not None
             if self.row != identity.row:
                 self._record(ctx, "unknown")
+                self._forget_levels(ctx)
                 name = self.unit.name
-                old = (
-                    f"{name} protection in ",
-                    *(f"{name} {k.upper()} trip" for k in TRIPS),
-                )
+                old = tuple(f"{name} {k.upper()} trip" for k in TRIPS)
                 ctx.edit_notices(
                     lambda notices: [n for n in notices if not n.startswith(old)]
                 )
@@ -380,6 +400,8 @@ class LoadDriver(LoadHooks, Driver):
         # Until this identity is accepted, nothing known before it stands.
         self._framing = None
         self._record(ctx, "unknown")
+        if ctx.transport is not self._link:
+            self._forget_levels(ctx)
         identity = self.check_identity(self.read_identity(ctx))
         if ctx.transport is not self._link:
             links = [link for link in (self._link, ctx.transport) if link is not None]
@@ -611,16 +633,18 @@ class LoadDriver(LoadHooks, Driver):
 
         ctx.edit_notices(lambda notices: [reworded(n) for n in notices])
 
-    def _refuse_taken_back(self, ctx: SequenceContext) -> NoReturn:
+    def _refuse_taken_back(
+        self, ctx: SequenceContext, *, for_limits: bool = False
+    ) -> NoReturn:
         unit = self.unit.name
+        way = "writes are refused until the user approves bench_reclaim."
+        if not for_limits:
+            way += f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
         raise ToolError(
             f"{TREATED_AS_TAKEN_BACK} ({ctx.takeover_why or FOUND_LOCAL}), so nothing"
             " was changed",
             unit=unit,
-            next_step=(
-                "writes are refused until the user approves bench_reclaim."
-                f" Check {unit}_status. Turning off still works ({unit}_input_off, bench_safe)"
-            ),
+            next_step=way,
         )
 
     def _require_off(self, live: OutputState | None) -> None:
@@ -1133,18 +1157,25 @@ class LoadDriver(LoadHooks, Driver):
 
     # Limits changes
 
+    def _check_limits_access(self, ctx: SequenceContext) -> None:
+        # Turning the input off cannot give Beamfind control of the panel.
+        if ctx.remote_hold() == "taken_back":
+            self._refuse_taken_back(ctx, for_limits=True)
+
     def _lower_policies(self, limits: LimitTables) -> tuple[Policies, Policies]:
         return lower_policies(self, limits, LIMITS_WORDS)
 
     def _check_lower(self, ctx: SequenceContext, policy: ChannelPolicy) -> None:
         """Off, the next turn-on sets protection. On, each level must already fit."""
         unit = self.unit.name
-        if self.read_problem() or ctx.remote_hold() == "taken_back":
+        if problem := self.read_problem():
             self._record(ctx, "unknown")
-            self._require_off("unknown")
+            raise ToolError(problem, unit=unit)
         try:
             with self._sequence(ctx, "read"), ctx.optional_io([]):
                 live = self._read_in_frame(ctx)
+                # The takeover check itself may have found the load in local.
+                self._check_limits_access(ctx)
                 if live == "on":
                     levels = self.read_levels(ctx)
         except TurnOffFirst:
@@ -1162,21 +1193,11 @@ class LoadDriver(LoadHooks, Driver):
         if live != "on":
             self._require_off(live)
             return
-        for field in QUANTITIES:
-            level = levels[field]
-            if level is not None and not isfinite(level):
-                level = None
+        for field, level in levels.items():
             self._record_level(ctx, field, level)
-            if level is None:
-                reason = "is unknown"
-            elif level <= 0:
-                reason = "may mean no protection"
-            elif level > bound(policy, field, self._rated()):
-                reason = "is above the proposed limit"
-            else:
-                continue
+        if problems := level_problems(levels, policy, self._rated()):
             raise ToolError(
-                f"{unit} {INPUT} is on and its protection level in {field} {reason}.",
+                f"{unit} {INPUT} is on. " + " ".join(problems),
                 next_step=f"Turn the input off with {unit}_input_off first.",
             )
 
@@ -1186,6 +1207,7 @@ class LoadDriver(LoadHooks, Driver):
         # Keep the disk work and yields in GeneratorDriver._lower's order.
         yield_to_turn_off(ctx)
         call.app.check_writable_bench()
+        self._check_limits_access(ctx)
         unit = self.unit.name
         before, after = self._lower_policies(args.limits)
         change = self._change_line(before, after)
@@ -1237,6 +1259,26 @@ class LoadDriver(LoadHooks, Driver):
             deadline_s=30,
         )
 
+    def _recheck_identity(self, ctx: SequenceContext, identity: Identity) -> bool:
+        """Keep the last input reading only across a clean check on the same link."""
+        state = ctx.unit
+        with self._sequence(ctx, "query"):
+            # On a held load the takeover check just read the input. On a load
+            # in local we have only the previous reading and its original time.
+            snapshot, observed = state.snapshot, state.snapshot_at
+            generation = state.generation
+            current = self.identify(ctx)
+        if (
+            self._heard_reply(ctx)
+            or current != identity
+            or state.generation != generation
+        ):
+            return False
+        if snapshot is not None:
+            state.snapshot, state.snapshot_at = snapshot, observed
+            self._found_on_notice(ctx, snapshot["channels"][INPUT]["live"])
+        return True
+
     def _raise(
         self, ctx: SequenceContext, call: CallContext, args: RaiseArgs
     ) -> LoadLimitsResult | FailedRaise:
@@ -1244,6 +1286,7 @@ class LoadDriver(LoadHooks, Driver):
         app, unit = call.app, self.unit.name
         yield_to_turn_off(ctx)
         app.check_writable_bench()
+        self._check_limits_access(ctx)
         before = complete_policies(self, args.before, LIMITS_WORDS)
         after = complete_policies(self, args.after, LIMITS_WORDS)
         app.authorize_limits(ctx.authority, unit, ctx.unit.generation, before, after)
@@ -1257,13 +1300,9 @@ class LoadDriver(LoadHooks, Driver):
         pending = prepare_limits(call, unit, "limits_raise", before, after, change)
 
         def recheck() -> str | None:
-            # Identity alone needs no remote control. Check for a takeover
-            # first if the load was left in remote, as for a direct query.
-            with self._sequence(ctx, "query"):
-                current = self.identify(ctx)
-            if self._heard_reply(ctx) or current != identity:
+            if not self._recheck_identity(ctx, identity):
                 return (
-                    f"The load's identity changed or is uncertain."
+                    "The load's identity changed or is uncertain."
                     f" Read {unit}_status with the proposed limits again."
                 )
             if before != {INPUT: self.policy(INPUT)}:
