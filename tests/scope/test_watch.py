@@ -403,7 +403,7 @@ async def test_trigger_after_stimulus_triggered(bench):
         assert data["stimulus"] == ["psu", s, "psu_output_on"]
         notes = " ".join(data["notes"])
         assert hms(lower) in notes and hms(upper) in notes and hms(s) in notes
-        assert LATER in notes
+        assert LATER not in notes  # it had triggered before the fetch began
 
 
 async def test_straddle_triggered_with_window_note(bench):
@@ -425,15 +425,19 @@ async def test_straddle_triggered_with_window_note(bench):
         ) in data["notes"]
 
 
-async def test_no_stimulus_triggered_with_note(bench):
+@pytest.mark.parametrize("waiting", [False, True], ids=["seen_before", "during"])
+async def test_no_stimulus_triggered_with_note(bench, waiting):
     async with bench() as r:
         await armed(r)
-        await triggered(r)
+        if waiting:
+            r.sim.signals["CH4"] = LINE
+        else:
+            await triggered(r)
         data = await tool(r, "scope_fetch")
         assert data["trigger"] == "triggered" and data["stimulus"] is None
         notes = " ".join(data["notes"])
         assert NO_STIMULUS in notes and "not yet admitted" in notes
-        assert "the start of this fetch" in notes and LATER in notes
+        assert "the start of this fetch" in notes and (LATER in notes) == waiting
 
 
 async def test_stray_trigger_between_configure_and_output_on_refused(bench):

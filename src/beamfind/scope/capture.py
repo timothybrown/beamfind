@@ -2064,7 +2064,7 @@ def fetch_new(
     only that. The record's label is the watch's ``verdict`` against
     ``stimulus``, the session's last write elsewhere since the arm."""
     unit = ctx.unit.name
-    started = ctx.clock()
+    started, began = ctx.clock(), driver.services.wall()
     if arrived is None:
         arrived = started
     plan = replace(
@@ -2138,7 +2138,7 @@ def fetch_new(
                 seq._previous = arm.ready.timeline[-1][3]
             latest = arrived + plan.timeout_s
             _wait(seq, plan, window=(latest, latest + plan.fill_s + 1 + POLL_S))
-            judged = verdict(arm, stimulus, seq.forced)
+            judged = verdict(arm, stimulus, seq.forced, began)
             if judged.refusal is not None:
                 raise ToolError(judged.refusal, unit=unit)
             waited = ctx.clock() - started
