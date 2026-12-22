@@ -37,7 +37,7 @@ Under workers, `-x` may report multiple failures. Use `-n 0` to stop at the firs
 ```sh
 uv run pytest -n 0
 uv run pytest -n 0 tests/catalog/test_index.py
-uv run pytest -n 0 tests/test_cli.py::test_socket_resolution
+uv run pytest -n 0 tests/test_cli.py::test_usage_errors_exit_2
 ```
 
 Use `-n 0` for live output with `-s` or to populate the node ID cache for
