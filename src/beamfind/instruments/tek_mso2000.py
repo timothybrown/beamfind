@@ -98,6 +98,7 @@ from beamfind.scope.types import (
     Bounds,
     ChannelChange,
     ChannelSettings,
+    DigitalSettings,
     LearnCheck,
     Line,
     LineSettings,
@@ -1052,6 +1053,23 @@ class TekMSO2000Family(ScopeDriver):
             enabled=_switch(self._q(ctx, "digital.select", n)),
             label=_unquoted(self._q(ctx, "digital.label", n), allow_empty=True),
             threshold_v=_setting_number(self._q(ctx, "digital.threshold", n)),
+        )
+
+    def digital_get(self, ctx: SequenceContext) -> DigitalSettings:
+        row = self._row(ctx)
+        if not row.digital_channels:
+            raise ToolError(
+                f"{row.idn_model} has no digital lines", unit=self.unit.name
+            )
+        lines = {f"D{n}": self._line_get(ctx, n) for n in range(row.digital_channels)}
+        # Both replies use engineering notation (bench 2026-12-21, Prog 2-168).
+        length = _positive(_number(ctx.query("horizontal.digital_record")))
+        return DigitalSettings(
+            lines=lines,
+            record_length=int(length)
+            if length is not None and length.is_integer()
+            else None,
+            sample_rate_hz=_positive(_number(ctx.query("horizontal.digital_rate"))),
         )
 
     def line_set(

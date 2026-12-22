@@ -567,6 +567,43 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
 
 
+async def test_digital_status_with_no_lines_on_and_unknown_readings(bench):
+    async with bench() as (client, sim, tap, *_):
+        sim.time_scale = 1e-6
+        digital = (await read(client))["digital"]
+        assert digital == {
+            "record_length": 100000,
+            "sample_rate_hz": 1e9,
+            "lines": {
+                f"D{i}": {"enabled": False, "label": "", "threshold_v": 1.4}
+                for i in range(16)
+            },
+        }
+        sim.lines["D8"].on = True
+        sim.lines["D8"].label = "clk"
+        sim.trigger_source = "D8"
+        bad = {
+            "D1:LABel?",
+            "D1:THREshold?",
+            "SELect:D1?",
+            "HORizontal:DIGital:RECOrdlength:MAIN?",
+        }
+        tap.rewrite = lambda w: (lambda _: b"bad\n") if w in bad else None
+        result = await read(client)
+        assert result["digital"]["lines"]["D1"] == {
+            "enabled": None,
+            "label": None,
+            "threshold_v": None,
+        }
+        assert result["digital"]["lines"]["D8"] == {
+            "enabled": True,
+            "label": "clk",
+            "threshold_v": 1.4,
+        }
+        assert result["digital"]["record_length"] is None
+        assert result["trigger"]["level_v"] == 1.4
+
+
 async def test_logic_status_active_conditions_and_spellings(bench):
     async with bench() as (client, sim, tap, app, _):
         sim.trigger_type = "LOGIC"

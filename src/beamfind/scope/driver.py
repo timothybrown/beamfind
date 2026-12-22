@@ -103,7 +103,7 @@ from types import FunctionType, MappingProxyType
 from typing import ClassVar, Literal, get_args
 
 import anyio
-from pydantic import BaseModel, PrivateAttr, field_serializer
+from pydantic import BaseModel, Field, PrivateAttr, field_serializer
 
 from beamfind.catalog.model import Form
 from beamfind.config import UnitConfig
@@ -162,6 +162,7 @@ from beamfind.scope.types import (
     Channel,
     ChannelChange,
     ChannelSettings,
+    DigitalSettings,
     LearnCheck,
     Line,
     LineSettings,
@@ -1515,6 +1516,10 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if not self.probe_ratio_settable(ctx, ch):
             raise ToolError(f"{ch}'s probe ratio can't be set", unit=self.unit.name)
 
+    def digital_get(self, ctx: SequenceContext) -> DigitalSettings:
+        """Read the digital settings of a model with digital inputs."""
+        raise Unsupported("This scope has no digital lines")
+
     def line_set(
         self,
         ctx: SequenceContext,
@@ -1727,6 +1732,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     def _status(self, ctx: SequenceContext) -> ScopeStatus:
         channels = self._channels(ctx)
+        identity = ctx.unit.identity
+        assert identity is not None
+        digital = self.digital_get(ctx) if identity.row.digital_channels else None
         timebase = self.timebase_get(ctx)
         trigger = self.trigger_get(ctx)
         acquisition = self.acquisition_get(ctx)
@@ -1736,8 +1744,6 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         snap = self._compact(channels, acquisition.running, state)
         ctx.unit.snapshot = snap
         ctx.unit.snapshot_at = snap["observed_at"]
-        identity = ctx.unit.identity
-        assert identity is not None
         # Shown, never ended here: only a fetch or a cancel puts its trigger
         # mode back.
         arm = self._pending_arm
@@ -1757,6 +1763,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             running=acquisition.running,
             trigger_state=state,
             channels=channels,
+            digital=digital,
             timebase=timebase,
             trigger=trigger,
             acquisition=acquisition,
@@ -1771,8 +1778,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
     @tool(name="status", title="Scope status", effect=Effect.PASSIVE)
     async def status(self, call: CallContext, args: StatusArgs) -> ScopeStatus:
         """Check the scope's settings and status without changing them.
-        Read the channels, timebase, trigger and acquisition without interrupting
-        a pending arm. The trigger fields source, slope and level_v are omitted
+        Read the channels, digital lines where fitted, timebase, trigger and
+        acquisition without interrupting a pending arm. The trigger fields source, slope and level_v are omitted
         unless the trigger type reads as edge. Pattern shows when, state shows
         the clock, and logic means the active conditions can't be described.
         A null reading is unavailable or inapplicable. An unread trigger state
@@ -3003,6 +3010,9 @@ class ScopeStatus(ToolResult):
     running: bool | None
     trigger_state: TriggerState
     channels: dict[str, ChannelSettings]
+    digital: DigitalSettings | None = Field(
+        None, exclude_if=lambda value: value is None
+    )
     timebase: Timebase
     trigger: TriggerSettings | LogicSettings
     acquisition: AcquisitionSettings

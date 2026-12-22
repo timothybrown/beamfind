@@ -275,6 +275,15 @@ class LineSettings:
         _check(self, {"enabled": "flag", "label": "label", "threshold_v": "number"})
 
 
+@dataclass(frozen=True)
+class DigitalSettings:
+    """All digital inputs and the main digital timebase, even with no line on."""
+
+    lines: dict[str, LineSettings]
+    record_length: int | None
+    sample_rate_hz: float | None
+
+
 _TIMEBASE = {
     "seconds_per_div": "positive",
     "delay_s": "number",
