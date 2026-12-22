@@ -401,12 +401,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " even for writes appended to a restore. The bench never sent the aliases"
         " separately. For analog-only setups with default lines omit the"
         " redundant SETH group to keep :SET out of the text. The bench included"
-        " it even then. Expect the clock input write to turn a saved state"
-        " trigger back into a pattern (user manual p. 68). Check by restoring a"
-        " setup clocked on D8 and reading its clock back. The bench never sent SET?"
-        " with the data source on DIGital, nor replayed a setup that holds it."
-        " Assume both go as with a channel. Check by doing both after a digital"
-        " transfer. "
+        " it even then. The bench never sent SET? with the data source on DIGital,"
+        " nor replayed a setup that holds it. Assume both go as with a channel."
+        " Check by doing both after a digital transfer. "
         "Not yet settled on the bench."
     ),
     (
@@ -711,8 +708,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
         " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
         " 20 s become 4 s, both silently, and 70 ns hold, unlike the 39.6 ns"
-        " to 10 s range in Prog p. 2-322. No logic Single fired. "
-        "Settled on the bench (2026-12-21)."
+        " to 10 s range in Prog p. 2-322. On 2026-12-21 no logic Single fired. D8"
+        " still read HIGH once made the clock, and X written to it then, with the"
+        " trigger on edge, took. On 2026-12-22 LOW written to D8 as the clock was"
+        " ignored without an event and read X. A saved state trigger, whose clock"
+        " comes before D8 X, came back with its clock."
+        " Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
     (
         "Logic triggering: on 2026-12-21 the scope waited at READY without"
@@ -725,9 +726,11 @@ SIM_ASSUMPTIONS: list[str] = [
         " leaves the scripted event pending for the next acquisition."
         " Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
         " 2-321), analog inputs X only, and one time clamped to 2 ns through"
-        " 4 s. Apply the panel rule (user manual p. 68) to remote writes too."
-        " Writing the clock input even as X clears the clock. Treat changes as"
-        " level writes for restarts and counting. Keep the existing edge timings"
+        " 4 s. Setting the clock line's input at the panel clears the clock (user"
+        " manual p. 68). Assume any remote write of it leaves it X and the clock"
+        " set. Check by storing HIGH on D8, making it the clock, writing LOW and"
+        " reading both back. Treat changes, and writes so ignored, as level writes"
+        " for restarts and counting. Keep the existing edge timings"
         " for fills and counts. A pending script lasts until it fires or is replaced."
         " The steps of the time limit and of the holdoff aren't known, so apply none"
         " and keep a time as sent. Check by setting each to 25 ns and reading it back. "
@@ -2518,8 +2521,8 @@ class SimMSO2000(SimDevice):
             f"SLO {self.slope}",
         ]
         if self.lines:
-            # The bench (2026-12-21) writes the clock before the D inputs.
-            # Replay in that order even when the clock input clears the clock.
+            # The bench (2026-12-21) writes the clock before the D inputs. The
+            # clock line's own input, replayed after it, leaves the clock set.
             limit = saved(self.logic_time)
             units += [
                 f":TRIG:A:LOGI:CLA {self.logic_class}",
@@ -2763,10 +2766,13 @@ class SimMSO2000(SimDevice):
         return self.logic_channels[call.channel]
 
     def _set_logic_input(self, call: Call) -> None:
-        self.logic_inputs[call.line] = call.keyword("HIGH", "LOW", "X")
+        value = call.keyword("HIGH", "LOW", "X")
         if self.logic_clock == call.line:
-            # Assume the panel behaviour also applies here (user manual p. 68).
-            self.logic_clock = "NON"
+            if self._actor == "panel":
+                self.logic_clock = "NON"  # user manual p. 68
+            else:
+                value = "X"  # bench, 2026-12-21 and 2026-12-22
+        self.logic_inputs[call.line] = value
         self._setting_changed()
 
     def _logic_input(self, call: Call) -> str:

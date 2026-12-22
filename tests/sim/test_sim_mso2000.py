@@ -2282,7 +2282,7 @@ SETTLED_BY = {
     "Panel presses:": "2026-12-13 16:18Z and 16:20Z",
     "Acquisition timing:": None,
     "Triggering:": None,
-    "Logic settings:": "2026-12-21",
+    "Logic settings:": "2026-12-21 and 2026-12-22",
     "Logic triggering:": None,
     "Other changes:": None,
     "Stops and runs:": None,
@@ -2942,6 +2942,17 @@ def test_logic_trigger_settings_read_back(scope):
     ):
         scope.send(f"{header} {value}")
         assert [scope.ask(h + "?") for h in limits] == [expected] * 3
+    # A line made the clock keeps its input. A write of it then leaves it X
+    # (bench, 2026-12-21 and 2026-12-22). The panel clears the clock instead
+    # (user manual p. 68).
+    source, line = logic + "INPut:CLOCk:SOUrce", logic + "INPut:D0"
+    scope.send(source + " D0")
+    assert scope.ask(line + "?") == "HIGH"
+    for value in ("X", "LOW"):
+        scope.send(f"{line} {value}")
+        assert (scope.ask(source + "?"), scope.ask(line + "?")) == ("D0", "X")
+    scope.sim.turn(line, "LOW")
+    assert (scope.ask(source + "?"), scope.ask(line + "?")) == ("NON", "LOW")
     assert scope.events() == ("0", NO_EVENTS)
 
 
@@ -3050,7 +3061,7 @@ def test_set_lists_the_digital_settings_in_the_benchs_order(scope):
     assert ":DAT:ENC RPB;SOU DIG;" in learn
 
 
-def test_a_setup_replay_restores_the_digital_settings_but_loses_the_clock(scope):
+def test_a_setup_replay_restores_the_digital_settings(scope):
     learn = digital_setup(scope)
     scope.send("SEL:D0 OFF;:TRIG:A:TYP EDG;:DAT:SOU CH1;ENC RIB")
     scope.send(learn)
@@ -3065,8 +3076,9 @@ def test_a_setup_replay_restores_the_digital_settings_but_loses_the_clock(scope)
         ("TRIG:A:LOGI:PAT:WHE?", "MORET"),
         ("TRIG:A:LOGI:PAT:DELT?", "70.0000E-9"),
         ("TRIG:A:LOGI:INP:CLOC:EDGE?", "FALL"),
-        # Assume the panel rule also holds on replay (user manual p. 68).
-        ("TRIG:A:LOGI:INP:CLOC:SOU?", "NON"),
+        # D8's own X follows the clock in the setup (bench, 2026-12-22).
+        ("TRIG:A:LOGI:INP:D8?", "X"),
+        ("TRIG:A:LOGI:INP:CLOC:SOU?", "D8"),
         ("DAT:SOU?", "DIG"),
         ("DAT:ENC?", "RPB"),
     ):
