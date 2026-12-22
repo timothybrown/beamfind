@@ -145,6 +145,12 @@ def _described(error: BaseException) -> str:
     return f"{type(error).__name__}: {error}"
 
 
+def _with_way(error: ToolError) -> str:
+    """A refusal as one of a preview's lines, with its next step as a sentence."""
+    way = error.next_step
+    return f"{error.what} {way[0].upper()}{way[1:]}." if way else error.what
+
+
 class Unconfirmed(ToolError):
     """The turn-on went out and then the link failed, so the input is unknown."""
 
@@ -1925,7 +1931,7 @@ class LoadDriver(LoadHooks, Driver):
         try:
             self._refuse_not_off(live)
         except ToolError as error:
-            blocked.append(f"{error.what} {error.next_step}.")
+            blocked.append(_with_way(error))
         blocked.extend(filter(None, (problem, self._timer_problem())))
         if mode is None or setpoint is None:
             blocked.append("The mode or its setpoint couldn't be read. Give both.")
@@ -1941,8 +1947,7 @@ class LoadDriver(LoadHooks, Driver):
                 call, args, mode, setpoint, sample, result.notes, blocked
             )
         except ToolError as error:
-            way = f" {error.next_step}." if error.next_step else ""
-            blocked.append(f"{error.what}{way}")
+            blocked.append(_with_way(error))
         else:
             result.arguments = None if blocked else proposal
         return result
@@ -1996,8 +2001,9 @@ class LoadDriver(LoadHooks, Driver):
         The load's own trips hold max_volts, max_amps and their product, or the bench
         file's watts if lower. Beamfind turns the input off after timer_s, but only
         while it is running, the computer is awake and the USB link is up. Copy every
-        argument from preview_input_on. The input must read off. Taking remote control
-        can interrupt someone at the panel."""
+        argument from preview_input_on. The input must read off. The load can trip just
+        after the reading this returns, so check status a second later. Taking remote
+        control can interrupt someone at the panel."""
         unit = self.unit.name
         worker = call.app.workers[unit]
         try:
