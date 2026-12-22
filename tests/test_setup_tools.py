@@ -918,8 +918,7 @@ async def test_a_removal_reads_no_file_before_every_output_reads_off(
 async def test_an_emptied_limits_record_brings_back_no_old_limits(tmp_path):
     """Removing both instruments empties the limits record. Adding the supply back
     with CH1 at 6 V, then adding and removing the scope, brings back none of the
-    old limits. The edit records the new ones, so the next start on the edited file
-    has nothing to tell."""
+    old limits, so the next start on the edited file raises no notice."""
     path = example_path(tmp_path)
     first = from_file(path)
     session = new_session()

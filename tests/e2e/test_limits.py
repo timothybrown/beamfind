@@ -113,12 +113,12 @@ async def killed_in(client, tool: str, arguments: dict, first: Daemon, state) ->
     return intent
 
 
-def check_after(report: dict, limits: dict, intent: dict, by_hand: list[str]) -> None:
-    """bench_status after the restart: ``limits`` in force, the lines that call one
+def check_after(report: dict, limits: dict, intent: dict) -> None:
+    """bench_status after the restart: ``limits`` in force with none noticed as
     raised by hand, every output read off, and the intent still unfinished."""
     unit = supply(report)
     assert unit["limits"] == limits
-    assert [n for n in unit["notices"] if "by hand" in n] == by_hand
+    assert not [n for n in unit["notices"] if "by hand" in n]
     assert unit["outputs"] == ALL_OFF
     [incomplete] = report["incomplete"]
     assert (incomplete["op_id"], incomplete["tool"]) == (
@@ -153,7 +153,7 @@ async def test_kill_before_the_rename_replays_nothing(
 
             second = await daemon(state, sim_dir, short_socket_path, keep_bench=True)
             after = await settled(client, read, "the supply read after the kill")
-            check_after(after, IN_FORCE, intent, [])
+            check_after(after, IN_FORCE, intent)
             assert second.bench.read_bytes() == original
             assert server_changes(sim_dir, since) == []
 
@@ -203,10 +203,7 @@ async def test_raise_killed_after_the_rename(
                 lambda now: read(now) and kept in supply(now)["notices"],
                 "CH3's tighter cap reported",
             )
-            # The service died before the limits record was written, so the raise
-            # reads as one made by hand.
-            told = "CH3 volts raised by hand: 3.6 → 5.0"
-            check_after(after, RAISED, intent, [told])
+            check_after(after, RAISED, intent)
             ch3 = (await ok(client, "supply_status", {}))["channels"]["CH3"]
             assert ch3["limits"] == RAISED["CH3"]
             assert (ch3["vlimit"], ch3["cap"]) == (3.6, "managed")

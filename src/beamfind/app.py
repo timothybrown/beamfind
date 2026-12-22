@@ -44,11 +44,14 @@ App is built once, before the first is accepted (Design 5.1).
   the unit has connected: from then it never connects, a notice says why, and it
   takes no call but bench_safe's (``unattached``), as for a failed attach.
 - **The limits record.** ``limits-written.json`` holds each unit's limits as
-  Beamfind last wrote them, or the tighter ones a start has found in the file
-  since. At start-up a field the file loosened against it is a standing "raised by
-  hand" line in that unit's notices, until Beamfind next changes that unit's
-  limits. A crash between a raise's rename and its record gives that line too. What
-  the record lacks, or can't be read, is one line, and the file's is recorded.
+  Beamfind last wrote them. At start-up a field the file loosened against it is a
+  standing "raised by hand" line in that unit's notices, until Beamfind next
+  changes that unit's limits. A file that is the newest unfinished limits change's
+  own (a crash between its rename and its record) is adopted for that unit only.
+  A file that the newest bench-file change that didn't fail wrote (a limits change
+  or bench_file_edit) is Beamfind's own: a unit it has that the record doesn't, one
+  an edit added, is recorded with no notice. Every unit the record has is compared
+  as usual, so its standing lines stay.
 - **Bench-file changes and the freeze.** ``commit_bench`` renames a unit's change
   into the bench file and publishes it with ``swap_unit``, under the writer's lock.
   Any failure once the rename has landed freezes the service (``frozen_reason``,
@@ -132,6 +135,7 @@ import inspect
 import json
 import logging
 import math
+import os
 import threading
 import time
 from annotationlib import Format
@@ -185,7 +189,7 @@ from beamfind.sim.kernel import SimDevice, SimKernelPort
 from beamfind.sim.serial_port import SimLineDevice, SimSerialPort
 from beamfind.sim.usb import SimUsb
 from beamfind.sim.usb import kernel_lines as sim_kernel_lines
-from beamfind.stores import make_directories, write_json_atomic
+from beamfind.stores import make_directories, sync_directory
 from beamfind.transports.base import ReplyKind, Transport
 from beamfind.transports.discovery import SysfsUsb
 from beamfind.transports.serial import SerialTransport
@@ -222,6 +226,10 @@ CLEAN_STOP_LABEL = "service stop"
 _UNFINISHED = "the bench file was replaced, but the change didn't finish in memory"
 # How waiting_for_restart names each edit's action.
 _EDITED = {"add": "added", "change": "changed", "remove": "removed"}
+# The journal's kinds of intent that write the bench file: the limits tools', and
+# bench_file_edit's.
+_LIMITS_KINDS = ("limits_lower", "limits_raise")
+_BENCH_FILE_KINDS = (*_LIMITS_KINDS, "bench_edit")
 type _LimitsRecord = dict[str, dict[str, dict[str, PolicyValue]]]
 
 
@@ -294,9 +302,9 @@ class App:
         self.frozen_reason: str | None = None
         self.hand_raised: dict[str, list[str]] = {}
         self._frozen_limit_units: dict[str, tuple[UnitConfig, UnitConfig]] = {}
-        # What the limits record holds (``_open_limits_record``): until start-up,
-        # the limits the drivers loaded.
-        self._limits_written: _LimitsRecord = {}
+        # None until start-up records it (``_open_limits_record``); empty once
+        # Beamfind has written it with no unit's limits in it.
+        self._limits_written: _LimitsRecord | None = None
         # The drivers folder the check loads from, for the setup tools.
         self.drivers_dir = None if drivers_dir is None else Path(drivers_dir)
         # One line for each edit bench_file_edit wrote since start-up, and the units
@@ -390,7 +398,6 @@ class App:
                 _check_framing(cls, catalog)
                 catalogs[cls] = catalog
             self.drivers[name] = driver
-            self._limits_written[name] = self._unit_policies(driver)
             self.catalogs[name] = catalog
             for spec in driver.tool_specs(name):
                 self.registry.add(spec)
@@ -592,82 +599,158 @@ class App:
             log.error("%s", message)
             self.notices.append(message)
         if self.bench_file is not None:
-            self._open_limits_record()
+            self._open_limits_record(self.bench_file)
+
+    def _limits_record_now(self) -> _LimitsRecord:
+        """The limits record as Beamfind last wrote it, which may be empty (every
+        unit with limits removed); only before start-up has recorded it, each
+        running driver's policies."""
+        if self._limits_written is not None:
+            return self._limits_written
+        return {
+            name: self._unit_policies(driver) for name, driver in self.drivers.items()
+        }
 
     def _unit_policies(self, driver: Driver) -> dict[str, dict[str, PolicyValue]]:
         if driver.limits_model is None:
             return {}
         return {name: dict(driver.policy(name)) for name in driver.unit.limits}
 
-    def _open_limits_record(self) -> None:
-        """Compare the loaded limits with the record. Without one, as on the first
-        start, there is nothing to compare: it begins with them."""
+    def _open_limits_record(self, writer: BenchFile) -> None:
+        """Compare the loaded policies with the last ones written by Beamfind."""
+        current = {
+            name: self._unit_policies(driver) for name, driver in self.drivers.items()
+        }
         path = self.config.state_dir / _LIMITS_WRITTEN
-        loaded = self._limits_written
         try:
             raw = json.loads(path.read_bytes())
         except FileNotFoundError:
-            log.info("%s begins with the bench file's limits", path)
+            raw = None
         except (OSError, ValueError, RecursionError) as e:
-            log.warning("couldn't read %s: %s", path, e)
-            self._limits_written, _ = self._compare_limits(None, loaded)
+            self._limits_record_problem(f"couldn't compare {_LIMITS_WRITTEN}: {e}")
+            raw = None
         else:
-            self._limits_written, whole = self._compare_limits(raw, loaded)
-            # A cap recorded as 1 equals true, so equality alone isn't enough.
-            if whole and self._limits_written == raw:
+            if not isinstance(raw, dict):
+                self._limits_record_problem(
+                    f"couldn't compare {_LIMITS_WRITTEN}: expected a table of instruments"
+                )
+                raw = None
+
+        if raw is None:
+            self._limits_written = current
+        else:
+            # A crash between a limits change's rename and its record: the file is
+            # that change's, so its unit's limits are adopted with no notice. Every
+            # other unit is compared with the record as usual. A unit that a file of
+            # Beamfind's own has and the record doesn't is recorded quietly.
+            adopted, own = self._adopt_limits(writer.sha256)
+            baselines = raw
+            if adopted in current:
+                baselines = {**raw, adopted: current[adopted]}
+            self._limits_written, repaired = self._compare_limits(
+                baselines, current, quiet_new=own
+            )
+            # JSON numbers and booleans can compare equal even after type repair.
+            if not repaired and self._limits_written == raw:
                 return
         try:
             self._write_limits_record(self._limits_written)
         except OSError as e:
-            self.notices.append(f"couldn't save {_LIMITS_WRITTEN}: {e}")
+            self._limits_record_problem(f"couldn't save {_LIMITS_WRITTEN}: {e}")
+
+    def _adopt_limits(self, loaded_hash: str | None) -> tuple[str | None, bool]:
+        """What the journal says of the loaded file: the unit whose limits change
+        wrote it, if the newest limits intent did and didn't fail (nothing is
+        renamed on a failure), else None; and whether it is Beamfind's own, written
+        by the newest bench-file change that didn't fail (``_own_file``)."""
+        assert self.journal is not None
+        if loaded_hash is None:
+            return None, False
+        try:
+            operations = self.journal.operations()
+        except JournalError as e:
+            self._limits_record_problem(f"couldn't check the last limits change: {e}")
+            return None, False
+        own = _own_file(operations, loaded_hash)
+        for op in reversed(operations):
+            detail = op["detail"]
+            if detail.get("kind") in _LIMITS_KINDS:
+                if (
+                    op["status"] in ("pending", "done", "unknown")
+                    and detail.get("sha256_after") == loaded_hash
+                ):
+                    return op["unit"], own
+                return None, own
+        return None, own
 
     def _compare_limits(
-        self, raw: object, loaded: _LimitsRecord
+        self, raw: dict, current: _LimitsRecord, *, quiet_new: bool = False
     ) -> tuple[_LimitsRecord, bool]:
-        """The record to keep, and whether ``raw`` held every channel's limits. A
-        channel with a field the file loosened keeps those recorded, with a line in
-        its unit's notices. Any other takes the file's, tighter ones too: after a
-        crash that lost a lower's record, a later raise by hand is still told."""
-        record: _LimitsRecord = {}
-        whole = True
-        for unit, policies in loaded.items():
-            record[unit] = dict(policies)
-            tables = raw.get(unit) if isinstance(raw, dict) else None
+        """Keep comparable baselines and replace unusable entries from the file.
+        With ``quiet_new`` (the file is Beamfind's own), a unit the record lacks
+        is recorded with no notice: an edit added it."""
+        baseline: _LimitsRecord = {}
+        repaired = False
+        for unit, policies in current.items():
+            baseline[unit] = {}
+            previous = raw.get(unit)
+            if not isinstance(previous, dict) and policies:
+                # A unit added since the record was written, or an entry that
+                # isn't a table: one line for the unit, and its limits recorded now.
+                baseline[unit] = dict(policies)
+                repaired = True
+                if previous is None and quiet_new:
+                    continue  # an edit added it to a file of Beamfind's own
+                self.hand_raised.setdefault(unit, []).append(
+                    f"no limits are recorded for {unit} in {_LIMITS_WRITTEN} yet,"
+                    " so none were compared; they are recorded now"
+                    if previous is None
+                    else f"couldn't compare {_LIMITS_WRITTEN}: {unit}'s entry isn't"
+                    " a table of channels; its limits are recorded again now"
+                )
+                continue
             model = self.drivers[unit].limits_model
-            lines, missing = [], []
             for channel, policy in policies.items():
                 assert model is not None
-                table = tables.get(channel) if isinstance(tables, dict) else None
+                table = previous.get(channel) if isinstance(previous, dict) else None
                 try:
                     if not isinstance(table, dict):
                         raise LimitsError("expected a table of fields")
-                    old = dict(model.parse_complete(channel, table))
-                except LimitsError, RecursionError:
-                    missing.append(channel)
+                    old = model.parse_complete(channel, table)
+                except (LimitsError, RecursionError) as e:
+                    baseline[unit][channel] = policy
+                    repaired = True
+                    self.hand_raised.setdefault(unit, []).append(
+                        f"{channel}: couldn't compare {_LIMITS_WRITTEN}: {e}"
+                    )
                     continue
+                baseline[unit][channel] = dict(old)
                 for key, new in policy.items():
                     direction = model.direction(key, old[key], new)
                     if direction in ("looser", "changed"):
-                        record[unit][channel] = old
                         action = "raised" if direction == "looser" else "changed"
                         shown = _shown_as(self.drivers[unit], channel, policy, "now ")
-                        lines.append(
+                        self.hand_raised.setdefault(unit, []).append(
                             f"{channel} {key} {action} by hand:"
                             f" {json.dumps(old[key])} → {json.dumps(new)}{shown}"
                         )
-            if missing:
-                whole = False
-                lines.append(
-                    f"couldn't compare {', '.join(missing)} with {_LIMITS_WRITTEN},"
-                    " which holds no usable limits for them (an instrument added by"
-                    " hand has none yet); the bench file's are recorded now"
-                )
-            if lines:
-                self.hand_raised.setdefault(unit, []).extend(lines)
-        return record, whole
+        return baseline, repaired
+
+    def _limits_record_problem(self, message: str) -> None:
+        if not self.drivers:
+            self.notices.append(message)
+        for name in self.drivers:
+            self.hand_raised.setdefault(name, []).append(message)
 
     def _write_limits_record(self, limits: _LimitsRecord) -> None:
-        write_json_atomic(self.config.state_dir / _LIMITS_WRITTEN, limits)
+        path = self.config.state_dir / _LIMITS_WRITTEN
+        data = (json.dumps(limits, indent=2, allow_nan=False) + "\n").encode()
+        temporary = benchfile._write_beside(path, data, sync=True)
+        try:
+            os.replace(temporary, path)
+            sync_directory(path.parent)
+        finally:
+            temporary.unlink(missing_ok=True)
 
     def check_writable_bench(self, *, edits_waiting_ok: bool = False) -> None:
         """Refuse a change unless the service can write its bench file: the limits
@@ -806,24 +889,17 @@ class App:
     ) -> None:
         """Under the writer's lock, in rename order: a removed unit retires before
         anything else; then the file's configuration and the line saying the edit
-        waits for a restart; last, a removed unit's limits leave the limits record,
-        and an added one's enter it (a failure there freezes the service, with the
-        rest already published). The running units and their drivers are untouched."""
+        waits for a restart; last, a removed unit's limits leave the limits record
+        (a failure there freezes the service, with the rest already published). The
+        running units and their drivers are untouched."""
         if action == "remove":
             self.retiring.add(unit)
         self.file_config = config
         self.waiting_for_restart.append(f"{unit} {_EDITED[action]} (op {op_id})")
-        if action in ("add", "remove"):
-            limits = dict(self._limits_written)
-            limits.pop(unit, None)
-            entry = config.units.get(unit)
-            driver = None if entry is None else self.driver_classes.get(entry.driver)
-            if driver is not None and driver.limits_model is not None:
-                limits[unit] = {
-                    channel: dict(driver.limits_model.parse(channel, table))
-                    for channel, table in entry.limits.items()
-                }
-            if limits != self._limits_written:
+        if action == "remove":
+            limits = self._limits_record_now()
+            if unit in limits:
+                limits = {name: kept for name, kept in limits.items() if name != unit}
                 self._write_limits_record(limits)
                 self._limits_written = limits
 
@@ -939,7 +1015,7 @@ class App:
             worker.unit = unit_config
         self.limits_revision[unit] += 1
         self.file_config = config
-        limits = {**self._limits_written, unit: self._unit_policies(driver)}
+        limits = {**self._limits_record_now(), unit: self._unit_policies(driver)}
         self._write_limits_record(limits)
         self._limits_written = limits
         notices = self.hand_raised.pop(unit, [])
@@ -1698,6 +1774,16 @@ def _session_hash(token: str) -> str:
     """The name a session's stamps and running calls are kept under: its token's
     SHA-256."""
     return hashlib.sha256(token.encode()).hexdigest()
+
+
+def _own_file(operations: list[dict], loaded_hash: str) -> bool:
+    """Whether the newest bench-file intent that didn't fail (nothing is renamed on
+    a failure) wrote the file whose hash is ``loaded_hash``: then nobody has edited
+    it since Beamfind did."""
+    for op in reversed(operations):
+        if op["detail"].get("kind") in _BENCH_FILE_KINDS and op["status"] != "failed":
+            return op["detail"].get("sha256_after") == loaded_hash
+    return False
 
 
 def _check_predicates(cls: type[Driver], catalog: Catalog) -> None:
