@@ -223,9 +223,12 @@ def _serve(folder: Path, caught: list[int]) -> int:
     try:
         threading.Thread(target=_Wires(app).run, daemon=True).start()
         threading.Thread(target=_relay, args=(folder / SOCKET,), daemon=True).start()
-        return anyio.run(
+        code = anyio.run(
             daemon._service, app, listener, DRAIN_S, caught, daemon.read_release()
         )
+        log.info("the demo ended, and its simulated bench with it: nothing real was on")
+        # An output left on, or a start-up cut short, is no fault here.
+        return daemon.EXIT_OK if app.unfinished else code
     finally:
         listener.close()
 
