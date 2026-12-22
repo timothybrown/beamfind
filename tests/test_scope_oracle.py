@@ -3219,14 +3219,16 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
 
 
 @pytest.mark.parametrize(
-    ("fault", "also"),
-    [
-        (None, ()),
+    ("case", "also"),
+    [  # None passes
+        ("restored", None),
+        ("written", None),
+        ("no_write_seen", None),  # as after a restart
+        ("mixed_run", None),
+        ("cut", ()),
         ("channel_too", ()),
         ("average_read", ()),
         ("no_mode_read", ()),
-        ("no_restore", ()),
-        ("restored_before", ()),
         ("not_reused", (5, 19)),
         ("no_note", (5,)),
         ("count_too_high", ()),
@@ -3234,33 +3236,33 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
         ("fetch_asked", ()),
     ],
 )
-def test_13_lines_kept_by_a_restore_to_sample_need_no_numavg(catalog, fault, also):
-    # Two averages finished. The restore set Sample, and kept the record and count.
+def test_13_lines_alone_read_in_sample_need_no_numavg(catalog, case, also):
+    # An averaged record is on screen, and the scope has been put in Sample since.
     t = Transcript(catalog)
-    restored = t.sequence("restored", "scope_setup_restore")
-    setup = "*RST;:ACQ:MOD SAM;:SELect:D0 1;D9 1"
-    if fault == "restored_before":
-        replay(t, restored, setup, 0.5)
     prepare = t.sequence("prepare", "scope_configure")
     t.command(prepare, "ACQuire:MODe AVERAGE", t=0.8)
     t.command(prepare, "ACQuire:NUMAVg 2", t=0.9)
-    t.run(prepare)
-    channels = ("CH1",) if fault == "channel_too" else ()
-    digital_record(t, mode="AVE", channels=channels, trigger_t=1.4, end_t=1.6)
-    digital_record(
-        t, 2, mode="AVE", channels=channels, start_t=1.6, trigger_t=1.8, end_t=2.0
-    )
-    if fault not in ("no_restore", "restored_before"):
-        replay(t, restored, setup, 2.3)
-    count = 3 if fault == "count_too_high" else 2
+    t.command(prepare, "ACQuire:STATE RUN", t=1.0)
+    t.event("run", origin="remote", single=case != "mixed_run", restart=False)
+    channels = ("CH1",) if case == "channel_too" else ()
+    first = "SAM" if case == "mixed_run" else "AVE"
+    digital_record(t, mode=first, channels=channels, trigger_t=1.4, end_t=1.6)
+    second = {"start_t": 1.6, "trigger_t": 1.8, "end_t": 2.0, "complete": case != "cut"}
+    digital_record(t, 2, mode="AVE", channels=channels, **second)
+    if case in ("written", "cut"):
+        t.command(t.sequence("set", "scope_configure"), "ACQuire:MODe SAMPLE", t=2.3)
+    elif case not in ("no_write_seen", "mixed_run"):
+        restored = t.sequence("restored", "scope_setup_restore")
+        replay(t, restored, "*RST;:ACQ:MOD SAM;:SELect:D0 1;D9 1", 2.3)
+    count = {"cut": 1, "count_too_high": 3}.get(case, 2)
     asked = {
-        "tool": "scope_fetch" if fault == "fetch_asked" else "scope_capture",
-        "record": "new" if fault == "new_asked" else "on_screen",
+        "tool": "scope_fetch" if case == "fetch_asked" else "scope_capture",
+        "record": "new" if case == "new_asked" else "on_screen",
     }
     call = on_screen_lines(t, *channels, "D0", "D9", count=str(count), **asked)
-    if fault != "no_mode_read":
+    if case != "no_mode_read":
         t.command(call, "ACQuire:MODe?", "SAM", t=2.55)
-    if fault == "average_read":
+    if case == "average_read":
         t.command(call, "ACQuire:MODe?", "AVE", t=2.56)
     samples = {"digital": DIGITAL_BIN}
     if channels:
@@ -3269,12 +3271,13 @@ def test_13_lines_kept_by_a_restore_to_sample_need_no_numavg(catalog, fault, als
     digital_transfer(t, call, record=2, current=2, start=5.0)
     t.busy(end=6.0)
     published = {"count": count, "samples": samples}
-    if fault == "no_note":
+    if case == "no_note":
         published["notes"] = ()
-    elif fault == "not_reused":
+    elif case == "not_reused":
         published["label"] = "forced"
     digital_outcome(t, call, **published)
-    t.judge(13, fault is not None, "Average count disagrees with NUMAVG", also=also)
+    reason = "Average count disagrees with NUMAVG"
+    t.judge(13, also is not None, reason, also=also or ())
 
 
 def test_12_a_new_record_had_every_published_line_on(catalog):

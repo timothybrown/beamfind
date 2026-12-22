@@ -12,7 +12,7 @@
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
 12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on. Only a noted on-screen one can be older, and not if a tool turned on the first line since. A capture holds what its call asked for, in order.
-13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone after a restore to Sample, whose count needs neither (``_lines_after_restore``).
+13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
 16. Transfer and restore byte requests are covered by a synced busy marker, cleared afterwards unless the process died.
@@ -561,7 +561,11 @@ class _Transcript:
             row for row in observed.journal_events if row.get("unit") == observed.unit
         ]
         self.records = {r.id: r for r in observed.records}
-        self.single_ends, self.average_counts = self._acquisition_history()
+        (
+            self.single_ends,
+            self.average_counts,
+            self.completed_counts,
+        ) = self._acquisition_history()
 
     def fail(self, rule: int | None, detail: str) -> None:
         name = "Evidence" if rule is None else f"Rule {rule}"
@@ -575,10 +579,14 @@ class _Transcript:
     def _event_at(self, index: int, event: SimEvent) -> _Position:
         return self.observed.wall_of_sim(event.t), self.observed.event_order.get(index)
 
-    def _acquisition_history(self) -> tuple[dict[int, int], dict[int, int]]:
-        """Find natural Single stops and the Average count through each record."""
+    def _acquisition_history(
+        self,
+    ) -> tuple[dict[int, int], dict[int, int], dict[int, int]]:
+        """Find natural Single stops, and through each record its run's Average count
+        and its completed acquisitions of either mode."""
         single_ends: dict[int, int] = {}
         average_counts: dict[int, int] = {}
+        completed_counts: dict[int, int] = {}
         active = None
         numavg = _DEFAULT_NUMAVG
         single = False
@@ -632,11 +640,12 @@ class _Transcript:
                     done += 1
                     averaged += record.mode in _AVERAGE
                 average_counts[record.id] = averaged
+                completed_counts[record.id] = done
                 target = numavg if record.mode in _AVERAGE else 1
                 if record.complete and single and done >= target:
                     single_ends[run_index] = index
                     active = None
-        return single_ends, average_counts
+        return single_ends, average_counts, completed_counts
 
     def _read_command(self, read: ReadEvent, answering_sets: list[str]) -> int | None:
         if read.command is not None:
@@ -2709,16 +2718,20 @@ class _Transcript:
         target = next(iter(settings)) if len(settings) == 1 else None
         finished = self.average_counts.get(record.id, 0) if record is not None else 0
         if on_screen:
-            matches = (
-                outcome.count == 0 and COUNT_ZERO_WARNING in outcome.warnings
-            ) or (
-                outcome.count is not None
-                and outcome.count <= finished
-                and (
-                    (target is not None and target <= outcome.count)
-                    or self._lines_after_restore(outcome, commands, record)
+            count = outcome.count
+            if count is None:
+                matches = False
+            elif count == 0 and COUNT_ZERO_WARNING in outcome.warnings:
+                matches = True
+            elif self._lines_alone_in_sample(outcome, commands):
+                matches = (
+                    record is not None
+                    and record.complete
+                    and record.id in self.completed_counts
+                    and count <= self.completed_counts[record.id]
                 )
-            )
+            else:
+                matches = target is not None and target <= count <= finished
         else:
             matches = target is not None and outcome.count == target == finished
         if not matches:
@@ -2727,40 +2740,22 @@ class _Transcript:
                 f"{outcome.tool} Average count disagrees with NUMAVG or the completed records",
             )
 
-    def _lines_after_restore(
-        self,
-        outcome: ToolOutcome,
-        commands: list[_Command],
-        record: Acquisition | None,
+    def _lines_alone_in_sample(
+        self, outcome: ToolOutcome, commands: list[_Command]
     ) -> bool:
-        """Whether a capture that asked for the record on screen needs no NUMAVG: it
-        published only digital lines, which are never averaged, as reused and with
-        the note on older data, and read only Sample, and a setup restore was sent
-        after the record completed. The restore can set Sample, and it keeps the
-        record and its count."""
+        """Whether a capture asked for the record on screen, published only digital
+        lines, as reused and with the note on older data, and read only Sample. The
+        lines are never averaged, so NUMAVG says nothing about them."""
         call = self.observed.sequences[outcome.sequence]
         modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
-        if (
-            call.kind != "scope_capture"
-            or call.arguments.get("record") != "on_screen"
-            or set(outcome.samples) != {_STORED}
-            or not modes
-            or not _SAMPLE.issuperset(modes)
-            or outcome.label != "reused"
-            or OLDER_LINES_NOTE not in outcome.notes
-            or record is None
-            or not record.complete
-            or record.id not in self.acquisitions
-        ):
-            return False
-        completed, _ = self.acquisitions[record.id]
-        return any(
-            command.has("*RST")
-            and not command.lost
-            and completed < command.index < commands[0].index
-            for name, sequence in self.observed.sequences.items()
-            if sequence.kind == "scope_setup_restore"
-            for command in self._commands_for(name)
+        return (
+            call.kind == "scope_capture"
+            and call.arguments.get("record") == "on_screen"
+            and set(outcome.samples) == {_STORED}
+            and bool(modes)
+            and _SAMPLE.issuperset(modes)
+            and outcome.label == "reused"
+            and OLDER_LINES_NOTE in outcome.notes
         )
 
     def _modes(
