@@ -2340,6 +2340,16 @@ MUTANTS = (
         ),
         expect="assert sent == [",
     ),
+    Mutant(
+        "SCOPE_SELECT_DIGITAL",
+        "skip the last check of the digital lines before WAVFrm?",
+        None,
+        ((_TEK, '            self._lines_still_on(ctx, lines, "the transfer")\n', ""),),
+        tests=(
+            "tests/instruments/test_tek_mso2000_hooks.py::test_digital_read_checks_every_line_last_before_each_record_query",
+        ),
+        expect="assert sent == [",
+    ),
     # Every example starts by changing the trigger source on a fresh lease.
     Mutant(
         "SCOPE_SAVE_FIRST",

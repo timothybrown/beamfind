@@ -21,6 +21,29 @@ from typing import Literal, get_args
 
 from pydantic.json_schema import SkipJsonSchema
 
+Channel = Literal["CH1", "CH2", "CH3", "CH4"]
+Line = Literal[
+    "D0",
+    "D1",
+    "D2",
+    "D3",
+    "D4",
+    "D5",
+    "D6",
+    "D7",
+    "D8",
+    "D9",
+    "D10",
+    "D11",
+    "D12",
+    "D13",
+    "D14",
+    "D15",
+]
+Source = Channel | Line | Literal["digital"]
+AcquisitionMode = Literal["sample", "average"]
+
+
 # What the class makes of a trigger state reply: on the Tek, ARMED (filling
 # pre-trigger data), READY, TRIGGER, AUTO and SAVE (not acquiring) (Prog 2-347);
 # "unknown" for a reply in none of the family's known forms.
@@ -67,6 +90,7 @@ _KINDS: dict[str, tuple[str, object, bool]] = {
         False,
     ),
     "word": ("non-empty text", _word, False),
+    "label": ("text", lambda v: isinstance(v, str), False),
     "word_or_frequency": (
         "non-empty text, or a frequency above 0",
         lambda v: _word(v) or (_real(v) and v > 0),
@@ -239,6 +263,27 @@ class ChannelChange:
         _check(self, _CHANNEL)
 
 
+@dataclass(frozen=True)
+class LineSettings:
+    """An empty label is a reading. Only None means the label wasn't read."""
+
+    enabled: bool | None = None
+    label: str | None = None
+    threshold_v: float | None = None
+
+    def __post_init__(self) -> None:
+        _check(self, {"enabled": "flag", "label": "label", "threshold_v": "number"})
+
+
+@dataclass(frozen=True)
+class DigitalSettings:
+    """All digital inputs and the main digital timebase, even with no line on."""
+
+    lines: dict[str, LineSettings]
+    record_length: int | None
+    sample_rate_hz: float | None
+
+
 _TIMEBASE = {
     "seconds_per_div": "positive",
     "delay_s": "number",
@@ -293,6 +338,10 @@ _TRIGGER = {
     "slope": "word",
     "level_v": "number",
     "holdoff_s": "duration",
+    "expected_source": "word",
+    "pattern": "word",
+    "when": "word",
+    "clock": "word",
 }
 
 
@@ -322,6 +371,61 @@ class TriggerSettings:
 
 
 @dataclass(frozen=True)
+class LogicSettings(TriggerSettings):
+    """Active digital conditions, in line order. A state has no time qualifier."""
+
+    pattern: str | None = None
+    when: str | None = None
+    clock: str | None = None
+
+    @classmethod
+    def from_inputs(
+        cls,
+        inputs: Mapping[Line, str],
+        condition: str,
+        seconds: float | None,
+        clock: tuple[Line, str] | None,
+        mode: str | None,
+        holdoff_s: float | None,
+    ) -> LogicSettings:
+        pattern = " ".join(
+            f"{line}={inputs[line]}" for line in get_args(Line) if line in inputs
+        )
+        if seconds is not None:
+            condition += " " + str(seconds).removesuffix(".0")
+        return cls(
+            type="state" if clock else "pattern",
+            pattern=pattern,
+            when=None if clock else condition,
+            clock=" ".join(clock) if clock else None,
+            mode=mode,
+            holdoff_s=holdoff_s,
+        )
+
+
+@dataclass(frozen=True)
+class LogicChange:
+    """A complete AND trigger. Omitted inputs are don't-care inputs."""
+
+    pattern: dict[Line, Literal["high", "low"]]
+    condition: Literal["true", "longer_than", "shorter_than"]
+    seconds: float | None
+    clock: tuple[Line, Literal["rising", "falling"]] | None
+    mode: str | None
+    holdoff_s: float | None
+
+    def settings(self) -> LogicSettings:
+        return LogicSettings.from_inputs(
+            self.pattern,
+            self.condition,
+            self.seconds,
+            self.clock,
+            self.mode,
+            self.holdoff_s,
+        )
+
+
+@dataclass(frozen=True)
 class TriggerChange:
     """A change to the trigger: the fields of ``TriggerSettings``, each None to
     leave it as it is."""
@@ -332,6 +436,8 @@ class TriggerChange:
     slope: str | None = None
     level_v: float | None = None
     holdoff_s: float | None = None
+    # Recheck a level-only request against the source used in preflight.
+    expected_source: str | None = None
 
     def __post_init__(self) -> None:
         _check(self, _TRIGGER)
@@ -384,8 +490,12 @@ class RawWaveform:
     codes: bytes
     width: int
     filter_hz: float | None
+    # A live mode reading, independent of the transfer format.
+    mode: AcquisitionMode | None = None
 
     def __post_init__(self) -> None:
+        if self.mode is not None and self.mode not in get_args(AcquisitionMode):
+            raise ValueError(f"unknown acquisition mode {self.mode!r}")
         if not _word(self.channel):
             raise ValueError(
                 f"RawWaveform.channel must be its name, not {self.channel!r}"
@@ -419,6 +529,34 @@ class RawWaveform:
 
 
 @dataclass(frozen=True)
+class RawDigital:
+    """The digital record as transferred: the lines asked for, each read as on
+    just before the transfer, the family's preamble, field by field as text, the
+    samples of every line as the scope packed them, and the record length read
+    before the transfer. ``to_digital`` turns it into ``DigitalSamples``."""
+
+    lines: tuple[Line, ...]
+    preamble: dict[str, str]
+    data: bytes
+    record_length: int
+
+
+@dataclass(frozen=True)
+class DigitalSamples:
+    """A digital record as it is stored. ``data`` holds a little-endian 16-bit
+    word for each point, with bit n for line Dn, whichever lines were asked for.
+    Point i is at ``t0_s`` + i × ``dt_s`` seconds from the trigger. ``raw`` is the
+    transfer's preamble."""
+
+    data: bytes
+    t0_s: float
+    dt_s: float
+    points: int
+    record_length: int
+    raw: dict[str, str]
+
+
+@dataclass(frozen=True)
 class LearnCheck:
     """What a family found checking a stored setup before it is sent back: ``ok``
     with the ``body`` to send, or not, with the ``problem``; and the model the
@@ -430,6 +568,7 @@ class LearnCheck:
     model_hint: str | None
     # Numeric restore targets by the family's resolved learn-string paths.
     targets: tuple[tuple[str, float], ...] = ()
+    clock_source: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.ok, bool):

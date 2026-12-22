@@ -1,13 +1,16 @@
 """Built-in tools for reading stored captures without accessing the instrument."""
 
 import math
+import re
+from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from fractions import Fraction
 from typing import Literal
 
 import anyio.to_thread
-from pydantic import BaseModel, Field, FiniteFloat
+from pydantic import MISSING, BaseModel, Field, FiniteFloat
 
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, ToolInput, ToolResult, ToolSpec
@@ -16,8 +19,19 @@ from beamfind.scope.captures import (
     CaptureRecord,
     CaptureRefused,
     CaptureStore,
+    DigitalPaths,
+    DigitalRecord,
+    digital_changes,
+    digital_time,
 )
-from beamfind.scope.summary import ChannelSummary, Preview, channel_summary, preview
+from beamfind.scope.summary import (
+    ChannelSummary,
+    DigitalSummary,
+    Preview,
+    channel_summary,
+    digital_summary,
+    preview,
+)
 from beamfind.scope.waveform import Waveform, signed_rails, validity
 from beamfind.workers import Refused
 
@@ -25,6 +39,8 @@ MAX_POINTS = 2_000
 # Reserve space for MCP framing and labels. A point has two numbers, either a
 # voltage and time or one half of a bucket's four values. Allow 25 characters
 # per JSON float (sign, 17 digits, decimal point and signed exponent), plus a comma.
+# A digital row fits too: a seven-digit index, a 12-significant-digit time and
+# two quoted hex words, in separate columns.
 _DEFAULT_WINDOW_POINTS = (30_000 - 1_024) // (2 * 26)
 # Keep a minimum tolerance even near zero, where the endpoint ULP is tiny.
 _SAMPLE_TOLERANCE_DIGITS = 6
@@ -77,6 +93,13 @@ class CaptureChannelInfo(CaptureChannel):
     preview: Preview
 
 
+@dataclass(frozen=True)
+class DigitalInfo:
+    record: DigitalRecord
+    summary: DigitalSummary
+    paths_on_beamfind: DigitalPaths
+
+
 class CaptureInfoResult(ToolResult):
     id: str
     unit: str
@@ -91,11 +114,22 @@ class CaptureInfoResult(ToolResult):
     averages: int | None
     settings: dict
     channels: dict[str, CaptureChannelInfo]
+    digital: DigitalInfo | None = Field(
+        default=None, exclude_if=lambda info: info is None
+    )
     warnings: list[str]
     job_id: str | None
 
     def summary(self) -> str:
-        return f"{self.id}  {self.unit} ({self.model})  {self.label}  {', '.join(self.channels)}"
+        names = list(self.channels)
+        note = ""
+        if self.digital:
+            names.append("digital (paths on the machine running Beamfind)")
+            if self.digital.record.changes.state == "too busy":
+                note = ". The record is too busy for a change list. digital.bin has every sample."
+            elif self.digital.paths_on_beamfind.changes is None:
+                note = ". The change list is missing. digital.bin has every sample."
+        return f"{self.id}  {self.unit} ({self.model})  {self.label}  {', '.join(names)}{note}"
 
 
 class WindowBuckets(BaseModel):
@@ -105,16 +139,35 @@ class WindowBuckets(BaseModel):
     max_times_s: list[float | None]
 
 
+class DigitalWindow(BaseModel):
+    """The starting sample, then changes. A nonzero starting mask counts once."""
+
+    lines: tuple[str, ...]
+    index: list[int] = []
+    time_s: list[float] = []
+    word: list[str] = []
+    changed: list[str] = []
+    change_count: int = 0
+    path_on_beamfind: str | None = None
+
+
 class CaptureWindowResult(ToolResult):
     capture_id: str
     channel: str
     points: int
-    mode: Literal["raw", "buckets"]
-    times_s: list[float] | None = None
-    volts: list[float | None] | None = None
-    buckets: WindowBuckets | None = None
+    mode: Literal["raw", "buckets", "digital"]
+    times_s: list[float] | None | MISSING = None
+    volts: list[float | None] | None | MISSING = None
+    buckets: WindowBuckets | None | MISSING = None
+    digital: DigitalWindow | MISSING = MISSING
 
     def summary(self) -> str:
+        if self.digital is not MISSING:
+            count = self.digital.change_count
+            noun = "change" if count == 1 else "changes"
+            return " ".join(
+                [f"{self.capture_id}  digital  {count} {noun}.", *self.notes]
+            )
         return f"{self.capture_id}  {self.channel}  {self.points} points ({self.mode})"
 
 
@@ -168,20 +221,123 @@ def _entry(record: CaptureRecord) -> CaptureEntry:
 def _info(store: CaptureStore, capture_id: str) -> CaptureInfoResult:
     with store.reader(capture_id) as record:
         channels = {}
+        digital = None
         for name, channel in record.channels.items():
+            if name == "digital":
+                assert record.digital is not None
+                words = store.load(capture_id, name)
+                digital = DigitalInfo(
+                    record.digital,
+                    digital_summary(words, record.digital),
+                    store.digital_paths(capture_id, record.digital),
+                )
+                continue
             wf = _load_waveform(store, record, name)
             channels[name] = CaptureChannelInfo(
                 **asdict(channel), summary=channel_summary(wf), preview=preview(wf)
             )
-    return CaptureInfoResult(**(asdict(record) | {"channels": channels}))
+    return CaptureInfoResult(
+        **(asdict(record) | {"channels": channels, "digital": digital})
+    )
 
 
 def _round_volts(value: float | None) -> float | None:
     return None if value is None else float(f"{value:.6g}")
 
 
+def _digital_bounds(
+    digital: DigitalRecord, sample_time: Callable[[int], float], endpoint: float
+) -> tuple[int, int]:
+    """First index at or after the endpoint and last at or before it."""
+    t0 = Fraction(str(digital.t0_s))
+    dt = Fraction(str(digital.dt_s))
+    tolerance = max(dt * _SAMPLE_TOLERANCE, Fraction(math.ulp(endpoint)) / 2)
+    elapsed = Fraction(endpoint) - t0
+    first = math.ceil((elapsed - tolerance) / dt)
+    last = math.floor((elapsed + tolerance) / dt)
+
+    # A listed time can be farther away than the tolerance after a long delay.
+    # Include exact matches only, even if several samples round to that time.
+    indices = range(digital.points)
+    match = bisect_left(indices, endpoint, key=sample_time)
+    if match < digital.points and sample_time(match) == endpoint:
+        first = min(first, match)
+        last = max(last, bisect_right(indices, endpoint, lo=match, key=sample_time) - 1)
+    return first, last
+
+
+def _digital_window(
+    store: CaptureStore, args: WindowArgs, digital: DigitalRecord
+) -> CaptureWindowResult:
+    import numpy as np
+
+    words = store.load(args.capture_id, "digital")
+    sample_time = digital_time(digital.t0_s, digital.dt_s)
+    start_first, held = _digital_bounds(digital, sample_time, args.start_s)
+    stop_first, stop_last = _digital_bounds(digital, sample_time, args.stop_s)
+    # Either endpoint can name a listed sample that rounds past the other end.
+    first = max(0, min(start_first, stop_first))
+    last = min(len(words) - 1, max(held, stop_last))
+    window = DigitalWindow(lines=digital.lines.asked)
+    result = CaptureWindowResult(
+        capture_id=args.capture_id,
+        channel="digital",
+        mode="digital",
+        points=max(0, last - first + 1),
+        times_s=MISSING,
+        volts=MISSING,
+        buckets=MISSING,
+        digital=window,
+    )
+    if held < 0 or stop_first >= len(words):
+        span = f"{sample_time(0):.12g} s to {sample_time(len(words) - 1):.12g} s"
+        if first >= len(words) or last < 0:
+            result.notes.append(
+                f"The window is outside the record ({span}). It contains no word or changes."
+            )
+            return result
+        result.notes.append(f"Part of the window is outside the record ({span}).")
+
+    # Between samples the held word precedes the window. At an exact start,
+    # recover the comparison the first row of a slice would otherwise lose.
+    start = max(0, min(first, held))
+    mask = digital.lines.mask
+    for offset, word, changed in digital_changes(words[start : last + 1], mask):
+        index = start + offset
+        if offset == 0 and start == first and start > 0:
+            changed = word ^ (int(words[start - 1]) & mask)
+        if changed:
+            window.change_count += 1
+        window.index.append(index)
+        window.time_s.append(sample_time(index))
+        window.word.append(f"0x{word:04x}")
+        window.changed.append(f"0x{changed:04x}")
+        if window.change_count == args.max_points:
+            # Count the remaining edges in bulk, comparing to the last word shown.
+            tail = words[index : last + 1]
+            window.change_count += int(np.count_nonzero((tail[1:] ^ tail[:-1]) & mask))
+            break
+    if window.change_count > args.max_points:
+        paths = store.digital_paths(args.capture_id, digital)
+        window.path_on_beamfind = paths.changes or paths.samples
+        result.notes.append(
+            f"Changes after the first {args.max_points} are not shown."
+            " The file path is on the machine running Beamfind."
+        )
+    return result
+
+
 def _window(store: CaptureStore, args: WindowArgs) -> CaptureWindowResult:
     with store.reader(args.capture_id) as record:
+        if record.digital is not None:
+            if args.channel == "digital":
+                return _digital_window(store, args, record.digital)
+            if re.fullmatch(r"D(?:[0-9]|1[0-5])", args.channel):
+                lines = record.digital.lines.asked
+                message = f'Use channel="digital" to read the saved lines ({", ".join(lines)}).'
+                if args.channel not in lines:
+                    message = f"{args.channel} was not saved. {message}"
+                raise CaptureRefused(message)
         wf = _load_waveform(store, record, args.channel)
     preamble = {
         key.upper(): value
@@ -309,6 +465,7 @@ def capture_tool_specs() -> list[ToolSpec]:
                 (
                     "Show up to 50 saved scope captures, newest first."
                     " Each entry gives the time, label, channels and sample counts."
+                    ' The "digital" count covers all requested lines together.'
                 ),
                 ListArgs,
                 CaptureListResult,
@@ -318,9 +475,10 @@ def capture_tool_specs() -> list[ToolSpec]:
                 "capture_info",
                 "Inspect a saved scope capture",
                 (
-                    "Show details and a preview of each channel in a saved scope capture."
-                    " Includes the capture's metadata, voltage statistics and a 100-bucket"
-                    " preview per channel. Preview indices count from zero in the full record."
+                    "Show a saved scope capture's metadata, voltage statistics and a 100-bucket"
+                    " preview per analog channel. Preview indices count from zero in the full record."
+                    " For digital records, show the requested lines' statistics, the first 16"
+                    " changes and file paths on the machine running Beamfind."
                 ),
                 InfoArgs,
                 CaptureInfoResult,
@@ -332,10 +490,13 @@ def capture_tool_specs() -> list[ToolSpec]:
                 (
                     "Read part of one channel from a saved scope capture."
                     " Give the time range in seconds relative to the trigger, including both endpoints."
-                    " Return sample times and volts up to max_points (at most 2,000)."
+                    " For analog channels, return sample times and volts up to max_points (at most 2,000)."
                     " Longer windows return min/max pairs and their times, with one"
                     " bucket per two points (at least one bucket)."
                     " Invalid readings are null."
+                    ' Use channel="digital" for the starting word and up to max_points changes'
+                    " on the requested lines. A change at the start counts toward the limit."
+                    " Bit n is Dn. An unlisted line always reads 0."
                 ),
                 WindowArgs,
                 CaptureWindowResult,

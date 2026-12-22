@@ -41,6 +41,32 @@ NO_RESEARCH = (
 )
 
 BENCH = "2026-12-13 fw v1.56"
+DIGITAL_BENCH = "2026-12-21 fw v1.56"
+DIGITAL_SETTINGS = {
+    "digital.select": "SELECT:D{X}",
+    "digital.threshold": "D{X}:THRESHOLD",
+    "digital.label": "D{X}:LABEL",
+    "trigger.digital_level": "TRIGGER:A:LEVEL:D{X}",
+    "logic.class": "TRIGGER:A:LOGIC:CLASS",
+    "logic.function": "TRIGGER:A:LOGIC:FUNCTION",
+    "logic.digital": "TRIGGER:A:LOGIC:INPUT:D{X}",
+    "logic.channel": "TRIGGER:A:LOGIC:INPUT:CH{X}",
+    "logic.clock_source": "TRIGGER:A:LOGIC:INPUT:CLOCK:SOURCE",
+    "logic.clock_edge": "TRIGGER:A:LOGIC:INPUT:CLOCK:EDGE",
+    "logic.when": "TRIGGER:A:LOGIC:PATTERN:WHEN",
+    "logic.deltatime": "TRIGGER:A:LOGIC:PATTERN:DELTATIME",
+}
+DIGITAL_HORIZONTAL = {
+    "horizontal.digital_record": "HORIZONTAL:DIGITAL:RECORDLENGTH:MAIN?",
+    "horizontal.digital_rate": "HORIZONTAL:DIGITAL:SAMPLERATE:MAIN?",
+}
+DIGITAL_QUERIES = {
+    *DIGITAL_SETTINGS,
+    *DIGITAL_HORIZONTAL,
+    "data.resolution",
+    "data.width",
+}
+LINES = [f"D{n}" for n in range(16)]
 
 P, C, F = Effect.PASSIVE, Effect.CONFIGURE, Effect.FORBIDDEN
 
@@ -80,12 +106,14 @@ DRIVER_TABLE: dict[str, tuple[str | None, str | None]] = {
     "horizontal.delay_mode": ("HORIZONTAL:DELAY:MODE", "HORIZONTAL:DELAY:MODE?"),
     "horizontal.delay": ("HORIZONTAL:DELAY:TIME", "HORIZONTAL:DELAY:TIME?"),
     "horizontal.record": ("HORIZONTAL:RECORDLENGTH", "HORIZONTAL:RECORDLENGTH?"),
+    **{key: (wire, wire + "?") for key, wire in DIGITAL_SETTINGS.items()},
+    **{key: (None, wire) for key, wire in DIGITAL_HORIZONTAL.items()},
     "data.source": ("DATA:SOURCE", "DATA:SOURCE?"),
     "data.composition": ("DATA:COMPOSITION", "DATA:COMPOSITION?"),
     "data.available": (None, "DATA:COMPOSITION:AVAILABLE?"),
-    "data.resolution": ("DATA:RESOLUTION", None),
+    "data.resolution": ("DATA:RESOLUTION", "DATA:RESOLUTION?"),
     "data.encoding": ("DATA:ENCDG", "DATA:ENCDG?"),
-    "data.width": ("DATA:WIDTH", None),
+    "data.width": ("DATA:WIDTH", "DATA:WIDTH?"),
     "data.start": ("DATA:START", None),
     "data.stop": ("DATA:STOP", None),
     "waveform": (None, "WAVFRM?"),
@@ -108,19 +136,27 @@ ENUMS: dict[str, list[str]] = {
     "acquire.stopafter": ["RUNSTOP", "SEQUENCE"],
     "acquire.mode": ["SAMPLE", "AVERAGE"],
     "trigger.force": ["FORCE"],
-    "trigger.type": ["EDGE"],
+    "trigger.type": ["EDGE", "LOGIC"],
     "trigger.mode": ["AUTO", "NORMAL"],
-    "trigger.source": ["CH1", "CH2", "CH3", "CH4", "LINE"],
+    "trigger.source": ["CH1", "CH2", "CH3", "CH4", "LINE", *LINES],
     "trigger.slope": ["RISE", "FALL"],
+    "logic.class": ["LOGIC"],
+    "logic.function": ["AND"],
+    "logic.digital": ["HIGH", "LOW", "X"],
+    "logic.channel": ["X"],
+    "logic.clock_source": ["NONE", *LINES],
+    "logic.clock_edge": ["RISE", "FALL"],
+    "logic.when": ["TRUE", "MORETHAN", "LESSTHAN"],
     "select": ["ON", "OFF"],
+    "digital.select": ["ON", "OFF"],
     "channel.coupling": ["AC", "DC", "GND"],
     "channel.bandwidth": ["TWENTY", "FULL"],
     "horizontal.delay_mode": ["ON", "OFF"],
     "horizontal.record": ["100000", "1000000"],
-    "data.source": ["CH1", "CH2", "CH3", "CH4"],
+    "data.source": ["CH1", "CH2", "CH3", "CH4", "DIGITAL"],
     "data.composition": ["COMPOSITE_YT", "SINGULAR_YT"],
     "data.resolution": ["FULL"],
-    "data.encoding": ["RIBINARY"],
+    "data.encoding": ["RIBINARY", "RPBINARY"],
     "data.width": ["1", "2"],
     "image.format": ["PNG", "BMP", "TIFF"],
     "image.inksaver": ["ON", "OFF"],
@@ -129,6 +165,9 @@ ENUMS: dict[str, list[str]] = {
 # Numbers (unit, min, max); every one is NR3 (Task 1), and none bears on safety.
 NUMBERS: dict[str, tuple[str | None, float | None, float | None]] = {
     "trigger.level": ("V", None, None),
+    "trigger.digital_level": ("V", -20, 20),
+    "digital.threshold": ("V", -20, 20),
+    "logic.deltatime": ("s", 2e-9, 4.0),  # bench 2026-12-21
     "trigger.holdoff": ("s", 20e-9, 8.0),  # Prog 2-315
     "channel.scale": ("V", None, None),
     "channel.offset": ("V", None, None),
@@ -145,7 +184,7 @@ INTS: dict[str, tuple[int | None, int | None]] = {
 # line of at most 256 bytes within the default 2 s.
 SPECIAL_REPLIES = {
     ("events.all", "query"): (ReplyKind.LINE, 65_536, 2.0),
-    ("waveform", "query"): (ReplyKind.BINARY, 2_700_000, 30.0),
+    ("waveform", "query"): (ReplyKind.BINARY, 5_100_000, 30.0),
     ("setup.read", "query"): (ReplyKind.LINE, 65_536, 15.0),
     ("image.capture", "set"): (ReplyKind.BINARY, 1_048_576, 10.0),
 }
@@ -157,6 +196,7 @@ OPEN = {
     ("common.idn", "query"),
     ("data.encoding", "query"),
     ("channel.position", "query"),
+    *((entry_id, "query") for entry_id in DIGITAL_HORIZONTAL),
     *(
         (entry_id, kind)
         for entry_id in (
@@ -168,6 +208,7 @@ OPEN = {
             "trigger.slope",
             "trigger.level",
             "trigger.holdoff",
+            *DIGITAL_SETTINGS,
             "select",
             "channel.scale",
             "channel.offset",
@@ -340,7 +381,9 @@ def test_every_id_the_driver_uses_exists(cat, entry_id, wires):
         for form in (entry.set, entry.query)
     )
     assert got == wires
-    if "{X}" in "".join(w for w in wires if w):
+    if any("D{X}" in w for w in wires if w):
+        assert entry.infixes == {"x": (0, 15)}
+    elif "{X}" in "".join(w for w in wires if w):
         assert entry.infixes == {"x": (1, 4)}  # CH1 to CH4
     else:
         assert entry.infixes == {}
@@ -375,7 +418,7 @@ def test_whole_numbers(cat, entry_id):
 
 def test_every_argument_is_typed_above(cat):
     """No number escapes the NR3 rule, and no argument goes unchecked here."""
-    pinned = set(ENUMS) | set(NUMBERS) | set(INTS) | {"setup.restore"}
+    pinned = set(ENUMS) | set(NUMBERS) | set(INTS) | {"setup.restore", "digital.label"}
     for entry, kind, form in forms(cat):
         if form.args:
             assert kind == "set" and entry.id in pinned, (entry.id, kind)
@@ -383,6 +426,17 @@ def test_every_argument_is_typed_above(cat):
             assert not arg.safety, entry.id
             if arg.type is ArgType.NUMBER:
                 assert arg.nr3, entry.id
+
+
+def test_digital_label_length(cat):
+    [arg] = cat.entry("digital.label").set.args
+    assert (arg.type, arg.max_len) == (ArgType.STRING, 31)
+    for label in ("", "a" * 31):
+        text = f'D15:LABel "{label}"'
+        parsed = parse(cat, text)
+        assert render(parsed.form, parsed.args) == text
+    too_long = "a" * 32
+    assert "at most 31" in refused(cat, f'D0:LABel "{too_long}"').reason
 
 
 def test_setup_restore_is_a_raw_learn_string(cat):
@@ -472,6 +526,29 @@ def test_internal_forms_refused_by_direct_tools(cat):
                     check_form(tool, cat, parsed)
 
 
+def test_digital_transfer_forms_stay_internal(cat):
+    reason = cat.entry("waveform").query.internal
+    for text, wire in (
+        ("DAT:SOU DIG", "DATa:SOUrce DIGITAL"),
+        ("DAT:ENC RPB", "DATa:ENCdg RPBINARY"),
+        ("DAT:RESO?", "DATa:RESOlution?"),
+        ("DAT:WID?", "DATa:WIDth?"),
+    ):
+        parsed = parse(cat, text)
+        assert render(parsed.form, parsed.args) == wire
+        assert parsed.form.internal == reason
+        if parsed.kind == "query":
+            assert parsed.form.verified_on_bench == DIGITAL_BENCH
+        with pytest.raises(ToolError, match=re.escape(reason)):
+            check_form(f"command_{parsed.kind}", cat, parsed)
+
+    source = cat.entry("data.source").set
+    for line in LINES:
+        refused(cat, f"DATa:SOUrce {line}")
+        with pytest.raises(CommandRefused, match="isn't one of"):
+            render(source, {"source": line})
+
+
 def test_reset_alone_is_refused(cat):
     """*RST is the raw learn-string form's header, so a direct *RST is refused: on
     its own for its missing argument, and with one as internal."""
@@ -505,6 +582,16 @@ def test_open_forms_go_to_their_tool(cat):
         ("TRIG:A:LEV:CH3 1.44", "TRIGger:A:LEVel:CH3 1.440000E+00"),
         ("TRIG:A:HOLD:TIM 20E-9", "TRIGger:A:HOLDoff:TIMe 2.000000E-08"),
         ("SEL:CH4 ON", "SELect:CH4 ON"),
+        ("sel:d0?", "SELect:D0?"),
+        ("sel:d15 on", "SELect:D15 ON"),
+        ("d0:thre -20", "D0:THREshold -2.000000E+01"),
+        ("TRIG:A:LEV:D15 20", "TRIGger:A:LEVel:D15 2.000000E+01"),
+        ("TRIG:A:TYP LOG", "TRIGger:A:TYPe LOGIC"),
+        ("TRIG:A:EDGE:SOU d0", "TRIGger:A:EDGE:SOUrce D0"),
+        ("TRIG:A:EDGE:SOU D15", "TRIGger:A:EDGE:SOUrce D15"),
+        ("TRIG:A:LOGI:INP:D15 X", "TRIGger:A:LOGIc:INPut:D15 X"),
+        ("TRIG:A:LOGI:INP:CLOC:SOU NON", "TRIGger:A:LOGIc:INPut:CLOCk:SOUrce NONE"),
+        ("TRIG:A:LOGI:PAT:DELT 4", "TRIGger:A:LOGIc:PATtern:DELTatime 4.000000E+00"),
         ("CH1:BAN TWE", "CH1:BANdwidth TWENTY"),
         ("CH2:COUP GND", "CH2:COUPling GND"),
         ("CH3:PRO:GAIN 0.1", "CH3:PRObe:GAIN 1.000000E-01"),
@@ -530,12 +617,33 @@ def test_direct_commands_render(cat, text, wire):
         "ACQ:NUMAV 1",
         "CH1:SCA MAX",
         "HOR:RECO 125000",  # the set takes the nominal length only
-        "TRIG:A:TYP PULS",  # edge only
+        "TRIG:A:TYP PULS",
         "TRIG:A:LEV:CH1 TTL",
+        "SEL:D16?",
+        "D16:LABel?",
+        "D0:THRE TTL",
+        "D15:THRE ECL",
+        "D8:THRE -20.1",
+        "TRIG:A:LEV:D0 20.1",
+        "TRIG:A:LEV:D15 TTL",
+        "TRIG:A:EDGE:SOU D16",
+        "TRIG:A:LOGI:INP:CH1 HIGH",
+        "TRIG:A:LOGI:INP:CLOC:SOU CH1",
+        "TRIG:A:LOGI:PAT:DELT 1e-9",
+        "TRIG:A:LOGI:PAT:DELT 4.1",
     ],
 )
 def test_direct_commands_refused(cat, text):
     refused(cat, text)
+
+
+def test_unverified_digital_query_is_refused(cat, monkeypatch):
+    parsed = parse(cat, "D8:THRE?")
+    check_form("command_query", cat, parsed)
+    monkeypatch.setattr(parsed.form, "verified_on_bench", None)
+    with pytest.raises(ToolError, match="isn't verified on the bench"):
+        check_form("command_query", cat, parsed)
+    refused(cat, "TRIGger:A:LOGIc:PATtern:INPut:D8?")
 
 
 def test_trigger_source_refuses_aux(cat):
@@ -616,17 +724,24 @@ def test_index_page_for_uncatalogued_spellings(cat, text, page):
 # The bench's records
 
 
-def answered_exchanges() -> set[str]:
+def answered_exchanges(pattern: str) -> set[str]:
+    """Exact command texts with a successful read in these bench reports."""
+    return {
+        exchange["cmd"]
+        for path in BENCH_RESULTS.glob(pattern)
+        for exchange in json.loads(path.read_text(encoding="utf-8"))["exchanges"]
+        if exchange.get("kind") == "read" and "error" not in exchange
+    }
+
+
+def answered_before_digital() -> set[str]:
     """Every text answered in the December 13 runs and December 19 probe."""
     answered = set()
     for path in BENCH_RESULTS.glob("probe-mso2000-2026*12*19*.json"):
         report = json.loads(path.read_text(encoding="utf-8"))
         if report["complete"]:
             answered.update(q["query"] for q in report["queries"] if q["reply"])
-    for path in sorted(BENCH_RESULTS.glob("scope-bench-*.json")):
-        for exchange in json.loads(path.read_text(encoding="utf-8"))["exchanges"]:
-            if exchange.get("kind") == "read" and "error" not in exchange:
-                answered.add(exchange["cmd"])
+    answered.update(answered_exchanges("scope-bench-*.json"))
     return answered
 
 
@@ -635,11 +750,12 @@ def test_every_query_and_request_is_verified(cat):
     form needs no record (only queries and forms that answer do)."""
     for entry, kind, form in forms(cat):
         if kind == "query" or form.reply is not ReplyKind.NONE:
-            date = (
-                "2026-12-19 fw v1.56"
-                if entry.id in {"data.encoding", "channel.position"}
-                else BENCH
-            )
+            if entry.id in DIGITAL_QUERIES:
+                date = DIGITAL_BENCH
+            elif entry.id in {"data.encoding", "channel.position"}:
+                date = "2026-12-19 fw v1.56"
+            else:
+                date = BENCH
             assert form.verified_on_bench == date, (entry.id, kind)
             assert cat.unverified(form) is None
         else:
@@ -649,9 +765,12 @@ def test_every_query_and_request_is_verified(cat):
 def test_verified_forms_appear_in_the_bench_reports(cat):
     if not BENCH_RESULTS.is_dir():
         pytest.skip(NO_RESEARCH)
-    answered = answered_exchanges()
-    assert answered, "no scope bench report found"
+    earlier = answered_before_digital()
+    digital = answered_exchanges("scope-digital-2026-12-21*.json")
+    assert earlier, "no scope bench report found"
+    assert digital, "no digital scope bench report found"
     checked = 0
+    digital_checked = 0
     for entry, kind, form in forms(cat):
         if form.verified_on_bench is None:
             continue
@@ -660,9 +779,15 @@ def test_verified_forms_appear_in_the_bench_reports(cat):
         for infixes in infix_values(entry, every=True):
             for chosen in itertools.product(*values):
                 text = render(form, infixes | dict(zip(names, chosen)))
-                assert text in answered, (entry.id, kind, text)
-                checked += 1
+                if form.verified_on_bench == DIGITAL_BENCH:
+                    assert text in digital, (entry.id, kind, text)
+                    digital_checked += 1
+                else:
+                    assert text in earlier, (entry.id, kind, text)
+                    checked += 1
     assert checked > 50
+    # Five queries per line, one per analog channel and ten fixed queries.
+    assert digital_checked == 5 * 16 + 4 + 10
 
 
 def load_learn_headers() -> dict:

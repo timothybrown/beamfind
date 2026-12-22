@@ -15,6 +15,7 @@ import dataclasses
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 from scope.bench import accept_unsnapped_gain
 from scope.conformance import CHECKS, SERIAL, run_conformance, scope_rig
@@ -35,13 +36,14 @@ from beamfind.scope.types import (
     AcquisitionChange,
     AcquisitionSettings,
     ChannelChange,
+    RawDigital,
     RawWaveform,
     TimebaseChange,
     TriggerChange,
 )
 from beamfind.sim.tek_mso2000 import Signal, SimMSO2000
 from beamfind.transports.base import AmbiguousIO
-from beamfind.workers import Health
+from beamfind.workers import Health, SequenceContext
 
 pytestmark = pytest.mark.anyio
 
@@ -394,6 +396,15 @@ CATALOG_ENTRIES_READ = (
     "trigger.source",
     "trigger.slope",
     "trigger.level",
+    "trigger.digital_level",
+    "logic.class",
+    "logic.function",
+    "logic.digital",
+    "logic.channel",
+    "logic.when",
+    "logic.deltatime",
+    "logic.clock_source",
+    "logic.clock_edge",
     "trigger.holdoff",
     "trigger.state",
     "select",
@@ -1319,10 +1330,15 @@ async def test_direct_snapshot_reads_one_setting(tmp_path):
         assert r.sent == ["TRIGger:A:LEVel:CH3?"]
         only_the_hook(r)
 
+        width = parse(CATALOG, "DATa:WIDth 2")
+        assert await r.call("direct_snapshot", width) == {"DATa:WIDth?": "1"}
+        assert r.sent == ["DATa:WIDth?"]
+        only_the_hook(r)
+
         # A form with no query of its own, or one the bench hasn't verified, reads
         # nothing.
-        force = parse(CATALOG, "DATa:WIDth 2")
-        assert await r.call("direct_snapshot", force) == {}
+        start = parse(CATALOG, "DATa:STARt 1")
+        assert await r.call("direct_snapshot", start) == {}
         assert r.sent == []
         only_the_hook(r)
         entry = CATALOG.entry("channel.scale")
@@ -1567,3 +1583,429 @@ async def test_channel_set_uses_the_reported_offset_band(tmp_path, set_basis):
         assert not any(w.startswith("CH1:OFFSet ") for w in r.sent)
         result = await r.call("channel_set", "CH1", ChannelChange(offset_v=10))
         assert result.offset_v == 10
+
+
+async def test_waveform_keeps_acquisition_mode_independently_of_width(tmp_path):
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        r.sim.acquire()
+        raw = await r.call("waveform_read", "CH1", width=1)
+        assert raw.mode == "sample"
+        assert dataclasses.replace(raw, width=2).mode == "sample"
+
+
+# --- The digital record's transfer -------------------------------------------------------
+
+# With no line on, these are taken to hang the scope, as an off channel's did
+# (bench 2026-12-13). In the order one read sends them.
+RECORD_QUERIES = ["DATa:COMPosition:AVAILable?", "WFMOutpre:RECOrdlength?", "WAVFrm?"]
+
+
+def record_queries(messages: list[str]) -> list[str]:
+    return [message for message in messages if message in RECORD_QUERIES]
+
+
+async def acquire_lines(r, *lines: str):
+    """Turn ``lines`` on, then take one record, which is returned."""
+    for line in lines:
+        await r.call("line_set", line, enabled=True)
+    return r.sim.acquire()
+
+
+async def test_digital_read_checks_every_line_last_before_each_record_query(tmp_path):
+    async with rig(tmp_path) as r:
+        record = await acquire_lines(r, "D0", "D8")
+        raw = await r.call("digital_read", ["D0", "D8"])
+        sent = r.sent
+        only_the_hook(r)
+        collection = r.sim._record_codes(record, "DIG")
+    lines_on = ["SELect:D0?", "SELect:D8?"]
+    # The width is only read: DIGital sets it (Prog 2-130).
+    assert sent == [
+        *lines_on,
+        "DATa:SOUrce DIGITAL",
+        "DATa:SOUrce?",
+        *lines_on,
+        "DATa:COMPosition:AVAILable?",
+        "DATa:COMPosition SINGULAR_YT",
+        "DATa:COMPosition?",
+        "DATa:RESOlution FULL",
+        "DATa:RESOlution?",
+        "DATa:ENCdg RPBINARY",
+        "DATa:ENCdg?",
+        "DATa:WIDth?",
+        "DATa:STARt 1",
+        *lines_on,
+        "WFMOutpre:RECOrdlength?",
+        "DATa:STOP 125000",
+        *lines_on,
+        "WAVFrm?",
+    ]
+    assert raw.lines == ("D0", "D8")
+    assert raw.record_length == 125_000
+    assert raw.data == collection
+    assert raw.preamble["WFID"].startswith('"Digital, ')
+
+
+@pytest.mark.parametrize(
+    ("check", "reply", "problem"),
+    [
+        pytest.param(1, b"0", "D8 read as off", id="off-from-the-start"),
+        pytest.param(2, b"0", "D8 read as off", id="off-before-composition"),
+        pytest.param(3, b"0", "D8 read as off", id="off-before-length"),
+        pytest.param(4, b"0", "D8 read as off", id="off-before-transfer"),
+        # Unknown is neither on nor off.
+        pytest.param(1, b"?GARBLED?", "couldn't read", id="garbled-from-the-start"),
+        pytest.param(2, b"", "couldn't read", id="empty-before-composition"),
+        pytest.param(3, b"1\x85", "couldn't read", id="stray-byte-before-length"),
+        pytest.param(4, b"2", "couldn't read", id="not-0-or-1-before-transfer"),
+    ],
+)
+async def test_a_line_not_read_as_on_stops_the_digital_read(
+    tmp_path, check, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0", "D8")
+        checks = 0
+
+        def at_check(text: str):
+            nonlocal checks
+            checks += text == "SELect:D8?"
+            if text == "SELect:D8?" and checks == check:
+                return lambda _: reply + b"\n"
+            return None
+
+        r.tap.rewrite = at_check
+        with pytest.raises(ToolError, match=problem):
+            await r.call("digital_read", ["D0", "D8"])
+        only_the_hook(r)
+        assert r.sent[-1] == "SELect:D8?"
+        # Every check but the first comes just before one of these.
+        assert record_queries(r.sent) == RECORD_QUERIES[: max(check - 2, 0)]
+        assert r.health is Health.OK
+
+
+async def test_digital_read_refuses_lines_the_model_lacks_before_any_io(tmp_path):
+    async with rig(tmp_path, model="DPO2024B") as r:
+        with pytest.raises(ToolError, match="DPO2024B has no digital line"):
+            await r.call("digital_read", ["D0"])
+        assert r.sent == []
+        only_the_hook(r)
+    async with rig(tmp_path) as r:
+        # With no line named, nothing would show that any is on.
+        for lines in ([], ["D16"], ["D0", "CH1"], ["digital"]):
+            with pytest.raises(ToolError, match="digital line"):
+                await r.call("digital_read", lines)
+            assert r.sent == [], lines
+
+
+@pytest.mark.parametrize(
+    ("query", "reply", "problem"),
+    [
+        ("DATa:SOUrce?", b"D8", "DATa:SOUrce read 'D8'"),
+        ("DATa:SOUrce?", b"DIG\x85", "DATa:SOUrce read"),
+        (
+            "DATa:COMPosition:AVAILable?",
+            b"COMPOSITE_YT,COMPOSITE_ENV",
+            "available as SINGULAR_YT",
+        ),
+        ("DATa:COMPosition?", b"COMPOSITE_YT", "DATa:COMPosition read 'COMPOSITE_YT'"),
+        ("DATa:RESOlution?", b"REDU", "DATa:RESOlution read 'REDU'"),
+        ("DATa:ENCdg?", b"RIB", "DATa:ENCdg read 'RIB'"),
+        ("DATa:WIDth?", b"2", "DATa:WIDth read '2'"),
+    ],
+)
+async def test_digital_read_stops_at_a_setting_that_didnt_hold(
+    tmp_path, query, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        r.tap.rewrite = replace_reply(query, reply)
+        with pytest.raises(ToolError, match=problem):
+            await r.call("digital_read", ["D0"])
+        only_the_hook(r)
+        assert r.sent[-1] == query
+        assert "WAVFrm?" not in r.sent
+        assert r.health is Health.OK
+
+
+async def test_a_halved_digital_record_is_read_whole(tmp_path):
+    # With both pods on at 1 us/div the bench's 100k setting became 50k points at
+    # 500 MS/s (2026-12-21): a length no analog record has, over a span ten times
+    # the screen's.
+    async with rig(tmp_path) as r:
+        await r.call("timebase_set", TimebaseChange(seconds_per_div=1e-6))
+        record = await acquire_lines(r, "D0", "D8")
+        raw = await r.call("digital_read", ["D0", "D8"])
+        assert "DATa:STOP 50000" in r.sent
+        samples = r.driver.to_digital(raw)
+        collection = r.sim._record_codes(record, "DIG")
+    assert raw.record_length == samples.record_length == samples.points == 50_000
+    # The low half of each word, which comes high byte first.
+    low = np.frombuffer(collection, dtype=">u2")[1::2]
+    assert (np.frombuffer(samples.data, dtype="<u2") == low).all()
+    assert (samples.t0_s, samples.dt_s) == (-50e-6, 2e-9)
+
+
+@pytest.mark.parametrize(
+    "length",
+    [
+        pytest.param(b"1250001", id="over-the-largest"),
+        pytest.param(b"0", id="zero"),
+        pytest.param(b"125.0E+3", id="not-a-count"),
+        pytest.param(b"", id="empty"),
+    ],
+)
+async def test_a_digital_length_it_cant_use_is_refused_before_the_transfer(
+    tmp_path, length
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        r.tap.rewrite = replace_reply("WFMOutpre:RECOrdlength?", length)
+        with pytest.raises(ToolError, match="the digital record's length read"):
+            await r.call("digital_read", ["D0"])
+        only_the_hook(r)
+        assert r.sent[-1] == "WFMOutpre:RECOrdlength?"
+        assert r.health is Health.OK
+
+
+def digital_preamble(**changes: str) -> dict[str, str]:
+    """A digital record of four points, in the bench's words (2026-12-21)."""
+    return (
+        preamble(
+            BYT_NR="4",
+            BIT_NR="32",
+            BN_FMT="RP",
+            WFID='"Digital, unknown coupling, 200.0us/div, 4 points, Digital mode"',
+            XINCR="16.0000E-9",
+            XZERO="-1.0000E-3",
+            YUNIT='"State"',
+            YMULT="1.0000",
+            COMPOSITION="SINGULAR_YT",
+            FILTERFREQ="0",
+        )
+        | changes
+    )
+
+
+def digital_reply(block: bytes, **changes: str) -> bytes:
+    fields = digital_preamble(**changes)
+    return ";".join(fields[name] for name in FIELDS).encode("latin-1") + b";" + block
+
+
+FOUR_WORDS = b"\x00\x00\x01\x01\x00\x00;\x22\x00\x00\x00\x80\x00\x00\x80\x00"
+BLOCK = b"#216" + FOUR_WORDS
+
+
+def transfer(r, reply: bytes) -> None:
+    """The next digital record has four points, and ``WAVFrm?`` answers ``reply``."""
+    replies = {"WFMOutpre:RECOrdlength?": b"4", "WAVFrm?": reply}
+    r.tap.rewrite = lambda text: (
+        (lambda _: replies[text] + b"\n") if text in replies else None
+    )
+
+
+async def test_digital_read_takes_the_scopes_long_spellings(tmp_path):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        replies = {"DATa:SOUrce?": b"DIGITAL\n", "DATa:ENCdg?": b"RPBINARY\n"}
+        r.tap.rewrite = lambda text: (
+            (lambda _: replies[text]) if text in replies else None
+        )
+        raw = await r.call("digital_read", ["D0"])
+        assert raw.record_length == 125_000
+
+
+# As for a channel: a well-formed reply that isn't what was asked for is refused, and
+# one in the wrong form, or that disagrees with its own block, is ambiguous.
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [
+        pytest.param(
+            digital_reply(b"#212" + FOUR_WORDS[:12], NR_PT="3"),
+            "3 of the record's 4 points",
+            id="fewer-points-than-the-length",
+        ),
+        # NR_PT follows DATa:STOP, so only RECORDLENGTH shows a length read short.
+        pytest.param(
+            digital_reply(BLOCK, RECORDLENGTH="8"),
+            "RECORDLENGTH '8'",
+            id="length-read-short",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, BYT_NR="2", NR_PT="8"),
+            "2 bytes a point",
+            id="two-bytes-a-point",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, WFID='"D8, unknown coupling"'),
+            "Can't confirm the source",
+            id="from-a-single-line",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, WFID='"Ch1, DC coupling"'),
+            "Can't confirm the source",
+            id="from-a-channel",
+        ),
+        pytest.param(
+            digital_reply(BLOCK, COMPOSITION="COMPOSITE_YT"),
+            "COMPOSITION 'COMPOSITE_YT'",
+            id="another-composition",
+        ),
+        pytest.param(digital_reply(b"1,2,3,4", ENCDG="ASC"), "RPBinary", id="in-ascii"),
+    ],
+)
+async def test_a_digital_transfer_that_isnt_what_was_asked_for_is_refused(
+    tmp_path, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        transfer(r, reply)
+        with pytest.raises(ToolError, match=problem):
+            await r.call("digital_read", ["D0"])
+        only_the_hook(r)
+        assert r.health is Health.OK
+
+
+@pytest.mark.parametrize(
+    ("reply", "problem"),
+    [
+        pytest.param(
+            digital_reply(BLOCK, NR_PT="5"),
+            "5 points of 4 bytes but carries 16",
+            id="preamble-disagrees-with-block",
+        ),
+        pytest.param(
+            digital_reply(BLOCK[:-1]),
+            "declares 16 bytes but carries 15",
+            id="block-cut-short",
+        ),
+        pytest.param(
+            digital_reply(FOUR_WORDS), "no definite-length block", id="no-block"
+        ),
+        pytest.param(
+            digital_reply(BLOCK, XINCR="fast"),
+            "XINCR 'fast'",
+            id="field-not-in-its-form",
+        ),
+        pytest.param(b"4;32;BIN", "ends inside its preamble", id="preamble-cut-short"),
+        pytest.param(b"", "ends inside its preamble", id="empty"),
+    ],
+)
+async def test_a_digital_transfer_in_the_wrong_form_is_ambiguous(
+    tmp_path, reply, problem
+):
+    async with rig(tmp_path) as r:
+        await acquire_lines(r, "D0")
+        transfer(r, reply)
+        with pytest.raises(AmbiguousIO, match=problem):
+            await r.call("digital_read", ["D0"])
+        # Nothing more is sent, the error read included.
+        assert r.received[-1] == "WAVFrm?"
+        assert r.health is Health.QUARANTINED
+
+
+@pytest.mark.parametrize(
+    ("nominal", "seconds"),
+    [
+        pytest.param(100_000, 6.75, id="125k-points"),
+        # Over the catalog's 30 s for WAVFrm?, which is too short for this one.
+        pytest.param(1_000_000, 40.5, id="1.25M-points"),
+    ],
+)
+async def test_the_digital_deadline_and_busy_marker_follow_the_length(
+    tmp_path, monkeypatch, nominal, seconds
+):
+    deadlines: list[float | None] = []
+    held: list[float] = []
+    query_bytes = SequenceContext.query_bytes
+
+    def timed(ctx, entry_id, args=None, *, deadline_s=None):
+        deadlines.append(deadline_s)
+        return query_bytes(ctx, entry_id, args, deadline_s=deadline_s)
+
+    monkeypatch.setattr(SequenceContext, "query_bytes", timed)
+    async with rig(tmp_path) as r:
+        await r.call(
+            "timebase_set",
+            TimebaseChange(seconds_per_div=1e-3, record_length_nominal=nominal),
+        )
+        await acquire_lines(r, "D0")
+        busy = r.journal.busy
+
+        def marked(unit, until_wall, reason):
+            held.append(until_wall - r.clock.wall())
+            busy(unit, until_wall, reason)
+
+        r.journal.busy = marked
+        await r.call("digital_read", ["D0"])
+    assert deadlines == [pytest.approx(seconds)]
+    assert held == [pytest.approx(seconds)]
+
+
+def test_to_digital_keeps_all_sixteen_bits(unit_config):
+    # Bit n is line Dn, and the high half holds the analog channels' logic states
+    # (Prog 2-131). Only D0 was asked for, but no bit is masked.
+    sent = [0x000F0000 | 1 << n for n in range(16)] + [0x0010FFFF]
+    raw = RawDigital(
+        ("D0",),
+        digital_preamble(NR_PT="17", RECORDLENGTH="17"),
+        b"".join(word.to_bytes(4, "big") for word in sent),
+        17,
+    )
+    samples = driver(unit_config).to_digital(raw)
+    assert samples.data == b"".join(
+        (word & 0xFFFF).to_bytes(2, "little") for word in sent
+    )
+    assert (samples.points, samples.record_length) == (17, 17)
+    assert (samples.t0_s, samples.dt_s) == (-1e-3, 16e-9)
+    assert samples.raw == raw.preamble
+
+
+@pytest.mark.parametrize(
+    ("changes", "data", "problem"),
+    [
+        pytest.param({}, FOUR_WORDS[:-4], "12 bytes", id="fewer-bytes-than-points"),
+        *(
+            pytest.param({field: value}, FOUR_WORDS, field, id=f"{field}={value}")
+            for field, value in [
+                ("BYT_NR", "2"),
+                ("BIT_NR", "16"),
+                ("ENCDG", "ASC"),
+                ("BN_FMT", "RI"),
+                ("BYT_OR", "LSB"),
+                ("PT_FMT", "ENV"),
+                ("XUNIT", '"Hz"'),
+                ("PT_OFF", "2"),
+                ("NR_PT", "3"),
+                ("RECORDLENGTH", "8"),
+                ("XINCR", "0.0E+0"),
+                ("XINCR", "-16.0000E-9"),
+                ("XINCR", "9.9E37"),
+                ("XZERO", "9.91E37"),
+                ("XZERO", "1E999"),
+            ]
+        ),
+    ],
+)
+def test_to_digital_refuses_what_it_cant_convert(unit_config, changes, data, problem):
+    raw = RawDigital(("D0",), digital_preamble(**changes), data, 4)
+    with pytest.raises(ToolError, match=problem):
+        driver(unit_config).to_digital(raw)
+
+
+async def test_analog_and_digital_reads_follow_each_other(tmp_path):
+    # Each sets the source, composition and encoding it needs. The scope sets the
+    # digital width, and the analog read its own.
+    async with rig(tmp_path) as r:
+        await r.call("channel_set", "CH1", ChannelChange(enabled=True))
+        record = await acquire_lines(r, "D0")
+        collection = r.sim._record_codes(record, "DIG")
+        for width in (1, 2):
+            before = await r.call("waveform_read", "CH1", width=width)
+            analog_wire = r.sent
+            digital = await r.call("digital_read", ["D0"])
+            assert digital.data == collection
+            assert await r.call("waveform_read", "CH1", width=width) == before
+            assert r.sent == analog_wire
+        assert r.health is Health.OK

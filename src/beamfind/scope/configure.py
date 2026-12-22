@@ -12,15 +12,20 @@ from pydantic import (
     StrictBool,
     StrictInt,
     field_validator,
+    model_validator,
 )
 
 from beamfind.catalog.scpi import quantize_nr3, render_nr3
 from beamfind.instruments.base import ToolError, ToolInput, ToolResult
 from beamfind.scope.types import (
     AcquisitionChange,
+    AcquisitionMode,
     AcquisitionSettings,
+    Channel,
     ChannelChange,
     ChannelSettings,
+    Line,
+    LogicChange,
     TimebaseChange,
     TriggerChange,
 )
@@ -29,7 +34,6 @@ if TYPE_CHECKING:
     from beamfind.scope.driver import ScopeDriver, ScopeModelRow
     from beamfind.workers import SequenceContext
 
-Channel = Literal["CH1", "CH2", "CH3", "CH4"]
 Number = Annotated[float, Field(strict=True, allow_inf_nan=False)]
 LENGTHS = {"100k": 100_000, "1m": 1_000_000}
 LABELS = {points: label for label, points in LENGTHS.items()}
@@ -44,14 +48,61 @@ class ChannelIn(ToolInput):
     bandwidth_limit: Literal["20mhz", "full"] | None = None
 
 
+Pod = Literal["D0-D7", "D8-D15"]
+PODS: dict[Pod, Line] = {"D0-D7": "D0", "D8-D15": "D8"}
+THRESHOLDS = {"ttl": 1.4, "ecl": -1.3}
+Threshold = Annotated[Number, Field(ge=-20, le=20)] | Literal["ttl", "ecl"]
+
+
+class LineIn(ToolInput):
+    enabled: StrictBool | None = None
+    # Prog 2-145 gives 30. The bench accepted 31 on 2026-12-21.
+    label: str | None = Field(None, max_length=31)
+
+    @field_validator("label")
+    @classmethod
+    def _printable(cls, label: str | None) -> str | None:
+        if label is not None and any(c in '";' or not " " <= c <= "~" for c in label):
+            raise ValueError("use printable ASCII without double quotes or semicolons")
+        return label
+
+
+class DigitalIn(ToolInput):
+    lines: dict[Line, LineIn] = Field(default_factory=dict)
+    thresholds: dict[Pod, Threshold] = Field(default_factory=dict)
+
+
 class TimebaseIn(ToolInput):
     seconds_per_div: Number | None = None
     delay_s: Number | None = None
     record_length: Literal["100k", "1m"] | None = None
 
 
+# The scope silently clamped to these endpoints on 2026-12-21.
+# Prog 2-322 instead gives 39.6 ns through 10 s.
+LogicTime = Annotated[Number, Field(ge=2e-9, le=4)]
+LOGIC_NOTE = "this trigger type hasn't yet been seen to fire on this scope"
+
+
+class LongerThan(ToolInput):
+    longer_than_s: LogicTime
+
+
+class ShorterThan(ToolInput):
+    shorter_than_s: LogicTime
+
+
+class ClockIn(ToolInput):
+    line: Line
+    edge: Literal["rising", "falling"]
+
+
 class TriggerIn(ToolInput):
-    source: Channel | Literal["line"] | None = None
+    type: Literal["edge", "pattern", "state"] | None = None
+    pattern: dict[Line, Literal["high", "low"]] | None = Field(None, min_length=1)
+    when: Literal["true"] | LongerThan | ShorterThan | None = None
+    clock: ClockIn | None = None
+    source: Channel | Line | Literal["line"] | None = None
     level_v: Number | None = None
     slope: Literal["rising", "falling"] | None = None
     mode: Literal["auto", "normal"] | None = None
@@ -67,22 +118,58 @@ class TriggerIn(ToolInput):
             )
         return value
 
+    @model_validator(mode="after")
+    def _check_fields(self):
+        if self.type in ("pattern", "state"):
+            if not self.pattern:
+                raise ValueError("give a pattern with at least one digital line")
+            if any(v is not None for v in (self.source, self.level_v, self.slope)):
+                raise ValueError("source, level_v and slope require an edge trigger")
+            if self.type == "state":
+                if not self.clock or self.when is not None:
+                    raise ValueError("a state trigger takes a clock and no when")
+                if self.clock.line in self.pattern:
+                    raise ValueError("leave the clock line out of the pattern")
+            elif self.clock:
+                raise ValueError("a clock requires a state trigger")
+        elif (
+            self.pattern is not None or self.when is not None or self.clock is not None
+        ):
+            raise ValueError("pattern, when and clock require type pattern or state")
+        return self
+
+    def logic_change(self) -> LogicChange:
+        assert self.pattern
+        condition, seconds = "true", None
+        if isinstance(self.when, LongerThan):
+            condition, seconds = "longer_than", self.when.longer_than_s
+        elif isinstance(self.when, ShorterThan):
+            condition, seconds = "shorter_than", self.when.shorter_than_s
+        clock = (self.clock.line, self.clock.edge) if self.clock else None
+        return LogicChange(
+            self.pattern, condition, seconds, clock, self.mode, self.holdoff_s
+        )
+
 
 class AcquisitionIn(ToolInput):
-    mode: Literal["sample", "average"] | None = None
+    mode: AcquisitionMode | None = None
     averages: StrictInt | None = None
 
 
 class ConfigureIn(ToolInput):
     channels: dict[Channel, ChannelIn] = Field(default_factory=dict)
+    digital: DigitalIn | None = None
     timebase: TimebaseIn = TimebaseIn()
     trigger: TriggerIn = TriggerIn()
     acquisition: AcquisitionIn = AcquisitionIn()
     run: StrictBool | None = None
 
     def empty(self) -> bool:
+        if self.digital and self.digital.thresholds:
+            return False
         sections = (
             *self.channels.values(),
+            *(self.digital.lines.values() if self.digital else ()),
             self.timebase,
             self.trigger,
             self.acquisition,
@@ -97,9 +184,18 @@ class Setting(BaseModel):
     accepted: bool | int | float | str
 
 
+class DigitalOut(BaseModel):
+    lines: dict[str, dict[str, Setting]] = Field(default_factory=dict)
+    thresholds: dict[str, Setting] = Field(default_factory=dict)
+
+
 class ConfigureOut(ToolResult):
     _generation: int = PrivateAttr()
     channels: dict[str, dict[str, Setting]] = Field(default_factory=dict)
+    digital: DigitalOut = Field(
+        default_factory=DigitalOut,
+        exclude_if=lambda value: not value.lines and not value.thresholds,
+    )
     timebase: dict[str, Setting] = Field(default_factory=dict)
     trigger: dict[str, Setting] = Field(default_factory=dict)
     acquisition: dict[str, Setting] = Field(default_factory=dict)
@@ -254,6 +350,7 @@ def check_models(
     row: ScopeModelRow | None,
     *,
     channels: tuple[str, ...] = (),
+    digital: bool = False,
     seconds_per_div: float | None = None,
     record_length: int | Literal["auto"] | None = None,
 ) -> None:
@@ -261,9 +358,16 @@ def check_models(
     The worker checks again against the row it identified before framing."""
     unit = driver.unit.name
     rows = driver.models if row is None else (row,)
-    for ch in channels:
-        rows = tuple(r for r in rows if int(ch[2:]) <= r.analog_channels)
+    if digital:
+        rows = tuple(r for r in rows if r.digital_channels)
         if not rows:
+            name = row.idn_model if row else driver.family_label
+            raise ToolError(f"{name} has no digital lines", unit=unit)
+    for ch in channels:
+        rows = tuple(r for r in rows if r.source_number(ch) is not None)
+        if not rows:
+            if row and ch.startswith("D"):
+                raise ToolError(f"{row.idn_model} has no digital line {ch}", unit=unit)
             why = (
                 f"this model has {row.analog_channels} channels"
                 if row
@@ -303,6 +407,21 @@ def check_averages(driver: ScopeDriver, count: int | None) -> None:
         raise ToolError(f"averages must be one of {choices}", unit=driver.unit.name)
 
 
+def _level_pod(args: ConfigureIn, source: str, unit: str) -> Pod | None:
+    level = args.trigger.level_v
+    if level is None or not source.startswith("D"):
+        return None
+    # One threshold per eight inputs (User pp. 59–60, Prog 2-317).
+    pod = "D0-D7" if int(source[1:]) < 8 else "D8-D15"
+    if args.digital and pod in args.digital.thresholds:
+        raise ToolError(
+            f"give either the {pod} threshold or trigger.level_v, not both", unit=unit
+        )
+    if not -20 <= level <= 20:
+        raise ToolError(f"{pod} threshold must be within ±20 V", unit=unit)
+    return pod
+
+
 def check_request(
     driver: ScopeDriver, args: ConfigureIn, row: ScopeModelRow | None
 ) -> None:
@@ -311,12 +430,20 @@ def check_request(
     unit = driver.unit.name
     trigger = args.trigger
     channels = tuple(args.channels)
+    if args.digital:
+        channels += tuple(args.digital.lines)
+        channels += tuple(PODS[pod] for pod in args.digital.thresholds)
+    if trigger.pattern:
+        channels += tuple(trigger.pattern)
+    if trigger.clock:
+        channels += (trigger.clock.line,)
     if trigger.source and trigger.source != "line":
         channels += (trigger.source,)
     check_models(
         driver,
         row,
         channels=channels,
+        digital=args.digital is not None or trigger.pattern is not None,
         seconds_per_div=args.timebase.seconds_per_div,
         record_length=LENGTHS.get(args.timebase.record_length),
     )
@@ -324,6 +451,8 @@ def check_request(
         raise ToolError(
             "a trigger level needs a channel source. The source is line", unit=unit
         )
+    if trigger.source:
+        _level_pod(args, trigger.source, unit)
     check_averages(driver, args.acquisition.averages)
     for ch, change in args.channels.items():
         bw = change.bandwidth_limit
@@ -344,7 +473,9 @@ def check_request(
         check_offset(driver, ch, change)
 
 
-def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) -> None:
+def _check_live(
+    driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
+) -> str | None:
     """Check every dependency before writing even the first channel."""
     channel_s = 0.0
     for ch, change in args.channels.items():
@@ -355,8 +486,9 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
             start = ctx.clock()
             check_offset(driver, ch, change, driver.channel_get(ctx, ch))
             channel_s = max(channel_s, ctx.clock() - start)
-    if args.trigger.level_v is not None and args.trigger.source is None:
-        driver.level_channel(ctx)
+    source = args.trigger.source
+    if args.trigger.level_v is not None and source is None:
+        source = driver.level_channel(ctx)
     if channel_s:
         # Budget at the slowest channel just read. Allow a full read-back
         # for each set, rounding the live offset and run checks up to one
@@ -369,6 +501,7 @@ def _check_live(driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn) ->
                 if change.volts_per_div is not None or change.probe_ratio is not None:
                     reads += 1
         driver.readback_reserve_s = reads * channel_s
+    return source
 
 
 def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | None:
@@ -386,7 +519,8 @@ def _per_record(driver: ScopeDriver, read: AcquisitionSettings | None) -> int | 
 def apply_changes(
     driver: ScopeDriver, ctx: SequenceContext, args: ConfigureIn
 ) -> ConfigureOut:
-    _check_live(driver, ctx, args)
+    source = _check_live(driver, ctx, args)
+    level_pod = _level_pod(args, source, driver.unit.name) if source else None
     result = ConfigureOut()
     result._generation = ctx.unit.generation
     for ch, channel in args.channels.items():
@@ -409,6 +543,21 @@ def apply_changes(
             asked, driver.channel_set(ctx, ch, change)
         )
 
+    if digital := args.digital:
+        for pod, value in digital.thresholds.items():
+            volts = THRESHOLDS[value] if isinstance(value, str) else value
+            read = driver.line_set(ctx, PODS[pod], threshold_v=volts)
+            result.digital.thresholds[pod] = _setting(value, read.threshold_v)
+            if read.threshold_v is not None and read.threshold_v != volts:
+                result.notes.append(
+                    f"{pod} threshold read back as {read.threshold_v} V instead of {volts} V."
+                )
+        for line, settings in digital.lines.items():
+            if asked := settings.model_dump(exclude_none=True):
+                result.digital.lines[line] = _settings(
+                    asked, driver.change_line(ctx, line, **asked)
+                )
+
     if timebase := args.timebase.model_dump(exclude_none=True):
         length = timebase.pop("record_length", None)
         read = driver.timebase_set(
@@ -422,11 +571,38 @@ def apply_changes(
             mode = "off" if read.delay_on is False else "not read"
             result.notes.append(f"Delay mode was {mode} on read-back.")
 
-    if trigger := args.trigger.model_dump(exclude_none=True):
-        trigger["type"] = "edge"
-        result.trigger = _settings(
-            trigger, driver.trigger_set(ctx, TriggerChange(**trigger))
+    if args.trigger.pattern:
+        logic = args.trigger.logic_change()
+        asked = {
+            k: v
+            for k, v in dataclasses.asdict(logic.settings()).items()
+            if v is not None
+        }
+        result.trigger = _settings(asked, driver.trigger_set(ctx, logic))
+        result.notes.append(LOGIC_NOTE)
+        for key, label in (("when", "pattern condition"), ("holdoff_s", "holdoff")):
+            setting = result.trigger.get(key)
+            if setting and setting.requested != setting.accepted:
+                result.notes.append(
+                    f"The {label} read back as {setting.accepted} instead of"
+                    f" {setting.requested} (times in seconds)."
+                )
+    elif trigger := args.trigger.model_dump(exclude_none=True):
+        if trigger.keys() & {"source", "level_v", "slope"}:
+            trigger.setdefault("type", "edge")
+        expected = source if args.trigger.source is None else None
+        read = driver.trigger_set(
+            ctx, TriggerChange(**trigger, expected_source=expected)
         )
+        result.trigger = _settings(trigger, read)
+        if level_pod:
+            result.notes.append(
+                f"The trigger level sets the threshold for all eight lines on {level_pod}."
+            )
+            if read.level_v is not None and read.level_v != args.trigger.level_v:
+                result.notes.append(
+                    f"{level_pod} threshold read back as {read.level_v} V instead of {args.trigger.level_v} V."
+                )
 
     if acquisition := args.acquisition.model_dump(exclude_none=True):
         change = AcquisitionChange(**acquisition)
