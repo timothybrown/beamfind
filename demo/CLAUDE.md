@@ -15,4 +15,6 @@ What's connected:
 
 If `demoload` shuts itself off, a real one would need its power switch. Here, start the demo again.
 
+Captures go with the demo. If one is worth keeping, tell the person to copy it before `/exit`.
+
 Changes to the bench file aren't kept. For a fresh demo bench, the person leaves Claude Code and starts it again.
