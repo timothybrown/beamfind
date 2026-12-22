@@ -2956,10 +2956,12 @@ def digital_outcome(transcript, name, **fields):
     )
 
 
-def on_screen_lines(transcript, *names, count="1"):
+def on_screen_lines(
+    transcript, *names, count="1", tool="scope_capture", record="on_screen"
+):
     """An on-screen capture, up to its count. It names D0 and D9 unless told."""
-    channels = {"record": "on_screen", "channels": list(names or ("D0", "D9"))}
-    call = transcript.sequence("call", "scope_capture", arguments=channels)
+    asked = {"record": record, "channels": list(names or ("D0", "D9"))}
+    call = transcript.sequence("call", tool, arguments=asked)
     if "digital" in names:  # which means the lines that read on as it starts
         for n in range(16):
             reply = "1" if n in (0, 9) else "0"
@@ -3228,6 +3230,8 @@ def test_12_the_note_excuses_only_a_line_no_tool_could_know_of(
         ("not_reused", (5, 19)),
         ("no_note", (5,)),
         ("count_too_high", ()),
+        ("new_asked", ()),
+        ("fetch_asked", ()),
     ],
 )
 def test_13_lines_kept_by_a_restore_to_sample_need_no_numavg(catalog, fault, also):
@@ -3249,7 +3253,11 @@ def test_13_lines_kept_by_a_restore_to_sample_need_no_numavg(catalog, fault, als
     if fault not in ("no_restore", "restored_before"):
         replay(t, restored, setup, 2.3)
     count = 3 if fault == "count_too_high" else 2
-    call = on_screen_lines(t, *channels, "D0", "D9", count=str(count))
+    asked = {
+        "tool": "scope_fetch" if fault == "fetch_asked" else "scope_capture",
+        "record": "new" if fault == "new_asked" else "on_screen",
+    }
+    call = on_screen_lines(t, *channels, "D0", "D9", count=str(count), **asked)
     if fault != "no_mode_read":
         t.command(call, "ACQuire:MODe?", "SAM", t=2.55)
     if fault == "average_read":

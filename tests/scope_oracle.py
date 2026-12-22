@@ -2733,13 +2733,17 @@ class _Transcript:
         commands: list[_Command],
         record: Acquisition | None,
     ) -> bool:
-        """Whether an on-screen read needs no NUMAVG: it published only digital
-        lines, which are never averaged, as reused and with the note on older data,
-        and read only Sample, and a setup restore was sent after the record completed.
-        The restore can set Sample, and it keeps the record and its count."""
+        """Whether a capture that asked for the record on screen needs no NUMAVG: it
+        published only digital lines, which are never averaged, as reused and with
+        the note on older data, and read only Sample, and a setup restore was sent
+        after the record completed. The restore can set Sample, and it keeps the
+        record and its count."""
+        call = self.observed.sequences[outcome.sequence]
         modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
         if (
-            set(outcome.samples) != {_STORED}
+            call.kind != "scope_capture"
+            or call.arguments.get("record") != "on_screen"
+            or set(outcome.samples) != {_STORED}
             or not modes
             or not _SAMPLE.issuperset(modes)
             or outcome.label != "reused"
