@@ -57,11 +57,14 @@ def test_wrong_ids_at_the_port_read_as_not_plugged_in(ttys):
     for vid, pid in [("0403", "7523"), ("1a86", "6001")]:
         ttys.set_attribute(PORT, "idVendor", vid)
         ttys.set_attribute(PORT, "idProduct", pid)
-        with pytest.raises(DiscoveryError, match="not plugged in") as refused:
-            find(ttys)
-        assert PORT in str(refused.value)
-        assert f"{vid}:{pid}" in str(refused.value)
-        assert "ttyUSB0" not in str(refused.value)
+        found, said = None, ""
+        try:
+            found = find(ttys)
+        except DiscoveryError as refused:
+            said = str(refused)
+        assert found is None
+        assert "not plugged in" in said and PORT in said and f"{vid}:{pid}" in said
+        assert "ttyUSB0" not in said
 
 
 def test_two_nodes_on_one_port_are_refused(ttys):
