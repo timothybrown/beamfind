@@ -1677,9 +1677,9 @@ async def _bench_arm(call: CallContext, args: ArmArgs) -> ArmResult:
             shown=shown,
         )
     except Superseded as e:
-        if e.taken_back:
-            # A takeover alone: the session's epoch hadn't moved since this request
-            # read it, just after its own revoke_session above, so no newer
+        if e.taken_back or e.lost:
+            # A takeover or a loss alone: the session's epoch hadn't moved since this
+            # request read it, just after its own revoke_session above, so no newer
             # bench_arm of the session began (each starts with one) and none of its
             # grants was made since. The earlier grant has ended (backlog 1's
             # review, Opus Minor 2).
@@ -1788,10 +1788,15 @@ async def _bench_armed_call(call: CallContext, args: ArmedCallArgs) -> ArmedCall
     session = call.session
     grant = app.arming.active(session.token)
     if grant is None:
+        ended = app.arming.ended(session.token)
+        why = (
+            "none was asked for, or it expired, was replaced or ended"
+            if ended is None
+            else f"the approval ended because {ended}"
+        )
         raise Refused(
-            "this session has no arming grant in force (none was asked for, or it"
-            " expired, was replaced or ended): bench_arm asks the user for one, or"
-            f" call {spec.name} directly and the user approves it"
+            f"this session has no arming grant in force ({why}): bench_arm asks the"
+            f" user for one, or call {spec.name} directly and the user approves it"
         )
     if spec.unit not in grant.envelope:
         raise Refused(
@@ -1975,8 +1980,9 @@ def bench_tool_specs(app: App) -> list[ToolSpec]:
             " it has left. Sleep counts toward expiry for grants covering a"
             " generator. A new bench_arm ends this session's grant first, even"
             " if refused, unless a load hasn't been identified yet."
-            " The grant also ends on expiry, bench_safe, a covered"
-            " instrument reconnecting, session end or service restart."
+            " The grant also ends on expiry, bench_safe, session end or service"
+            " restart, when a covered instrument reconnects, and when a call or a"
+            " timer finds that one can't be reached or was set aside after a fault."
             " Returns the grant ID and expiry.",
             _bench_arm,
             ArmArgs,

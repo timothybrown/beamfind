@@ -102,10 +102,10 @@ App is built once, before the first is accepted (Design 5.1).
 - **The worker's gate** (Global Constraints, Task 11): ``admit`` claims the unit's
   lease as an item leaves the queue, ``authorize`` checks an energizing commit's
   final values, ``authorize_limits`` checks a raise of limits (approved in Claude
-  Code's prompt only), ``finished`` ends the claim, and ``on_generation`` ends the
-  grants on a replaced connection. ``authorize`` and ``authorize_limits`` run under
-  the worker's item lock, so they are synchronous and in memory: they never wait on
-  the event loop.
+  Code's prompt only), ``finished`` ends the claim, and ``on_generation`` and
+  ``on_unreachable`` end the grants on a connection replaced or lost. ``authorize``
+  and ``authorize_limits`` run under the worker's item lock, so they are synchronous
+  and in memory: they never wait on the event loop.
 - **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
   remembers, for each session, when each of its calls that wrote sent its stimulus,
   on ``wall``: the moment just before its last counted write, whether or not it
@@ -202,6 +202,7 @@ from beamfind.workers import (
     HAND_BACK_POLL_S,
     TAKEN_BACK,
     Authority,
+    Health,
     Hold,
     InstrumentWorker,
     Priority,
@@ -1226,6 +1227,7 @@ class App:
             authorize_limits=self.authorize_limits,
             finished=self.finished,
             on_generation=self.on_generation,
+            on_unreachable=self.on_unreachable,
             drain_turn_offs=driver.service_timer() is not None,
             clock=self.monotonic,
             sleep=self.sleep,
@@ -1715,10 +1717,28 @@ class App:
     def on_generation(self, unit: str, generation: int) -> None:
         """A new connection to ``unit``: end the grants covering it, and refuse a
         grant later recorded on an older one."""
-        self.arming.revoke_unit(unit, generation)
+        self.arming.revoke_unit(unit, generation, why=f"{self._the(unit)} reconnected")
         book = self._timer_books.get(unit)
         if book is not None:
             book.on_generation(generation)
+
+    def on_unreachable(self, unit: str, health: Health) -> None:
+        """The worker found ``unit`` absent or set it aside: end the grants covering
+        it, so that from then on nothing else they cover is energized while this
+        instrument can't be read or turned off. Its timer's obligation stays. In
+        memory only, since a turn-off may come next."""
+        what = (
+            "couldn't be reached"
+            if health is Health.ABSENT
+            else "was set aside after a fault; if it still is, run bench_safe before"
+            " arming again"
+        )
+        self.arming.revoke_unit(unit, lost=True, why=f"{self._the(unit)} {what}")
+
+    def _the(self, unit: str) -> str:
+        """``unit`` as a sentence names it: "the load", "the generator afg"."""
+        label = self.drivers[unit].instrument_label
+        return f"the {unit}" if label in (unit, "instrument") else f"the {label} {unit}"
 
     # For the server and the tools
 

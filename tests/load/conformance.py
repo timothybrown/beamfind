@@ -1347,14 +1347,18 @@ async def a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on(r):
             await r.read()
         await r.is_absent()
 
-    # bench_safe can't reach it either. It tries its emergency route too, which sets the
-    # load aside, so the way back is bench_safe again.
+    # bench_safe can't reach it either, and says so. Once it is on, the next call works,
+    # with no second bench_safe.
     r.mark()
     await r.bench_safe_fails()
     assert set(r.sent) == {a.identify}
+    await r.is_absent()
     a.switch_on(r.sim)
     r.clock.sleep(5)
     r.turn_on()
+    status = await r.tool("load_status")
+    assert not status.is_error, text(status)
+    assert status.structured_content["input"] == "on"
     assert (await r.tool("bench_safe")).structured_content["all_off"]
     assert not r.sim.input_on
     await r.write()
