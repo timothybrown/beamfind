@@ -11,9 +11,11 @@ panel has control. It is never a reading.
 
 import re
 import time
-from collections.abc import Callable
-from typing import Final
+from collections.abc import Callable, Mapping
+from typing import Any, Final
 
+from beamfind.catalog.model import Form
+from beamfind.catalog.scpi import ParsedCommand, quantize
 from beamfind.config import UnitConfig
 from beamfind.instruments.base import Identity, OutputState, ToolError, untested_notice
 from beamfind.load.driver import LoadDriver
@@ -53,6 +55,7 @@ _SETTERS = {
     "cr": ("RES", "ohms"),
     "cp": ("POW", "watts"),
 }
+_LEVEL_SETS = ("VOLT:PROT", "CURR:PROT", "POW:PROT")
 _PROTECTION = {
     "volts": "voltage.protection",
     "amps": "current.protection",
@@ -298,6 +301,37 @@ class OwonOELFamily(LoadDriver):
         """Remote and the panel's own lock are one state, so a panel that was
         unlocked, used and locked again between two reads goes unseen."""
         return reply == ""
+
+    def _check_value(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Refuse unsupported programs and a level the renderer would send as zero."""
+        if form.wire == "MODE":
+            raise ToolError("Selecting a test program is not supported yet.")
+        if form.wire == "FUNC" and str(args.get("mode")).upper() not in {
+            word for word, _ in _SETTERS.values()
+        }:
+            raise ToolError("Changing to dynamic mode is not supported yet.")
+        if form.wire in _LEVEL_SETS:
+            value = args.get(form.args[0].name)
+            if isinstance(value, int | float) and quantize(value) == 0:
+                raise ToolError(
+                    f"{form.wire} wasn't sent. A protection level of 0 may mean no protection."
+                )
+
+    def check_parsed(self, parsed: ParsedCommand) -> None:
+        """Explain forbidden values before a direct command can be queued."""
+        self._check_value(parsed.form, parsed.args)
+
+    def check_wire(self, form: Form, args: Mapping[str, Any]) -> None:
+        """Check every sender. The only input switch command available is off."""
+        self._check_value(form, args)
+        if form.wire == "INP" and args.get("state") != 0:
+            raise ToolError(f"{self.unit.name}_input_on isn't available yet.")
+        if form.wire in _LEVEL_SETS:
+            raise ToolError("Setting protection levels isn't available yet.")
+        if form.wire in ("FUNC", "VOLT", "CURR", "RES", "POW") and (
+            why := self.read_problem()
+        ):
+            raise ToolError(why)
 
     def check_query_reply(
         self, entry_id: str, reply: str, checked: OutputState | None

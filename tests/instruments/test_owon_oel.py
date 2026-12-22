@@ -220,3 +220,41 @@ async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads
         stopped = await r.tool("load_input_off")
         assert stopped.structured_content["outputs"] == {"INPUT": "unknown"}
         assert "INP 0" in r.sent and "INP?" not in r.sent
+
+
+@pytest.mark.anyio
+async def test_func_dyn_and_mode_are_refused_on_every_route(tmp_path):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        r.mark()
+        for tool in ("command_set", "command_live", "command_query"):
+            for command in ("FUNC DYN", "MODE", "MODE 2", "INP 1", "VOLT:PROT 10"):
+                refused = await r.tool(tool, instrument="load", command=command)
+                assert refused.is_error and "wasn't sent" in text(refused)
+            for command in ("CURR:PROT 0", "VOLT:PROT 0.0", "POW:PROT -0"):
+                refused = await r.tool(tool, instrument="load", command=command)
+                assert refused.is_error and "no protection" in text(refused), text(
+                    refused
+                )
+        assert (await r.tool("load_configure", mode="dyn")).is_error
+        for entry, args, reason in (
+            ("function", {"mode": "DYN"}, "dynamic"),
+            ("mode", {}, "test program"),
+            ("current.protection", {"amps": 0}, "no protection"),
+            ("voltage.protection", {"volts": 0}, "no protection"),
+            ("power.protection", {"watts": 0}, "no protection"),
+            ("power.protection", {"watts": 0.0000001}, "no protection"),
+            ("current.protection", {"amps": 2}, "protection"),
+            ("input", {"state": 1}, "input_on"),
+        ):
+
+            def send(ctx, entry=entry, args=args):
+                ctx.send(entry, args)
+
+            with pytest.raises(ToolError, match=reason):
+                await r.submit(send, writes=True)
+        assert r.sent == []
+        await r.hold()
+        r.mark()
+        normal = await r.tool("command_query", instrument="load", command="MODE?")
+        assert not normal.is_error and normal.structured_content["reply"] == "0"
+        assert r.sent == ["INP?", "MODE?"]
