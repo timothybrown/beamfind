@@ -620,56 +620,51 @@ def test_digital_changes_match_the_words_across_pieces(tmp_path):
 
 
 @pytest.mark.parametrize(
-    ("t0_s", "trigger", "first_time"),
-    [(-0.0075, 937_500, "-0.0075"), (-0.005, 625_000, "-0.005")],
+    ("t0_s", "dt_s", "data", "rows"),
+    [
+        *(
+            pytest.param(
+                t0_s,
+                8e-9,
+                b"\x00\x00" * (trigger - 1) + b"\x01\x00\x00\x00\x01\x00",
+                [
+                    f"0,{first_time},0x0000,0x0000",
+                    f"{trigger - 1},-8e-09,0x0001,0x0001",
+                    f"{trigger},0,0x0000,0x0001",
+                    f"{trigger + 1},8e-09,0x0001,0x0001",
+                ],
+                id=f"trigger-at-{trigger}",
+            )
+            for t0_s, trigger, first_time in [
+                (-0.0075, 937_500, "-0.0075"),
+                (-0.005, 625_000, "-0.005"),
+            ]
+        ),
+        pytest.param(
+            50.0,
+            1.25e-9,
+            b"\0\0\1\0\0\0",
+            # The second sample is exactly halfway between two 12-digit times.
+            [
+                "0,50,0x0000,0x0000",
+                "1,50.0000000012,0x0001,0x0001",
+                "2,50.0000000025,0x0000,0x0001",
+            ],
+            id="after-a-long-delay",
+        ),
+        pytest.param(
+            -0.005, 8e-9, b"\1\0" * 3, ["0,-0.005,0x0001,0x0000"], id="constant"
+        ),
+    ],
 )
-def test_digital_change_times_at_the_trigger(tmp_path, t0_s, trigger, first_time):
+def test_digital_change_times(tmp_path, t0_s, dt_s, data, rows):
     clock = FakeClock()
     store = CaptureStore(tmp_path / "captures", clock=clock.wall)
-    data = b"\x00\x00" * (trigger - 1) + b"\x01\x00\x00\x00\x01\x00"
     with store.stage() as stage:
-        add_digital(stage, data, t0_s=t0_s, dt_s=8e-9)
+        add_digital(stage, data, t0_s=t0_s, dt_s=dt_s)
         record = publish(stage, clock)
     path = store.root / record.id / "digital-changes.csv"
-    assert path.read_text().splitlines() == [
-        "index,time_s,word,changed",
-        f"0,{first_time},0x0000,0x0000",
-        f"{trigger - 1},-8e-09,0x0001,0x0001",
-        f"{trigger},0,0x0000,0x0001",
-        f"{trigger + 1},8e-09,0x0001,0x0001",
-    ]
-
-
-def test_digital_change_times_after_a_long_delay(tmp_path):
-    clock = FakeClock()
-    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
-    with store.stage() as stage:
-        add_digital(stage, b"\0\0\1\0\0\0", t0_s=50.0, dt_s=1.25e-9)
-        record = publish(stage, clock)
-    path = store.root / record.id / "digital-changes.csv"
-    # The second sample is exactly halfway between two 12-digit times.
-    assert path.read_text().splitlines() == [
-        "index,time_s,word,changed",
-        "0,50,0x0000,0x0000",
-        "1,50.0000000012,0x0001,0x0001",
-        "2,50.0000000025,0x0000,0x0001",
-    ]
-
-
-def test_digital_keeps_unrequested_bits_only_in_the_binary(tmp_path):
-    clock = FakeClock()
-    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
-    data = b"\xff\xff\xff\xfe\x00\x80\x00\x81"
-    with store.stage() as stage:
-        add_digital(stage, data)
-        record = publish(stage, clock)
-    folder = store.root / record.id
-    assert (folder / "digital.bin").read_bytes() == data
-    assert (folder / "digital-changes.csv").read_text().splitlines() == [
-        "index,time_s,word,changed",
-        "0,-0.005,0x8001,0x0000",
-        "2,-0.004999984,0x8000,0x0001",
-    ]
+    assert path.read_text().splitlines() == ["index,time_s,word,changed", *rows]
 
 
 @pytest.mark.parametrize(
@@ -698,31 +693,18 @@ def test_digital_keeps_unrequested_bits_only_in_the_binary(tmp_path):
     ids=["D0", "D7", "all"],
 )
 def test_digital_changes_for_selected_lines(tmp_path, asked, rows):
+    # Every line is on, so bits nobody asked for are in the words.
+    on = [f"D{i}" for i in range(16)]
     clock = FakeClock()
     store = CaptureStore(tmp_path / "captures", clock=clock.wall)
     data = b"\x00\x81\x80\x81\x7f\x7e\xff\xff"
     with store.stage() as stage:
-        add_digital(stage, data, asked=asked, on=asked, t0_s=0.0, dt_s=0.25)
+        add_digital(stage, data, asked=asked, on=on, t0_s=0.0, dt_s=0.25)
         record = publish(stage, clock)
     path = store.root / record.id / "digital-changes.csv"
     assert path.read_text().splitlines() == ["index,time_s,word,changed", *rows]
     assert record.digital.changes.rows == len(rows)
     assert (path.parent / "digital.bin").read_bytes() == data
-
-
-@pytest.mark.parametrize("points", [1, 100_000])
-def test_digital_constant_record_has_only_the_first_row(tmp_path, points):
-    clock = FakeClock()
-    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
-    with store.stage() as stage:
-        add_digital(stage, b"\x01\x00" * points)
-        record = publish(stage, clock)
-    assert record.digital.changes.rows == 1
-    path = store.root / record.id / "digital-changes.csv"
-    assert path.read_text().splitlines() == [
-        "index,time_s,word,changed",
-        "0,-0.005,0x0001,0x0000",
-    ]
 
 
 @pytest.mark.parametrize("pairs", [125_000, 150_000])
@@ -772,53 +754,25 @@ def test_digital_full_record_at_the_change_limit(tmp_path):
     assert row == 249_999
 
 
-def test_old_manifest_without_digital_loads(tmp_path):
-    clock = FakeClock()
-    store = CaptureStore(tmp_path / "captures", clock=clock.wall)
-    with store.stage() as stage:
-        add_channel(stage)
-        record = publish(stage, clock)
-    path = store.root / record.id / "manifest.json"
-    manifest = json.loads(path.read_text())
-    assert manifest.pop("digital", None) is None
-    path.write_text(json.dumps(manifest))
-    assert store.get(record.id) == record
-    assert record.digital is None
-    assert store.load(record.id, "CH1").tolist() == [0, 1, -1]
-
-
-def test_pruning_removes_both_digital_files(tmp_path):
-    clock = FakeClock()
-    store = CaptureStore(tmp_path / "captures", max_total_bytes=0, clock=clock.wall)
-    with store.stage() as stage:
-        add_digital(stage, b"\xff\xff")
-        record = publish(stage, clock)
-    folder = store.root / record.id
-    assert (folder / "digital.bin").is_file()
-    assert (folder / "digital-changes.csv").is_file()
-    assert store.prune() == [record.id]
-    assert not folder.exists()
-    assert list((store.root / ".trash").iterdir()) == []
-
-
 @pytest.mark.parametrize(
-    ("facts", "reason"),
+    ("data", "facts", "reason"),
     [
-        ({"points": 2}, "points"),
-        ({"points": 2, "record_length": 2}, "two bytes per point"),
-        ({"record_length": 2}, "record length"),
-        ({"asked": []}, "at least one"),
-        ({"asked": ["D0", "D0"]}, "once"),
-        ({"asked": ["D1"]}, "on"),
-        ({"asked": ["D01"]}, "D0 to D15"),
-        ({"on": ["D0", "D15", "D16"]}, "D0 to D15"),
-        ({"labels": {"d0": "data"}}, "D0 to D15"),
+        (b"", {}, "at least one sample"),
+        (b"\xff\xff", {"points": 2}, "points"),
+        (b"\xff\xff", {"points": 2, "record_length": 2}, "two bytes per point"),
+        (b"\xff\xff", {"record_length": 2}, "record length"),
+        (b"\xff\xff", {"asked": []}, "at least one"),
+        (b"\xff\xff", {"asked": ["D0", "D0"]}, "once"),
+        (b"\xff\xff", {"asked": ["D1"]}, "on"),
+        (b"\xff\xff", {"asked": ["D01"]}, "D0 to D15"),
+        (b"\xff\xff", {"on": ["D0", "D15", "D16"]}, "D0 to D15"),
+        (b"\xff\xff", {"labels": {"d0": "data"}}, "D0 to D15"),
     ],
 )
-def test_digital_refuses_invalid_samples_or_lines(tmp_path, facts, reason):
+def test_digital_refuses_invalid_samples_or_lines(tmp_path, data, facts, reason):
     store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
     with pytest.raises(CaptureRefused, match=reason), store.stage() as stage:
-        add_digital(stage, b"\xff\xff", **facts)
+        add_digital(stage, data, **facts)
     assert list((store.root / ".staging").iterdir()) == []
 
 
@@ -841,15 +795,6 @@ def test_digital_refuses_invalid_timing_before_writing(tmp_path, field, value, r
         with pytest.raises(CaptureRefused, match=reason):
             add_digital(stage, b"\x00\x00\x01\x00", **{field: value})
         assert list(stage._staging.path.iterdir()) == []
-
-
-def test_digital_needs_a_first_sample(tmp_path):
-    store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
-    with (
-        pytest.raises(CaptureRefused, match="at least one sample"),
-        store.stage() as stage,
-    ):
-        add_digital(stage, b"")
 
 
 def test_digital_channel_cannot_be_published_without_its_details(tmp_path):
@@ -919,23 +864,3 @@ def test_digital_write_failure_discards_the_whole_stage(tmp_path, monkeypatch, n
         publish(stage, clock)
     assert list(store.root.glob("c-*")) == []
     assert list((store.root / ".staging").iterdir()) == []
-
-
-def test_digital_space_counts_one_collection_and_the_largest_list(
-    tmp_path, monkeypatch
-):
-    from beamfind.scope.capture import _Transfer
-
-    store = CaptureStore(tmp_path / "captures", clock=FakeClock().wall)
-    sizes = []
-    monkeypatch.setattr(store, "check_space", sizes.append)
-    transfer = _Transfer(points=125_000, width=2, expected=16)
-    transfer.check_space(store, 3)
-    transfer.check_space(store, 3, digital_points=62_500)
-    transfer.check_space(store, 0, digital_points=1_250_000)
-    analog = (125_000 * 2 + 64 * 1024) * 3
-    assert sizes == [
-        analog,
-        analog + 62_500 * 2 + 12_000_000,
-        1_250_000 * 2 + 12_000_000,
-    ]

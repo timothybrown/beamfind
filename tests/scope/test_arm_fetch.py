@@ -29,6 +29,16 @@ RECONNECTED = (
 LEASE_ENDED = "the arm ended with the lease"
 MAY_BE_ARMED = "the scope may still be armed in Normal trigger mode"
 MODE = "TRIGger:A:MODe AUTO"
+PATTERN = {
+    "type": "pattern",
+    "pattern": {"D8": "low"},
+    "when": {"longer_than_s": 1e-6},
+}
+STATE = {
+    "type": "state",
+    "pattern": {"D9": "low"},
+    "clock": {"line": "D8", "edge": "falling"},
+}
 
 
 async def tool(r, name, *, refusal=None, client=None, **args):
@@ -436,16 +446,37 @@ async def test_arm_refused_when_the_delay_is_unreadable(bench):
 
 
 @pytest.mark.parametrize(
-    "setting, value",
-    [("TRIGger:A:MODe", "AUTO"), ("ACQuire:MODe", "AVErage")],
+    "trigger, setting, value, changed",
+    [
+        ({}, "MODe", "AUTO", None),
+        ({}, "ACQuire:MODe", "AVErage", None),
+        ({}, "EDGE:SOUrce", "LINE", "source"),
+        ({}, "EDGE:SOUrce", "D0", "source, level_v"),
+        ({}, "EDGE:SLOpe", "FALL", "slope"),
+        ({}, "LEVel:CH4", "0.5", "level_v"),
+        ({}, "HOLDoff:TIMe", "1e-6", "holdoff_s"),
+        ({}, "TYPe", "LOGic", "type"),
+        (PATTERN, "TYPe", "EDGe", "type"),
+        (PATTERN, "LOGIc:INPut:D8", "HIGH", "pattern"),
+        (PATTERN, "LOGIc:PATtern:DELTatime", "2e-6", "when"),
+        (STATE, "LOGIc:INPut:CLOCk:EDGE", "RISe", "clock"),
+    ],
 )
-async def test_fetch_refused_after_the_mode_changed_at_the_panel(bench, setting, value):
+async def test_fetch_refused_after_a_change_at_the_panel(
+    bench, trigger, setting, value, changed
+):
     async with bench() as r:
+        if trigger:
+            await tool(r, "scope_configure", trigger=trigger)
         await arm(r)
         r.sim.signals["CH4"] = LINE
-        r.sim.turn(setting, value)
-        r.clock.sleep(1)
-        await tool(r, "scope_fetch", refusal="")
+        r.sim.turn(setting if "ACQ" in setting else f"TRIGger:A:{setting}", value)
+        r.sim.script_logic_trigger(1000)  # used only by a logic trigger
+        r.clock.sleep(4)
+        if changed:  # a record that the new setting triggered
+            assert not r.sim.running and r.sim.record.complete
+        refusal = f"the trigger's {changed} changed since the arm" if changed else ""
+        await tool(r, "scope_fetch", refusal=refusal)
         assert r.driver.pending_arm is None and not r.sim.running
         assert r.sim.trigger_mode == "AUTO"
         assert r.store.list() == []
@@ -599,22 +630,27 @@ async def test_the_arm_keeps_the_lines_it_was_asked_for(bench):
 
 
 @pytest.mark.parametrize(
-    ("query", "reply", "refusal"),
+    ("at", "query", "reply", "refusal"),
     [
-        ("D9:THREshold?", b"2.0000", "D9's threshold changed since the arm"),
-        ("D9:LABel?", b'"CLK"', "D9's label changed since the arm"),
-        ("SELect:D9?", b"0", "D9 is off"),
-        ("D9:THREshold?", b"?", None),
-        ("D9:LABel?", b"?", None),
+        ("fetch", "D9:THREshold?", b"2.0000", "D9's threshold changed since the arm"),
+        ("fetch", "D9:LABel?", b'"CLK"', "D9's label changed since the arm"),
+        ("fetch", "SELect:D9?", b"0", "D9 is off"),
+        ("fetch", "D9:THREshold?", b"?", None),
+        ("fetch", "D9:LABel?", b"?", None),
+        ("fetch", "TRIGger:A:EDGE:SLOpe?", b"?", "couldn't read the trigger's slope"),
+        ("arm", "TRIGger:A:EDGE:SLOpe?", b"?", None),
     ],
 )
-async def test_a_line_changed_while_armed_refuses_the_fetch(
-    bench, query, reply, refusal
+async def test_a_line_or_trigger_changed_while_armed_refuses_the_fetch(
+    bench, at, query, reply, refusal
 ):
     # A label or threshold that can't be read shows no change, so it costs nothing.
+    # Neither does a trigger setting that wasn't read at the arm.
     async with bench() as r:
+        call = "arm"
+        r.reply(query, reply, when=lambda: call == at)
         await arm_lines(r, "D0", "D9")
-        r.reply(query, reply)
+        call = "fetch"
         await tool(r, "scope_fetch", refusal=refusal)
         assert (WAVE in r.sent) == (refusal is None)
         assert r.driver.pending_arm is None

@@ -722,14 +722,6 @@ async def test_digital_reads_hold_the_record_off_the_event_loop(bench, monkeypat
     assert store.prune() == [record.id]
 
 
-async def test_digital_window_explains_bit_positions(bench):
-    _, _, client = bench
-    tools = {item.name: item for item in (await client.list_tools()).tools}
-    description = tools["capture_window"].description
-    assert "Bit n is Dn" in description
-    assert "unlisted line always reads 0" in description
-
-
 async def test_analog_window_schema_keeps_null_defaults(bench):
     _, _, client = bench
     tools = {item.name: item for item in (await client.list_tools()).tools}

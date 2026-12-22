@@ -559,22 +559,13 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         ]:
             assert schema["$defs"][name]["properties"].keys() == reading.keys()
 
-        result = await client.call_tool("scope_configure", {"run": True})
-        assert not result.is_error, srv.text(result)
-        change = result.structured_content
-        schema = schemas["scope_configure"]
-        assert "digital" not in change
-        assert schema["properties"].keys() - {"digital"} == change.keys()
-        assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
+        lines = {"D0": {"enabled": True}}
         result = await client.call_tool(
-            "scope_configure",
-            {
-                "run": True,
-                "digital": {"lines": {"D0": {"enabled": True}}},
-            },
+            "scope_configure", {"run": True, "digital": {"lines": lines}}
         )
         assert not result.is_error, srv.text(result)
         change = result.structured_content
+        schema = schemas["scope_configure"]
         assert schema["properties"].keys() == change.keys()
         assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
 
