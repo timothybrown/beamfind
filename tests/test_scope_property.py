@@ -64,7 +64,7 @@ from beamfind.sim.fluke45 import SimDMM4020
 from beamfind.sim.keithley2230 import Sim2230
 from beamfind.sim.owon_oel import SimOwonOEL
 from beamfind.sim.tek_afg import USB_STARTUP_S, SimTekAFG
-from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimEvent, SimMSO2000
+from beamfind.sim.tek_mso2000 import LINE, DigitalSignal, Signal, SimMSO2000
 from beamfind.transports.base import DeadlineExceeded, InstrumentRefused
 from beamfind.workers import PROBE, Refused, SequenceContext
 
@@ -395,21 +395,6 @@ class History(Observer):
             retained[active] = replace(
                 run, detail=run.detail | {"connection": sim.connection}
             )
-        # The old service's commands are left out, so the history can't tell how they
-        # left the lines. Give each line's state as the panel's changes are given.
-        retained += [
-            SimEvent(
-                clock.monotonic(),
-                "panel",
-                {
-                    "action": "turn",
-                    "origin": "panel",
-                    "setting": f"SELECT:{name}",
-                    "value": "ON" if line.on else "OFF",
-                },
-            )
-            for name, line in sim.lines.items()
-        ]
         self.start = len(log) - len(retained)
         self.observe_device(tap, patch)
         transact = SequenceContext._transact
@@ -1036,6 +1021,7 @@ class ScopeBench(RuleBasedStateMachine):
         ``on`` has the lines on before the call."""
         refusal = srv.text(result) if result.is_error else ""
         if found := LINE_OFF.search(refusal):
+            assert found[1] in asked or "digital" in asked, refusal
             assert found[1] not in (*on, *self._lines_on()), refusal
         if NO_LINE in refusal:
             assert "digital" in asked and not on, refusal
@@ -1116,7 +1102,8 @@ class ScopeBench(RuleBasedStateMachine):
     @rule(channels=ON_SCREEN)
     def on_screen(self, channels=("CH4",)):
         read = {"channels": list(channels), "record": "on_screen"}
-        refusal = srv.text(self._call("scope_capture", **read))
+        result = self._call("scope_capture", **read)
+        refusal = srv.text(result) if result.is_error else ""
         off = LINE_OFF.search(refusal)
         if (off or NO_LINE in refusal) and self._panel_available():
             # Steps drawn at random seldom turn a line on between a record and its read.
