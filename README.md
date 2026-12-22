@@ -47,7 +47,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
 > [!TIP]
-> **Not listed? Your own agent can add it,** if it connects by USB or a serial cable. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. A close relative of an instrument we support can be a small job. A new family is a bigger one. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
+> **Not listed? Your own agent can add it,** if it has a serial port, or a USB port that speaks USBTMC. Give Claude the instrument's programming manual and [DRIVERS.md](DRIVERS.md): it writes the driver, and you do the checks at the bench. A close relative of an instrument we support can be a small job. A new family is a bigger one. Look the driver over before you use it, because it has full control of the instrument. Rather not? [Ask for it](#contributing).
 
 ## Try the demo
 
@@ -59,7 +59,7 @@ cd beamfind && uv sync
 cd demo && claude
 ```
 
-`uv sync` downloads Python 3.14 if needed. Claude Code asks whether you trust the folder, and whether to use its server, `beamfind-demo`. Say yes to both. You then have a simulated bench of five instruments: `demosupply`, `demoscope`, `demometer`, `demogen` and `demoload`. Nothing in it is real, even if you also have a real `beamfind` connected.
+`uv sync` downloads Python 3.14 if needed. Claude Code asks whether you trust the folder, and whether to use its server, `beamfind-demo`. Say yes to both. You then have a simulated bench of five instruments: `demosupply`, `demoscope`, `demometer`, `demogen` and `demoload`. Nothing in it is real. If you also have a real `beamfind` connected, approve only calls to `beamfind-demo`.
 
 **1. Ask Claude:** "What's on the demo bench?" Claude Code asks its ordinary permission, as for any new tool. It worked if Claude lists the five instruments, with every switchable output off.
 
@@ -110,7 +110,7 @@ claude
 
 **4. Add the supply.** Run `/mcp__beamfind__setup` and answer its questions.
 
-- **Give the supply's own serial number,** from its label or menus. Claude finds the USB one. Check it now: once Beamfind restarts, a wrong one has to be [fixed by hand](guide/bench-file.md).
+- **Give the supply's own serial number,** from its label or menus. Claude finds the USB one. Check it now: a wrong one is [easy to correct](guide/bench-file.md#changing-the-bench-with-claude) only until Beamfind has used the supply.
 - **Say nothing is connected,** and choose low limits, such as 5.5 V and 0.5 A. Don't ask for the supply's own voltage cap: with one, even a read can lower the setpoint of a channel that's off.
 - **Read every value in the `bench_file_edit` prompt** before you approve it. It changes the bench file and turns nothing on. Approve nothing else for now.
 
