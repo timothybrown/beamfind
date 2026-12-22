@@ -413,12 +413,12 @@ def test_no_text_promises_power_up_off(unit_config):
 
 
 def guide_passages() -> list[str]:
-    """The paragraphs and list items of the supply's and the safety page, each joined
+    """The paragraphs and list items of the README and every guide page, each joined
     into one string."""
-    guide = Path(__file__).resolve().parents[2] / "guide"
+    root = Path(__file__).resolve().parents[2]
     lines: list[str] = []
-    for page in ("supply.md", "safety.md"):
-        lines += [*(guide / page).read_text(encoding="utf-8").splitlines(), ""]
+    for page in [root / "README.md", *sorted((root / "guide").glob("*.md"))]:
+        lines += [*page.read_text(encoding="utf-8").splitlines(), ""]
     passages: list[str] = []
     current: list[str] = []
     for line in lines:
@@ -440,7 +440,7 @@ def test_the_guide_stop_action_is_menu_then_output_while_a_display_shows_reading
     it toggles, so pressing it with the outputs off, as after a timer's expiry or
     a Beamfind turn-off, which leave the enables set, turns them on. With the
     outputs off, every channel's display shows OFF (p. 16), so that is the check
-    before pressing it. Every guide passage that tells the reader to press Output
+    before pressing it. Every passage there that tells the reader to press Output
     names the REM and Menu step before it, says that the key toggles, and gives
     the OFF display check, never a light on the key, which neither the manual
     nor the bench has shown."""
