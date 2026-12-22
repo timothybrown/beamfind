@@ -89,7 +89,7 @@ The simulator models settling and shutoff times, the fault message a shutoff sen
 
 ### Clocks and other tools
 
-**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
+**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` or arm anything pass `boot=` themselves.
 
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
@@ -136,7 +136,7 @@ git push lab main                        # or HEAD:main from a branch
 - **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
-- **An instrument with outputs switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first. An unplugged instrument with no outputs doesn't keep the bench busy.
+- **An instrument that's switched off or unplugged** keeps the bench busy only if one of its outputs last read on, a turn-on or live change began with no reading since, or a timer is pending. Then check at the instrument that its outputs are off and use `beamfind restart --force`. Without any of those, the restart goes ahead and names the instrument.
 - **Pushing an unchanged `main`** runs nothing. To rebuild, run `sh deploy/install.sh` in the lab clone, then `beamfind restart`.
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.

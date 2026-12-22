@@ -391,6 +391,12 @@ class UnitState:
     last_error: str | None = None
     snapshot: dict | None = None  # the last state the driver read
     snapshot_at: float | None = None  # wall time
+    # The outputs that may be on: each last read on, or with a turn-on or live change
+    # begun and no reading since. Unlike the snapshot it outlasts the connection: the
+    # check before a restart goes by it while the unit can't be reached.
+    maybe_on: frozenset[str] = frozenset()
+    # The outputs the running item has read off: they leave maybe_on as it ends.
+    read_off: frozenset[str] = frozenset()
     # True only after the current sequence read every output as off; reset when each
     # sequence starts and at commit.
     off_verified: bool = False
@@ -410,6 +416,22 @@ class UnitState:
     # wall time of its last change.
     remote: RemoteMode = "unknown"
     remote_since: float | None = None
+
+    @property
+    def unreachable(self) -> bool:
+        """Whether the last try to open or identify the unit failed. One that nothing
+        has tried yet is ABSENT too, with no time: whether it can be reached isn't
+        known."""
+        return self.health is Health.ABSENT and self.health_since is not None
+
+    def read_outputs(self, readings: Mapping[str, str]) -> None:
+        """A driver's fresh readings of its outputs, for ``maybe_on``: on counts at
+        once, and off as the item ends, unless the driver has called it unknown by
+        then, as when the reply turns out to be in doubt."""
+        on = {name for name, live in readings.items() if live == "on"}
+        off = {name for name, live in readings.items() if live == "off"}
+        self.maybe_on |= on
+        self.read_off = self.read_off.difference(readings) | off
 
     @property
     def profile(self) -> str | None:
@@ -2738,6 +2760,8 @@ class InstrumentWorker:
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True
+            self.state.maybe_on -= self.state.read_off
+            self.state.read_off = frozenset()
             if item.startup:
                 try:
                     self._startup_ended(error)
@@ -4403,6 +4427,9 @@ class InstrumentWorker:
             try:
                 self._commit_check(ctx, effect, values, timer_s, written=True)
                 self._commit_point(ctx, op_id, generation, NOTHING_SENT)
+                if effect is Effect.ENERGIZE:  # on, until a reading after it
+                    begun = dict.fromkeys(values or self.unit.limits, "on")
+                    self.state.read_outputs(begun)
             except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
                 refusal = e
                 if item.state is _ItemState.COMMITTING:

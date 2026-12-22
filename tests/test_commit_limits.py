@@ -90,6 +90,7 @@ async def started(tmp_path, session, clock, layout: str, driver="keithley2230"):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -876,6 +877,7 @@ async def two_supplies(request, tmp_path, session, clock):
         simulate=True,
         sims=sims,
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):

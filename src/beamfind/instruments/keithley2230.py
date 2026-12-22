@@ -443,8 +443,9 @@ QUARANTINE_NOTICE = (
 NO_SELECTION = "{supply} didn't take the channel selection"
 # Every refusal that blocks a write says so (ruling R36).
 STILL_OFF = "bench_safe still turns the outputs off"
-# What still turns a channel off when its own selection fails (ruling R36(d)).
-MASTER_OFF = "supply_output_off() with no channels, or bench_safe, turns the master off"
+# What still turns a channel off when its own selection fails (ruling R36(d)). Here
+# and below, {unit} is the supply's name in the bench file, which its tools start with.
+MASTER_OFF = "{unit}_output_off() with no channels, or bench_safe, turns the master off"
 # What a refusal before output_on's commit, with the master last read off, says.
 NOT_SENT = "OUTPUT ON wasn't sent, and the master read off when this call last read it"
 # Ruling R78: the slack the preview leaves, under an arming grant, between its
@@ -455,23 +456,23 @@ GRANT_SLACK_S = 60
 # follow-up (2026-12-12) enabled it again. False refuses it, as before.
 SET_LIVE_ENABLED = True
 SET_LIVE_DISABLED = (
-    "supply_set_live is disabled for now, so nothing was sent: whether rewriting a"
+    "{unit}_set_live is disabled for now, so nothing was sent: whether rewriting a"
     " live channel's output timer restarts its count is untested (the bench's"
     " timer-rearm run settles it), so it couldn't vouch for the dead-man timer it"
     " would report"
 )
 SET_LIVE_INSTEAD = (
     "to change a live channel's setpoints, turn every output off with"
-    " supply_output_off and no channel list (turning off only that channel leaves"
-    " the master on, and supply_output_on works only with the master off), set the"
-    " new setpoints with supply_configure, then turn the channels on again with"
-    " supply_output_on and a timer_s, which starts a fresh dead-man timer"
-    " (supply_preview_output_on gives its arguments); until set_live returns, no"
+    " {unit}_output_off and no channel list (turning off only that channel leaves"
+    " the master on, and {unit}_output_on works only with the master off), set the"
+    " new setpoints with {unit}_configure, then turn the channels on again with"
+    " {unit}_output_on and a timer_s, which starts a fresh dead-man timer"
+    " ({unit}_preview_output_on gives its arguments); until set_live returns, no"
     " channel can stay live while a live channel's setpoints change"
 )
 # Where configure's refusal of a live channel's setpoints points (ruling R78
 # routed around set_live while it was disabled).
-LIVE_ROUTE = "its setpoints change only through supply_set_live, which asks the user"
+LIVE_ROUTE = "its setpoints change only through {unit}_set_live, which asks the user"
 
 
 @dataclass(frozen=True)
@@ -1598,7 +1599,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
             seen.control(_bit(reply))
         elif entry == "channel.output":
             bit = _bit(reply)
-            seen.output("unknown" if bit is None else "on" if bit else "off")
+            live = "unknown" if bit is None else "on" if bit else "off"
+            seen.output(live)
+            # An off read with the panel perhaps in use takes away no earlier on.
+            if live == "on" or self._local_sign is not ctx:
+                ctx.unit.read_outputs({name: live})
         else:
             return
         self._publish_explanations(ctx, name)
@@ -2018,8 +2023,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             command="INSTRUMENT:COMBINE?",
             errors=found,
             next_step=(
-                f'use supply_configure(combine="off") to return {self._name(ctx)} to independent outputs;'
-                " supply_output_off and bench_safe still turn the outputs off"
+                f'use {self.unit.name}_configure(combine="off") to return {self._name(ctx)} to independent outputs;'
+                f" {self.unit.name}_output_off and bench_safe still turn the outputs off"
             ),
         )
 
@@ -2218,7 +2223,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             errors=errors,
             next_step=(
                 "writes are refused until the user approves bench_reclaim; turning"
-                " off still works (supply_output_off, bench_safe)"
+                f" off still works ({self.unit.name}_output_off, bench_safe)"
             ),
         )
 
@@ -2516,6 +2521,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 ]
         ctx.unit.snapshot = snap | {"channels": snap["channels"] | combined}
         ctx.unit.snapshot_at = snap["observed_at"]
+        ctx.unit.read_outputs(
+            {name: c["live"] for name, c in ctx.unit.snapshot["channels"].items()}
+        )
         stopped = self._turning_off is ctx
         if not stopped:
             # A blank channel (e.g. CH2 in series) has no off verdict. A
@@ -3425,7 +3433,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 next_step=f"{self._master_text(master)}; {self._retry(ctx)}; {STILL_OFF}",
             )
         master = _bit(ctx.query("output.state"))
-        live = self._channel_live(ctx, master)
+        live = channel["live"] = self._channel_live(ctx, master)
         if live != "off":
             raise _CapEnableRefused(
                 live,
@@ -3893,7 +3901,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         the health when it isn't OK. Without a snapshot all outputs are unknown.
         With panel access, only an on read after the last change of control
         still counts. An off needs the idle check's own successful read or a
-        continuous hold."""
+        continuous hold. While the supply can't be reached, the idle check goes by
+        ``maybe_on`` instead."""
+        if state.unreachable:
+            return []
         snapshot = state.snapshot if isinstance(state.snapshot, dict) else {}
         if not trust_off and (
             state.remote_since is None
@@ -4271,7 +4282,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             f" {pair.output}",
             unit=self.unit.name,
             command=parsed.text,
-            next_step=f"use supply_configure or supply_set_live with {pair.output}; {STILL_OFF}",
+            next_step=(
+                f"use {self.unit.name}_configure or {self.unit.name}_set_live with"
+                f" {pair.output}; {STILL_OFF}"
+            ),
         )
 
     def _check_selected_target(
@@ -4294,7 +4308,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
             " verify CH3 as the intended selection",
             unit=self.unit.name,
             command=parsed.text,
-            next_step=f"name the channel with APPLY or supply_configure; {STILL_OFF}",
+            next_step=(
+                f"name the channel with APPLY or {self.unit.name}_configure;"
+                f" {STILL_OFF}"
+            ),
         )
 
     def check_limits(self, ctx: SequenceContext, parsed: ParsedCommand) -> None:
@@ -4412,7 +4429,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         problems = []
         for name in names:
             output = output_for(self.layout, name, self._combine)
-            why = refusal(output, self.layout, self._combine)
+            why = refusal(output, self.layout, self._combine, self.unit.name)
             if why is not None:
                 problems.append(why)
             elif output in mapped:
@@ -4487,7 +4504,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         except ToolError as e:
                             not_turned_off[name] = e.what
                             ctx.note(
-                                f"{name} wasn't turned off: {e.what}; {MASTER_OFF}"
+                                f"{name} wasn't turned off: {e.what};"
+                                f" {MASTER_OFF.format(unit=self.unit.name)}"
                             )
                             continue
                         ctx.send("channel.output", {"state": False})
@@ -4597,7 +4615,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     verdict = "unknown"
                     reason = (
                         f"{failed}; not off by the master and its voltage ({reason});"
-                        f" {MASTER_OFF}"
+                        f" {MASTER_OFF.format(unit=self.unit.name)}"
                     )
             elif (
                 verdict == "off"
@@ -4646,7 +4664,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         except Exception as e:  # noqa: BLE001 - a turn-off is never blocked
             ctx.note(
                 f"the combine mode couldn't be read after the turn-off"
-                f" ({_described(e)}): supply_status reads it again"
+                f" ({_described(e)}): {self.unit.name}_status reads it again"
             )
             return
         snap["combine"] = now
@@ -4709,7 +4727,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 f"after requesting {mode}, {self._combine_read_text(ctx, self._combine_reply)}",
                 unit=self.unit.name,
                 errors=errors,
-                next_step=f"check supply_status before continuing; {STILL_OFF}",
+                next_step=f"check {self.unit.name}_status before continuing; {STILL_OFF}",
             )
         return actual
 
@@ -4736,9 +4754,11 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 reasons.append(
                     f"clearing {pair.carrier}'s enable takes {self._name(ctx)} out of"
                     f" {pair.mode}: {self.unit.name}_output_off turns {pair.output} off;"
-                    f' leave {pair.mode} with supply_configure(combine="off")'
+                    f' leave {pair.mode} with {self.unit.name}_configure(combine="off")'
                 )
-            elif (why := refusal(output, self.layout, mode)) is not None:
+            elif (
+                why := refusal(output, self.layout, mode, self.unit.name)
+            ) is not None:
                 reasons.append(why)
             elif output in mapped:
                 reasons.append(f"{name} and another name both mean {output}")
@@ -4826,7 +4846,10 @@ class Keithley2230(SupplyLimitsTools, Driver):
         return ToolError(
             f"combine refused: {reason}",
             unit=self.unit.name,
-            next_step=f'use supply_configure(combine="off") to leave a mode; {STILL_OFF}',
+            next_step=(
+                f'use {self.unit.name}_configure(combine="off") to leave a mode;'
+                f" {STILL_OFF}"
+            ),
         )
 
     def _write_setpoints(
@@ -4920,7 +4943,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
                     label = "voltage" if field == "volts" else "current"
                     raise self._combine_refused(
                         f"{name}'s {label} setpoint read back {_shown_number(got, unit)}, expected"
-                        f" {expected[field]:g} {unit}. Check supply_status for earlier changes"
+                        f" {expected[field]:g} {unit}."
+                        f" Check {self.unit.name}_status for earlier changes"
                     )
         return notes
 
@@ -4958,7 +4982,8 @@ class Keithley2230(SupplyLimitsTools, Driver):
             channel = snap["channels"][name]
             if not _cap_installed(channel["vlimit"], channel["vlimit_on"], bound):
                 notes.append(
-                    f"{name}'s managed cap at {bound:g} V could not be confirmed. Check supply_status"
+                    f"{name}'s managed cap at {bound:g} V could not be confirmed."
+                    f" Check {self.unit.name}_status"
                 )
         return notes
 
@@ -5014,7 +5039,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         raise ToolError(
                             f"requested {target} but {self._combine_read_text(ctx, self._combine_reply)}",
                             unit=self.unit.name,
-                            next_step=f"check supply_status before continuing; {STILL_OFF}",
+                            next_step=f"check {self.unit.name}_status before continuing; {STILL_OFF}",
                         )
                     self._unverified_voltage.update(self.layout.channels)
                     self._read_state(ctx, snap)
@@ -5091,7 +5116,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                         command="INSTRUMENT:COMBINE?",
                         next_step=(
                             f"Earlier writes stand ({', '.join(writes)})."
-                            f" Check supply_status before continuing. {STILL_OFF}"
+                            f" Check {self.unit.name}_status before continuing. {STILL_OFF}"
                         ),
                     )
                 if plan:
@@ -5153,12 +5178,13 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
                 continue
             if setting and live == "on":
-                problems.append(f"{name} is on: {LIVE_ROUTE}")
+                route = LIVE_ROUTE.format(unit=self.unit.name)
+                problems.append(f"{name} is on: {route}")
             if setpoints.enabled is True and master is not False:
                 state = "unreadable" if master is None else "on"
                 problems.append(
                     f"the master is {state}: enabling {name} would turn it on; use"
-                    " supply_output_on, which asks the user"
+                    f" {self.unit.name}_output_on, which asks the user"
                 )
             if setting and live == "on":
                 # Refused for being on; set_live judges its setpoints, so neither
@@ -5197,7 +5223,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if problems:
             outcome = (
                 f"the supply now reads {self._combine}. The mode change and any cap"
-                " installations stand. Check supply_status"
+                f" installations stand. Check {self.unit.name}_status"
                 if mode_changed
                 else "nothing was changed"
             )
@@ -5441,7 +5467,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         for name in channels:
             if name not in outputs:
                 # The mode changed since this call mapped its names (the recheck).
-                why = refusal(name, self.layout, combine) or (
+                why = refusal(name, self.layout, combine, self.unit.name) or (
                     f"{name} means {output_for(self.layout, name, combine)} there"
                 )
                 problems.append(f"{self._combine_read_text(ctx, combine_reply)}: {why}")
@@ -5812,7 +5838,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
             return
         self._select(ctx, name)
         master = _bit(ctx.query("output.state"))
-        live = self._channel_live(ctx, master)
+        live = channel["live"] = self._channel_live(ctx, master)
         if live != "off":
             raise ToolError(
                 f"{name}'s cap wasn't written because the channel reads {live}",
@@ -6724,7 +6750,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 # one output to another.
                 mode = self.read_mode(ctx)
                 if output not in usable_outputs(self.layout, mode):
-                    why = refusal(output, self.layout, mode) or (
+                    why = refusal(output, self.layout, mode, unit) or (
                         f"{output} means {output_for(self.layout, output, mode)} there"
                     )
                     raise ToolError(
@@ -6928,7 +6954,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
             with self.write_sequence(ctx) as found:
                 if self._combine != "NONE":
                     raise self._combined_refusal(
-                        ctx, found, "supply_setup_save cannot save a combined setup"
+                        ctx,
+                        found,
+                        f"{self.unit.name}_setup_save cannot save a combined setup",
                     )
                 snap = _blank(self.layout.channels)
                 self._read_state(ctx, snap, posetup=True)
@@ -7312,7 +7340,9 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if not SET_LIVE_ENABLED:
             # Ruling R76 (D1(b)): before any I/O, journal entry or queueing.
             raise ToolError(
-                SET_LIVE_DISABLED, unit=self.unit.name, next_step=SET_LIVE_INSTEAD
+                SET_LIVE_DISABLED.format(unit=self.unit.name),
+                unit=self.unit.name,
+                next_step=SET_LIVE_INSTEAD.format(unit=self.unit.name),
             )
         self._refuse_lacking("set_live", [args.channel], limits=True)
         return await self._submit(

@@ -85,10 +85,9 @@ App is built once, before the first is accepted (Design 5.1).
   port. A test's fake clock is then the only clock (Global Constraints). Leases run
   on ``wall``, the wall clock, because they persist across restarts, and so do the
   stimulus stamps below: one wall clock for them and for whatever is compared with
-  them. ``boot`` counts time asleep too: a grant with a signed range ends on it as
-  well as on ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit
-  ``boot`` for range grants and service timers. A test can pass its one fake
-  clock for both readings.
+  them. ``boot`` counts time asleep too: every grant ends on it as well as on
+  ``monotonic`` (``Arming``). A custom monotonic clock needs an explicit ``boot`` for
+  grants and service timers. A test can pass its one fake clock for both readings.
 - **Simulate mode** gives each unit one simulated device for the life of the App, so
   its state survives reopening, and opens a fresh transport and port around it on
   every open, as a replug would: for a serial driver (``transport_kind``), a

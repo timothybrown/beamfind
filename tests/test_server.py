@@ -226,6 +226,7 @@ async def app(example_config, session, clock):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2030,6 +2031,7 @@ async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
             for index, name in enumerate(names)
         },
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2256,6 +2258,7 @@ async def test_fake_time_reaches_the_stack(session, tmp_path):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     assert built.drivers["supply"].sleep == clock.sleep
@@ -2738,6 +2741,7 @@ async def app_with(tmp_path: Path, clock: FakeClock, session, limits: dict):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2912,7 +2916,7 @@ async def test_none_bounds_every_check_by_the_rating(
 
 
 def test_authorize_needs_an_arming_grant_that_covers_the_values(tmp_path):
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
     grant = app.arming.grant(
         "t",
         "l",
@@ -2980,7 +2984,7 @@ async def test_no_repr_shows_a_session_token(tmp_path):
     token = "tok-5f2b9c1e-never-shown"
     info = SessionInfo(token=token, label="session A", connection_id="c1", peer_uid=7)
     authority = Authority(token, "session A", "arming", "grant-1")
-    app = App(example(tmp_path))
+    app = App(example(tmp_path), boot=time.monotonic)
 
     async def no_progress(progress, total, message) -> None:
         return None
@@ -3041,6 +3045,7 @@ def two_supplies(tmp_path, clock: FakeClock) -> App:
         simulate=True,
         sims={"psa": sim_on(clock), "psb": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
 

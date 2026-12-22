@@ -59,8 +59,9 @@ def output_for(layout: SupplyLayout, name: str, mode: str | None) -> str:
     return active.output if active and name == active.carrier else name
 
 
-def refusal(name: str, layout: SupplyLayout, mode: str | None) -> str | None:
-    """Why this output cannot take a write. Turning off always bypasses this."""
+def refusal(name: str, layout: SupplyLayout, mode: str | None, unit: str) -> str | None:
+    """Why this output cannot take a write. Turning off always bypasses this.
+    ``unit`` is the supply's name in the bench file, which its tools start with."""
     active = combination_for(layout, mode)
     wanted = combination_named(layout, name)
     if wanted is None and name not in layout.channels:
@@ -68,13 +69,13 @@ def refusal(name: str, layout: SupplyLayout, mode: str | None) -> str | None:
     if mode != "NONE" and active is None:
         reading = "is unreadable" if mode is None else f"reads {mode}"
         return (
-            f'the supply mode {reading}: leave it with supply_configure(combine="off")'
+            f'the supply mode {reading}: leave it with {unit}_configure(combine="off")'
         )
     if wanted and wanted != active:
         why = f"{name} needs the supply in {wanted.mode}, and it reads {mode}"
         if active:
             return why
-        return f'{why}: combine it first with supply_configure(combine="{wanted.mode}")'
+        return f'{why}: combine it first with {unit}_configure(combine="{wanted.mode}")'
     if active and name in active.members and name != active.carrier:
         return (
             f"{name} is part of {active.output} while the supply is in {active.mode};"

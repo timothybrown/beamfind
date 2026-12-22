@@ -355,6 +355,19 @@ snapshot, or `None` if it didn't read, for instance because a turn-off is waitin
 false, neither a fresh read nor a continuous hold backs the snapshot, so report an output stored
 as off as unknown.
 
+The snapshot goes when the instrument can't be reached. Without more, a driver with outputs then
+keeps the bench busy. To let a restart go ahead, do both of these:
+
+- Give `ctx.unit.read_outputs({name: "on" | "off" | "unknown"})` each fresh reading of an output as
+  you store it. A reading of on counts at once. A reading of off counts when the call ends, unless
+  you have reported that output unknown by then, so report one whose reply is in doubt as unknown.
+  Report a reading of on that you don't store too. A commit that can energize counts as on by itself.
+- While `state.unreachable`, leave the outputs and the health out of `busy_reasons`. Keep the timer's
+  reasons.
+
+The idle check then refuses for each output in `state.maybe_on`, and otherwise says that the
+instrument's outputs are unknown.
+
 ### Decide what turn-off must do
 
 Set `output_bearing=True` if the instrument has outputs to switch off. In

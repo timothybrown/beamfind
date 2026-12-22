@@ -2998,16 +2998,23 @@ MUTANTS = (
     ),
     Mutant(
         "GEN_GRANT_AWAKE_ONLY",
-        "a range grant's time left counts only time awake",
+        "a grant's time left counts only time awake",
         None,
         (
             (
                 _ARMING,
-                "            left = min(left, boot)\n",
-                "            left = left\n",
+                "        return min(grant.expires_monotonic - now, grant.expires_boot - self._boot())\n",
+                "        return grant.expires_monotonic - now\n",
             ),
         ),
-        (f"{_GEN_GRANTS}::test_a_range_grant_ends_on_a_clock_that_counts_sleep",),
+        (
+            (
+                f"{_GEN_GRANTS}::test_every_grant_ends_on_a_clock_that_counts_sleep[afg]",
+            ),
+            (
+                f"{_GEN_GRANTS}::test_every_grant_ends_on_a_clock_that_counts_sleep[supply]",
+            ),
+        ),
         'assert entry["seconds_left"] == pytest.approx(100)',
     ),
     Mutant(
