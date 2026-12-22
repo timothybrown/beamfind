@@ -705,9 +705,6 @@ class Driver:
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
-        for method in _FRAMEWORK:
-            if method in vars(cls):
-                raise TypeError(_framework_override(cls.__qualname__, method))
         simulator = vars(cls).get("simulator")
         if simulator is not None and not isinstance(simulator, staticmethod):
             if isinstance(simulator, classmethod) or not callable(simulator):
@@ -1341,46 +1338,38 @@ def _check_framework(cls: type[Driver]) -> None:
     require."""
     name = cls.__qualname__
     _check_attributes(cls, name)
-    for method in _FRAMEWORK:
-        if inspect.getattr_static(cls, method) is not vars(Driver)[method]:
-            raise TypeError(_framework_override(name, method))
-    _check_hooks(cls, name)
+    check_kept(
+        cls,
+        Driver,
+        _FRAMEWORK,
+        "which drivers don't: tools are declared with @tool, and writes are framed by"
+        " begin_write and end_write",
+    )
+    if missing := sorted(getattr(cls, "__abstractmethods__", ())):
+        raise TypeError(f"{name} must implement {', '.join(missing)}")
+    check_hooks(cls, Driver, _HOOKS)
     _check_transport(cls, name)
-    if (
-        cls.local_key is not None
-        and inspect.getattr_static(cls, "hand_back") is vars(Driver)["hand_back"]
-    ):
+    if cls.local_key is not None and inherits(cls, Driver, "hand_back"):
         raise TypeError(
             f"{name} has a local_key ({cls.local_key!r}), so it has a remote mode to"
             " leave: it must implement hand_back"
         )
     if cls.output_bearing:
-        missing = [
-            hook
-            for hook in _OUTPUT_HOOKS
-            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
-        ]
+        missing = [hook for hook in _OUTPUT_HOOKS if inherits(cls, Driver, hook)]
         if missing:
             raise TypeError(
                 f"{name} is output-bearing, so it must implement {', '.join(missing)}:"
                 " the base versions would read as nothing on, no errors and nothing"
                 " to frame"
             )
-        if (
-            inspect.getattr_static(cls, "before_write")
-            is not vars(Driver)["before_write"]
-        ):
+        if not inherits(cls, Driver, "before_write"):
             raise TypeError(
                 f"{name} is output-bearing, so it keeps the base before_write: the"
                 " hook runs before every write, a turn-off's included, and must"
                 " never refuse one or do I/O"
             )
     if cls.limits_model is not None:
-        missing = [
-            hook
-            for hook in _LIMITS_HOOKS
-            if inspect.getattr_static(cls, hook) is vars(Driver)[hook]
-        ]
+        missing = [hook for hook in _LIMITS_HOOKS if inherits(cls, Driver, hook)]
         if missing:
             raise TypeError(
                 f"{name} has a limits_model, so it must implement {', '.join(missing)}:"
@@ -1403,7 +1392,7 @@ def _check_transport(cls: type[Driver], name: str) -> None:
         return
     problems = []
     opener = inspect.getattr_static(cls, "open_transport")
-    if opener is vars(Driver)["open_transport"]:
+    if inherits(cls, Driver, "open_transport"):
         problems.append("override open_transport, to open the instrument's cable")
     elif not _opens_a_unit(opener):
         problems.append(
@@ -1437,19 +1426,10 @@ def _check_transport(cls: type[Driver], name: str) -> None:
 def _opens_a_unit(opener: object) -> bool:
     """Whether ``opener`` is ``open_transport`` as the worker calls it: a classmethod
     whose plain function takes ``(cls, unit)`` and returns plainly."""
-    if not isinstance(opener, classmethod):
-        return False
-    function = opener.__func__
-    if not isinstance(function, FunctionType) or (
-        inspect.iscoroutinefunction(function)
-        or inspect.isasyncgenfunction(function)
-        or inspect.isgeneratorfunction(function)
-    ):
+    if not isinstance(opener, classmethod) or not _returns_plainly(opener.__func__):
         return False
     try:
-        inspect.signature(function, annotation_format=Format.FORWARDREF).bind(
-            None, None
-        )
+        _signature(opener.__func__).bind(None, None)
     except TypeError:
         return False
     return True
@@ -1551,11 +1531,7 @@ def _check_layers(cls: type[Driver]) -> None:
         if own is None:
             continue
         function = own.__func__ if isinstance(own, classmethod) else None
-        if not inspect.isfunction(function) or (
-            inspect.iscoroutinefunction(function)
-            or inspect.isasyncgenfunction(function)
-            or inspect.isgeneratorfunction(function)
-        ):
+        if not _returns_plainly(function):
             raise TypeError(
                 f"{klass.__qualname__}.check_class must be a classmethod that"
                 f" returns plainly (not async, not a generator), not {own!r}"
@@ -1570,13 +1546,6 @@ def _check_layers(cls: type[Driver]) -> None:
 # Driver's own methods, which a driver doesn't override: tools come only from @tool
 # declarations, and every write sequence is framed the one way.
 _FRAMEWORK = ("tool_specs", "write_sequence")
-
-
-def _framework_override(name: str, method: str) -> str:
-    return (
-        f"{name} overrides {method}, which drivers don't: tools are declared with"
-        " @tool, and writes are framed by begin_write and end_write"
-    )
 
 
 # What check_driver wants of each class attribute.
@@ -1805,56 +1774,27 @@ def _check_checked_text(cls: type[Driver], name: str) -> None:
         )
 
 
-# Each hook, with the parameters after self (or cls) its signature must take:
-# positional, then keyword.
-_HOOKS: dict[str, tuple[tuple[str, ...], tuple[str, ...]]] = {
-    "check_class": ((), ()),
-    "attach": (("services",), ()),
-    "validate_unit": (("unit",), ()),
-    "replace_unit": (("unit",), ()),
-    "policy": (("channel",), ()),
-    "resolve": (("channel", "policy"), ()),
-    "ceilings": (("channel",), ()),
-    "check_policy": (("channel", "policy"), ()),
-    "limit_notices": ((), ()),
-    "fixed_outputs": ((), ()),
-    "panel_stop": ((), ()),
-    "limit_lines": ((), ("policies", "ranges")),
-    "grant_notes": (("ranges",), ()),
-    "begin_write": (("ctx",), ("turning_off",)),
-    "end_write": (("ctx",), ()),
-    "hand_back": (("ctx",), ()),
-    "identify": (("ctx",), ()),
-    "check_identity": (("reply",), ()),
-    "parse_firmware": (("field",), ()),
-    "row_problem": (("row",), ()),
-    "untested": (("identity",), ()),
-    "connection_notes": (("identity",), ()),
-    "observe_reply": (("ctx", "entry_id", "reply"), ()),
-    "on_connect": (("ctx",), ()),
-    "recover": (("ctx", "error"), ()),
-    "make_safe": (("ctx",), ()),
-    "emergency_off": (("ctx",), ()),
-    "live_predicates": (("ctx", "parsed"), ()),
-    "check_limits": (("ctx", "parsed"), ()),
-    "check_parsed": (("parsed",), ()),
-    "check_wire": (("form", "args"), ()),
-    "before_query": (("ctx", "parsed"), ()),
-    "before_direct": (("ctx", "parsed"), ()),
-    "before_write": (("ctx", "form"), ()),
-    "snapshot": (("ctx",), ()),
-    "direct_snapshot": (("ctx", "parsed"), ()),
-    "collect_errors": (("ctx",), ()),
-    "busy_reasons": (("state",), ()),
-    "outputs_not_off": (("ctx",), ()),
-    "idle_read": ((), ()),
-    "line_settings_for": (("unit",), ()),
-}
-# The hooks that are classmethods, so they can run on the driver class with no
-# instance (the setup assistant builds the untested notice for a device that isn't a
-# unit yet; check_driver checks a class). Every other hook is a plain method.
-_CLASS_HOOKS = frozenset(
-    {"parse_firmware", "untested", "check_class", "line_settings_for"}
+# Driver's own methods that aren't hooks: what a driver calls or, for the transport,
+# what ``_check_transport`` checks.
+_NOT_HOOKS = frozenset(
+    {
+        "catalog_path",
+        "index_path",
+        "row_for",
+        "rows_for_pid",
+        "pids",
+        "open_transport",
+        "limit_notices_for",
+        *_FRAMEWORK,
+    }
+)
+# Every other public method Driver declares is a hook.
+_HOOKS = frozenset(
+    name
+    for name, value in vars(Driver).items()
+    if isinstance(value, (FunctionType, classmethod))
+    and not name.startswith("_")
+    and name not in _NOT_HOOKS
 )
 # The hooks an output-bearing driver must implement itself: the base versions would
 # read as "nothing on", "no errors" and "nothing to frame".
@@ -1872,43 +1812,71 @@ _OUTPUT_HOOKS = (
 _LIMITS_HOOKS = ("resolve", "check_policy")
 
 
-def _check_hooks(cls: type[Driver], name: str) -> None:
-    for hook, (positional, keywords) in _HOOKS.items():
+def inherits(cls: type, owner: type, name: str) -> bool:
+    """Whether ``cls`` has ``owner``'s own ``name``, not one of its own."""
+    return inspect.getattr_static(cls, name) is vars(owner)[name]
+
+
+def own_methods(owner: type) -> list[str]:
+    """The plain methods ``owner`` defines itself."""
+    return [name for name, value in vars(owner).items() if inspect.isfunction(value)]
+
+
+def check_kept(cls: type, owner: type, names: Iterable[str], why: str) -> None:
+    """Refuse a class that overrides one of ``owner``'s ``names``, saying ``why``."""
+    for name in names:
+        if not inherits(cls, owner, name):
+            raise TypeError(f"{cls.__qualname__} overrides {name}, {why}")
+
+
+def check_hooks(cls: type, owner: type, hooks: Iterable[str]) -> None:
+    """Check each of a driver class's ``hooks`` against its declaration in ``owner``,
+    the one place its shape is written: a classmethod if the declaration is one, else
+    a plain method; not async, nor a generator; and callable as declared, both with
+    every parameter and with only those that have no default."""
+    for hook in sorted(hooks):
+        declared = inspect.getattr_static(owner, hook)
         value = inspect.getattr_static(cls, hook)
-        where = f"{name}.{hook}"
-        if hook in _CLASS_HOOKS:
+        where = f"{cls.__qualname__}.{hook}"
+        if isinstance(declared, classmethod):
             if not isinstance(value, classmethod):
                 raise TypeError(
                     f"{where} must be a classmethod, so it runs on the driver class"
                     f" with no instance, not {value!r}"
                 )
-            value = value.__func__
-            first = "cls"
-        else:
-            first = "self"
-        if not isinstance(value, FunctionType):
-            raise TypeError(f"{where} must be a plain method, not {value!r}")
-        if (
-            inspect.iscoroutinefunction(value)
-            or inspect.isasyncgenfunction(value)
-            or inspect.isgeneratorfunction(value)
-        ):
+            declared, value = declared.__func__, value.__func__
+        if not _returns_plainly(value):
             raise TypeError(
-                f"{where} runs on the worker's thread and returns a plain value: it"
-                " can't be async or a generator"
+                f"{where} must be a plain method, not async or a generator, since it"
+                f" runs on the worker's thread and returns a plain value, not {value!r}"
             )
-        signature = inspect.signature(value, annotation_format=Format.FORWARDREF)
-        arguments = [None] * len(positional)
+        wanted, given = _signature(declared), _signature(value)
+        parameters = wanted.parameters.values()
         try:
-            # Callable with the positionals alone, so every keyword is optional, and
-            # with the keywords too.
-            signature.bind(None, *arguments)
-            signature.bind(None, *arguments, **dict.fromkeys(keywords))
+            for call in (parameters, [p for p in parameters if p.default is p.empty]):
+                given.bind(
+                    *(p for p in call if p.kind in _POSITIONAL),
+                    **{p.name: p for p in call if p.kind is p.KEYWORD_ONLY},
+                )
         except TypeError:
-            shape = ", ".join(
-                (first, *positional, *(["*"] if keywords else []), *keywords)
-            )
-            raise TypeError(f"{where} must take ({shape}), not {signature}") from None
+            raise TypeError(
+                f"{where} must take {wanted.format(quote_annotation_strings=False)},"
+                f" not {given.format(quote_annotation_strings=False)}"
+            ) from None
+
+
+def _returns_plainly(function: object) -> bool:
+    """Whether it's a function that is neither async nor a generator."""
+    return isinstance(function, FunctionType) and not (
+        inspect.iscoroutinefunction(function)
+        or inspect.isasyncgenfunction(function)
+        or inspect.isgeneratorfunction(function)
+    )
+
+
+def _signature(function: Callable[..., Any]) -> inspect.Signature:
+    """Its signature, with the annotations as text, so none has to resolve."""
+    return inspect.signature(function, annotation_format=Format.STRING)
 
 
 def _declaration(value: object) -> _Declaration | None:

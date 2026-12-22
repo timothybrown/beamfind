@@ -105,14 +105,14 @@ def test_check_class_refuses_a_concrete_model(monkeypatch):
         with pytest.raises(TypeError, match=name):
             check_driver(changed)
 
-    for name, value in (
-        ("local_key", None),
-        ("output_bearing", False),
-        ("send_off", LoadDriver.send_off),
-        ("send_off", lambda self: None),
+    for name, value, wanted in (
+        ("local_key", None, "set local_key"),
+        ("output_bearing", False, "has an input to turn off"),
+        ("send_off", LoadDriver.send_off, "must implement send_off"),
+        ("send_off", lambda self: None, "send_off must take"),
     ):
         changed = type("Changed", (ExampleFamily,), {name: value})
-        with pytest.raises(TypeError):
+        with pytest.raises(TypeError, match=wanted):
             check_driver(changed)
 
     monkeypatch.setattr(LoadDriver, "model", "concrete", raising=False)

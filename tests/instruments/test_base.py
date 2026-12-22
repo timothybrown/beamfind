@@ -1257,7 +1257,7 @@ def test_a_tool_in_a_staticmethod_fails():
 @pytest.mark.parametrize("method", ["tool_specs", "write_sequence"])
 def test_drivers_may_not_override_the_framework(method):
     with pytest.raises(TypeError, match=method):
-        type("Override", (Psu,), {"model": "override", method: lambda self: None})
+        check_driver(type("Override", (Psu,), {method: lambda self: None}))
 
 
 async def _undocumented(self, call: CallContext, args: NoArgs) -> Reading:
