@@ -1,8 +1,11 @@
 """OEL1520 over front USB, as the bench showed on 2026-12-21 at V1.5.0."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
+
 from conftest import FakeClock
 
-from beamfind.sim.owon_oel import SimEvent, SimOwonOEL
+from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports.owon_oel import LINE_FRAMING
 from beamfind.transports.serial import LineSettings
@@ -373,6 +376,85 @@ def test_only_inp_0_or_a_trip_turns_the_input_off():
     assert load.exchange("MEAS:VOLT?") == b"5.000\n"
 
 
+def test_a_reader_sees_the_whole_input_change_during_an_exchange(monkeypatch):
+    load = Load()
+    load.send("SYST:REM")
+    sim = load.sim
+    writing, read = Event(), Event()
+    change_input = sim._input
+
+    def pause_before_switching(*args):
+        # The write is logged, but its effect is still to come.
+        writing.set()
+        read.wait(0.050)
+        change_input(*args)
+
+    def observe():
+        assert writing.wait(0.250)
+        state = sim.input_on, sim.trip, sim.log[-1].kind
+        read.set()
+        return state
+
+    monkeypatch.setattr(sim, "_input", pause_before_switching)
+    with ThreadPoolExecutor(max_workers=1) as reader:
+        state = reader.submit(observe)
+        load.send("INP 1")
+        assert state.result() == (True, None, "input")
+    assert load.exchange("INP?") == b"ON\n"
+
+
+def test_output_is_lost_with_the_cable_out_or_the_port_closed():
+    load = Load()
+    sim = load.sim
+    sim.set_source(5, 0.2)
+    load.send("SYST:REM", "CURR 0.1", "INP 1")
+    load.port.write(b"INP?\n")
+    load.clock.sleep(0.030)
+    sim.gone = True
+    sim.gone = False
+    assert load.read(0) == b""
+    load.port.write(b"INP?\n")
+    sim.gone = True
+    sim.gone = False
+    assert load.read(0.030) == b""
+    assert load.exchange("INP?") == b"ON\n"
+
+    load.port.write(b"VOLT:PROT 4\n")
+    sim.gone = True
+    load.clock.sleep(2)
+    sim.gone = False
+    assert sim.trip == "VOLT" and not sim.input_on
+    assert load.exchange("INP?") == b"OFF\n"
+
+    sim.gone = True
+    sim.power_cycle()
+    load.clock.sleep(2)
+    sim.gone = False
+    assert load.exchange("INP?") == b"\n"
+
+    sim.switch_off()
+    load.port.close()
+    sim.switch_on()
+    load.clock.sleep(2)
+    load.reopen()
+    assert load.read(0) == b""
+
+    load.port.write(b"*IDN?\n")
+    load.port.close()
+    load.clock.sleep(0.005)
+    load.reopen()
+    assert load.read(0) == b""
+    assert load.read(0.010) == IDN
+
+    load.port.close()
+    sim.power_cycle()
+    load.clock.sleep(0.5)
+    load.reopen()
+    assert load.read(0) == b""
+    assert load.read(1).startswith(b"enter rtos \n")
+    assert load.exchange("*IDN?") == IDN
+
+
 def test_a_trip_latches_and_only_inp_1_clears_it():
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
@@ -514,6 +596,12 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
     assert load.exchange("RES?") == b"100.00\n"
 
 
+def test_local_on_off_distinguishes_bench_and_manual():
+    rows = [row for row in SIM_ASSUMPTIONS if "On/Off" in row]
+    assert any("turns the input off" in row and "Settled on" in row for row in rows)
+    assert any("p. 17" in row and "Not yet settled" in row for row in rows)
+
+
 def test_panel_actions_are_logged_apart_from_server_writes():
     load = Load()
     sim = load.sim
@@ -556,6 +644,55 @@ def test_panel_actions_are_logged_apart_from_server_writes():
         "ON",
         "OFF",
     ]
+
+
+def test_panel_mode_and_setpoint_change_the_draw_and_trip_clear_leaves_it_off():
+    load = Load()
+    sim = load.sim
+    sim.set_source(5, 0.2, lead_ohms=0)
+    sim.panel_short()
+    sim.panel_set_mode("RES")
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "mode")
+    assert sim.mode == "CURR" and sim.short
+    sim.panel_commit_setpoint(0.2)
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "setpoint")
+    sim.panel_short()
+    load.send("SYST:REM", "FUNC RES", "RES 100", "FUNC CURR", "CURR 0.1", "INP 1")
+    sim.panel_set_mode("RES")
+    sim.panel_commit_setpoint(0.2)
+    assert load.exchange("FUNC?") == b"current\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+    load.send("SYST:LOC")
+
+    sim.panel_set_mode("RES")
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "mode", "RES")
+    load.clock.sleep(0.5)
+    sim.panel_shift_on_off()
+    assert load.exchange("MEAS:CURR?") == b"0.050\n"
+    sim.panel_shift_on_off()
+    sim.panel_edit_setpoint(50.004)
+    sim.panel_commit_setpoint(50.004)
+    assert sim.editing is None
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "setpoint", "RES 50.004")
+    load.clock.sleep(0.5)
+    sim.panel_shift_on_off()
+    assert load.exchange("RES?") == b"50.00\n"
+    assert load.exchange("MEAS:CURR?") == b"0.100\n"
+
+    load.send("VOLT:PROT 4")
+    assert sim.trip == "VOLT" and not sim.input_on
+    sim.panel_clear_trip()
+    assert sim.trip == "VOLT"
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "ignored", "clear_trip")
+    sim.panel_shift_on_off()
+    sim.panel_clear_trip()
+    assert sim.log[-1] == SimEvent(load.clock.now, "panel", "clear_trip", "")
+    assert sim.trip is None and not sim.input_on
+    sim.panel_shift_on_off()
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.exchange("INP?") == b"OFF\n"
 
 
 def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_off():
