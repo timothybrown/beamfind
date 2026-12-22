@@ -741,10 +741,13 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
      "max_amps": 0.11,
      "timer_s": 600.0,
      "notes": [
-       "The load draws 0.1 A.",
-       "The load turns its own input off within about half a second once it sees 5.5 V or 0.11 A, or more than 0.605 W. More can flow until then, so limit the source too.",
-       "While the input is on, this session may change the current without asking, up to 0.109 A.",
-       "Beamfind turns the input off after 600 s. It can do that only while Beamfind is running, the computer is awake and the USB link is up."
+       "Turn on the load with a 0.1 A target.",
+       "With the input on, this session may set up to 0.109 A without asking.",
+       "The load itself should shut off at 0.11 A or 5.5 V, or above 0.605 W.",
+       "Shutoff can take about half a second.",
+       "Current can go higher before then, so limit it at the source.",
+       "Beamfind tries to turn the input off after 600 s, including setup.",
+       "The input can stay on if Beamfind fails, the computer sleeps or USB disconnects."
      ]
    }
    ```
@@ -757,7 +760,7 @@ In `load_status`, a null reading wasn't read. A null `cover` means this session 
 
 **Turning the source off doesn't turn the load off.** The input stays on, and draws again as soon as the source comes back.
 
-**Preview with the source on.** Below 0.5 V, the preview finds no source and proposes the full bench limit for `max_volts`, and in `cr` and `cp` for `max_amps` too. The preview says so. The prompt doesn't.
+**Preview with the source on.** If the source reads below 0.5 V, the preview proposes the highest `max_volts` the bench limits allow, and in `cr` and `cp` the highest `max_amps` too. The preview's own notes mention `max_volts`. The prompt mentions neither.
 
 Beamfind won't turn the input on while SHORT or remote sense is on, while a test program is selected, or if it can't read one of them. Change them at the panel. SHORT has its own key on the OEL1520 we tested, though the manual describes SHIFT with 1 (OWON *OEL15/30/60 Series User Manual*, V1.0.5, p. 17). While SHORT is on, that load ignores a mode change, and Beamfind tells you so. **Don't press SHORT with the input on.** We haven't tested whether the load still shuts itself off then.
 
@@ -768,7 +771,7 @@ You approve a mode, a setting, the shutoff settings and a timer. The power limit
 | Mode | What the load does | What the session may change without asking |
 |---|---|---|
 | `cc` | Draws the set current | The current, up to 1 mA under `max_amps` |
-| `cv` | Pulls the source down toward the set voltage, and draws whatever current that takes | The voltage, from 0 to `max_volts` |
+| `cv` | Pulls a higher source voltage down toward the setting, and draws whatever current that takes | The voltage, from 0 to `max_volts` |
 | `cr` | Acts as a resistor, so a lower resistance draws more | The resistance, anywhere from 0.05 to 7,500 Ω |
 | `cp` | Draws the set power, so its current rises as the voltage falls | The power, up to the power limit |
 
