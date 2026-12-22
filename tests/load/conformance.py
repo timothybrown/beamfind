@@ -1143,13 +1143,18 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
         assert r.sent.count(command) == 1 and not r.sim.input_on
         r.tap.answers.clear()
     # An extra line after the input check could be the real input reply.
-    r.mark()
-    r.tap.answers[a.select["cc"]] = [a.on_reply]
-    uncertain = await r.tool("load_configure", mode="cc", setpoint=2)
-    assert uncertain.is_error and "load_status" in text(uncertain)
-    assert r.sent == [a.input, a.select["cc"], a.mode]
-    assert r.live == "unknown"
-    r.tap.answers.clear()
+    mode_sent = [a.input, a.select["cc"], a.mode]
+    for command, reply, value, sent, reason in (
+        (a.select["cc"], a.on_reply, 2, mode_sent, "load_status"),
+        (a.input, a.off_reply + a.on_reply, 2.001, [a.input], "2 A"),
+        (a.input, a.off_reply + a.on_reply, 2, [a.input], "An unexpected reply"),
+    ):
+        r.mark()
+        r.tap.answers[command] = [reply]
+        uncertain = await r.tool("load_configure", mode="cc", setpoint=value)
+        assert uncertain.is_error and reason in text(uncertain)
+        assert r.sent == sent and r.live == "unknown"
+        r.tap.answers.clear()
     r.mark()
     r.tap.after[a.set_value["cc"]] = a.lose_reply
     failed = await r.tool("load_configure", setpoint=2)

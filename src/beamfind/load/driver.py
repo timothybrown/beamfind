@@ -386,7 +386,9 @@ class LoadDriver(LoadHooks, Driver):
         return reasons
 
     def collect_errors(self, ctx: SequenceContext) -> list[str]:
-        messages, _ = self.read_messages(ctx)
+        messages, extra = self.read_messages(ctx)
+        if extra:
+            self._record(ctx, "unknown")
         return messages
 
     # A link that failed
@@ -921,7 +923,11 @@ class LoadDriver(LoadHooks, Driver):
                 )
             if self._heard_reply(ctx):
                 self._record(ctx, "unknown")
-                self._require_off("unknown")
+                raise ToolError(
+                    "An unexpected reply made the input reading uncertain."
+                    " No settings were sent.",
+                    next_step=check,
+                )
 
             if args.mode is not None:
                 self.set_mode(ctx, mode)
