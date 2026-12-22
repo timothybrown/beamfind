@@ -794,3 +794,27 @@ def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_
     assert load.exchange("POW?") == b"0.500\n"
     assert load.exchange("VOLT:PROT?") == b"4.000\n"
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,OFF,OFF\n"
+
+    load.send("VOLT:PROT 155", "FUNC CURR", "CURR 0.100", "INP 1")
+    load.clock.sleep(0.250)
+    load.send("CURR:PROT 0.05")
+    assert load.read(1) == b"CH1 Output_Fault_Code 8"
+    load.send("CURR:PROT 22", "INP 0", "FUNC VOLT", "VOLT 3", "FUNC POW", "POW 0.2")
+    load.send("FUNC RES", "RES 50", "CURR:LIM 20")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    load.sim.power_cycle()
+    assert load.read(2).endswith(b"OS_init_task(43): OS_init_task\n")
+    assert not load.sim.remote and load.sim.trip is None
+    load.send("SYST:REM")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.exchange("FUNC?") == b"resistance\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    assert load.exchange("VOLT?") == b"3.000\n"
+    assert load.exchange("POW?") == b"0.200\n"
+    assert load.exchange("RES?") == b"50.00\n"
+    assert load.exchange("CURR:LIM?") == b"20.000\n"
+    assert any(
+        "power cycle" in row and "OCP" in row and "Settled on" in row
+        for row in SIM_ASSUMPTIONS
+    )

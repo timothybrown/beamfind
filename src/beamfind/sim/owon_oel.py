@@ -112,11 +112,19 @@ SIM_ASSUMPTIONS: list[str] = [
         " while short is on." + _SETTLED
     ),
     (
-        "Mains off leaves the USB port up but silent. Power-up is local with input"
-        " off and no trip flags. Mode, setpoints, protection levels and CURR:LIM"
-        " survive. Nine LF lines arrive unasked in three bursts about 180 and 850 ms"
-        " apart." + _SETTLED
+        "Mains off leaves the USB port up but silent. At power-up nine LF lines"
+        " arrive unasked in three bursts about 180 and 850 ms apart." + _SETTLED
     ),
+    (
+        "After a power cycle the load is local with the input off. It keeps the"
+        " changed mode, all four setpoints (including inactive ones), protection"
+        " levels and CURR:LIM." + _SETTLED
+    ),
+    (
+        "A power cycle clears a latched OCP trip. The bench showed this once."
+        + _SETTLED
+    ),
+    ("Assume a power cycle also clears OVP and OPP." + _OPEN),
     (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
         " menus and edits. Panel levels work like serial levels." + _OPEN
