@@ -3102,7 +3102,7 @@ MUTANTS = (
         (
             (
                 _LOAD_DRIVER,
-                '        if (clears or unread) and ctx.authority.route != "prompt":\n',
+                "        if problem := shutoff_problem(sample.trip_flags):\n",
                 "        if False:\n",
             ),
         ),

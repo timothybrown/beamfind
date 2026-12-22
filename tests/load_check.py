@@ -53,10 +53,10 @@ The rules:
   after that call's synced intent, with no ``bench_safe`` since it was asked. Just
   before it the load holds the mode and setpoint asked for, SHORT off, and three trip
   levels, each above 0 and within the arguments, the limits in force and, for the
-  power, the volts times the amps. The setpoint is one those levels allow (L2). The
-  route is the prompt, or a standing grant that contains the levels and outlasts the
-  timer, with all three trip flags clear and read so in the same call. A trip level
-  goes out only after such an intent.
+  power, the volts times the amps. The setpoint is one those levels allow (L2). All
+  three trip flags are clear, and were read so in the same call. The route is the
+  prompt, or a standing grant that contains the levels and outlasts the timer. A trip
+  level goes out only after such an intent.
 - **L2** With the input on, no mode or trip level goes out, and a setpoint only under a
   cover that the writing session holds, while the input reads on: in amps under the
   current level, in volts or watts at most their level, in ohms within the models'
@@ -583,15 +583,15 @@ class _Checker:
                 problems.append(f"with the trip level in {field} at {level}")
         if not _allowed(mode, held, levels):
             problems.append(f"with {mode} at {held}, past the trip levels")
-        if call.route != "prompt" and (why := self._ungranted(call, levels, state)):
+        if state["flags"] or not call.untripped:
+            problems.append("with a trip flag set or not read")
+        if call.route != "prompt" and (why := self._ungranted(call, levels)):
             problems.append(why)
         call.turned_on = levels
         for problem in problems:
             self.find("L1", f"INP 1 went out {problem}")
 
-    def _ungranted(
-        self, call: _Call, levels: Mapping[str, Decimal], state: Mapping[str, Any]
-    ) -> str | None:
+    def _ungranted(self, call: _Call, levels: Mapping[str, Decimal]) -> str | None:
         grant = self._grant(call.grant_id, call.session)
         if call.route != "arming" or grant is None:
             return "with no approval in force"
@@ -600,8 +600,6 @@ class _Checker:
             return f"past its grant, at {_shown(levels)}"
         if call.deadline is None or call.deadline > grant["expires"]:
             return "with a timer that its grant doesn't outlast"
-        if state["flags"] or not call.untripped:
-            return "under a grant, with a trip flag set or not read"
         return None
 
     def _setting(self, command: str, state: Mapping[str, Any]) -> None:

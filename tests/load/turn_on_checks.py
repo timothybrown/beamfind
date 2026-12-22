@@ -51,11 +51,6 @@ def never_committed(r):
 GRANT = {"INPUT": {"volts": 6.0, "amps": 0.2}}
 
 
-async def _trip_under_a_short_grant(r):
-    await r.arm(6.0, 0.05, minutes=1.0)
-    r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
-
-
 @cases(
     cc={"asked": {"mode": "cc", "setpoint": 0.1}, "max_amps": 0.11},
     least_margin={"asked": {"mode": "cc", "setpoint": 0.005}, "max_amps": 0.015},
@@ -113,13 +108,6 @@ async def _trip_under_a_short_grant(r):
         "max_amps": 0.2,
         "explains": "The grant holds max_amps to 0.2 A",
     },
-    tripped_under_a_grant={
-        "asked": {"mode": "cc", "setpoint": 0.1, "timer_s": "none"},
-        "max_amps": 0.11,
-        "timer_s": "none",
-        "before": _trip_under_a_short_grant,
-        "explains": "Turning on needs the user's approval, even with a grant",
-    },
 )
 async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     r,
@@ -128,14 +116,10 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     *,
     source=5,
     max_volts=5.5,
-    timer_s=600,
-    before=None,
     explains="",
 ):
     a = r.adapter
     a.set_source(r.sim, source, 0.2)
-    if before is not None:
-        await before(r)
     r.mark()
     preview = await r.preview(**asked)
     assert preview["blocked"] == []
@@ -146,7 +130,7 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
         "setpoint": asked["setpoint"],
         "max_volts": max_volts,
         "max_amps": max_amps,
-        "timer_s": timer_s,
+        "timer_s": 600,
     }
     assert explains in " ".join(preview["notes"])
     assert changes(r) == [] and not a.is_remote(r.sim)
@@ -213,20 +197,42 @@ async def preview_names_what_stops_a_call_and_the_way_past_it(
         "change": lambda notes: [notes[0].replace("0.1", "0.01"), *notes[1:]],
         "names": "Turn on the load with a 0.1 A target.",
     },
-    out_of_date={
-        "change": list,
-        "names": "The load previously shut off for high current.",
-        "tripped": True,
-    },
+    for_another_timer={"change": list, "names": "after 60 s", "timer_s": 60},
 )
 async def input_on_refuses_notes_that_differ_naming_the_right_lines(
-    r, change, names, tripped=False
+    r, change, names, timer_s=600
 ):
     call = await r.arguments()
-    if tripped:
-        r.tap.answers[r.adapter.measure] = [r.adapter.trip_reply]
-    refused = await r.tool("load_input_on", **call | {"notes": change(call["notes"])})
+    changed = {"notes": change(call["notes"]), "timer_s": timer_s}
+    refused = await r.tool("load_input_on", **call | changed)
     assert refused.is_error and names in text(refused)
+    assert never_committed(r)
+
+
+SWITCH = "Switch it off and on at its power switch, then try again."
+
+
+@cases(
+    current={
+        "reply": "trip_reply",
+        "says": f"The load shut itself off for high current. {SWITCH}",
+    },
+    voltage_and_power={
+        "reply": "trips_reply",
+        "says": f"The load shut itself off for high voltage and high power. {SWITCH}",
+    },
+    unread={
+        "reply": "unread_flag",
+        "says": "Beamfind couldn't read whether the load had shut itself off. Try again.",
+    },
+)
+async def a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread(r, reply, says):
+    call = await r.arguments()  # from before the trip
+    r.tap.answers[r.adapter.measure] = [getattr(r.adapter, reply)]
+    preview = await r.preview(mode="cc", setpoint=0.1)
+    assert preview["arguments"] is None and preview["blocked"] == [says]
+    refused = await r.tool("load_input_on", **call)
+    assert refused.is_error and says in text(refused), text(refused)
     assert never_committed(r)
 
 
@@ -286,13 +292,8 @@ async def input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_en
         "held": (5.5, 0.11, 0.605),
     },
     the_shortest_timer={"asked": {"timer_s": 10}, "held": (5.5, 0.11, 0.605)},
-    an_unread_trip_flag={"asked": {}, "held": (5.5, 0.11, 0.605), "unread": True},
 )
-async def input_on_accepts_values_exactly_at_the_bounds(
-    r, asked, held, sent=None, unread=False
-):
-    if unread:
-        r.tap.answers[r.adapter.measure] = [r.adapter.unread_flag]
+async def input_on_accepts_values_exactly_at_the_bounds(r, asked, held, sent=None):
     if asked.get("setpoint", 0) is None:
         asked = {"setpoint": under(r, 0.11), "max_amps": 0.11}
     call = await r.arguments(**asked) | (sent or {})
@@ -860,23 +861,25 @@ async def the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover(r, end
     assert changes(r) == []
 
 
-async def the_trip_notice_follows_the_flags_and_only_a_prompted_input_on_clears_a_trip(
-    r,
-):
+async def the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled(r):
     await r.input_on(mode="cv", setpoint=4, max_amps=0.15)
     r.clock.sleep(2)  # the source gives up to 0.2 A, so the load trips
     status = (await r.tool("load_status")).structured_content
     assert status["input"] == "off" and status["trip_flags"]["ocp"]
-    assert any("reported high current (OCP)" in notice for notice in status["notices"])
-    assert not (await r.tool("load_input_off")).is_error
-    assert any("reported high current (OCP)" in notice for notice in r.state.notices)
-
-    call = await r.arguments()
-    assert any("Turning it on clears that warning" in n for n in call["notes"])
-    assert not (await r.tool("load_input_on", **call)).is_error
-    assert not any(
-        "reported high current (OCP)" in notice for notice in r.state.notices
+    assert (await r.tool("load_input_off")).structured_content["outputs"] == {
+        "INPUT": "off"
+    }
+    notice = (
+        "load last reported high current (OCP). Switch the load off and on at its power"
+        " switch before you turn its input on again."
     )
+    assert notice in status["notices"] and notice in r.state.notices
+    assert (await r.preview(mode="cc", setpoint=0.1))["arguments"] is None
+
+    r.adapter.restart(r.sim)
+    assert not (await r.tool("load_status")).is_error
+    assert not any("high current" in n for n in r.state.notices)
+    await r.input_on()
 
 
 async def status_shows_the_timer_and_only_the_callers_cover(r):
@@ -897,6 +900,7 @@ for _check in (
     preview_proposes_every_argument_at_the_loads_step_and_writes_nothing,
     preview_names_what_stops_a_call_and_the_way_past_it,
     input_on_refuses_notes_that_differ_naming_the_right_lines,
+    a_turn_on_is_refused_while_a_trip_flag_is_set_or_unread,
     input_on_refuses_an_envelope_past_the_limits_or_a_setpoint_past_the_envelope,
     input_on_accepts_values_exactly_at_the_bounds,
     input_on_refuses_while_short_remote_sense_or_a_test_program_reads_on,
@@ -911,7 +915,7 @@ for _check in (
     a_live_change_ends_the_cover_if_the_mode_a_level_short_or_remote_sense_moved,
     a_live_change_without_a_cover_or_to_another_mode_is_refused_naming_the_way,
     the_cover_ends_at_off_bench_safe_deadline_reconnect_or_takeover,
-    the_trip_notice_follows_the_flags_and_only_a_prompted_input_on_clears_a_trip,
+    the_trip_notice_and_the_refusal_stand_until_the_load_is_power_cycled,
     status_shows_the_timer_and_only_the_callers_cover,
 ):
     for _case, _inputs in getattr(_check, "cases", {"": {}}).items():

@@ -52,6 +52,7 @@ ADAPTER = Adapter(
     refused=b"ERR\n",
     switch_short=lambda sim: sim.panel_short(),
     trip_reply=b"5.000,0.100,0.500,OFF,ON,OFF\n",
+    trips_reply=b"5.000,0.000,0.000,ON,OFF,ON\n",
     clear_reply=b"5.000,0.000,0.000,OFF,OFF,OFF\n",
     unread_flag=b"5.000,0.000,0.000,OFF,?,OFF\n",
     zero_level=b"0.000\n",

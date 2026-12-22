@@ -190,9 +190,9 @@ class OwonOELFamily(LoadDriver):
     )
     instructions_paragraph = (
         "The load can keep drawing past its timer if Beamfind or the link stops. Stop it"
-        " with input_off, bench_safe or the panel. It can also shut itself off. Beamfind"
-        " clears a shutoff warning only at the input_on prompt. Taking control returns the"
-        " panel to its home screen and cancels an edit."
+        " with input_off, bench_safe or the panel. If it shut itself off, the user"
+        " switches it off and on at its power switch before input_on. Taking control"
+        " returns the panel to its home screen and cancels an edit."
     )
     # The panel's own lock (SHIFT, then On/Off) is the same state as remote.
     local_key = "Lock"
@@ -367,7 +367,8 @@ class OwonOELFamily(LoadDriver):
         ctx.send("input", {"state": 0})
 
     def send_on(self, ctx: SequenceContext) -> None:
-        """This also clears a latched trip (the bench)."""
+        """A load that shut itself off seldom takes this (the bench), so the class
+        refuses to send it then."""
         if ctx.op_id is None:
             raise Refused("The input is turned on only after the call's commit.")
         ctx.send("input", {"state": 1})

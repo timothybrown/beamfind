@@ -13,7 +13,7 @@ Nothing here talks to a load or knows a family's commands.
 """
 
 import time
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from decimal import Decimal
 from typing import Final
@@ -32,7 +32,7 @@ from beamfind.load.limits import (
     rating_problems,
     with_symbol,
 )
-from beamfind.load.types import Mode
+from beamfind.load.types import TRIPS, Mode
 
 # The timer a preview proposes when none is asked for.
 DEFAULT_TIMER_S: Final = 600
@@ -42,6 +42,11 @@ GRANT_SLACK_S: Final = 30
 # A source below this reads as no source: a level near zero would trip as it comes up.
 SOURCE_V: Final = Decimal("0.5")
 NO_VOLTAGE: Final = "The source's voltage couldn't be read."
+# What to do about a load that shut itself off: nothing sent to it is sure to clear
+# that.
+SWITCH_IT: Final = (
+    "Switch the load off and on at its power switch before you turn its input on again."
+)
 # The preview's margins: a tenth, and at least this much.
 _MARGIN: Final = Decimal("0.1")
 _MIN_MARGIN: Final = {"volts": Decimal("0.5"), "amps": Decimal("0.01")}
@@ -205,6 +210,25 @@ def high(flags: Collection[str]) -> str:
     return _listed([f"high {_HIGH[flag]}" for flag in flags])
 
 
+def trips_in(flags: Mapping[str, bool | None]) -> list[str]:
+    """The trip flags that read set."""
+    return [flag for flag, state in flags.items() if state]
+
+
+def shutoff_problem(flags: Mapping[str, bool | None]) -> str | None:
+    """Why these trip flags don't allow a turn-on, or None if all three read clear. A
+    turn-on seldom clears a trip but it can, so a flag that wasn't read is refused
+    too: a load that shut itself off never starts again unseen."""
+    if tripped := trips_in(flags):
+        return (
+            f"The load shut itself off for {high(tripped)}. Switch it off and on at its"
+            " power switch, then try again."
+        )
+    if any(flags.get(flag) is None for flag in TRIPS):
+        return "Beamfind couldn't read whether the load had shut itself off. Try again."
+    return None
+
+
 def _shuts_off(levels: Levels, at_level: Collection[str]) -> str:
     """What makes the load shut off: reaching a setting, or only passing it."""
     reached, passed = [], []
@@ -250,26 +274,6 @@ def _turns_on(mode: Mode, setpoint: float) -> str:
     }[mode]
 
 
-def _warnings(tripped: Collection[str], unread: Collection[str]) -> list[str]:
-    """What turning on would clear: only the user's own approval does that."""
-    notes = []
-    if tripped:
-        those = "that warning" if len(tripped) == 1 else "those warnings"
-        notes += [
-            f"The load previously shut off for {high(tripped)}.",
-            f"Turning it on clears {those}.",
-        ]
-    if unread:
-        names = _listed([f"high-{_HIGH[flag]}" for flag in unread])
-        one = len(unread) == 1
-        those = "that warning if" if one else "any of those warnings that are"
-        notes += [
-            f"Beamfind couldn't read the {names} warning{'' if one else 's'}.",
-            f"Turning the input on clears {those} present.",
-        ]
-    return notes
-
-
 def _may_set(mode: Mode, allowed: tuple[float, float]) -> list[str]:
     """What the session may change while the input is on. In cv and cr the setting
     doesn't bound the current, so a second note says what can."""
@@ -307,8 +311,6 @@ def input_on_notes(
     timer_s: float | str,
     *,
     allowed: tuple[float, float],
-    tripped: Collection[str],
-    unread: Collection[str],
     trip_time: str,
     at_level: Collection[str],
 ) -> list[str]:
@@ -316,7 +318,6 @@ def input_on_notes(
     first. ``allowed`` is what a live change is checked against."""
     return [
         _turns_on(mode, setpoint),
-        *_warnings(tripped, unread),
         *_may_set(mode, allowed),
         _shuts_off(levels, at_level),
         f"Shutoff can take {trip_time}.",

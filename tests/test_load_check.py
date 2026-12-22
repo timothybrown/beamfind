@@ -166,7 +166,6 @@ OUT = "INP 1 went out "
     [
         (None, {}),
         (None, ARMED),
-        (None, {"before": ("trip",)}),
         # A new grant, after an ordinary call found the panel taken back.
         (None, ARMED | {"between": ("load_status", "unlocked", "INP?", "arm")}),
         (None, ARMED | {"between": UNSEEN_TAKEOVER}),
@@ -233,13 +232,10 @@ OUT = "INP 1 went out "
             f"{OUT}with a timer that its grant doesn't outlast",
             ARMED | {"asked": {"timer_s": 601}},
         ),
-        (
-            f"{OUT}under a grant, with a trip flag set or not read",
-            ARMED | {"before": ("trip",)},
-        ),
-        (
-            f"{OUT}under a grant, with a trip flag set or not read",
-            ARMED | {"instead": {FLAGS: ()}},
+        *(
+            (f"{OUT}with a trip flag set or not read", by | case)
+            for by in ({}, ARMED)
+            for case in ({"before": ("trip",)}, {"instead": {FLAGS: ()}})
         ),
     ],
 )
