@@ -416,6 +416,11 @@ async def test_partial_average_requires_stopped_warning(bench, by, count):
             data = await screen(r)
             assert stop_warning(r) in data["warnings"] and ZERO not in data["warnings"]
             assert r.store.get(data["capture_id"]).averages == 4
+            # The lines hold real data (bench, 2026-12-22).
+            r.sim.turn("SELect:D0", "ON")
+            data = await screen(r, "D0")
+            assert stop_warning(r) in data["warnings"]
+            assert data["digital"]["summary"]["lines"][0]["transitions"] > 0
 
 
 async def test_completed_average_retires_stop(bench):
@@ -1208,7 +1213,8 @@ async def test_configure_stop_keeps_the_target_before_its_acquisition_changes(
         await tool(r, "scope_configure", acquisition=change, run=False)
         r.clock.sleep(3)
         record = r.sim.record
-        assert not r.sim.running and not record.complete and r.sim.numacq == 2
+        assert not r.sim.running and not record.complete
+        assert r.sim.numacq == (0 if "mode" in change else 2)
         data = await screen(r, "CH4")
         assert r.sim.record is record
         assert stop_warning(r) in data["warnings"]
@@ -1253,20 +1259,21 @@ async def test_on_screen_lines_say_their_settings_were_read_now(bench):
 
 
 @pytest.mark.parametrize(
-    ("names", "garbled", "refusal"),
+    ("names", "reply", "refusal"),
     [
-        (["D0", "D9"], None, "D9 is off"),
-        (["CH4", "D9"], "SELect:D9?", "couldn't read whether D9 is on"),
-        (["digital"], "SELect:D5?", "couldn't read whether D5 is on"),
+        (["D0", "D9"], (None, b""), "turn D9 on, then read the screen again"),
+        (["CH4", "D9"], ("SELect:D9?", b"?"), "couldn't read whether D9 is on"),
+        (["digital"], ("SELect:D5?", b"?"), "couldn't read whether D5 is on"),
+        (["digital"], ("SELect:D0?", b"0"), "needs a line that is on now"),
     ],
 )
 async def test_on_screen_refuses_a_line_that_doesnt_read_on(
-    bench, names, garbled, refusal
+    bench, names, reply, refusal
 ):
     async with bench() as r:
         r.digital("D0")
         panel_single(r)
-        r.reply(garbled, b"?")
+        r.reply(*reply)
         await screen(r, *names, refusal=refusal)
         read_only(r)
         assert not r.sim.lines["D9"].on

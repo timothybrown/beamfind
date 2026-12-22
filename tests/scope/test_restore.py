@@ -1182,6 +1182,7 @@ async def test_digital_restore_changes_in_both_directions(bench):
         edge = await snapshot(client)
         sim.trigger_type = "LOG"
         sim.logic_inputs["D11"] = "LOW"
+        sim.logic_when = "LESST"
         sim.lines["D11"].on = True
         sim.lines["D11"].label = "data"
         sim.turn("D8:THRE", "2")
@@ -1197,12 +1198,13 @@ async def test_digital_restore_changes_in_both_directions(bench):
             assert edge_side["trigger.pattern"] == DOESNT_APPLY
             assert fields["trigger.type"] == "pattern"
             assert fields["trigger.pattern"] == "D11=low"
-            assert fields["trigger.when"] == "true"
+            assert fields["trigger.when"] == "shorter_than 8e-09"
             assert fields["D11.enabled"] is True and fields["D11.label"] == "data"
             assert fields["D11.threshold_v"] == 2
             assert "trigger.clock" not in fields
             assert not any("clock source" in n for n in out["notes"])
-        assert any("hasn't yet been seen to fire" in n for n in second["notes"])
+        for out, warned in ((first, False), (second, True)):
+            assert warned == any("yet been seen to fire" in n for n in out["notes"])
 
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])

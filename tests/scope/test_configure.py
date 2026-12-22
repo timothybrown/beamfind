@@ -1665,7 +1665,7 @@ async def test_dpo_refuses_to_record_digital_lines(bench, tool, source):
 LOGIC = "TRIGger:A:LOGIc:"
 LOGIC_START = ["TRIGger:A:TYPe LOGIC", LOGIC + "CLAss LOGIC", LOGIC + "FUNCtion AND"]
 NO_CLOCK = LOGIC + "INPut:CLOCk:SOUrce NONE"
-UNVERIFIED = "this trigger type hasn't yet been seen to fire on this scope"
+UNVERIFIED = 'a "shorter_than" trigger hasn\'t yet been seen to fire on this scope'
 
 
 def logic_inputs(low):
@@ -1686,7 +1686,7 @@ async def test_logic_pattern_then_state(bench):
             LOGIC + "PATtern:DELTatime 2.000000E-04",
             NO_CLOCK,
         ]
-        assert UNVERIFIED in result["notes"]
+        assert result.get("notes", []) == []
         assert result["trigger"] == {
             key: {"requested": val, "accepted": val}
             for key, val in {
@@ -1705,7 +1705,7 @@ async def test_logic_pattern_then_state(bench):
             LOGIC + "INPut:CLOCk:EDGE FALL",
             LOGIC + "INPut:CLOCk:SOUrce D8",
         ]
-        assert UNVERIFIED in result["notes"]
+        assert result.get("notes", []) == []
         assert result["trigger"] == {
             key: {"requested": val, "accepted": val}
             for key, val in {
@@ -1800,9 +1800,7 @@ LOGIC_TIMES = {
         pytest.param(
             PATTERN, "longer_than", 0.0002, b"200.1000E-6\n", 0.0002001, id="step"
         ),
-        pytest.param(
-            PATTERN, "longer_than", 25e-9, b"24.0000E-9\n", 24e-9, id="ns-step"
-        ),
+        pytest.param(PATTERN, "longer_than", 25e-9, None, 25e-9, id="ns"),
         pytest.param(PATTERN, "shorter_than", 2e-9, None, 2e-9, id="shortest"),
         pytest.param(PATTERN, "shorter_than", 4, None, 4, id="longest"),
         pytest.param(
@@ -1813,7 +1811,7 @@ LOGIC_TIMES = {
             PATTERN, "holdoff", 0.0002, b"199.9000E-6\n", 0.0001999, id="holdoff-step"
         ),
         pytest.param(
-            STATE, "holdoff", 25e-9, b"27.0000E-9\n", 27e-9, id="holdoff-ns-step"
+            STATE, "holdoff", 25e-9, b"24.0000E-9\n", 24e-9, id="holdoff-ns-step"
         ),
     ],
 )
@@ -1836,6 +1834,7 @@ async def test_rounded_logic_time_is_accepted_with_a_note(
             }
         out = await configure(client, trigger=trigger | change, run=True)
         assert sim.running
+        assert (UNVERIFIED in out["notes"]) == (kind == "shorter_than")
         assert out["trigger"][setting] == pair
         notes = [n for n in out["notes"] if "read back as" in n]
         assert len(notes) == (accepted != seconds)
@@ -1844,10 +1843,15 @@ async def test_rounded_logic_time_is_accepted_with_a_note(
             assert str(accepted) in note and str(seconds) in note
 
 
-@pytest.mark.parametrize("kind", ["longer_than", "holdoff"])
 @pytest.mark.parametrize(
-    ("seconds", "reply", "read"),
-    [(0.0002, b"5.0000E-3\n", "0.005"), (25e-9, b"28.0000E-9\n", "2.8e-08")],
+    ("kind", "seconds", "reply", "read"),
+    [
+        ("longer_than", 0.0002, b"5.0000E-3\n", "0.005"),
+        ("longer_than", 25e-9, b"27.0000E-9\n", "2.7e-08"),
+        ("holdoff", 0.0002, b"5.0000E-3\n", "0.005"),
+        # A whole step off. The scope's own rounding is always less.
+        ("holdoff", 25e-9, b"29.0000E-9\n", "2.9e-08"),
+    ],
 )
 async def test_wrong_logic_time_is_refused_before_run(
     bench, kind, seconds, reply, read

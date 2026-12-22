@@ -159,6 +159,7 @@ MAX_SAMPLE_RATE = 1e9  # caps the 1.25x record at fast timebases (Record length)
 TIME_SCALE_RANGE = (2e-9, 100.0)  # s/div (p. 2-170)
 VOLTS_RANGE = (2e-3, 5.0)  # V/div at 1x (5 V: bench 2026-12-09; 2 mV: 12:52Z)
 HOLDOFF_RANGE = (20e-9, 8.0)  # p. 2-315
+HOLDOFF_STEP_NS = 4  # 25 ns read 24, and 125 read 124 (bench 2026-12-22)
 POSITION_RANGE = (-4.0, 4.0)  # divisions (p. 2-103)
 # Digitizing levels a division, by the data width (8 bits: 25; 16 bits: 6400): the
 # bench's YMUlt is the scale over these, and its YOFf the position times them.
@@ -288,7 +289,8 @@ SIM_ASSUMPTIONS: list[str] = [
         " All sixteen halved both numbers there. Slower settings matched the"
         " longer analog lengths. Both digital queries gave NR3. Infer the same"
         " halving whenever both pods have any line on at the 1 GS/s ceiling,"
-        " otherwise keep the full length. No half record was fetched. "
+        " otherwise keep the full length. On 2026-12-22 a half record came: 500000"
+        " samples beside a channel's 1000000. "
         "Not yet settled on the bench."
     ),
     (
@@ -301,8 +303,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " D0 and D8 appear at bits 0 and 8 even with their pod off. D8 alone"
         " enabled also worked. Edge Singles completed on D0 and D8. Every"
         " acquisition records all sixteen lines, on or off. With D0 turned on"
-        " only after the record, the transfer gave that record's D0 and"
-        " interval, and the signals of D7, D8 and D15, which were still off. "
+        " only after the record, with time/div unchanged since, the transfer gave"
+        " that record's D0 and interval, and the signals of D7, D8 and D15, which"
+        " were still off. 1250000 samples took 7.5 s. An averaged channel read"
+        " first, then D0, went well. "
         "Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
     (
@@ -325,7 +329,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " Leave bits 16 to 31 zero, including the unmodelled analog logic bits."
         " Use distinct 0 to 3.3 V square waves or scripted voltages. High means"
         " strictly above threshold. Assume either edge triggers at its sample,"
-        " even if hidden, with no skew. Assume a digital edge Single in Auto"
+        " even if hidden, with no skew. On 2026-12-22 edges came 2 to 4 ns before"
+        " the trigger, and D0 trailed the same signal on a channel by 8 ns."
+        " Assume a digital edge Single in Auto"
         " still waits at slow timebases instead of rolling. Changing to or from"
         " a digital edge source follows the level restart and count rules."
         " Sample zero is READY for a script and point zero for acquire()."
@@ -334,7 +340,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " not check digital alignment under force."
         " Centre the digital span using its own interval and the same delay or"
         " trigger position. Use the last displayed acquisition, also in Average,"
-        " zeros if absent or interrupted, and the usual slicing and byte pacing. "
+        " zeros if absent or interrupted, and the usual slicing and byte pacing."
+        " An Average cut partway has real data in its lines (2026-12-22, cut at 4"
+        " of 16 and read after a change to Sample). Assume it is the last whole"
+        " acquisition's. Assume that a line turned on after the record answers"
+        " with the record's own interval and start even if time/div was changed"
+        " since, by hand or by a restore. An analog channel answers with its"
+        " settings now (2026-12-13). To check, take a Single with every line off,"
+        " change time/div, turn D0 on and compare XINCR with the record's. "
         "Not yet settled on the bench."
     ),
     (
@@ -404,9 +417,10 @@ SIM_ASSUMPTIONS: list[str] = [
         " even for writes appended to a restore. The bench never sent the aliases"
         " separately. For analog-only setups with default lines omit the"
         " redundant SETH group to keep :SET out of the text. The bench included"
-        " it even then. The bench never sent SET? with the data source on DIGital,"
-        " nor replayed a setup that holds it. Assume both go as with a channel."
-        " Check by doing both after a digital transfer. "
+        " it even then. On 2026-12-22 SET? with the data source on DIGital went as"
+        " with a channel, with lines on and off. A setup that holds DIGital hasn't been"
+        " replayed. Assume that goes as with a channel too. Check by"
+        " replaying one. "
         "Not yet settled on the bench."
     ),
     (
@@ -624,9 +638,11 @@ SIM_ASSUMPTIONS: list[str] = [
         "Stopped changes: while stopped, the trigger mode, the slope, a channel"
         " turned on, V/div and time/div each zero NUMACq a moment after the write"
         " (one read straight after a V/div change still showed 1), and the scope"
-        " stays stopped with its record; a fetch, the DATa writes and HEADer OFF"
+        " stays stopped with its record. A change of acquisition mode zeroes it"
+        " within about a second, and a sooner read still shows the old count."
+        " A fetch, the DATa writes and HEADer OFF"
         " leave the count alone, and a restore keeps it. Settled on the bench"
-        " (2026-12-13 12:53Z, 13:29Z and 13:30Z)."
+        " (2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22)."
     ),
     (
         "Stop in READY: both Singles left NUMACq 0 and only COMPOSITE_YT."
@@ -710,19 +726,32 @@ SIM_ASSUMPTIONS: list[str] = [
         "Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON"
         " or D8 and edge RIS, conditions TRU, MORET and LESST. DELT, LESSL and"
         " MOREL read together, initially 8 ns. The bench saw 1 ns become 2 ns,"
-        " 20 s become 4 s, both silently, and 70 ns hold, unlike the 39.6 ns"
-        " to 10 s range in Prog p. 2-322. On 2026-12-21 no logic Single fired. D8"
-        " still read HIGH once made the clock, and X written to it then, with the"
-        " trigger on edge, took. On 2026-12-22 LOW written to D8 as the clock was"
-        " ignored without an event and read X. A saved state trigger, whose clock"
-        " comes before D8 X, came back with its clock."
+        " 20 s become 4 s, both silently, and 11, 25, 70 and 125 ns hold, unlike"
+        " the 39.6 ns to 10 s range in Prog p. 2-322. The holdoff has 4 ns steps:"
+        " 25 ns read 24, and 125 read 124. D8 still read HIGH once made the clock,"
+        " and X written to it then, with the trigger on edge, took. LOW written to"
+        " D8 as the clock brought no event. The bench read D8 only after clearing"
+        " the clock, and it read X, so two rules fit: the write is ignored while D8"
+        " is the clock, or D8 becomes X as the clock clears. A saved state trigger,"
+        " whose clock comes before D8 X, came back exactly, its clock included."
         " Settled on the bench (2026-12-21 and 2026-12-22)."
     ),
     (
-        "Logic triggering: on 2026-12-21 the scope waited at READY without"
-        " the needed signal. Never infer a match. Suppress roll and Auto."
-        " Only script_logic_trigger supplies a logic event, once at the named"
-        " sample from READY. Prog p. 2-294 describes force in READY for any"
+        "Logic firing: a pattern that is TRUe fires as it starts (D8 fell 4 ns before"
+        " the trigger), and a state trigger at the clock's edge (2 ns before), with"
+        " the pattern line low. MOREThan fires when the pattern ends, if it lasted"
+        " longer than the limit, not when the limit passes: with 200 us, D8 rose 2 ns"
+        " before the trigger. With a limit longer than the pattern ever lasted, it"
+        " never fired."
+        " Settled on the bench (2026-12-22)."
+    ),
+    (
+        "Logic triggering: never infer a match. Suppress roll and Auto."
+        " Only script_logic_trigger supplies a logic event, once, as a match that"
+        " starts at the named sample from READY. With MOREThan the lines' own"
+        " signals say when it ends. LESSThan was accepted but hasn't been seen to"
+        " fire. Assume it fires at the named sample."
+        " Prog p. 2-294 describes force in READY for any"
         " trigger type and says it is ignored otherwise. The bench saw an edge"
         " force latch in ARMED on 2026-12-13. Assume remote and panel forces"
         " under logic act just as for edges, including that latch. A force"
@@ -730,13 +759,14 @@ SIM_ASSUMPTIONS: list[str] = [
         " Assume LOW, FALL and any digital clock (Prog pp. 2-320 to"
         " 2-321), analog inputs X only, and one time clamped to 2 ns through"
         " 4 s. Setting the clock line's input at the panel clears the clock (user"
-        " manual p. 68). Assume any remote write of it leaves it X and the clock"
-        " set. Check by storing HIGH on D8, making it the clock, writing LOW and"
-        " reading both back. Treat changes, and writes so ignored, as level writes"
+        " manual p. 68). Assume any remote write of it reads X at once and"
+        " leaves the clock set. Check by storing HIGH on D8, making it the clock,"
+        " writing LOW and reading both back. Treat changes, and such"
+        " writes, as level writes"
         " for restarts and counting. Keep the existing edge timings"
         " for fills and counts. A pending script lasts until it fires or is replaced."
-        " The steps of the time limit and of the holdoff aren't known, so apply none"
-        " and keep a time as sent. Check by setting each to 25 ns and reading it back. "
+        " Assume that the holdoff rounds down, at any length, and that the time limit"
+        " has no step. Check with a holdoff of 27 ns and with limits of several us. "
         "Not yet settled on the bench."
     ),
     (
@@ -746,8 +776,12 @@ SIM_ASSUMPTIONS: list[str] = [
         " change during a run starts the run over. On 2026-12-19 a waiting"
         " panel Single at 1 s/div restarted on Sample to Average and NUMAVG"
         " 4 to 8. Both showed stale READY, ARMED, then READY with count 0."
-        " Assume every such write restarts a waiting Single. Check identical"
-        " writes in each phase. Model restarts with the count zeroing 1.0 s later"
+        " Assume every such write restarts a waiting Single, and a new mode any run."
+        " Once on 2026-12-22, after Sample to Average in a run triggered twice a"
+        " second, the count stayed 0 and the trigger READY for over 4 s. The sim"
+        " doesn't do that. Assume the same mode again leaves a stopped count alone."
+        " Check identical writes in each phase."
+        " Model restarts with the count zeroing 1.0 s later"
         " and the previous state showing again for 1.4 s; a RUN while running and a"
         " panel Single do the same, with the count zeroing 0.46 s later. Since"
         " gain preserves input settings (2026-12-19), conservatively count any"
@@ -762,7 +796,8 @@ SIM_ASSUMPTIONS: list[str] = [
         "Stops and runs: a continuous run keeps its last complete trace and"
         " count (2026-12-19, Normal at 1 s/div, stopped halfway through the"
         " next acquisition with 125000 valid points and count 3). Assume all"
-        " -128 for a Single stopped during a fill or partway through Average,"
+        " -128 for a channel in a Single stopped during a fill or partway through"
+        " Average,"
         " the incomplete READY case"
         " or a stop with no previous trace. A run starting brings a"
         " count still to come forward so it lands before the run's zeroing, a"
@@ -773,6 +808,9 @@ SIM_ASSUMPTIONS: list[str] = [
         " TRIG, or AUTO after one the scope triggered itself, continuous runs"
         " included. Check by stopping during each fill with and without a"
         " prior trace, reading the whole record and polling the count."
+        " On 2026-12-22 the scope offered only COMPOSITE_YT for a channel of an"
+        " Average cut at 4 of 16. The sim doesn't do that in Average: it still offers"
+        " SINGULAR_YT there."
         " Not yet settled on the bench."
     ),
     (
@@ -989,8 +1027,8 @@ class Acquisition:
     it ended (``end_t``); whether a force triggered it (``forced``, by
     ``force_origin``: ``remote`` or ``panel``); whether nothing did
     (``untriggered``: rolling, or Auto triggering itself); whether it ran to its
-    end (``complete``; one cut short by a stop holds only -128 codes); what started
-    its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
+    end (``complete``; one cut short by a stop holds only -128 codes, though the
+    lines of an Average cut partway hold data); what started its run (``origin``: ``remote``, ``panel``, or ``test`` for ``acquire()``); and
     the analog channels that were on. On an MSO, ``digital`` holds all sixteen
     lines, on or off.
 
@@ -1627,7 +1665,9 @@ class SimMSO2000(SimDevice):
             self.digital_signals[name] = DigitalSignal(steps=changes)
 
     def script_logic_trigger(self, sample: int) -> None:
-        """Fire once at this digital sample after READY, regardless of pattern."""
+        """Fire once for a match that starts at this digital sample after READY, even
+        if the lines don't match there. With "longer than" the scope triggers where
+        the lines then leave the pattern, if it lasted longer than the limit."""
         if not isinstance(sample, int) or sample < 0:
             raise ValueError("expected a nonnegative digital sample index")
         with self._mutex:
@@ -1806,7 +1846,12 @@ class SimMSO2000(SimDevice):
             if self._logic_sample is None:
                 return None
             assert run.ready_t is not None
-            return run.ready_t + self._logic_sample * self._digital_grid()[1]
+            sample = self._logic_sample
+            if self.logic_when == "MORET" and self.logic_clock == "NON":
+                sample = self._pattern_end(sample)
+            if sample is None:
+                return None
+            return run.ready_t + sample * self._digital_grid()[1]
         if self.trigger_type != "EDG":
             return None
         source = self.trigger_source
@@ -1838,6 +1883,21 @@ class SimMSO2000(SimDevice):
         f = signal.freq_hz
         t = (math.ceil(after * f - phase) + phase) / f
         return t if t > after else t + 1 / f
+
+    def _pattern_end(self, start: int) -> int | None:
+        """The sample where the lines leave the pattern that starts at ``start``, or
+        None if they never do or it lasted no longer than the limit."""
+        ends = [
+            self.digital_signals[name].edge(
+                start + 1, self.lines[name].threshold, rising=value == "LOW"
+            )
+            for name, value in self.logic_inputs.items()
+            if value != "X"
+        ]
+        end = min((e for e in ends if e is not None), default=None)
+        if end is None or (end - start) * self._digital_grid()[1] <= self.logic_time:
+            return None
+        return end
 
     def _complete(self, run: _Acquiring, t: float) -> None:
         self._record_run(run, t, complete=True)
@@ -1905,9 +1965,15 @@ class SimMSO2000(SimDevice):
         keep = not run.single or (ready and self.keep_ready_record)
         # Record the interruption in the acquisition history even when the
         # interrupted acquisition never reaches the display or WAVFrm?.
+        last = self._acquisitions[-1] if self._acquisitions else None
         record = self._record_run(
             run, now, complete=False, displayed=not keep or self._record is None
         )
+        if run.single and run.done and last is not None and last.digital is not None:
+            # An Average cut partway: its lines hold real data (bench 2026-12-22),
+            # taken to be its last whole acquisition's.
+            record.digital = last.digital
+            record.codes["DIG"] = last.digital.codes()
         self._stopped_ready = ready
         self._halt(run, now)
         self._log("stop", origin=origin, record=record.id)
@@ -2644,8 +2710,12 @@ class SimMSO2000(SimDevice):
         return self.stop_after
 
     def _set_acq_mode(self, call: Call) -> None:
+        previous = self.acq_mode
         self.acq_mode = call.keyword("SAMple", "AVErage")
-        self._restart_waiting_single()
+        if self.acq_mode != previous:
+            self._setting_changed()
+        else:
+            self._restart_waiting_single()
 
     def _acq_mode(self, call: Call) -> str:
         call.none()
@@ -2729,7 +2799,9 @@ class SimMSO2000(SimDevice):
 
     def _set_holdoff(self, call: Call) -> None:
         low, high = HOLDOFF_RANGE
-        self.holdoff = min(max(call.number(), low), high)
+        # Rounded down. The small addition keeps a whole step whole in floating point.
+        steps = math.floor(call.number() * 1e9 / HOLDOFF_STEP_NS + 1e-6)
+        self.holdoff = min(max(steps * HOLDOFF_STEP_NS / 1e9, low), high)
 
     def _holdoff(self, call: Call) -> str:
         call.none()
@@ -2774,7 +2846,7 @@ class SimMSO2000(SimDevice):
             if self._actor == "panel":
                 self.logic_clock = "NON"  # user manual p. 68
             else:
-                value = "X"  # bench, 2026-12-21 and 2026-12-22
+                value = "X"  # a guess at when (SIM_ASSUMPTIONS, Logic triggering)
         self.logic_inputs[call.line] = value
         self._setting_changed()
 
