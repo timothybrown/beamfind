@@ -16,7 +16,8 @@ environment and the home folder name none of them.
 
 **The folder goes when the demo ends.** Claude Code gives a server half a second to
 stop, so a stop waits only ``DRAIN_S`` for a running call. The folder is locked while
-its demo runs. The next demo removes any that a crash left (``clear_leftovers``).
+its demo runs and holds a ``MARKER`` file, so that nobody else's folder is taken for
+a demo's. The next demo removes any that a crash left (``clear_leftovers``).
 
 **The wires** (``_Wires``) carry one simulated instrument's output to another's input
 through the simulators' own settings for what is connected to them:
@@ -52,6 +53,7 @@ log = logging.getLogger(__name__)
 
 PREFIX = "beamfind-demo-"
 SOCKET = "mcp.sock"
+MARKER = ".made-by-beamfind-demo"
 # A Unix socket's path on macOS: 104 bytes with its closing zero.
 SOCKET_PATH_MAX = 103
 # A folder younger than this may belong to a demo that hasn't locked it yet.
@@ -172,6 +174,7 @@ def run() -> int:
     lock = os.open(folder, os.O_RDONLY)
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        (folder / MARKER).touch()
         return _serve(folder, caught)
     finally:
         # The event loop put the default handlers back. Nothing stops the clean-up.
@@ -189,14 +192,16 @@ def _place() -> Path:
 
 
 def clear_leftovers(place: Path) -> None:
-    """Remove the folders of demos that were killed: this account's, not new, and not
-    locked by a running demo. What can't be checked or removed stays."""
+    """Remove the folders of demos that were killed: this account's, with a demo's
+    marker, not new, and not locked by a running demo. What can't be checked or
+    removed stays."""
     for folder in place.glob(f"{PREFIX}*"):
         with suppress(OSError):
             found = folder.lstat()
             if (
                 not stat.S_ISDIR(found.st_mode)
                 or found.st_uid != os.getuid()
+                or not (folder / MARKER).is_file()
                 or time.time() - found.st_mtime < NEW_S
             ):
                 continue

@@ -73,16 +73,18 @@ async def test_two_demos_beside_a_real_installation(tmp_path, short_socket_path)
 
 
 def test_a_new_demo_clears_only_what_a_crash_left(tmp_path):
-    """A running demo's folder, one just made and anything else stay."""
-    crashed, running, new, other, link = (
+    """A running demo's folder, one just made, a person's own and anything else stay."""
+    crashed, running, new, person, other, link = (
         tmp_path / name
-        for name in (*(demo.PREFIX + end for end in "abc"), "other", demo.PREFIX + "d")
+        for name in (*(demo.PREFIX + end for end in "abcd"), "other", demo.PREFIX + "e")
     )
-    for folder in (crashed, running, new, other):
+    for folder in (crashed, running, new, person, other):
         (folder / "state").mkdir(parents=True)
+        if folder != person:
+            (folder / demo.MARKER).touch()
     link.symlink_to(other)
     past = time.time() - 60
-    for folder in (crashed, running, other):
+    for folder in (crashed, running, person, other):
         os.utime(folder, (past, past))
     holder = os.open(running, os.O_RDONLY)
     try:
@@ -90,6 +92,6 @@ def test_a_new_demo_clears_only_what_a_crash_left(tmp_path):
         demo.clear_leftovers(tmp_path)
     finally:
         os.close(holder)
-    assert set(tmp_path.iterdir()) == {running, new, other, link}
+    assert set(tmp_path.iterdir()) == {running, new, person, other, link}
     assert (other / "state").is_dir()
     shutil.rmtree(running)
