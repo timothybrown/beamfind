@@ -439,6 +439,7 @@ _USBTMC = "src/beamfind/transports/usbtmc.py"
 _CAPTURE = "src/beamfind/scope/capture.py"
 _SCOPE_DRIVER = "src/beamfind/scope/driver.py"
 _WATCH = "src/beamfind/scope/watch.py"
+_INCIDENT = "src/beamfind/scope/incident.py"
 _DISCOVERY = "src/beamfind/transports/discovery.py"
 _JOURNAL = "src/beamfind/journal.py"
 _GUARDS = "tests/scope/test_safety_guards.py"
@@ -447,10 +448,8 @@ _SCOPE_WRAP = (
     "        if isinstance(driver, ScopeDriver):\n"
     "            opener = _without_class_requests(opener, name, self._fail_closed)\n"
 )
-_ONLY_USBTMC = (
-    "        if type(inner) is not UsbtmcTransport:\n            self._refuse(\n"
-)
-_BAR_INNER = "        inner.bar_class_requests(why)\n"
+_ONLY_USBTMC = "        if type(transport) is not UsbtmcTransport:\n"
+_BAR = "        transport.bar_class_requests(why, refused)\n"
 _KNOWN_PORTS = "    return kind is FdKernelPort or kind is SimKernelPort\n"
 _FOREIGN = (
     f"{_SCOPE_TESTS}::test_a_scope_fails_closed_on_a_transport_the_guard_cannot_bar"
@@ -1133,11 +1132,11 @@ MUTANTS = (
         " polls its status byte for each reply",
         None,
         (
-            (_USBTMC, _ONLY_USBTMC, "        if False:\n            self._refuse(\n"),
+            (_APP, _ONLY_USBTMC, "        if False:\n"),
             (
-                _USBTMC,
-                _BAR_INNER,
-                "        if type(inner) is UsbtmcTransport:\n    " + _BAR_INNER,
+                _APP,
+                _BAR,
+                "        if type(transport) is UsbtmcTransport:\n    " + _BAR,
             ),
         ),
         (f"{_FOREIGN}[clearing_adapter]", f"{_FOREIGN}[polling_adapter]"),
@@ -2416,12 +2415,12 @@ MUTANTS = (
         (
             (
                 _DISCOVERY,
-                'if problem is not None:\n            raise DiscoveryError(\n                f"refused to re-authorize',
-                'if False:\n            raise DiscoveryError(\n                f"refused to re-authorize',
+                'directory = _checked_directory(device, sysfs_root, "re-authorize")',
+                "directory = _usb_directory(sysfs_root, device)",
             ),
         ),
         tests=(f"{_GUARDS}::test_identity_before_deauthorization",),
-        expect='assert "nothing was written" in str(caught.value)',
+        expect="assert paused == []",
     ),
     Mutant(
         "SCOPE_DRAIN",
@@ -2479,7 +2478,7 @@ MUTANTS = (
         None,
         (
             (
-                _WORKERS,
+                _INCIDENT,
                 "return incident.reset_by_reauthorization and device == dead",
                 "return device == dead",
             ),

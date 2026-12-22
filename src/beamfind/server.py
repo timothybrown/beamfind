@@ -82,9 +82,7 @@ from beamfind.app import App, SessionInfo
 from beamfind.config import ConfigError
 from beamfind.effects import Effect
 from beamfind.instruments.base import CallContext, Driver, ToolError, ToolSpec
-from beamfind.instruments.keithley2230 import COMBINED_OUTPUTS, OutputOffArgs
 from beamfind.leases import LeaseHeld
-from beamfind.load.types import InputOffArgs
 from beamfind.transports.base import TransportError
 from beamfind.transports.discovery import DiscoveryError
 from beamfind.workers import (
@@ -298,27 +296,16 @@ def build_server(app: App) -> Server:
             if spec.on_invalid is not None and isinstance(session, SessionInfo):
                 refused += f"\n{spec.on_invalid(session)}"
             return _error(refused)
-        # A combined name always reaches both members, even if the mode
-        # changed. Only this validated turn-off, and a load's below, may use the
-        # unit's safe route.
-        combined_stop = (
-            spec.unit is not None
-            and name == f"{spec.unit}_output_off"
+        # Only an instrument's own validated turn-off may use the unit's safe route,
+        # and only where its driver says so: a supply's that names a combined output,
+        # and a load's while the service drains.
+        driver = None if spec.unit is None else app.drivers[spec.unit]
+        safe_stop = (
+            driver is not None
+            and name == f"{spec.unit}_{driver.turn_off_suffix}"
             and spec.effect is Effect.CONFIGURE
-            and isinstance(args, OutputOffArgs)
-            and not COMBINED_OUTPUTS.isdisjoint(args.channels or ())
+            and driver.stops_on_safe_route(args, draining=app.draining)
         )
-        # A load has no combined name. While the service drains, only the safe
-        # route reaches a worker, so its validated turn-off takes it then. At any
-        # other time it is an ordinary call, which another session's lease refuses.
-        load_stop = (
-            app.draining
-            and spec.unit is not None
-            and name == f"{spec.unit}_input_off"
-            and spec.effect is Effect.CONFIGURE
-            and isinstance(args, InputOffArgs)
-        )
-        safe_stop = combined_stop or load_stop
         if app.draining and name not in RUNS_WHILE_DRAINING and not safe_stop:
             if _is_turn_off(spec):
                 return _error(f"Beamfind is restarting. {TURN_OFF_FALLBACK}.")

@@ -63,6 +63,7 @@ from pydantic import (
     field_validator,
 )
 
+from beamfind.approval_text import checked_text_problem
 from beamfind.bench_tools import NoArgs
 from beamfind.benchfile import (
     NO_BENCH_FILE,
@@ -94,7 +95,6 @@ from beamfind.config import (
     UsbPort,
 )
 from beamfind.effects import Effect
-from beamfind.generator.levels import checked_text_problem
 from beamfind.instruments.base import (
     CallContext,
     Driver,
@@ -103,7 +103,6 @@ from beamfind.instruments.base import (
     ToolResult,
     ToolSpec,
 )
-from beamfind.instruments.fluke45 import Fluke45Family
 from beamfind.instruments.loader import load_drivers
 from beamfind.journal import Journal, JournalError
 from beamfind.leases import LeaseHeld, taken_back_cause
@@ -313,14 +312,16 @@ def _usb_port_note(app: App) -> str:
 def _serial_port_note(app: App, entry: UnitConfig) -> str:
     """Only use an identity already checked on the matching connection."""
     driver = app.drivers.get(entry.name)
-    if type(driver) is not Fluke45Family or driver.unit != entry:
+    # Its own names, as ``aliases`` are: a subclass doesn't answer to its parent's.
+    names = vars(type(driver)).get("aliases_by_model")
+    if not names or driver.unit != entry:
         return SERIAL_PORT_NOTE
     worker = app.workers.get(entry.name)
     identity = worker.state.identity if worker is not None else None
     if identity is None:
         return SERIAL_PORT_NOTE
     row = identity.row
-    name = driver.aliases_by_model.get(row.idn_model, driver.model)
+    name = names.get(row.idn_model, driver.model)
     return (
         f"{entry.name} last reported {row.idn_maker}, {row.idn_model}."
         f' For that identity, use driver = "{name}". bench_scan sends it nothing.'

@@ -29,14 +29,16 @@ from beamfind.instruments.base import Driver, ModelRow, ToolError, check_driver
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.journal import Journal
 from beamfind.leases import UNUSABLE_FILE
+from beamfind.scope.incident import (
+    REENUMERATION_NEXT_STEP,
+    REENUMERATION_POLL_S,
+    REENUMERATION_WAIT_S,
+)
 from beamfind.transports import discovery
 from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DiscoveryError, SysfsUsb, find_usbtmc
 from beamfind.workers import (
     NEXT_STEPS,
-    REENUMERATION_NEXT_STEP,
-    REENUMERATION_POLL_S,
-    REENUMERATION_WAIT_S,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Authority,
@@ -445,22 +447,25 @@ async def test_probe_after_a_reauthorization_on_the_same_devnum(make_rig):
     assert rig.worker.state.health is Health.OK
 
 
-async def test_a_reauthorization_that_failed_its_second_check_resets_nothing(make_rig):
+async def test_a_device_swapped_in_during_the_pause_is_never_probed(make_rig):
+    """A 2230 takes the scope's USB port while the scope is deauthorized. It gets the
+    1, which changes nothing for a device just plugged in, and nothing is opened on
+    it. The scope, plugged in again, gets its probe."""
     rig = make_rig()
     await rig.initialize()
 
-    def replaced():
-        rig.sysfs.set_attribute(USB_PATH, "serial", "C000099")
+    def swapped():
+        rig.sysfs.remove(0, USB_PATH)
+        rig.sysfs.add(0, USB_PATH, devnum=8)
 
-    rig.during_pause = replaced
-    mark = len(rig.events)
+    rig.during_pause = swapped
+    attempts = rig.open_attempts
     await rig.hang()
-    rig.sysfs.set_attribute(USB_PATH, "serial", "C000000")  # the scope, devnum 7
-    assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]  # written back
-    [_, finished] = rig.reauthorizations()
-    assert "C000099" in finished["result"]
     await rig.refused()
-    assert rig.since(mark, "open") == []  # devnum 7, not reset: never probed
+    assert rig.writes() == [(USB_PATH, "0"), (USB_PATH, "1")]
+    assert rig.open_attempts == attempts
+    rig.power_cycle(devnum=9)
+    assert await rig.run(query("source.voltage")) == "5"
 
 
 async def test_power_cycle_after_a_failed_probe_gets_one_probe(make_rig):
@@ -1047,57 +1052,24 @@ async def test_a_failed_restore_keeps_the_reauthorization_pending(
     assert any("next start-up" in notice for notice in notices)
 
 
-async def test_a_failed_check_after_the_pause_keeps_the_reauthorization_pending(
-    make_rig, monkeypatch
-):
-    """The identity check after the pause can't read the device, and writing 1 back
-    fails too: the device may still be deauthorized, so its start stays pending."""
-    rig = make_rig()
-    await rig.initialize()
-    write, read_at = discovery._write_authorized, discovery._read_at
-    ones = []
-
-    def ones_fail(directory, value):
-        if value == "1":
-            ones.append(value)
-            raise DiscoveryError(f"couldn't write 1 to {directory.name}: EACCES")
-        write(directory, value)
-
-    def second_check_fails(directory, name):
-        if rig.writes() == [(USB_PATH, "0")]:
-            raise OSError(errno.EIO, "the check after the pause couldn't read it")
-        return read_at(directory, name)
-
-    monkeypatch.setattr(discovery, "_write_authorized", ones_fail)
-    monkeypatch.setattr(discovery, "_read_at", second_check_fails)
-    error = await rig.hang()
-    assert ones == ["1"]
-    assert rig.sysfs.attribute(USB_PATH, "authorized") == "0"
-    assert rig.journal.reauthorize_pending("scope") is not None
-    assert "may still be deauthorized" in error.fault.tried
-
-
 async def test_a_start_up_that_cant_read_the_device_keeps_the_reauthorization_pending(
     make_rig, monkeypatch
 ):
-    """Start-up can't open the device's sysfs directory, so it couldn't try the
-    repair: the start stays pending for a later run, with a notice."""
+    """Start-up can't read the device in sysfs, so it couldn't try the repair: the
+    start stays pending for a later run, with a notice."""
     rig = make_rig()
     rig.journal.reauthorize_started(
         "scope", usb_path=USB_PATH, vid="0699", pid="03a4", serial="C000000", devnum=7
     )
     rig.sysfs.set_attribute(USB_PATH, "authorized", "0")
     rig.sysfs.remove_node(0, USB_PATH)
-    port = rig.sysfs.root / "bus" / "usb" / "devices" / USB_PATH
-    real_open = os.open
+    read = discovery._read_usb_device
 
-    def fails_once(path, flags, *args, **kwargs):
-        if Path(path) == port and flags & os.O_DIRECTORY:
-            monkeypatch.setattr(os, "open", real_open)
-            raise OSError(errno.EIO, "the device's directory couldn't be opened")
-        return real_open(path, flags, *args, **kwargs)
+    def fails_once(directory):
+        monkeypatch.setattr(discovery, "_read_usb_device", read)
+        raise OSError(errno.EIO, "the device couldn't be read")
 
-    monkeypatch.setattr(os, "open", fails_once)
+    monkeypatch.setattr(discovery, "_read_usb_device", fails_once)
     await rig.initialize()
     assert rig.sysfs.attribute(USB_PATH, "authorized") == "0"
     assert rig.journal.reauthorize_pending("scope") is not None
