@@ -72,6 +72,7 @@ NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
 PAST_EVERYTHING = "bench_safe turns the input off past any lease or quarantine."
+AFTER_STOP = "try again once the turn-off has finished"
 
 # What a sequence is for, which decides how it takes and leaves remote control.
 type Purpose = Literal["stop", "write", "read", "query"]
@@ -855,7 +856,8 @@ class LoadDriver(LoadHooks, Driver):
                     except TurnOffFirst:
                         self._record(ctx, "unknown")
                         raise ToolError(
-                            "A turn-off is waiting. Status was interrupted."
+                            "A turn-off is waiting. Status was interrupted.",
+                            next_step=AFTER_STOP,
                         ) from None
             if self._heard_reply(ctx):
                 # A second reply could have displaced a reading anywhere in the sequence.
@@ -910,11 +912,15 @@ class LoadDriver(LoadHooks, Driver):
         check = f"check what the load holds with {self.unit.name}_status"
         with ctx.report_writes_on_error(), self._sequence(ctx, "write"):
             if ctx.turn_off_waiting:
-                raise ToolError("A turn-off is waiting. No settings were sent.")
+                raise ToolError(
+                    "A turn-off is waiting. No settings were sent.",
+                    next_step=AFTER_STOP,
+                )
             mode = args.mode or self.read_mode(ctx)
             if mode is None:
                 raise ToolError(
-                    "The active mode is unknown. No setpoint was sent.", next_step=check
+                    "The active mode is unknown. No setpoint was sent.",
+                    next_step=f"{check}, then give mode as well as the setpoint",
                 )
             setting = None
             if args.setpoint is not None:
@@ -933,7 +939,7 @@ class LoadDriver(LoadHooks, Driver):
                 ctx.check_cancelled()
                 self.set_mode(ctx, mode)
                 actual = self.read_mode(ctx)
-                self.check_set(ctx)
+                self.check_set(ctx, "mode")
                 if actual != mode:
                     why = f"Requested {mode}. The load's mode now reads {actual or 'unknown'}."
                     if (
@@ -948,13 +954,13 @@ class LoadDriver(LoadHooks, Driver):
                 if ctx.turn_off_waiting:
                     raise ToolError(
                         f"A turn-off is waiting. The mode reads {mode}. No setpoint was sent.",
-                        next_step=check,
+                        next_step=f"{check} and {AFTER_STOP}",
                     )
                 value, step = setting
                 ctx.check_cancelled()
                 self.set_setpoint(ctx, mode, value)
                 readback = self.read_setpoint(ctx, mode)
-                self.check_set(ctx)
+                self.check_set(ctx, "setpoint")
                 if not matches(value, readback, step):
                     shown = readback if readback is not None else "unknown"
                     raise ToolError(

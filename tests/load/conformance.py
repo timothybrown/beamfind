@@ -913,6 +913,7 @@ async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
     with patch.object(r.worker, "_turn_off_waiting", lambda: a.input in r.sent):
         interrupted = await r.tool("load_status")
     assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert "try again" in text(interrupted)
     assert r.sent == [a.remote, a.input, a.local] and not a.is_remote(r.sim)
     # Under a hold the takeover check itself reads the input.
     await r.hold()
@@ -1063,6 +1064,7 @@ async def configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back(
     with patch.object(r.worker, "_turn_off_waiting", lambda: a.select["cv"] in r.sent):
         interrupted = await r.tool("load_configure", mode="cv", setpoint=30)
     assert interrupted.is_error and "turn-off" in text(interrupted)
+    assert "try again" in text(interrupted)
     assert r.sent == [a.input, a.select["cv"], a.mode]
     assert f"Settings sent before the failure: {a.select['cv']}" in text(interrupted)
 
@@ -1112,6 +1114,8 @@ async def configure_refuses_a_setpoint_past_the_bench_limits(r):
         refused = await r.tool("load_configure", **args)
         assert refused.is_error and r.sent == expected
         assert "mode" in text(refused) and "load_status" in text(refused)
+        if "mode" not in args:
+            assert "give mode as well" in text(refused)
         assert r.live == "unknown" and r.worker.takeovers() == 0
         reason = r.state.snapshot["channels"]["INPUT"]["input_reason"]
         assert "panel" in reason and reason in text(refused)
@@ -1127,9 +1131,9 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
     a = r.adapter
     await r.reserve()
     # Even an unchanged setting that already reads as requested is a refusal.
-    for command, readback in (
-        (a.select["cc"], a.mode),
-        (a.set_value["cc"], a.setpoints["cc"]),
+    for command, readback, setting in (
+        (a.select["cc"], a.mode, "mode"),
+        (a.set_value["cc"], a.setpoints["cc"], "setpoint"),
     ):
         assert not (await r.tool("load_configure", mode="cc", setpoint=2)).is_error
         r.tap.answers[command] = [a.refused]
@@ -1137,7 +1141,7 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
         refused = await r.tool("load_configure", mode="cc", setpoint=2)
         assert (
             refused.is_error
-            and "ERR" in text(refused)
+            and f"ERR after the {setting}" in text(refused)
             and "load_status" in text(refused)
         )
         assert r.sent[0] == a.input and r.sent[-2:] == [command, readback]
