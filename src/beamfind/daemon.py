@@ -417,17 +417,17 @@ def build_app(
 ) -> App:
     """Build the service over one read of its bench file, without starting it.
 
-    A simulated service on the system clocks, on a host without
-    ``CLOCK_BOOTTIME`` (a Mac, say), counts grants and generator timers on the
-    monotonic clock, which stops while the computer sleeps: nothing real is
-    energized in simulation. The real service still refuses to start there."""
+    A simulated service given a ``monotonic`` clock of its own and no ``boot``, or on
+    the system clocks of a host without ``CLOCK_BOOTTIME`` (a Mac, say), counts
+    grants and service timers on its monotonic clock, which may stop while the
+    computer sleeps: nothing real is energized in simulation. The real service still
+    refuses to start there."""
     if (
         simulate
         and "boot" not in app_options
-        and "monotonic" not in app_options
-        and not hasattr(time, "CLOCK_BOOTTIME")
+        and ("monotonic" in app_options or not hasattr(time, "CLOCK_BOOTTIME"))
     ):
-        app_options["boot"] = time.monotonic
+        app_options["boot"] = app_options.get("monotonic", time.monotonic)
     return _checked(
         path,
         drivers_dir=drivers_dir,

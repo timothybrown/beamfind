@@ -96,40 +96,46 @@ class Committed(ToolResult):
     op_id: str
 
 
-def range_tool(held: threading.Event | None = None) -> ToolSpec:
-    """An armable ENERGIZE tool on the generator that commits ``CH1``'s signed
-    range and sends nothing."""
+def range_tool(unit: str = "afg") -> ToolSpec:
+    """An armable ENERGIZE tool on ``unit`` that commits ``CH1``'s values and sends
+    nothing: the generator's signed range, or a supply's ``high`` volts at 0 A."""
 
     async def handler(call, args: RangeArgs) -> Committed:
+        final = (
+            LevelRange(high=args.high, low=args.low)
+            if unit == "afg"
+            else ChannelLimit(volts=args.high, amps=0)
+        )
+
         def sequence(ctx) -> Committed:
             op_id = ctx.commit(
                 Effect.ENERGIZE,
                 {"channels": ["CH1"], "envelope": {"CH1": [args.low, args.high]}},
-                {"CH1": LevelRange(high=args.high, low=args.low)},
+                {"CH1": final},
                 timer_s=args.timer_s,
             )
             return Committed(op_id=op_id)
 
-        return await call.app.workers["afg"].submit(
+        return await call.app.workers[unit].submit(
             sequence,
-            label="afg_commit_range",
+            label=f"{unit}_commit_range",
             authority=call.authority,
             writes=True,
             deadline_s=30,
         )
 
     return ToolSpec(
-        name="afg_commit_range",
-        title="Commit a signed range",
-        description="Commit CH1's signed range, for the tests.",
+        name=f"{unit}_commit_range",
+        title="Commit CH1's values",
+        description="Commit CH1's values, for the tests.",
         input_model=RangeArgs,
         output_model=Committed,
         effect=Effect.ENERGIZE,
         read_only=False,
         always_load=False,
         handler=handler,
-        unit="afg",
-        targets=lambda args: ["afg"],
+        unit=unit,
+        targets=lambda args: [unit],
         armable=True,
     )
 
@@ -178,6 +184,7 @@ async def bench(tmp_path, clock, monkeypatch):
         boot=clock.boot,
     )
     built.registry.add(range_tool())
+    built.registry.add(range_tool("supply"))
     session = new_session()
     async with running(built, session):
         await settle(built)
@@ -198,13 +205,13 @@ def arm_args(envelope: dict, notes: list[str] | None = None, minutes=10) -> dict
     return arguments
 
 
-async def armed_range(app, session, high, low, timer_s=60):
+async def armed_range(app, session, high, low, timer_s=60, unit="afg"):
     arguments = {"high": high, "low": low, "timer_s": timer_s}
     return await call(
         app,
         session,
         "bench_armed_call",
-        {"tool": "afg_commit_range", "arguments": arguments},
+        {"tool": f"{unit}_commit_range", "arguments": arguments},
     )
 
 
@@ -428,13 +435,19 @@ async def test_an_armed_turn_on_below_the_grants_low_is_refused_with_no_on(bench
     assert not [e for e in sim.log[before:] if e.kind == "output"]
 
 
+@pytest.mark.parametrize("unit", ["afg", "supply"])
 async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
-    bench, clock, monkeypatch
+    bench, clock, monkeypatch, unit
 ):
+    """So does a grant on a supply alone, which has no range."""
     app, session = bench
     arming = app.arming
-    both = arm_args({"supply": SUPPLY, "afg": {"CH1": RANGE}}, NOTES, minutes=10)
-    granted = await call(app, session, "bench_arm", both)
+    if unit == "afg":
+        envelope = {"supply": SUPPLY, "afg": {"CH1": RANGE}}
+        ask, final = arm_args(envelope, NOTES), LevelRange(**RANGE)
+    else:
+        ask, final = arm_args({"supply": SUPPLY}), ChannelLimit(volts=1, amps=0)
+    granted = await call(app, session, "bench_arm", ask)
     assert not granted.is_error, text(granted)
     # A partial sleep: 100 s awake and 400 s asleep leave 100 s, on every path.
     clock.now += 100
@@ -443,32 +456,22 @@ async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
     assert entry["seconds_left"] == pytest.approx(100)
     grant = arming.active(session.token)
     assert grant.expires_monotonic - clock.monotonic() == pytest.approx(100)
-    refused = await armed_range(app, session, 1.0, 0.0, timer_s=101)
+    refused = await armed_range(app, session, 1.0, 0.0, timer_s=101, unit=unit)
     assert refused.is_error and "100 s left" in text(refused), text(refused)
-    allowed = await armed_range(app, session, 1.0, 0.0, timer_s=99)
+    allowed = await armed_range(app, session, 1.0, 0.0, timer_s=99, unit=unit)
     assert not allowed.is_error, text(allowed)
-    # A grant with no range keeps counting on the monotonic clock alone.
-    plain = Arming(clock.monotonic, clock.boot)
-    supply = plain.grant(
-        "s", "l", {"supply": {"CH1": ChannelLimit(volts=1, amps=1)}}, 10, {"supply": 1}
-    )
-    clock.suspend(10_000)
-    assert plain.active("s") == supply
     # Sleeping past the end ends it, though the monotonic clock says 500 s remain.
+    clock.suspend(10_000)
     assert arming.active(session.token) is None
     assert arming.snapshot() == []
     assert (
         arming.covers(
-            grant.id,
-            session.token,
-            "afg",
-            grant.generations["afg"],
-            {"CH1": LevelRange(**RANGE)},
+            grant.id, session.token, unit, grant.generations[unit], {"CH1": final}
         )
         == EXPIRED
     )
     # A sleep while the intent is written: the commit's second check refuses it.
-    granted = await call(app, session, "bench_arm", both)
+    granted = await call(app, session, "bench_arm", ask)
     assert not granted.is_error, text(granted)
     writing, release = threading.Event(), threading.Event()
     write_intent = app.journal.intent
@@ -480,7 +483,8 @@ async def test_a_range_grant_ends_on_a_clock_that_counts_sleep(
 
     monkeypatch.setattr(app.journal, "intent", held)
     results: dict = {}
-    arguments = {"tool": "afg_commit_range", "arguments": {"high": 1.0, "low": 0.0}}
+    tool = f"{unit}_commit_range"
+    arguments = {"tool": tool, "arguments": {"high": 1.0, "low": 0.0}}
     try:
         async with (
             connected(app, "legacy", session) as c,
@@ -904,7 +908,7 @@ def test_a_custom_monotonic_clock_needs_an_explicit_sleep_clock(tmp_path, unit_c
     assert simulated.arming.active("t") is None
 
 
-async def test_no_generator_is_armed_without_a_clock_that_counts_sleep(
+async def test_nothing_is_armed_without_a_clock_that_counts_sleep(
     bench, clock, monkeypatch, tmp_path
 ):
     app, session = bench
@@ -919,20 +923,13 @@ async def test_no_generator_is_armed_without_a_clock_that_counts_sleep(
     monkeypatch.delattr(time, "CLOCK_BOOTTIME")
     service = App(config)
     assert service.boot is None and not service.arming.counts_sleep
-    with pytest.raises(ValueError, match="no clock that counts time asleep"):
-        service.arming.grant(
-            "t", "l", {"afg": {"CH1": LevelRange(**RANGE)}}, 10, {"afg": 1}
-        )
-    supply = {"supply": {"CH1": ChannelLimit(volts=1, amps=1)}}
-    assert service.arming.grant("t", "l", supply, 10, {"supply": 1}) is not None
-    # bench_arm refuses a range there, before asking for its notes; a supply's
-    # grant is given as before.
+    supply = ChannelLimit(volts=1, amps=1)
+    for unit, bound in (("afg", LevelRange(**RANGE)), ("supply", supply)):
+        with pytest.raises(ValueError, match="no clock that counts time asleep"):
+            service.arming.grant("t", "l", {unit: {"CH1": bound}}, 10, {unit: 1})
+    # bench_arm refuses every grant there, a generator's before asking for its notes.
     monkeypatch.setattr(app, "arming", Arming(clock.monotonic))
-    refused = await call(
-        app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}, NOTES)
-    )
-    assert refused.is_error and NO_SLEEP_CLOCK in text(refused), text(refused)
-    refused = await call(app, session, "bench_arm", arm_args({"afg": {"CH1": RANGE}}))
-    assert refused.is_error and NO_SLEEP_CLOCK in text(refused), text(refused)
-    granted = await call(app, session, "bench_arm", arm_args({"supply": SUPPLY}))
-    assert not granted.is_error, text(granted)
+    afg = {"afg": {"CH1": RANGE}}
+    for ask in (arm_args(afg, NOTES), arm_args(afg), arm_args({"supply": SUPPLY})):
+        refused = await call(app, session, "bench_arm", ask)
+        assert refused.is_error and NO_SLEEP_CLOCK in text(refused), text(refused)

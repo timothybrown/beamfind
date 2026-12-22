@@ -1434,13 +1434,9 @@ def _envelope_problems(
     (``taken_back``, the lease manager's snapshot). Each channel's entry must be
     the kind its driver resolves: volts and amps for a supply, a signed range for
     a generator, inside its signed limits, bounds included. With no clock that
-    counts time asleep, no signed range is granted at all."""
+    counts time asleep, nothing is granted at all."""
     problems = []
-    if not app.arming.counts_sleep and any(
-        isinstance(limit, LevelRange)
-        for channels in envelope.values()
-        for limit in channels.values()
-    ):
+    if not app.arming.counts_sleep:
         problems.append(NO_SLEEP_CLOCK)
     if not (
         isinstance(minutes, (int, float))

@@ -831,6 +831,7 @@ async def test_arm_identifies_units_before_granting(tmp_path, clock, session):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -1369,6 +1370,7 @@ async def test_armed_call_refuses_command_live_and_destructive_tools(
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     assert built.registry.get("command_live").effect is Effect.ENERGIZE
@@ -2247,6 +2249,7 @@ def recall_bench(example_config, unit_config, clock, layout: str) -> App:
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
         hand_back_poll_s=None,
     )

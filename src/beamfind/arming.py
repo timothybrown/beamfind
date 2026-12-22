@@ -10,20 +10,21 @@ commit asks ``covers`` with its final values.
 declared load (``LevelRange``). An instrument's entries are all one kind, the kind its
 driver's ``ceilings`` returns (``bench_arm`` checks that). A range covers a call's
 range when ``grant.low <= low`` and ``high <= grant.high``. A grant naming a range also
-keeps the lines that showed it to the user (``shown``), and counts its time on a
-second clock that counts time asleep (``boot``): its time left is the smaller of the
-two, so a sleep of the computer can't stretch what was approved. A grant with no
-range counts on the monotonic clock alone, as it always has.
+keeps the lines that showed it to the user (``shown``).
+
+**Time.** Every grant counts on two clocks: the monotonic one, which stops while the
+computer sleeps, and one that counts time asleep (``boot``). Its time left is the
+smaller of the two, so a sleep can't stretch what was approved. With no ``boot``,
+every grant is refused.
 
 Grants are kept in memory only, so a service restart ends them all. A grant also ends
-at its expiry (on the monotonic clock, and for a range also on ``boot``), on
-``bench_safe`` (``revoke_all``), once a unit it covers is found lost, meaning absent
-or set aside (``revoke_unit`` with ``lost``; nothing polls a unit, so a call to it or
-its timer has to find that), on a new connection generation for one
-(``revoke_unit``, or ``covers`` finding one), when the same session's next grant
-replaces it, and when its session ends
+at its expiry (on whichever clock says so first), on ``bench_safe`` (``revoke_all``),
+once a unit it covers is found lost, meaning absent or set aside (``revoke_unit``
+with ``lost``; nothing polls a unit, so a call to it or its timer has to find that),
+on a new connection generation for one (``revoke_unit``, or ``covers`` finding one),
+when the same session's next grant replaces it, and when its session ends
 (``revoke_session``: the bridge's goodbye, or the grace after its last connection
-closes).
+closes; the grace counts only time awake, but the grant's expiry counts a sleep too).
 
 **Revocation epochs.** A request for a grant waits (``bench_arm`` identifies its
 units first), and a grant approved before an emergency stop must not take effect
@@ -86,11 +87,11 @@ NO_TIMER_UNDER_GRANT = (
     " for approval."
 )
 SUPERSEDED = "bench_safe (or a newer bench_arm) ran while arming; nothing was granted"
-# Where the service has no clock that counts time asleep, a grant with a range is
-# refused rather than counted on a clock that stops while the computer sleeps.
+# Where the service has no clock that counts time asleep, a grant is refused rather
+# than counted on a clock that stops while the computer sleeps.
 NO_SLEEP_CLOCK = (
-    "Beamfind has no clock that counts time asleep, and a generator's grant"
-    " must count that time too, so a generator can't be armed here"
+    "Beamfind has no clock that counts time asleep, and a grant must count that"
+    " time too, so nothing can be armed here"
 )
 
 # What ``epochs`` gives: the global epoch, the session's, each unit's takeover epoch,
@@ -170,11 +171,11 @@ class Grant:
     envelope: dict[str, dict[str, Bound]]
     generations: dict[str, int]
     # The expiry on the monotonic clock. A copy that ``active`` or ``grant`` returns
-    # for a grant with a range has it moved to the effective expiry, as of when the
-    # copy was made, so ``expires_monotonic - monotonic()`` is its time left.
+    # has it moved to the effective expiry, as of when the copy was made, so
+    # ``expires_monotonic - monotonic()`` is its time left.
     expires_monotonic: float
-    # A grant with a range: its expiry on the clock that counts time asleep.
-    expires_boot: float | None = None
+    # The expiry on the clock that counts time asleep.
+    expires_boot: float
     # A grant with a range: each instrument's lines that showed it, as checked.
     shown: dict[str, list[str]] = field(default_factory=dict)
 
@@ -266,9 +267,9 @@ def _bound_json(limit: Bound) -> dict[str, float]:
     return {"volts": limit.volts, "amps": limit.amps}
 
 
-def _copy(grant: Grant, expires_monotonic: float | None = None) -> Grant:
+def _copy(grant: Grant, expires_monotonic: float) -> Grant:
     """A copy whose envelope and generations can be changed without changing the
-    grant itself; with ``expires_monotonic``, that one (the effective expiry)."""
+    grant itself, with this ``expires_monotonic`` (the effective expiry)."""
     return Grant(
         grant.id,
         grant.session,
@@ -278,7 +279,7 @@ def _copy(grant: Grant, expires_monotonic: float | None = None) -> Grant:
             for unit, channels in grant.envelope.items()
         },
         dict(grant.generations),
-        grant.expires_monotonic if expires_monotonic is None else expires_monotonic,
+        expires_monotonic,
         grant.expires_boot,
         {unit: list(lines) for unit, lines in grant.shown.items()},
     )
@@ -347,12 +348,11 @@ class Arming:
         clock: Callable[[], float] = time.monotonic,
         boot: Callable[[], float] | None = None,
     ) -> None:
-        """``clock`` is the monotonic clock every grant counts on; ``boot`` counts
-        time asleep too, and a grant with a range also counts on it. Without
-        ``boot`` (no clock supplied that counts time asleep) a grant with a
-        range is refused (``NO_SLEEP_CLOCK``), never counted on ``clock`` alone,
-        which stops while the computer sleeps. A test gives its one fake clock as
-        both."""
+        """Every grant counts on both clocks: ``clock``, the monotonic one, and
+        ``boot``, which counts time asleep too. Without ``boot`` (no clock supplied
+        that counts time asleep) every grant is refused (``NO_SLEEP_CLOCK``), never
+        counted on ``clock`` alone, which stops while the computer sleeps. A test
+        gives its one fake clock as both."""
         self._clock = clock
         self._boot = boot
         self._lock = threading.Lock()
@@ -506,12 +506,7 @@ class Arming:
             ):
                 raise TypeError(f"{unit}: shown lines are text, not {_show(given)}")
             lines[unit] = list(given)
-        ranged = any(
-            isinstance(limit, LevelRange)
-            for channels in checked.values()
-            for limit in channels.values()
-        )
-        if ranged and self._boot is None:
+        if self._boot is None:
             raise ValueError(NO_SLEEP_CLOCK)
         if not isinstance(generations, dict):
             raise TypeError(f"generations must be a dict, not {_show(generations)}")
@@ -549,7 +544,7 @@ class Arming:
                 checked,
                 recorded,
                 self._clock() + minutes * 60,
-                self._boot() + minutes * 60 if ranged else None,
+                self._boot() + minutes * 60,
                 lines,
             )
             if not still():
@@ -564,26 +559,19 @@ class Arming:
 
     @property
     def counts_sleep(self) -> bool:
-        """Whether a grant with a range can be given: there is a clock that counts
-        time asleep (``boot``)."""
+        """Whether a grant can be given: there is a clock that counts time asleep
+        (``boot``)."""
         return self._boot is not None
 
     def _left(self, grant: Grant, now: float) -> float:
         """Under the lock: the grant's seconds left, ``now`` being the monotonic
-        clock's reading; for a grant with a range, the smaller of that and its time
-        left on the clock that counts time asleep."""
-        left = grant.expires_monotonic - now
-        if grant.expires_boot is not None:
-            # Never reached without boot (such a grant is refused): ended if it is.
-            boot = 0.0 if self._boot is None else grant.expires_boot - self._boot()
-            left = min(left, boot)
-        return left
+        clock's reading: the smaller of its time left on that clock and on the one
+        that counts time asleep (without which no grant is given)."""
+        return min(grant.expires_monotonic - now, grant.expires_boot - self._boot())
 
     def _effective(self, grant: Grant, now: float) -> Grant:
-        """Under the lock: a copy of the grant, a range grant's with its expiry on
-        the monotonic clock moved to its effective one (``Grant.expires_monotonic``)."""
-        if grant.expires_boot is None:
-            return _copy(grant)
+        """Under the lock: a copy of the grant, its expiry on the monotonic clock
+        moved to its effective one (``Grant.expires_monotonic``)."""
         return _copy(grant, now + self._left(grant, now))
 
     def covers(
@@ -606,8 +594,8 @@ class Arming:
         checked here; NO_TIMER (a call that turns its timer off) is refused.
 
         A channel the grant gives a signed range covers a call's signed range inside
-        it, bounds included; any other kind of value is refused. A grant with a
-        range has ended once either of its clocks says so (``_left``).
+        it, bounds included; any other kind of value is refused. The grant has ended
+        once either of its clocks says so (``_left``).
 
         ``show``, the unit's driver's lines for a grant's ranges at the declared
         load in force now (``Driver.limit_lines``), must give exactly the lines the

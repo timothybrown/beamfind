@@ -2979,8 +2979,8 @@ MUTANTS = (
         (
             (
                 _ARMING,
-                "            left = min(left, boot)\n",
-                "            left = left\n",
+                "        return min(grant.expires_monotonic - now, grant.expires_boot - self._boot())\n",
+                "        return grant.expires_monotonic - now\n",
             ),
         ),
         (f"{_GEN_GRANTS}::test_a_range_grant_ends_on_a_clock_that_counts_sleep",),

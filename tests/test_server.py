@@ -226,6 +226,7 @@ async def app(example_config, session, clock):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2030,6 +2031,7 @@ async def test_arm_text_keeps_the_grant_id_with_many_connection_notes(
             for index, name in enumerate(names)
         },
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -2256,6 +2258,7 @@ async def test_fake_time_reaches_the_stack(session, tmp_path):
         simulate=True,
         sims={"supply": sim},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     assert built.drivers["supply"].sleep == clock.sleep
@@ -2738,6 +2741,7 @@ async def app_with(tmp_path: Path, clock: FakeClock, session, limits: dict):
         simulate=True,
         sims={"supply": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
     async with running(built, session):
@@ -3041,6 +3045,7 @@ def two_supplies(tmp_path, clock: FakeClock) -> App:
         simulate=True,
         sims={"psa": sim_on(clock), "psb": sim_on(clock)},
         monotonic=clock.monotonic,
+        boot=clock.monotonic,
         sleep=clock.sleep,
     )
 
