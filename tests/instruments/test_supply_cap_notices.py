@@ -350,6 +350,29 @@ async def test_a_cap_is_not_switched_on_once_its_channel_is_live(
         assert not sim.channels["CH1"].vlimit_on, change
 
 
+async def test_a_cap_is_not_written_once_the_output_is_unknown(bench, monkeypatch):
+    """A connect reads CH1 off, then can't read it again just before it would write
+    the cap: the cap keeps its value, and is said to be missing."""
+    async with bench(audit=True) as (app, sim, _, client):
+        sim.gone = True
+        sim.gone = False
+        sim.panel_set_vlimit("CH1", 6, True)
+        driver = app.drivers["supply"]
+        live = driver._channel_live
+
+        def garble(ctx, master):
+            sim.garble_next("CHANNEL:OUTPUT?")
+            return live(ctx, master)
+
+        monkeypatch.setattr(driver, "_channel_live", garble)
+        # A direct query reads no cap after the connect.
+        result = await client.call_tool(
+            "command_query", {"instrument": "supply", "command": "*IDN?"}
+        )
+        assert not result.is_error and sim.channels["CH1"].vlimit == 6
+        assert targets(await supply_notices(client)) == ["5 V"]
+
+
 async def test_a_later_cap_reading_above_the_limit_keeps_the_target(bench, monkeypatch):
     """A raise that can't read a cap, on a channel just turned on at the panel, reads
     it afterwards: 6 V, above the new 4 V limit."""
@@ -403,6 +426,16 @@ async def test_a_kept_caps_line_follows_the_cap(
         if kept:
             assert found[0].startswith(f"CH1 cap {float(cap)} V on")
             assert f"lower its limit to {cap:g} V, then raise" in found[0]
+
+
+async def test_a_kept_cap_does_not_hold_back_the_next_channels(bench):
+    async with bench(audit=True) as (app, sim, _, client):
+        assert not (await lower(client, {"CH2": {"volts": 3}})).is_error
+        sim.panel_set_vlimit("CH1", 3, True)
+        limits = {"CH1": {"volts": 6}, "CH2": {"volts": 4}}
+        assert not (await raise_to(app, client, limits)).is_error
+        caps = [(ch.vlimit, ch.vlimit_on) for ch in map(sim.channels.get, limits)]
+        assert caps == [(3, True), (4, True)]
 
 
 async def test_dropping_management_leaves_only_the_history_of_the_kept_cap(bench):
