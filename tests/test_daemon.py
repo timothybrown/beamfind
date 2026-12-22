@@ -1113,6 +1113,9 @@ async def test_a_call_in_flight_at_the_stop_gets_its_reply(
                     assert "supply_status" in app.calls  # the stop waits for these
                     served.stop.set()
                     await wait_for(lambda: app.draining)
+                    # Longer than the 0.1 s every stop leaves for its replies, so
+                    # only the wait for the calls in flight covers it.
+                    await anyio.sleep(0.3)
                     held.set()
         finally:
             held.set()
