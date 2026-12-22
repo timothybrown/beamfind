@@ -60,6 +60,7 @@ class Bench(Rig):
             hand_back_poll_s=None,
         )
         self.session, self.other = sessions
+        self.observe()
 
     @property
     def book(self):
@@ -207,6 +208,7 @@ async def serving(r):
         stopped_before = r.app.draining
         stopped = await r.app.stop(DRAIN_S)
     assert stopped or stopped_before, r.app.unfinished
+    r.judge()
 
 
 def drain_in_real_time(worker, clock, first=lambda: None):

@@ -6,6 +6,8 @@ few faults. The load starts in local with its input off, and the bench file limi
 to 30 V and 2 A with "none" for watts.
 """
 
+import os
+import sys
 import threading
 import time
 from collections.abc import Callable
@@ -18,6 +20,7 @@ from unittest.mock import patch
 
 import anyio
 import pytest
+from load_check import LoadLog, assert_load_safe
 
 from beamfind.benchfile import BenchFileChanged
 from beamfind.config import ChannelLimit, load_bench
@@ -41,6 +44,26 @@ FOUND_LOCAL = "found in local: it was power-cycled, or its panel was taken back"
 NOT_ANSWERING = (
     "the load isn't answering; if it's switched off, switch it on and try again"
 )
+
+# The load check (``load_check``) judges every test that uses these rigs, but for the
+# ones that take steps the service never would.
+BY_HAND = {
+    "test_levels_and_setpoints_go_out_as_plain_decimals": (
+        "it calls the family's own hooks, not the class that puts them in order"
+    ),
+    "test_an_overdue_timer_fires_at_the_first_connection_after_a_restart": (
+        "it journals a turn-on by hand, as if a crashed service had made it"
+    ),
+    "test_a_pending_timer_carries_on_after_a_restart_without_its_cover": (
+        "it journals a turn-on by hand, as if a crashed service had made it"
+    ),
+    "test_a_clean_stop_catches_an_input_on_that_was_in_flight": (
+        "it sends a turn-on of its own, which nobody asked for"
+    ),
+    "test_only_a_read_of_off_after_a_turn_off_ends_the_timer[timer]": (
+        "it keeps the load from reading off for minutes after the deadline"
+    ),
+}
 
 
 @dataclass(frozen=True)
@@ -163,6 +186,31 @@ class Rig:
         )
         self.session = new_session()
         self.other = new_session("session B")
+        self.observe()
+
+    def observe(self):
+        """Keep the load check's log, which lasts as long as the simulated load. It
+        knows only the OWON OEL's commands."""
+        self.log = getattr(self.sim, "observed", None)
+        if self.log is None:
+            wall = self.clock.wall
+            self.log = LoadLog(self.sim, "load", serial="1234567", wall=wall)
+            self.sim.observed = self.log
+        attach = self.app._attach_drivers
+
+        def attached():
+            attach()
+            self.log.watch(self.app)
+
+        self.app._attach_drivers = attached
+
+    def judge(self):
+        """Hold what this test did to the load's safety rules, once the service has
+        stopped. A test that failed has said what is wrong already."""
+        test = os.environ["PYTEST_CURRENT_TEST"].split("::")[-1].split(" (")[0]
+        skipped = test in BY_HAND or test.split("[")[0] in BY_HAND
+        if not skipped and getattr(sys, "last_exc", None) is None:
+            assert_load_safe(self.log)
 
     @property
     def worker(self):
@@ -190,11 +238,17 @@ class Rig:
         return self.tap.received
 
     async def tool(self, name, info=None, **arguments):
-        async with connected(self.app, "legacy", info or self.session) as client:
+        info = info or self.session
+        self.log.asked(info.token, name, arguments)
+        async with connected(self.app, "legacy", info) as client:
             try:
-                return await client.call_tool(name, arguments)
+                result = await client.call_tool(name, arguments)
             finally:
                 await settle(self.app)  # a hand-back can follow a call
+        if not result.is_error:
+            self.log.answered(info.token, name, result.structured_content)
+        self.log.note("tick")
+        return result
 
     async def status(self):
         """What bench_status says about the load."""
@@ -359,6 +413,7 @@ async def load_rig(adapter, tmp_path, *, switched_off=False):
     async with running(rig.app, rig.session, rig.other):
         await settle(rig.app)
         yield rig
+    rig.judge()
 
 
 async def connect_identifies_before_any_write(r):
