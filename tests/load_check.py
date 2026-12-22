@@ -27,14 +27,15 @@ What the check keeps from it:
 
 - **The reading** of the input is what ``INP?`` last answered on this connection. It
   is unknown again from each ``INP?``, ``INP 0`` or ``INP 1``, each setting that a
-  committed turn-on sends, a lost reply, an empty answer to any query, which a load
-  gives only in local, and a whole line that answers nothing, which casts doubt on
+  committed turn-on sends, a lost reply, an empty answer to any query while Beamfind
+  has the load in remote, and a whole line that answers nothing, which casts doubt on
   what was read before it. ``ERR`` and a fault message cast none.
 - **The cover** begins when ``INP?`` answers ``ON`` after a turn-on's ``INP 1`` in the
   same call. It ends on any other answer, doubt, ``INP 0``, a lost reply, another
   identity, a new connection, ``bench_safe``, its deadline, the end of its grant, or a
   takeover: a call whose first command finds the load in local, though Beamfind left
-  it in remote, or an empty answer to a stop's ``INP?``.
+  it in remote, or an empty answer to a stop's ``INP?``. A stop that asks first shows
+  one only by that answer, since the reply can be lost.
 - **A grant** has the bounds and minutes that were asked for, whatever the service
   answered. It ends at its time, whenever the session asks for another, at
   ``bench_safe``, a new connection, a takeover or tighter limits. A new service has
@@ -61,7 +62,8 @@ The rules:
   range. The load still holds the cover's levels, and they are within the limits in
   force. A setpoint always names the active mode. What someone does at the panel in
   the middle of a call can go unseen until the next one. So nothing sent in local
-  counts, since the load ignores it, and nothing after they turned the input on.
+  counts, since the load ignores it, and nothing between their turning the input on
+  and the next answer to ``INP?``.
 - **L3** An obligation is met by its deadline plus ``SLACK_S``, counted from when the
   service runs and the load can be reached, and ``INP 1`` never goes out after its own.
   A service that says it stopped cleanly leaves none unmet. The service's own stops
@@ -177,7 +179,7 @@ class _Call:
     turned_on: dict[str, Decimal] | None = None  # the trip levels at its INP 1
     lost: bool = False  # whether it lost a reply on the connection it ended with
     went_on: bool = False  # whether a stop read the input after that
-    panel_on: bool = False  # whether someone turned the input on meanwhile
+    panel_on: bool = False  # whether someone has turned the input on, unread so far
     off_at: int | None = None  # where in the log its last INP 0 is
     untripped: bool = False  # whether it read all three trip flags clear
     wrote: bool = False
@@ -324,7 +326,8 @@ class _Checker:
         self.asked[detail["session"]] = {**detail["arguments"], "safes": self.safes}
 
     def on_arm(self, detail: dict) -> None:
-        """Asking for a grant ends the session's last, whatever comes of it."""
+        """Asking for a grant ends the session's last, even if it is refused. The one
+        refusal that doesn't is for a load never identified, which can't have one."""
         for grant in self.grants.values():
             grant["ended"] |= grant["session"] == detail["session"]
         self.arms[detail["session"]] = detail
@@ -420,7 +423,7 @@ class _Checker:
                     self.doubt = True
                     self.reading, self.cover = "unknown", None
             elif not line.startswith(FAULT):  # else spoiled, and asked again
-                if line == "":
+                if line == "" and self.holding:
                     self.reading, self.cover = "unknown", None
                 self._answered(query, line)
 
@@ -441,6 +444,7 @@ class _Checker:
             call = self.call
             self.reading = {"ON": "on", "OFF": "off"}.get(line, "unknown")
             if call is not None:
+                call.panel_on = False
                 self.readers.add(call.label)
                 call.went_on = self.stopping
             if self.stopping and line == "":
@@ -475,7 +479,8 @@ class _Checker:
         self._may_send(command)
         if call is not None and not call.wrote:
             call.wrote = True
-            if self.holding and not state["remote"]:
+            asks_first = self.stopping and command == ASK
+            if self.holding and not state["remote"] and not asks_first:
                 self._taken_back()
         self.received = ""
         self.query = command if command.endswith("?") else None

@@ -127,6 +127,26 @@ class Story:
 ARMED = {"route": "arming"}
 # A stop that takes remote unasked, though the user had unlocked the panel.
 HIDDEN_TAKEOVER = ("load_input_off", "unlocked", "SYST:REM", *TURN_OFF)
+# One whose panel is unlocked after its first look, so its INP 0 counts for nothing.
+TAKEN_IN_MID_STOP = (
+    "load_input_off",
+    "INP?",
+    "unlocked",
+    "INP 0",
+    "INP?",
+    "SYST:REM",
+    *TURN_OFF,
+)
+# One that lost the reply to its first look, so nothing showed that it was unlocked.
+UNSEEN_TAKEOVER = (
+    "load_input_off",
+    "unlocked",
+    "lost",
+    "INP?",
+    "*IDN?",
+    "SYST:REM",
+    *TURN_OFF,
+)
 OUT = "INP 1 went out "
 
 
@@ -138,6 +158,7 @@ OUT = "INP 1 went out "
         (None, {"before": ("trip",)}),
         # A new grant, after an ordinary call found the panel taken back.
         (None, ARMED | {"between": ("load_status", "unlocked", "INP?", "arm")}),
+        (None, ARMED | {"between": UNSEEN_TAKEOVER}),
         (
             f"{OUT}before its intent was synced",
             {
@@ -188,14 +209,7 @@ OUT = "INP 1 went out "
         (f"{OUT}after a bench_safe", {"instead": {"INP 1": ("safe", "INP 1")}}),
         (f"{OUT}with no approval in force", {"route": "none"}),
         (f"{OUT}with no approval in force", ARMED | {"between": HIDDEN_TAKEOVER}),
-        (
-            f"{OUT}with no approval in force",
-            ARMED
-            | {
-                "between": ("load_input_off", "INP?", *HIDDEN_TAKEOVER[1:2], *TURN_OFF)
-                + HIDDEN_TAKEOVER[2:]
-            },
-        ),
+        (f"{OUT}with no approval in force", ARMED | {"between": TAKEN_IN_MID_STOP}),
         (
             f"{OUT}with no approval in force",
             ARMED | {"between": ("bench_arm", "arm elsewhere")},
@@ -239,6 +253,7 @@ RAISED = ("SYST:LOC", "level", "SYST:REM", "INP?", "CURR 0.05")
         (None, ["CURR 0.109"], {"limit": 0.11}),
         (None, ["unlocked", "FUNC VOLT"], {}),
         (None, ["INP 0", "on at the panel", "FUNC VOLT"], {}),
+        ("with the input on", ["INP 0", "on at the panel", "INP?", "FUNC VOLT"], {}),
         ("past the limits in force", ["CURR 0.109"], {"limit": 0.109}),
         ("past its cover of 5.5 V, 0.11 A and 0.605 W", ["CURR 0.11"], {}),
         ("with other trip levels than its cover's", RAISED, {}),
@@ -386,6 +401,8 @@ def test_l5_a_number_the_load_reads_differently_or_a_refused_command(command, fo
     "found, call",
     [
         (None, ("hand-back", "INP?", "SYST:LOC")),
+        # In local, once Beamfind has handed the panel back, a query answers nothing.
+        (None, ("command_query", "SYST:LOC", "FUNC?")),
         (UNKNOWN, ("load_input_off", *TURN_OFF, "INP 0")),
         (UNKNOWN, ("load_input_on", "intent", "FUNC CURR")),
         (UNKNOWN, ("load_status", "INP?", "unlocked", "FUNC?")),
