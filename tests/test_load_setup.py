@@ -100,6 +100,12 @@ async def test_command_query_in_local_is_refused_naming_load_status(tmp_path):
         assert not result.is_error and result.structured_content["reply"] == ""
         assert r.sent == ["INP?", "FUNC?"] and r.worker.takeovers() == 0
         assert r.sim.remote and r.live == "off"
+        r.tap.answers.clear()
+        r.tap.answers["INP?"] = [b"OFF\nON\n"]
+        uncertain = await query("FUNC?")
+        assert uncertain.is_error and "load_status" in text(uncertain)
+        assert r.live == "unknown" and r.worker.takeovers() == 0
+        r.tap.answers.clear()
         r.sim.panel_shift_on_off()
         r.mark()
         refused = await query("FUNC?")

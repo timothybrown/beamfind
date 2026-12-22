@@ -300,6 +300,15 @@ class LoadDriver(LoadHooks, Driver):
                     lambda notices: [n for n in notices if not n.startswith(old)]
                 )
                 self.row = identity.row
+        if self._framing is ctx and self._direct_query and self._heard_reply(ctx):
+            # A late line can cast doubt on the takeover check as well as the
+            # direct reply. Neither can establish the input state.
+            self._record(ctx, "unknown")
+            raise ToolError(
+                "An unexpected reply made the readings uncertain.",
+                next_step=f"read the load again with {self.unit.name}_status",
+            )
+        if entry_id == IDN_ENTRY:
             return
         # Every reading of the input, the class's own and direct ones, is the latest.
         if self.reads_input(entry_id):

@@ -406,6 +406,8 @@ class OwonOELFamily(LoadDriver):
         messages, extra, refused = self._messages(ctx)
         for message in messages:
             ctx.note(message)
+        if extra:
+            self._record(ctx, "unknown")
         if refused or extra:
             raise ToolError(
                 "The load refused a setting (ERR)."
