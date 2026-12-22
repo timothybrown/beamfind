@@ -9,6 +9,8 @@
 **2.** With the outputs off, every channel's display shows **OFF** (Keithley Series 2200 user manual, p. 16).<br>
 **3.** Press **Output** once, but only if some channel's display shows readings rather than **OFF**. The key turns every enabled channel on or off together (p. 7), so it toggles: pressed with the outputs off, as after a timer runs out or Beamfind turns them off, it turns every enabled channel on.
 
+**To stop it through Claude,** ask for `supply_output_off` or `bench_safe`. Neither needs an approval of Beamfind's, but Claude Code's ordinary permission may still ask, so [allow both beforehand](install.md#6-choose-which-unmarked-tools-to-allow).
+
 **Keep Output Recall off, and check the outputs after every power-up.** With it on, switching the power back on restores the outputs that were on and any turned off a second or two before the power cut (Keithley Series 2200 user manual, p. 20).
 
 Beamfind includes the following note in the first result on each supply connection.
@@ -21,7 +23,7 @@ This table lists the 28 tools you have with the supply alone. The example bench 
 
 | Tool | Effect | What it does |
 |---|---|---|
-| `bench_status` | PASSIVE | Instruments, limits, notices, cached outputs, leases, grants and unfinished operations, even while an instrument is busy. After an ordinary hand-back, `panel_handed_back_since_read` is true and outputs show only the last readings at `observed_at`. During a takeover every output shows unknown. Use the instrument's status tool for fresh readings. |
+| `bench_status` | PASSIVE | Instruments, limits, notices, cached outputs, [leases](safety.md#sharing-the-bench-leases-and-the-front-panel), grants and unfinished operations, even while an instrument is busy. After an ordinary [hand-back](safety.md#sharing-the-bench-leases-and-the-front-panel) of the panel, `panel_handed_back_since_read` is true and outputs show only the last readings at `observed_at`. During a [takeover](safety.md#sharing-the-bench-leases-and-the-front-panel), after you took the panel back, every output shows unknown. Use the instrument's status tool for fresh readings. |
 | `bench_scan` | PASSIVE | List the USB instruments connected to the lab machine without sending them anything. Lists USBTMC instruments and USB-serial cables separately. |
 | `bench_file_read` | PASSIVE | Show the instruments and settings in the bench file as Beamfind last loaded or wrote it. |
 | `bench_file_edit` | ENERGIZE, marked | Add, change or remove an instrument in the bench file for the next restart. |
@@ -29,7 +31,7 @@ This table lists the 28 tools you have with the supply alone. The example bench 
 | `bench_log` | PASSIVE | The newest audit records |
 | `bench_reserve` | CONFIGURE | Hold instruments for this session, 1 to 240 minutes |
 | `bench_release` | CONFIGURE | Give them back, and hand the panel back |
-| `bench_safe` | CONFIGURE | Request a stop on switchable outputs without asking. Skips the meter |
+| `bench_safe` | CONFIGURE | Request a stop on switchable outputs. Needs no approval of Beamfind's. Skips the meter |
 | `bench_reclaim` | ENERGIZE, marked | End a takeover after you pressed an instrument's local key |
 | `bench_arm` | ENERGIZE, marked | Grant an envelope of values for 1 to 60 minutes |
 | `bench_armed_call` | CONFIGURE | Run an energizing tool inside this session's grant |
@@ -52,7 +54,9 @@ This table lists the 28 tools you have with the supply alone. The example bench 
 
 ## Turning an output on
 
-You ask for 5 V with a 200 mA limit on CH1 for ten minutes. Start with the master off and the other channels disabled. These settings fit the example bench even after the [lower](bench-file.md#changing-limits-through-beamfind).
+**The master switch turns on every enabled channel,** not only the one you ask for. So first ask Claude to check `supply_status`: the channels are independent, the master is off and every other channel is disabled. For a first try, leave everything disconnected.
+
+Then ask: "Set CH1 to 5 V, limited to 0.2 A, and turn it on for ten minutes." These settings fit the [example supply limits](bench-file.md), even once CH1 is [tightened](bench-file.md#changing-limits-through-beamfind) to 5 V and 0.2 A. Claude makes these calls:
 
 ```text
 bench_reserve(instruments=["supply"], minutes=15, purpose="5 V on CH1", label="board bring-up")
@@ -65,10 +69,15 @@ With the [allow rules](install.md#6-choose-which-unmarked-tools-to-allow) instal
 
 Claude Code asks you to approve `supply_output_on`. If you decline, Claude Code sends no turn-on call. If you approve, Beamfind checks the supply again. Before switching on the master it verifies the requested caps, CH1's enable and its armed timer. The result reports each channel as on, off or unknown, with its measured volts and amps, its timer, how it was approved (`prompt` or `arming`) and the operation's journal ID.
 
-- **The master switch turns on every enabled channel.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
+**When you've finished,** have Claude turn every output off with `supply_output_off()` and verify that each reads off, then call `bench_release(instruments=["supply"])`.
+
+- **Every enabled channel goes live together.** If CH2 were enabled too, the preview would list it in `will_go_live`, and `supply_output_on` would refuse any call that doesn't name it. Claude can disable it first with `supply_configure`.
 - **Output-on works only with the master off.** To add a channel while another is on, call `supply_output_off()` first to turn every output off. With the master on, a newly enabled channel would go live before its timer was set.
 - **To change a live channel,** `supply_set_live` takes the new values, the channel's current setpoints (`expect_before`) and a `timer_s`, and asks you. `timer_s` is the most the channel may stay on after the change. On the bench, a channel whose timer was on when it went live counted from that moment, and rewriting the timer never restarted the count. Beamfind adds `timer_s` to the time it can verify the channel has been live, rounds down to a whole second and reads the timer back armed before writing new values. For a channel Beamfind turned on and has held in remote since, it counts from the first confirmation. If only the settled reading confirmed the output on, the timer may fire sooner than `due_by` by up to the time between the master command and that reading. The notes give that gap. For a channel first seen live, the timer may fire sooner by however long it had already been counting. Where it saw the timer off, or couldn't read it, it credits no time live and sets the delay a second under `timer_s`. If the delay could already have elapsed given the master command time or an earlier sighting, or the delay would pass the 2230's 60,000 s, the call is refused before the timer or the setpoints are written, and the refusal says what would fit. The result's `due_by` is the latest the timer will turn the channel off, as long as the timer settings it verified stay in effect; it's empty if the timer didn't read back armed or the channel reads off. To keep the count between calls, reserve the supply before turning the channel on. It then stays in remote, where nothing can restart the count unseen. `timer_s` `"none"` turns the channel's timer off instead, with your approval in the prompt only.
-- **Before the next example**, call `supply_output_off()`, verify every output reads off, then call `bench_release(instruments=["supply"])`.
+
+## The supply's timer
+
+Each turn-on sets a timer of 1 to 60,000 s for each channel it turns on. **The supply runs this timer itself,** so it counts even if Beamfind stops. It can run past the end of a grant. With `"none"` you have to turn the output off. The [protections](safety.md#protections-the-instrument-enforces-itself) on the safety page have the whole rule. A channel turned on at the panel runs with whatever timer settings the supply already holds, as the [limitations](safety.md#limitations) say.
 
 ## Series and parallel
 
@@ -96,7 +105,7 @@ At the default line the text is `CH1 (V1+V2, series): 35 V, above your 30 V high
 
 ## Under an arming grant
 
-With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, within the limits set by the earlier lower.
+With the master off and the other channels disabled, try 3.3 V and 0.2 A on CH1 for ten minutes. The grant allows up to 5 V and 0.2 A, which also fits CH1's limits once they're [tightened](bench-file.md#changing-limits-through-beamfind) to those values.
 
 ```text
 bench_reserve(instruments=["supply"], minutes=15, purpose="3.3 V on CH1", label="load sweep")
@@ -108,7 +117,9 @@ bench_armed_call(tool="supply_output_on", arguments={"channels": ["CH1"], "expec
 
 `bench_arm` prompts once. Check that the preview shows no blockers and only CH1 would go live. Copy its `will_go_live` into `channels` and its `expect` into the turn-on request. The `expect` values describe the setpoints already on the supply. Use `supply_configure` to set them while CH1 is off.
 
-`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant and at least 600 seconds must remain on it at commit. A grant never allows `timer_s` set to `"none"`. When done, turn the outputs off, verify them and release the supply as above.
+`bench_armed_call` needs no further safety prompt for this turn-on. The usual state and limit checks still apply, including active voltage caps. The setpoints must fit the grant and at least 600 seconds must remain on it at commit. A grant never allows `timer_s` set to `"none"`.
+
+**Turning the outputs off, or releasing the supply, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn them on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Verify that every output reads off, then release the supply as above.
 
 ## Limitations
 

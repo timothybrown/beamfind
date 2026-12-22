@@ -24,7 +24,7 @@ afg_preview_output_on(channels=["CH1"], timer_s=120)
 2. Read the preview's `expect` and `notes` inside `arguments`. If `arguments` is null, follow `blocked` and preview again. For example, `afg_configure()` restores the declared load and Vpp display without changing the signal.
 3. Check the **envelope** and timer. The envelope is the voltage range you allow at the declared load, including both endpoints. It must contain the signal's peaks and fit within the bench limits. The preview adds 10% of the larger absolute peak on each side, at least 50 mV, subject to the limits and any applicable grant. With the example bench and no grant, the peaks are ±0.25 V and the proposed range is **CH1 −0.3 V to +0.3 V at High Z**. You can request a different `envelope` in the preview.
 4. Have Claude pass the returned `arguments` unchanged to `afg_output_on`. Check the entire range in the permission prompt. Beamfind rechecks the signal and approval text before switching on. Confirm CH1 reads on before measuring.
-5. When finished, use `afg_output_off()`, verify CH1 reads off and release the reservation. If a stop fails, use `bench_safe` or [stop at the panel](#read-this-first).
+5. When finished, use `afg_output_off()`, verify CH1 reads off and release the reservation. If you used a grant, that [doesn't end it](#grant-a-range-for-repeated-calls). If a stop fails, use `bench_safe` or [stop at the panel](#read-this-first).
 
 Beamfind calculates settled peaks from the offset plus and minus half the peak-to-peak amplitude. For DC both peaks equal the offset. Check the actual voltage where it matters. **The envelope does not bound switching transients.** A peak can land a few millivolts past a limit (about 1 mV, or 8 mV at 10 Vpp and above), because the display rounds.
 
@@ -41,6 +41,8 @@ If CH1 is already on without cover, or you need a different range, use `afg_prev
 ## Grant a range for repeated calls
 
 Pass a range such as `grant={"CH1": {"low": -0.5, "high": 1}}` to either preview. For `bench_arm`, put that range under `afg` in `envelope` and copy `grant_notes` into `notes`. Check the signed range, load, Trigger Out and timer warning before approving. Preview again under the grant. Use `bench_armed_call` with `afg_output_on` or `afg_set_live` and the preview's arguments. The entire envelope must fit the grant. The timer must fit the time left. Under an active grant the preview sets aside 30 seconds for the intervening calls.
+
+**Turning CH1 off, or releasing the generator, [doesn't end the grant](safety.md#arming-one-approval-for-a-bounded-envelope).** Claude can turn it on again without asking. When you've finished, and before you touch the wiring, run `bench_safe`: it ends every grant and asks every switchable output on the bench to stop. Check that CH1 reads off, treat Trigger Out as live, and then release the generator.
 
 ## The generator timer
 
