@@ -21,9 +21,8 @@ file while it runs.
   ``BenchFileRefused``, with nothing written.
 - **commit** runs under the file lock: one lock, never held while waiting for a
   worker, so the lock order is a unit's worker, then this lock. In order:
-  1. The file is read through one descriptor: the path must still resolve to the
-     same file, with the candidate's ``sha256_before``. fstat's identity of it
-     (device, inode, size, both times and mode) is kept.
+  1. The file is read: the path must still resolve to the same file, with the
+     candidate's ``sha256_before``.
   2. Those bytes are copied to ``bench-history/<time>-<op ID>.toml`` in the state
      directory: mode 0600, a copy, never a rename, since the state directory may be
      on another filesystem. The copy is synced, with its folder and that folder's
@@ -31,14 +30,10 @@ file while it runs.
   3. The new text is written to a temporary file beside the target, given the
      target's mode (after the write, which can clear the set-user-ID bit), and
      synced.
-  4. The final check reads the file again, as in step 1, and its identity must not
-     have changed: a hand edit, or a change of permissions, while the new file was
-     written is refused.
-  5. Immediately before the rename, the path is resolved again and the target's
-     identity compared with the final check's, and last that of the file a stat
-     through the path itself finds, so a link pointed elsewhere after the resolve
-     is refused too. Then ``os.replace``.
-  6. The caller's ``replaced`` is told the rename landed. The folder is synced, then
+  4. The file is read again and checked as in step 1, so a hand edit, or a link
+     pointed elsewhere, while the new file was written is refused. Then
+     ``os.replace``.
+  5. The caller's ``replaced`` is told the rename landed. The folder is synced, then
      ``on_rename`` and ``publish`` are called, and the new hash is recorded.
 
   A bench file that is a symbolic link stays one: its target is replaced. A failure
@@ -49,8 +44,9 @@ file while it runs.
   the caller freeze for those too.
 
   **What's left:** ``os.replace`` is unconditional, so a hand edit saved in the
-  instant between step 5's last stat and the rename is still overwritten, and no
-  copy of it is kept. Only an editor that took the file lock could close that
+  instant between step 4's read and the rename is still overwritten, and no copy
+  of it is kept. A change of the file's permissions while the new file is written
+  is lost too. Only an editor that took the file lock could close that
   window.
 - **Test hooks.** ``kill_before_rename`` and ``kill_after_rename`` send this process
   SIGKILL just before the rename (after the final check) and just after it returns,
@@ -92,7 +88,6 @@ KILL_AFTER_RENAME_ENV = "BEAMFIND_TEST_KILL_AFTER_RENAME"
 OP_ID = re.compile(r"[A-Za-z0-9-]{1,64}")
 RESTART = "check it with beamfindd --check, then load it with beamfind restart"
 NO_BENCH_FILE = "this service has no bench file to write"
-READ_CHUNK = 1 << 16
 
 
 class BenchFileChanged(Exception):
@@ -152,16 +147,12 @@ class Written:
 
 @dataclass(frozen=True)
 class _Seen:
-    """The bench file as one read saw it: the file the path led to, its bytes, and
-    fstat's identity of it on the same descriptor (``_identity``)."""
+    """The bench file as one read saw it: the file the path led to, its bytes and
+    its permissions."""
 
     target: Path
     data: bytes
-    identity: tuple[int, ...]
-
-    @property
-    def mode(self) -> int:
-        return stat.S_IMODE(self.identity[-1])
+    mode: int
 
 
 class BenchFile:
@@ -290,21 +281,18 @@ class BenchFile:
                 f"{op_id!r} isn't an operation ID: use letters, digits and dashes"
             )
         with self._lock:
-            first = self._still(candidate)
-            history = self._keep(first.data, op_id)
+            seen = self._still(candidate)
+            history = self._keep(seen.data, op_id)
             try:
                 new = _write_beside(
-                    first.target, candidate.text, mode=first.mode, sync=True
+                    seen.target, candidate.text, mode=seen.mode, sync=True
                 )
                 try:
-                    final = self._still(candidate)
-                    if final.identity != first.identity:
-                        raise BenchFileChanged(self._while_writing())
+                    self._still(candidate)
                     if self._kill_before_rename:
                         _kill()
-                    self._unmoved(final)
                     candidate.check_cancelled()
-                    os.replace(new, final.target)
+                    os.replace(new, seen.target)
                 except BaseException:
                     new.unlink(missing_ok=True)
                     raise
@@ -317,7 +305,7 @@ class BenchFile:
                 if self._kill_after_rename:
                     _kill()
                 step = "syncing its folder"
-                sync_directory(final.target.parent)
+                sync_directory(seen.target.parent)
                 step = "reporting the rename"
                 self._on_rename(op_id)
                 step = "publishing the new configuration"
@@ -371,34 +359,11 @@ class BenchFile:
             )
         return seen
 
-    def _unmoved(self, seen: _Seen) -> None:
-        """Refuse unless the path still resolves to the file ``seen`` read, with
-        the identity it had then. The last look is one stat through the path
-        itself, so a link pointed elsewhere after the resolve is caught too."""
-        target = self._resolved()
-        try:
-            info = os.stat(target, follow_symlinks=False)
-            through_path = os.stat(self.path)
-        except FileNotFoundError as e:
-            raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
-        if (
-            target != seen.target
-            or _identity(info) != seen.identity
-            or _identity(through_path) != seen.identity
-        ):
-            raise BenchFileChanged(self._while_writing())
-
     def _resolved(self) -> Path:
         try:
             return self.path.resolve(strict=True)
         except FileNotFoundError as e:
             raise BenchFileChanged(f"{self.path} is gone; {RESTART}") from e
-
-    def _while_writing(self) -> str:
-        return (
-            f"{self.path} changed on disk while this change was being written, so"
-            " nothing was written: make the change again"
-        )
 
     def _untouched_kept(self, original: str, round_trip: str, edited: str) -> str:
         """``edited``, with every line the edit didn't change as ``original`` has
@@ -759,30 +724,10 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _identity(info: os.stat_result) -> tuple[int, ...]:
-    """What says a file is the same one, unchanged: its device and inode, size, last
-    change times and mode (the last, so ``_Seen.mode`` can read it)."""
-    return (
-        info.st_dev,
-        info.st_ino,
-        info.st_size,
-        info.st_mtime_ns,
-        info.st_ctime_ns,
-        info.st_mode,
-    )
-
-
 def _read(target: Path) -> _Seen:
-    """``target``'s bytes and identity, through one descriptor."""
-    fd = os.open(target, os.O_RDONLY | os.O_CLOEXEC)
-    try:
-        info = os.fstat(fd)
-        chunks = []
-        while chunk := os.read(fd, READ_CHUNK):
-            chunks.append(chunk)
-    finally:
-        os.close(fd)
-    return _Seen(target, b"".join(chunks), _identity(info))
+    with open(target, "rb") as file:
+        mode = stat.S_IMODE(os.fstat(file.fileno()).st_mode)
+        return _Seen(target, file.read(), mode)
 
 
 def _write_beside(

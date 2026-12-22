@@ -840,9 +840,9 @@ For changes through the running service, use `BenchFile` in `src/beamfind/benchf
    `app.commit_bench(unit, replace(candidate, check_cancelled=ctx.check_cancelled), op_id)`, so a
    cancelled call stops just before replacement. The writer rechecks the resolved path and contents.
    It saves the old bytes under `bench-history/<time>-<operation ID>.toml` in the state directory,
-   syncs the new file beside the target and checks file identity again before replacement.
-   A symlink stays in place. Keep these checks even though an editor can still save between
-   the last check and replacement.
+   syncs the new file beside the target and checks the path and contents again before
+   replacement. A symlink stays in place. Keep these checks even though an editor can still save
+   between the last check and replacement.
 3. Let `App.swap_unit` publish changes in replacement order. Preserve `Driver.replace_unit`'s
    identity, channel and validation checks. A failure during commit after replacement freezes
    normal writes across the service until restart. Keep reads, turn-offs and panel hand-backs
