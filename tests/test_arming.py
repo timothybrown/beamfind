@@ -568,6 +568,22 @@ def test_a_takeover_after_the_grant_ends_it(arming):
     assert arming.active(A) is None
 
 
+def test_a_lost_unit_ends_its_grants_and_the_requests_for_one(arming):
+    """A request may have recorded the connection that was lost. One begun after the
+    loss goes through."""
+    grant = arm(arming)
+    since = arming.epochs(B)
+    arming.revoke_unit("supply", lost=True, why="the supply stopped answering")
+    # A call already running under the grant is told why, too.
+    why = arming.covers(grant.id, A, "supply", 1, values(1.0, 0.1))
+    assert "the approval ended because the supply stopped answering" in why
+    with pytest.raises(Superseded, match="the supply stopped answering while arming"):
+        arm(arming, session=B, since=since)
+    assert arming.snapshot() == []
+    again = arm(arming, session=B, since=arming.epochs(B))
+    assert arming.active(B).id == again.id
+
+
 # What is shown
 
 

@@ -4,14 +4,17 @@ the grant, its time and what the user was shown must bound it.
 The source is 5 V, and the grant is 6 V and 0.2 A for ten minutes.
 """
 
+from dataclasses import replace
 from unittest.mock import patch
 
 import pytest
 
 from beamfind.config import ChannelLimit
+from beamfind.transports.base import TransportError
 from tests.instruments.test_owon_oel import ADAPTER
 from tests.load.conformance import load_rig
-from tests.test_server import text
+from tests.test_bench_tools import CH1_GRANT, on_args
+from tests.test_server import FIXTURE, text
 
 pytestmark = pytest.mark.anyio
 
@@ -92,6 +95,45 @@ async def test_an_armed_input_on_beyond_its_grant_is_refused(load, asked, before
     refused = await armed(load, call)
     assert refused.is_error and says in text(refused), text(refused)
     assert ADAPTER.on not in load.sent and not load.sim.input_on
+
+
+@pytest.mark.parametrize(
+    "lose, why",
+    [
+        (ADAPTER.switch_off, "stopped answering"),
+        (ADAPTER.lose_reply, "was set aside after a fault"),
+    ],
+    ids=["absent", "set aside"],
+)
+async def test_a_grant_ends_for_the_supply_too_once_its_load_is_lost(
+    tmp_path, lose, why
+):
+    adapter = replace(ADAPTER, bench=FIXTURE.read_text() + ADAPTER.bench)
+    async with load_rig(adapter, tmp_path) as r:
+        channels = {"CH1": {"volts": 5.0, "amps": 0.2}}
+        assert not (await r.tool("supply_configure", channels=channels)).is_error
+        notes = r.driver.grant_notes({"INPUT": ChannelLimit(**GRANT["INPUT"])})
+        for session, grant in (
+            (r.session, {"envelope": CH1_GRANT | {"load": GRANT}, "notes": notes}),
+            (r.other, {"envelope": CH1_GRANT}),
+        ):
+            granted = await r.tool(
+                "bench_arm", session, minutes=10.0, label="test", **grant
+            )
+            assert not granted.is_error, text(granted)
+
+        lose(r.sim)
+        with pytest.raises(TransportError):
+            await r.read()
+        call = on_args() | {"timer_s": 60}
+        refused = await r.tool(
+            "bench_armed_call", tool="supply_output_on", arguments=call
+        )
+        assert "OUTPUT ON" not in r.app.sims["supply"].received
+        assert refused.is_error and "bench_arm" in text(refused)
+        assert f"the approval ended because the load {why}" in text(refused)
+        # A grant that doesn't cover the load stands.
+        assert r.app.arming.active(r.other.token) is not None
 
 
 @pytest.mark.parametrize(

@@ -68,7 +68,8 @@ SequenceContext, as a whole, never interleaved with another sequence on the unit
   After ambiguous I/O the sequence stops, and the only further I/O is
   ``driver.recover``, whose answer is the health: OK, QUARANTINED (every call is
   refused but bench_safe's, until a bench_safe verifies every output off or a later
-  recover says OK) or WEDGED (each call gets one reopen attempt).
+  recover says OK) or WEDGED (each call gets one reopen attempt). Each change to
+  ABSENT, QUARANTINED or WEDGED is announced to ``on_unreachable``.
 - **A unit without outputs** (its driver's ``quarantine_exit`` is
   ``"reenumeration"``) leaves a quarantine another way, since bench_safe never
   visits it: a quarantine incident (``QuarantineIncident``), run on the worker's
@@ -1766,6 +1767,7 @@ class InstrumentWorker:
         # (authority, unit, wrote, *, label, stimulus_wall)
         finished: Callable[..., None],
         on_generation: Callable[[str, int], None],
+        on_unreachable: Callable[[str, Health], None] = lambda unit, health: None,
         drain_turn_offs: bool = False,
         clock: Callable[[], float] = time.monotonic,
         sleep: Callable[[float], None] = time.sleep,
@@ -1799,6 +1801,7 @@ class InstrumentWorker:
         )
         self._finished = finished
         self._on_generation = on_generation
+        self._on_unreachable = on_unreachable
         self._drain_turn_offs = drain_turn_offs
         self._bench_frozen = bench_frozen
         self._frozen_limit_units = frozen_limit_units
@@ -4260,12 +4263,18 @@ class InstrumentWorker:
         )
 
     def _set_health(self, health: Health, reason: str) -> None:
-        """Change the health, with its reason and time, and journal the change as a
+        """Change the health, with its reason and time, announce a unit that became
+        absent or was set aside to ``on_unreachable``, and journal the change as a
         notice. The worker thread calls it."""
         with self._lock:
             changed, previous = self._apply_health(health, reason)
         if not changed:
             return
+        if health in (Health.ABSENT, Health.QUARANTINED, Health.WEDGED):
+            try:  # before the journal, which can wait on the disk
+                self._on_unreachable(self.unit.name, health)
+            except Exception:
+                log.exception("%s: on_unreachable failed", self.unit.name)
         level = logging.INFO if health is Health.OK else logging.WARNING
         log.log(level, "%s is %s: %s", self.unit.name, health, reason)
         try:
