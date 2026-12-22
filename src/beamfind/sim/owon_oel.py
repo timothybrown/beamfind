@@ -82,8 +82,9 @@ SIM_ASSUMPTIONS: list[str] = [
     ),
     (
         "Lowering a level below the reading trips the input off and latches the"
-        " flag. Restoring the level and INP 0 leave the latch set. INP 1 clears it"
-        " and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP." + _SETTLED
+        " flag. Restoring the level leaves the flag set, as does INP 0. INP 1"
+        " clears it and turns on. MEAS:ALL:INFO? gives V, I, P, OVP, OCP, OPP."
+        + _SETTLED
     ),
     (
         "CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP)"
@@ -92,30 +93,41 @@ SIM_ASSUMPTIONS: list[str] = [
         " remaining text arriving separately." + _SETTLED
     ),
     (
+        "In six OCP tries the fault message arrived 0.76 to 1.04 s after the"
+        " write that caused the trip. Four came just after a reply's LF in the"
+        " same read and two came alone between exchanges. With no line ending,"
+        " the message runs into the front of the next reply." + _SETTLED
+    ),
+    (
         "In local, On/Off turns the input off. In remote it is locked. SHIFT then"
         " On/Off toggles remote without changing the input. SYST:LOC releases either"
         " lock. Even a brief SYST:REM leaves menus and cancels a setpoint edit."
         + _SETTLED
     ),
     (
-        "In local, On/Off can also turn the input on (compact user manual V1.0.5,"
-        " p. 17). Assume it can draw current while leaving a trip latched." + _OPEN
+        "In local, On/Off turns the input on and clears a latched OCP trip."
+        " The bench showed this once at CC 0.000 A." + _SETTLED
     ),
+    ("Assume turning on with the panel's On/Off also clears OVP and OPP." + _OPEN),
     (
         "The Short key toggles short without turning the input on. INP:SHOR? reads"
         " ON or OFF. FUNC leaves short on and a mode change is silently ignored"
         " while short is on." + _SETTLED
     ),
     (
-        "Mains off leaves the USB port up but silent. Power-up is local with input"
-        " off and no trip flags. Mode, setpoints, protection levels and CURR:LIM"
-        " survive. Nine LF lines arrive unasked in three bursts about 180 and 850 ms"
-        " apart." + _SETTLED
+        "Mains off leaves the USB port up but silent. At power-up nine LF lines"
+        " arrive unasked in three bursts about 180 and 850 ms apart." + _SETTLED
     ),
     (
+        "After a power cycle the load is local with the input off. It keeps the"
+        " changed mode, all four setpoints (including inactive ones), protection"
+        " levels and CURR:LIM." + _SETTLED
+    ),
+    ("A power cycle clears a latched OCP trip. The bench showed this once." + _SETTLED),
+    ("Assume a power cycle also clears OVP and OPP." + _OPEN),
+    (
         "Lose ordinary key presses during a remote grab. Locking by key preserves"
-        " menus and edits. Panel levels work like serial levels. A second trip"
-        " adds its flag without erasing the first." + _OPEN
+        " menus and edits. Panel levels work like serial levels." + _OPEN
     ),
     (
         "Panel mode changes and committed setpoints affect the draw just like"
@@ -160,15 +172,39 @@ SIM_ASSUMPTIONS: list[str] = [
         " at about 0.5 A/s. Use CC timing for decreases." + _OPEN
     ),
     (
-        "Outside short, trip only while on and strictly above a nonzero level, even at"
-        " turn-on. Zero gives no protection. Check voltage first, then current and"
-        " power. Require one high voltage sample or two high current or power"
-        " samples." + _OPEN
+        "Current and voltage trip at the displayed level. The bench showed this"
+        " once each at 0.099 A and 4.992 V." + _SETTLED
     ),
     (
-        "Send the fault with the first reply in the observed window or alone"
-        " at 850 ms. After a reply, send the rest 20 ms after CH1. The whole"
-        " message can also land in front of a reply." + _OPEN
+        "In CC, power at its displayed level of 0.496 W did not trip in 5 s."
+        " Three of 19 readings reached 0.497 W." + _SETTLED
+    ),
+    (
+        "In CP, assume power at its own level does not trip. The bench tried"
+        " only CC. This guess is not known to be the stricter one." + _OPEN
+    ),
+    (
+        "A current level below the draw at turn-on trips the input off. With"
+        " CC at 0.100 A and CURR:PROT at 0.050 A, OCP was clear about 147 ms"
+        " after INP 1 and set at 183 ms, ahead of the displayed current." + _SETTLED
+    ),
+    (
+        "During CC turn-on, count the target current towards OCP if it exceeds"
+        " the level. At equality wait for the displayed current." + _OPEN
+    ),
+    (
+        "Assume a zero level gives no protection. Outside short, check only"
+        " while on. Check voltage first, then current and power. Require one"
+        " qualifying voltage sample or two consecutive qualifying current or"
+        " power samples." + _OPEN
+    ),
+    (
+        "Send the fault with the first reply 600 to 850 ms after the trip or"
+        " alone at 850 ms. After a reply, send the rest 20 ms after CH1." + _OPEN
+    ),
+    (
+        "Keep fault_position='before' to allow a fault message between a query"
+        " and its reply. The bench never showed this in six tries." + _OPEN
     ),
     (
         "Extend the OEL1520 protocol to other compact models and firmware. Use"
@@ -645,7 +681,6 @@ class SimOwonOEL:
     def _input(self, on: bool, now: float, origin: str) -> None:
         if on:
             self._restore = None
-        if on and origin == "server":
             self._trip = None
             self._flags.clear()
         if self._input_on != on:
@@ -735,7 +770,13 @@ class SimOwonOEL:
             self._over = None
             return
         for name, value in self._measurements().items():
-            if 0 < self.settings[name + ":PROT"] < value:
+            level = self.settings[name + ":PROT"]
+            # OCP can precede the displayed rise during CC turn-on.
+            if self._change == "start" and self.mode == name == "CURR":
+                target = round(self._target[1], 3)
+                if target > level:
+                    value = target
+            if level > 0 and (value >= level if name != "POW" else value > level):
                 if name != "VOLT" and self._over != name:
                     self._over = name
                     self._wake_samples(at)

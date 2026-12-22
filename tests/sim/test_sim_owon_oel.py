@@ -3,6 +3,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
+import pytest
 from conftest import FakeClock
 
 from beamfind.sim.owon_oel import SIM_ASSUMPTIONS, SimEvent, SimOwonOEL
@@ -455,10 +456,51 @@ def test_output_is_lost_with_the_cable_out_or_the_port_closed():
     assert load.exchange("*IDN?") == IDN
 
 
-def test_a_trip_latches_and_only_inp_1_clears_it():
+@pytest.mark.parametrize(
+    "setting, protection, flags",
+    [
+        ("CURR 0.100", "CURR:PROT 0.100", b"OFF,ON,OFF"),
+        ("CURR 0.100", "VOLT:PROT 4.992", b"ON,OFF,OFF"),
+        ("CURR 0.100", "POW:PROT 0.499", None),
+        ("POW 0.499", "POW:PROT 0.499", None),
+    ],
+)
+def test_protection_at_the_displayed_level(setting, protection, flags):
+    load = Load()
+    # The terminal voltage rounds up to the displayed level.
+    load.sim.set_source(5, 0.2, lead_ohms=0.084)
+    load.send("SYST:REM", "FUNC " + setting.split()[0], setting, "INP 1")
+    load.clock.sleep(0.250)
+    assert load.exchange("MEAS:ALL:INFO?") == b"4.992,0.100,0.499,OFF,OFF,OFF\n"
+    load.change(protection, 50)
+    load.clock.sleep(0.100)
+    assert load.sim.input_on == protection.startswith(("CURR", "POW"))
+    if flags is None:
+        # Only CC was tried on the bench. CP keeps the same assumption.
+        load.clock.sleep(4.900)
+        assert load.exchange("INP?") == b"ON\n"
+        assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    else:
+        load.clock.sleep(0.150)
+        assert load.exchange("INP?") == b"OFF\n"
+        assert load.exchange("MEAS:ALL:INFO?").endswith(b"," + flags + b"\n")
+
+
+def test_ocp_below_the_draw_at_turn_on():
+    load = Load()
+    load.sim.set_source(5, 0.2)
+    load.send("SYST:REM", "CURR:PROT 0.05", "CURR 0.100")
+    load.change("INP 1", 50)
+    assert load.query_at(147, "MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.query_at(183, "MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    assert not load.sim.input_on
+
+
+def test_a_trip_survives_inp_0_and_clears_on_panel_or_remote_turn_on():
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
-    load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 5", "INP 1")
+    load.send("SYST:REM", "CURR 0.1", "CURR:PROT 0", "VOLT:PROT 0")
+    load.send("POW:PROT 0", "INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.100,0.500,OFF,OFF,OFF\n"
     assert load.exchange("CURR:PROT 1", 0.020) == b""
@@ -490,10 +532,14 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.send("SYST:LOC")
     load.sim.panel_on_off()
     assert load.sim.input_on
+    assert load.sim.trip is None
+    load.sim.panel_shift_on_off()
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    load.sim.panel_shift_on_off()
     load.sim.panel_on_off()
     load.sim.panel_shift_on_off()
     assert load.exchange("INP?") == b"OFF\n"
-    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
     load.send("INP 1")
     load.clock.sleep(0.250)
     assert load.exchange("INP?") == b"ON\n"
@@ -508,7 +554,7 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     assert load.exchange("INP?") == b"OFF\n"
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,OFF,OFF\n")
 
-    # A second trip after a local turn-on must not erase the first.
+    # A fresh trip after local turn-on shows only the new flag.
     assert load.read(1) == b"CH1 Output_Fault_Code 2"
     load.send("SYST:LOC")
     load.sim.panel_set_level("VOLT", 6)
@@ -516,13 +562,28 @@ def test_a_trip_latches_and_only_inp_1_clears_it():
     load.sim.panel_on_off()
     load.clock.sleep(0.500)
     load.sim.panel_shift_on_off()
-    assert load.exchange("MEAS:ALL:INFO?").endswith(b",ON,ON,OFF\n")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
     assert load.read(1) == b"CH1 Output_Fault_Code 8"
     load.send("CURR:PROT 1", "INP 1")
     assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
 
 
 def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_reply():
+    # A message already waiting between exchanges runs into the next voltage.
+    load = Load()
+    load.sim.set_source(4.996, 0.2, lead_ohms=0)
+    load.send("SYST:REM", "CURR 0.1", "INP 1")
+    load.clock.sleep(0.250)
+    load.change("CURR:PROT 0.05", 50)
+    assert load.query_at(250, "INP?") == b"OFF\n"
+    load.clock.sleep(0.750)
+    assert load.port.in_waiting == len(b"CH1 Output_Fault_Code 8")
+    fault = next(e for e in load.sim.log if e.kind == "fault")
+    assert 0.76 <= fault.t - load.changed_at <= 1.04
+    assert load.exchange("MEAS:ALL:INFO?") == (
+        b"CH1 Output_Fault_Code 84.996,0.000,0.000,OFF,ON,OFF\n"
+    )
+
     load = Load()
     load.sim.set_source(5, 0.2, lead_ohms=0)
     load.send("SYST:REM", "CURR 0.1", "INP 1")
@@ -539,6 +600,10 @@ def test_the_fault_message_has_no_line_ending_and_can_land_either_side_of_a_repl
     load.send("POW:PROT 1", "INP 1")
     load.clock.sleep(0.250)
     load.sim.fault_position = "before"
+    assert any(
+        "fault_position" in row and "before" in row and "Not yet settled" in row
+        for row in SIM_ASSUMPTIONS
+    )
     load.send("VOLT:PROT 4")
     load.clock.sleep(0.550)
     assert load.port.in_waiting == 0
@@ -599,7 +664,8 @@ def test_each_mode_keeps_its_setpoint_and_drops_one_for_another_mode():
 def test_local_on_off_distinguishes_bench_and_manual():
     rows = [row for row in SIM_ASSUMPTIONS if "On/Off" in row]
     assert any("turns the input off" in row and "Settled on" in row for row in rows)
-    assert any("p. 17" in row and "Not yet settled" in row for row in rows)
+    assert any("turns the input on" in row and "Settled on" in row for row in rows)
+    assert any("p. 21" in row and "Not yet settled" in row for row in SIM_ASSUMPTIONS)
 
 
 def test_panel_actions_are_logged_apart_from_server_writes():
@@ -747,3 +813,27 @@ def test_a_power_cycle_prints_startup_lines_and_comes_back_local_with_the_input_
     assert load.exchange("POW?") == b"0.500\n"
     assert load.exchange("VOLT:PROT?") == b"4.000\n"
     assert load.exchange("MEAS:ALL:INFO?") == b"5.000,0.000,0.000,OFF,OFF,OFF\n"
+
+    load.send("VOLT:PROT 155", "FUNC CURR", "CURR 0.100", "INP 1")
+    load.clock.sleep(0.250)
+    load.send("CURR:PROT 0.05")
+    assert load.read(1) == b"CH1 Output_Fault_Code 8"
+    load.send("CURR:PROT 22", "INP 0", "FUNC VOLT", "VOLT 3", "FUNC POW", "POW 0.2")
+    load.send("FUNC RES", "RES 50", "CURR:LIM 20")
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,ON,OFF\n")
+    load.sim.power_cycle()
+    assert load.read(2).endswith(b"OS_init_task(43): OS_init_task\n")
+    assert not load.sim.remote and load.sim.trip is None
+    load.send("SYST:REM")
+    assert load.exchange("INP?") == b"OFF\n"
+    assert load.exchange("MEAS:ALL:INFO?").endswith(b",OFF,OFF,OFF\n")
+    assert load.exchange("FUNC?") == b"resistance\n"
+    assert load.exchange("CURR?") == b"0.100\n"
+    assert load.exchange("VOLT?") == b"3.000\n"
+    assert load.exchange("POW?") == b"0.200\n"
+    assert load.exchange("RES?") == b"50.00\n"
+    assert load.exchange("CURR:LIM?") == b"20.000\n"
+    assert any(
+        "power cycle" in row and "OCP" in row and "Settled on" in row
+        for row in SIM_ASSUMPTIONS
+    )
