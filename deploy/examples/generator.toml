@@ -1,0 +1,24 @@
+# One Tektronix AFG2021 generator with nothing connected.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.afg]
+driver = "tek_afg"
+usb_serial = "1234567"          # the USB device's serial number, from bench_scan
+instrument_serial = "7654321"   # the generator's own, from its label or menus
+wiring_date = 2026-12-22        # the date you checked the wiring below
+
+# The highest and lowest voltage Claude may set, at the load you declare. Keep
+# "high_z" unless you've confirmed a 50 ohm termination at the receiving end. Then use
+# load = 50. Declaring 50 for a high-impedance input can put twice the voltage on it.
+[units.afg.limits]
+CH1 = { high = 1, low = -1, load = "high_z" }
+
+# Trigger Out can drive 3.5 V even with CH1 off, and Beamfind can't switch it off.
+# Connect it only to an input that can take that.
+[units.afg.wiring]
+CH1 = "nothing"
+TRIGGER_OUT = "nothing"

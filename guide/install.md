@@ -116,7 +116,9 @@ Describe what's connected to each channel. For a supply, check the proposed limi
 
 When the bench is idle, Claude calls `bench_restart` to load the changes and checks `bench_status` after reconnecting. Run `/mcp` in each Claude Code session to refresh its tool list. Ask Claude to show the instrument's status and offer the permission settings for its unmarked tools.
 
-To set up by hand instead, adapt [the example](../deploy/bench.example.toml) using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Remove instruments you don't have, replace the serials and wiring and choose safe limits for every supply and generator channel. **The example leaves supply CH2 without a voltage or current limit below its rating** and requests a hardware cap only on CH3. For a 2220 remove CH3 from both tables.
+To set up by hand instead, start from the small example for each instrument you have: [supply](../deploy/examples/supply.toml), [scope](../deploy/examples/scope.toml), [meter](../deploy/examples/meter.toml), [generator](../deploy/examples/generator.toml) or [load](../deploy/examples/load.toml). Copy them into one bench file using the [hand-edit steps](bench-file.md#editing-the-file-by-hand). Replace the serials and wiring, and choose safe limits for every supply and generator channel and for a load. For a 2220 remove CH3 from both tables.
+
+[The full example](../deploy/bench.example.toml) shows five instruments wired to each other. If you adapt it, remove the instruments you don't have. **It leaves supply CH2 without a voltage or current limit below its rating** and requests a hardware cap only on CH3.
 
 ## 6. Choose which unmarked tools to allow
 

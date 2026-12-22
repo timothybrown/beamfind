@@ -1,0 +1,29 @@
+# One serial meter: a Tektronix DMM4020, Fluke 8808A or Fluke 45, on a USB-serial
+# cable. It takes no limits, and bench_safe skips it.
+#
+# An EXAMPLE to adapt, not a configuration to use as it is. Copy it into
+# ~/.config/beamfind/bench.toml and put in your own serial numbers, wiring and limits.
+# For more instruments, copy in the file for each. Then check the result with
+#   beamfindd --check --config ~/.config/beamfind/bench.toml
+
+[units.meter]
+driver = "dmm4020"              # or "fluke8808a", or "fluke45"
+usb_vid = "0403"                # these three are the cable's, from bench_scan
+usb_pid = "6001"
+usb_serial = "A1B2C3D4"
+instrument_serial = "1234567"   # the meter's own
+baud = 9600                     # match these five to the meter's RS-232 menu
+data_bits = 8
+parity = "none"
+stop_bits = 1
+flow_control = "none"           # the only one supported: set the meter to it
+# The current jack that holds a lead: "10A", "mA" or "none". Look before you write it.
+# A wrong "10A" can let Beamfind switch the mA circuit. Never wire both current jacks.
+current_jack = "none"
+wiring_date = 2026-12-22        # the date you checked the wiring below
+
+# All three are required.
+[units.meter.wiring]
+volts = "nothing"
+current = "nothing"
+connector = "USB-serial cable only on the DB-9"
