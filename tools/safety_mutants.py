@@ -2741,7 +2741,7 @@ MUTANTS = (
         "GEN_LIVE_UNCOVERED",
         "a live generator configure is accepted with no cover, bounded by the limits"
         " alone",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _GEN_DRIVER,
@@ -2757,6 +2757,8 @@ MUTANTS = (
                 "            return None\n",
             ),
         ),
+        (f"{_GEN_AFG_TESTS}::test_a_live_configure_nobody_approved_sends_nothing",),
+        "assert live._writes(r, mark) == [], text(result)",
     ),
     Mutant(
         "GEN_LIVE_FINAL_STATE_ONLY",
@@ -2802,8 +2804,15 @@ MUTANTS = (
     Mutant(
         "GEN_TIMER_NEVER_FIRES",
         "the generator's service timer never claims a due turn-off",
-        "ScopeNoTrouble",
+        None,
         ((_GEN_TIMER, _GEN_CLAIM, "                if True:\n"),),
+        (
+            (
+                "tests/generator/test_timer.py::"
+                "test_a_turn_on_arms_a_deadline_and_a_verified_off_ends_it"
+            ),
+        ),
+        'assert [a.result for a in attempts] == ["on"]',
     ),
     Mutant(
         "GEN_REPLAY_DROPS_OVERDUE",
@@ -2847,7 +2856,7 @@ MUTANTS = (
     Mutant(
         "GEN_EXTERNAL_SOURCE",
         "a direct set of an external modulation source passes the generator",
-        "ScopeNoTrouble",
+        None,
         (
             (
                 _TEK_AFG,
@@ -2855,6 +2864,14 @@ MUTANTS = (
                 '            False\n            and wire.endswith(":SOURCE")\n',
             ),
         ),
+        (
+            (
+                f"{_GEN_AFG_TESTS}::"
+                "test_lock_and_external_values_are_refused_on_every_route"
+                "[SOUR1:AM:SOUR EXT]"
+            ),
+        ),
+        "assert r.writes == [], refused",
     ),
     Mutant(
         "GEN_LOWER_LOOSENS",
