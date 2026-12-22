@@ -6,7 +6,7 @@ import os
 import test_server as srv
 from conftest import WALL_START
 from scope_oracle import (
-    OLDER_LINES_NOTE,
+    LINES_NOTE,
     PANEL_NOTE,
     Quarantine,
     ReadEvent,
@@ -29,7 +29,7 @@ LINES_REUSED = (
     "the digital data may be older than the record."
 )
 # The result's notes the oracle judges, in its own words.
-NOTES = {NOTE: PANEL_NOTE, LINES_REUSED: OLDER_LINES_NOTE}
+NOTES = {NOTE: PANEL_NOTE, LINES_REUSED: LINES_NOTE}
 
 
 class Observer:
@@ -257,8 +257,7 @@ class Observer:
                     h.transfers.append((key, channel, str(acquisition or "")))
                     h.transfer_commands[key, channel] = d["seq"]
                     if channel == "DIG":
-                        # The oracle reads the collection from the record itself,
-                        # and there is none if no record ever had a line on.
+                        # The oracle reads the lines from the record itself.
                         continue
                     source = next(r for r in h.records if r.id == acquisition)
                     codes = self.sim._record_codes(source, channel)

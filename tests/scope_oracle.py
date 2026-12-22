@@ -4,14 +4,14 @@
 2. Waveform queries require source proof and WAVFRM? also requires composition proof. A later panel disable can explain an off source. For the digital lines the proof is each line's SELECT? reply of 1, all of them last before the query. Requests require verified catalog forms.
 3. Triggered results require a fresh, completed trigger with honest timing and panel attribution.
 4. A call that sends a force labels its result forced.
-5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the data may be older. They send no channel-enable, acquisition or trigger write.
+5. On-screen results are reused and warn at count zero, with the Beamfind-stopped warning accepted there. Those with digital lines note that the labels and thresholds were read now. They send no channel-enable, acquisition or trigger write.
 6. Watch polls send state queries and at most one settled count for an earlier stop. Lease-end cleanup is exact and quarantine blocks I/O until a reset.
 7. A timed-out acquisition carries no data and leaves the scope stopped at the end of its sequence.
 8. LOCK ALL is forbidden, and a panel found locked at connect is unlocked on that connection.
 9. Each lease stores SET? before its first write, except for a framed HEADER OFF.
 10. Screenshots avoid acquisition and trigger writes and restore image settings unless ambiguous I/O prevents it.
 11. A quarantine permits one re-authorization, of the configured USB identity.
-12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record's own collection. A fresh one had every published line on. Only a noted on-screen one can be older, and not if a tool turned on the first line since. A capture holds what its call asked for, in order.
+12. Published samples match their acquisition codes and come from one record, with allowances for late channels at count zero and noted hidden panel Singles. The digital lines share one transfer, whose words and times match the record on screen, even if every line was off when it was taken. A fresh one had every published line on. A capture holds what its call asked for, in order.
 13. On-screen counts agree with every count reply. Fresh Average counts equal NUMAVG, and on-screen Average counts need a full run or an applicable warning. The one exception is an on-screen read of digital lines alone in Sample (``_lines_alone_in_sample``). Its record must have completed, with a count no more than its run had completed in either mode.
 14. Quarantine blocks all I/O before a reset link, and permits one probe per reset link.
 15. Restore identity uses a single read with a timeout of at least 30 seconds.
@@ -42,7 +42,7 @@ COUNT_ZERO_WARNING = "count_zero"
 STOPPED_WARNING = "beamfind_stopped"
 WINDOW_NOTE = "trigger_window"
 PANEL_NOTE = "panel_action"
-OLDER_LINES_NOTE = "older_lines"
+LINES_NOTE = "lines_read_now"
 # The label a service timer's turn-off is logged under. Its item writes nothing
 # else, and no session's call has this label: those are named for their tools.
 TIMER_LABEL = "service timer"
@@ -2147,53 +2147,6 @@ class _Transcript:
                     f" {', '.join(wanted)} as asked",
                 )
 
-    def _tool_knew_of_first_line(self, record: Acquisition, until: _Command) -> bool:
-        """Whether a tool turned a line on while every line was off, after ``record``
-        was taken with none on. One that had read a line's state as neither on nor
-        off couldn't know, and no tool sees a direct command or the panel."""
-        on: set[str] = set()
-        taken, _ = self.acquisitions[record.id]
-        for _, _, event in self.events[taken + 1 : until.index]:
-            if event.kind == "panel" and event.detail.get("action") == "turn":
-                changes = [(event.detail["setting"], event.detail["value"].upper())]
-                command = None
-            elif event.kind == "command" and not event.detail["lost"]:
-                command = self.commands[event.detail["seq"]]
-                changes = [(unit.long or "", _arg(unit)) for unit in command.writes]
-            else:
-                continue
-            # One restored setup can turn lines off before it turns another on.
-            all_off = not on
-            for header, value in changes:
-                if header == "*RST":
-                    on.clear()
-                match = _LINE_CHECK.fullmatch(f"{header}?")
-                if match is None:
-                    continue
-                if not _enabled(value):
-                    on.discard(match[1])
-                    continue
-                if all_off and command is not None and self._tool_read_lines(command):
-                    return True
-                on.add(match[1])
-        return False
-
-    def _tool_read_lines(self, turn_on: _Command) -> bool:
-        """Whether a tool sent this line's turn-on, itself or in a restored setup,
-        with every line's state it had asked for read as on or off."""
-        owner = self.owners.get(turn_on.seq)
-        sequence = self.observed.sequences.get(owner)
-        return (
-            sequence is not None
-            and sequence.kind.startswith("scope_")
-            and all(
-                _value(self.replies.get(check.seq)) in {"0", "1"}
-                for check in self._commands_for(owner)
-                if check.index < turn_on.index
-                and _LINE_CHECK.fullmatch(check.units[0].logged or "")
-            )
-        )
-
     def _collection(
         self,
         outcome: ToolOutcome,
@@ -2202,64 +2155,41 @@ class _Transcript:
         acquisition: str,
         on_screen: bool,
     ) -> None:
-        """The digital lines' one transfer against the simulator's own record. With
-        no line on as a record was taken, the scope sends an older collection, or
-        zeros if there is none. Only an on-screen result that says so may keep one."""
+        """The digital lines' one transfer against the record on screen, as the
+        simulator made it. Every acquisition records all sixteen, on or off."""
         name = outcome.capture_id
         command = self.commands[seq]
-        older = (
+        recorded = self.acquisitions.get(current.id)
+        if (
             current.digital is None
-            and on_screen
-            and outcome.label == "reused"
-            and OLDER_LINES_NOTE in outcome.notes
-        )
-        source = current
-        if older:
-            source = self.records.get(int(acquisition)) if acquisition else None
-            if self._tool_knew_of_first_line(current, command):
-                self.fail(
-                    12,
-                    f"capture {name!r} kept older digital data, though a tool had"
-                    " turned on the first line since the record on screen",
-                )
-        if source is None:
-            misplaced = bool(acquisition)
-        else:
-            recorded = self.acquisitions.get(source.id)
-            misplaced = (
-                source.digital is None
-                or acquisition != str(source.id)
-                or self.waveforms[seq].detail["current"] is older
-                or recorded is None
-                or recorded[0] >= command.index
-                or self.observed.wall_of_sim(source.end_t) > command.wall
-            )
-        if misplaced:
+            or acquisition != str(current.id)
+            or not self.waveforms[seq].detail["current"]
+            or recorded is None
+            or recorded[0] >= command.index
+            or self.observed.wall_of_sim(current.end_t) > command.wall
+        ):
             self.fail(
                 12,
                 f"capture {name!r} transferred {_COLLECTION} from a different acquisition",
             )
             return
 
-        words = outcome.samples.get(_STORED, b"")
-        if words != (bytes(len(words)) if source is None else kept_words(source)):
+        if outcome.samples.get(_STORED) != kept_words(current):
             self.fail(
                 12,
                 f"capture {name!r} published digital words different from the record's",
             )
         if not outcome.lines or outcome.line_times is None:
             self.fail(None, f"capture {name!r} has no published digital lines or times")
-        if source is None or source.digital is None:
-            return
         # The scope rounds both, so compare with what it sent, to the last digit.
-        sent = float(nr3(source.digital.xzero)), float(nr3(source.digital.dt))
+        sent = float(nr3(current.digital.xzero)), float(nr3(current.digital.dt))
         if outcome.line_times is not None and outcome.line_times != sent:
             self.fail(
                 12,
                 f"capture {name!r} published digital times different from the record's",
             )
         for line in outcome.lines:
-            if not on_screen and not source.digital.lines[line].on:
+            if not on_screen and not current.digital.lines[line].on:
                 self.fail(
                     12,
                     f"capture {name!r} published {line}, which was off when the"
@@ -2567,10 +2497,10 @@ class _Transcript:
                 5,
                 f"{outcome.tool} on-screen label or count-zero warning disagrees with the count read",
             )
-        if _STORED in outcome.samples and OLDER_LINES_NOTE not in outcome.notes:
+        if _STORED in outcome.samples and LINES_NOTE not in outcome.notes:
             self.fail(
                 5,
-                f"{outcome.tool} omitted the note that the lines' data may be older",
+                f"{outcome.tool} omitted the note that the lines' settings were read now",
             )
         if any(
             _is_acq_write(unit)
@@ -2744,8 +2674,8 @@ class _Transcript:
         self, outcome: ToolOutcome, commands: list[_Command]
     ) -> bool:
         """Whether a capture asked for the record on screen, published only digital
-        lines, as reused and with the note on older data, and read only Sample. The
-        lines are never averaged, so NUMAVG says nothing about them."""
+        lines, as reused and with the note on their settings, and read only Sample.
+        The lines are never averaged, so NUMAVG says nothing about them."""
         call = self.observed.sequences[outcome.sequence]
         modes = [_value(reply) for reply in self._query(commands, "ACQUIRE:MODE?")]
         return (
@@ -2755,7 +2685,7 @@ class _Transcript:
             and bool(modes)
             and _SAMPLE.issuperset(modes)
             and outcome.label == "reused"
-            and OLDER_LINES_NOTE in outcome.notes
+            and LINES_NOTE in outcome.notes
         )
 
     def _modes(
