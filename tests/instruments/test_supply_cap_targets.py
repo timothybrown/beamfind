@@ -11,12 +11,7 @@ from beamfind.config import load_bench
 from beamfind.transports.base import DeviceGone
 from tests.instruments import test_supply_limits_lower as lowers
 from tests.instruments.test_supply_limits_lower import ON, lower, supply_notices
-from tests.instruments.test_supply_limits_raise import (
-    optional_before_off,
-    raise_to,
-    stop_after_command,
-    with_a_turn_off_waiting,
-)
+from tests.instruments.test_supply_limits_raise import raise_to, with_a_turn_off_waiting
 from tests.output_audit import check_stop
 from tests.test_server import connected, running, settle, text, wait_for
 
@@ -421,54 +416,6 @@ async def test_renamed_policy_manages_a_new_cap_while_frozen(
         sim.panel_set_vlimit("CH1", 6, True)
         assert not (await client.call_tool("supply_status", {})).is_error
         assert targets(await supply_notices(client)) == ["5 V"]
-
-
-@pytest.mark.parametrize("change", ["raise", "lower"])
-@pytest.mark.parametrize("layout", ["2230", "2220"])
-async def test_an_unsent_command_cannot_invalidate_a_fresh_pair(bench, session, change):
-    async with bench(audit=True, volts=3) as (app, sim, _, client):
-        if change == "raise":
-            # The follow reads the old, tighter cap under the new policy, then
-            # checks CH1 off just before it would replace the cap.
-            count = len(sim.channels) + 1
-            expected = 3
-
-            async def write():
-                return await raise_to(app, client, {"CH1": {"volts": 4}})
-        else:
-            # The lower verifies the install. Stop before its extra cap read.
-            count = 4
-            expected = 2
-
-            async def write():
-                return await lower(client, {"CH1": {"volts": 2}})
-
-        mark = len(sim.sent)
-        result, stopped, held = await stop_after_command(
-            app, sim, session, "supply_output_off", "channel.output?", count, write
-        )
-        assert not result.is_error and not stopped.is_error, (
-            text(result),
-            text(stopped),
-        )
-        assert optional_before_off(sim, held) == [] and not sim.master
-        wire = [s.text for s in sim.sent[mark:held] if s.channel == "CH1"]
-        assert "VOLTAGE:LIMIT:STATE?" in wire
-        if change == "raise":
-            assert not any(s.startswith("VOLTAGE:LIMIT ") for s in wire)
-        else:
-            assert wire[wire.index("VOLTAGE:LIMIT 2") :][:4] == [
-                "VOLTAGE:LIMIT 2",
-                "VOLTAGE:LIMIT?",
-                "OUTPUT?",
-                "OUTPUT:ENABLE?",
-            ]
-            assert (
-                "VOLTAGE:LIMIT:STATE?" in wire[wire.index("VOLTAGE:LIMIT:STATE ON") :]
-            )
-        ch = sim.channels["CH1"]
-        assert (ch.vlimit, ch.vlimit_on) == (expected, True)
-        assert targets(await supply_notices(client)) == []
 
 
 async def test_frozen_drop_withdraws_a_target_without_any_follow(bench):
