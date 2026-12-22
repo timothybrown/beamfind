@@ -324,13 +324,10 @@ class DriverServices:
     - ``setup_kept(unit)`` and ``mark_setup_kept(unit, epoch, setup_id)``: the lease
       manager's mark of the lease a unit's setup was last kept for, which lasts a
       restart with the leases (a scope's save before the first change).
-    - ``stimulus_snapshot(session, unit, since_wall)``,
-      ``last_write_elsewhere(session, unit, since_wall)`` and
-      ``running_elsewhere(session, unit)``: the App's, with the same raw token.
-      Note the order: the session comes first here, the unit first in
+    - ``stimulus_snapshot(session, unit, since_wall)``: the App's, with the same raw
+      token. Note the order: the session comes first here, the unit first in
       ``holds_lease``.
-    - ``schedule_background``, ``cancel_background`` and ``background_scheduled``:
-      the unit's own worker's (``InstrumentWorker``).
+    - ``schedule_background``: the unit's own worker's (``InstrumentWorker``).
     """
 
     wall: Callable[[], float]
@@ -344,11 +341,7 @@ class DriverServices:
         [str, str, float],
         tuple[list[tuple[str, str]], tuple[str, float, str] | None],
     ]
-    last_write_elsewhere: Callable[[str, str, float], tuple[str, float, str] | None]
-    running_elsewhere: Callable[[str, str], list[tuple[str, str]]]
     schedule_background: Callable[..., None]
-    cancel_background: Callable[[str], None]
-    background_scheduled: Callable[[str], bool]
 
     def __post_init__(self) -> None:
         if not isinstance(self.state_dir, Path):

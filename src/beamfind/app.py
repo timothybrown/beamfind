@@ -109,15 +109,14 @@ App is built once, before the first is accepted (Design 5.1).
 - **When a call sent its stimulus** (Plan 2's arm watch). ``finished`` also
   remembers, for each session, when each of its calls that wrote sent its stimulus,
   on ``wall``: the moment just before its last counted write, whether or not it
-  committed. ``last_write_elsewhere`` finds the newest on units other than the one
+  committed. ``stimulus_snapshot`` finds the newest on units other than the one
   asking. Each session keeps only its newest stamp on each unit, in memory: that is
   exact for the lookup, and bounded by the units. They stay for the service's life,
   a few hundred bytes for each session seen, and a restart forgets them. A call's
   stamp is there only once it ends, so ``admit`` also records each admitted call as
   running, bench_safe's included, and ``finished`` clears that as it keeps the
-  stamp, under one lock: ``running_elsewhere`` names the session's calls still
-  running on other units, and ``stimulus_snapshot`` gives both answers from one
-  look.
+  stamp, under one lock: ``stimulus_snapshot`` also names the session's calls still
+  running on other units, both answers from one look.
 - **Remote while held** (Design 5.2; Task 31). ``hold`` tells each worker who holds
   its unit: ``"taken_back"`` once the user took its panel back, ``"held"`` while any
   session has a lease (grace included) or a claim on it, else ``"free"``. A worker
@@ -370,11 +369,11 @@ class App:
         # are parsed with too (Task 20).
         self.catalogs: dict[str, Catalog] = {}
         self.sims: dict[str, SimDevice | SimLineDevice] = {}
-        # Each session's newest stimulus stamp on each unit (``last_write_elsewhere``),
+        # Each session's newest stimulus stamp on each unit (``stimulus_snapshot``),
         # unit -> (stimulus_wall, recorded, label), where ``recorded`` counts the
         # stamps kept, so that of two at one time the later one wins; and the label
         # of each call admitted and not yet finished, by (session, unit)
-        # (``running_elsewhere``). A session is kept by its token's SHA-256, so no
+        # (``stimulus_snapshot``). A session is kept by its token's SHA-256, so no
         # token is kept.
         self._writes: dict[str, dict[str, tuple[float, int, str]]] = {}
         self._recorded = 0
@@ -1264,11 +1263,7 @@ class App:
                     setup_kept=self.leases.setup_kept,
                     mark_setup_kept=self.leases.mark_setup_kept,
                     stimulus_snapshot=self.stimulus_snapshot,
-                    last_write_elsewhere=self.last_write_elsewhere,
-                    running_elsewhere=self.running_elsewhere,
                     schedule_background=worker.schedule_background,
-                    cancel_background=worker.cancel_background,
-                    background_scheduled=worker.background_scheduled,
                 )
                 driver.attach(services)
             except Exception as e:
@@ -1396,7 +1391,7 @@ class App:
         """As a writing item leaves the queue: bench_safe's pass; any other claims
         the unit's lease, or is refused (LeaseHeld, or Refused for a session the
         lease manager can't name). One admitted is recorded as running, by its own
-        ``label``, until ``finished`` (``running_elsewhere``)."""
+        ``label``, until ``finished`` (``stimulus_snapshot``)."""
         if authority.route != "safe":
             assert self.leases is not None
             try:
@@ -1600,7 +1595,7 @@ class App:
     ) -> None:
         """When an admitted item ends: end its claim; one that wrote leaves the
         automatic lease (bench_safe's claims none). Then remember when its stimulus
-        went out, for ``last_write_elsewhere``: ``stimulus_wall``, on ``wall``, is
+        went out, for ``stimulus_snapshot``: ``stimulus_wall``, on ``wall``, is
         the moment just before its last counted write, whether or not it committed;
         None if it wrote nothing. ``label`` is the item's own, such as
         ``supply_output_on``, not the session's. bench_safe's turn-off is remembered
@@ -1658,10 +1653,20 @@ class App:
     def stimulus_snapshot(
         self, session: str, unit: str, since_wall: float
     ) -> tuple[list[tuple[str, str]], tuple[str, float, str] | None]:
-        """``running_elsewhere`` and ``last_write_elsewhere`` together, from one look
-        under one lock: a call that ends meanwhile is seen either running or
-        stamped, never neither. The scope's fetch asks this. Any thread may call it;
-        it never waits on I/O."""
+        """What the session whose token is ``session`` has running, and last wrote,
+        on units other than ``unit``. From one look under one lock, so a call that
+        ends meanwhile is seen either running or stamped, never neither.
+
+        - The ``(unit, label)`` of each call admitted and not finished, bench_safe's
+          included: its stimulus may have gone out already, but its stamp isn't
+          there until it finishes.
+        - The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered at
+          or after ``since_wall``, or None. Newest by ``stimulus_wall``: a long call
+          can end after a shorter one that sent its stimulus later. Of two at one
+          time, the one recorded later.
+
+        The scope's fetch asks this. Any thread may call it; it never waits on
+        I/O."""
         key = _session_hash(session)
         with self._writes_lock:
             return (
@@ -1669,28 +1674,9 @@ class App:
                 self._newest_on_others(key, unit, since_wall),
             )
 
-    def last_write_elsewhere(
-        self, session: str, unit: str, since_wall: float
-    ) -> tuple[str, float, str] | None:
-        """The newest ``(unit, stimulus_wall, label)`` that ``finished`` remembered
-        for the session whose token is ``session``, on any unit but ``unit``, with
-        ``stimulus_wall`` at or after ``since_wall``; None if there is none. Newest
-        by ``stimulus_wall``: a long call can end after a shorter one that sent its
-        stimulus later. Of two at one time, the one recorded later."""
-        return self.stimulus_snapshot(session, unit, since_wall)[1]
-
-    def running_elsewhere(self, session: str, unit: str) -> list[tuple[str, str]]:
-        """The ``(unit, label)`` of each call by the session whose token is
-        ``session`` that was admitted on a unit other than ``unit`` and hasn't
-        finished, bench_safe's included: its stimulus may have gone out already, but
-        its stamp isn't there until it finishes."""
-        key = _session_hash(session)
-        with self._writes_lock:
-            return self._running_on_others(key, unit)
-
     def _running_on_others(self, key: str, unit: str) -> list[tuple[str, str]]:
-        """With the lock held: ``running_elsewhere`` for the session hashed ``key``,
-        a sessionless item's (``EVERY_SESSION``) counted as its own."""
+        """With the lock held: the running calls for the session hashed ``key``, a
+        sessionless item's (``EVERY_SESSION``) counted as its own."""
         return sorted(
             (other, label)
             for (session, other), label in self._running.items()
@@ -1700,8 +1686,8 @@ class App:
     def _newest_on_others(
         self, key: str, unit: str, since_wall: float
     ) -> tuple[str, float, str] | None:
-        """With the lock held: ``last_write_elsewhere`` for the session hashed
-        ``key``, the sessionless stamps (``EVERY_SESSION``) counted as its own. The
+        """With the lock held: the newest stamp for the session hashed ``key``,
+        the sessionless stamps (``EVERY_SESSION``) counted as its own. The
         ``recorded`` counter is shared, so a tie goes to the stamp recorded later."""
         found = [
             (at, recorded, other, label)

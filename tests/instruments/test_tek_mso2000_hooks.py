@@ -296,11 +296,7 @@ def driver(unit_config) -> TekMSO2000Family:
             setup_kept=lambda unit: 0,
             mark_setup_kept=lambda unit, epoch, setup_id: None,
             stimulus_snapshot=lambda session, unit, since_wall: ([], None),
-            last_write_elsewhere=lambda session, unit, since_wall: None,
-            running_elsewhere=lambda session, unit: [],
             schedule_background=lambda *args, **kwargs: None,
-            cancel_background=lambda key: None,
-            background_scheduled=lambda key: False,
         )
     )
     return built

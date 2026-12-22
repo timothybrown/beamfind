@@ -480,11 +480,7 @@ class ScopeRig:
                 setup_kept=lambda unit: self.kept,
                 mark_setup_kept=self._mark_setup_kept,
                 stimulus_snapshot=lambda session, unit, since_wall: ([], None),
-                last_write_elsewhere=lambda session, unit, since_wall: None,
-                running_elsewhere=lambda session, unit: [],
                 schedule_background=self.worker.schedule_background,
-                cancel_background=self.worker.cancel_background,
-                background_scheduled=self.worker.background_scheduled,
             )
         )
 

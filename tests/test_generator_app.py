@@ -401,7 +401,7 @@ async def test_a_due_timer_turns_off_a_leased_quarantined_generator_with_a_sessi
         def observe(message):
             if message == b"OUTPut1 OFF\n":
                 writes.append(
-                    (clock.wall(), app.running_elsewhere("observer", "scope"))
+                    (clock.wall(), app.stimulus_snapshot("observer", "scope", 0.0)[0])
                 )
             handle(message)
 
