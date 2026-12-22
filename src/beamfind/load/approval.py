@@ -15,7 +15,7 @@ Nothing here talks to a load or knows a family's commands.
 import time
 from collections.abc import Collection, Mapping
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import ROUND_CEILING, ROUND_HALF_EVEN, Decimal
 from typing import Final
 
 from beamfind.config import ChannelLimit
@@ -191,31 +191,41 @@ def _implied_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
     return read / value if mode == "cr" else value / read
 
 
-def proposed_amps(mode: Mode, setpoint: float, volts: float) -> Decimal | None:
-    """The most amps to propose, from the current the mode implies at this voltage.
-    None where nothing implies one: the bench limit then."""
+def _to_step(row: LoadModelRow, amps: Decimal, rounding: str) -> float:
+    tick = _decimal(step_of(row, "amps"))
+    return float((amps / tick).to_integral_value(rounding) * tick)
+
+
+def proposed_amps(
+    row: LoadModelRow, mode: Mode, setpoint: float, volts: float
+) -> float | None:
+    """The most amps to propose, from the current the mode implies at this voltage. It
+    is rounded up to the load's step, which keeps the whole margin. None where nothing
+    implies one: the bench limit then."""
     implied = _implied_amps(mode, setpoint, volts)
-    return None if implied is None else _with_margin(implied, "amps")
+    if implied is None:
+        return None
+    return _to_step(row, _with_margin(implied, "amps"), ROUND_CEILING)
 
 
 def tight_amps_note(
     row: LoadModelRow, mode: Mode, setpoint: float, volts: float, max_amps: float
 ) -> str | None:
     """A warning if ``max_amps`` is under a tenth above the current that the setting
-    implies, or None. The current can pass a level that close as it rises. The tenth
-    is rounded down to the load's step, as the preview's own proposal is, so that one
-    warns only if a bench limit or a grant holds it lower."""
+    implies, or None. The current can pass a level that close as it rises. The
+    preview's own proposal warns only if a bench limit or a grant holds it lower."""
     implied = _implied_amps(mode, setpoint, volts)
     if implied is None:
         return None
-    least = clipped(row, "amps", implied * (1 + _MARGIN))
-    if max_amps >= least:
+    least = implied * (1 + _MARGIN)
+    if _decimal(max_amps) >= least:
         return None
+    shown = with_symbol("amps", _to_step(row, implied, ROUND_HALF_EVEN))
+    room = with_symbol("amps", _to_step(row, least, ROUND_CEILING))
     return (
         "The load may shut itself off as it turns on: max_amps is"
-        f" {with_symbol('amps', max_amps)}, less than {_MARGIN:.0%} above the"
-        f" {with_symbol('amps', clipped(row, 'amps', implied))} that this setting"
-        f" implies. At least {with_symbol('amps', least)} leaves more room."
+        f" {with_symbol('amps', max_amps)}, less than {_MARGIN:.0%} above the {shown}"
+        f" that this setting implies. At least {room} leaves more room."
     )
 
 

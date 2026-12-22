@@ -2151,7 +2151,7 @@ class LoadDriver(LoadHooks, Driver):
         row, limits = self._rated(), self.ceilings(INPUT)
         implied = {
             "volts": proposed_volts(source),
-            "amps": proposed_amps(mode, value, source),
+            "amps": proposed_amps(row, mode, value, source),
         }
         if args.max_volts is None and implied["volts"] is None:
             # The amps too, where nothing implies them. A grant that holds them has its

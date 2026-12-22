@@ -57,7 +57,8 @@ GRANT = {"INPUT": {"volts": 6.0, "amps": 0.2}}
     cc={"asked": {"mode": "cc", "setpoint": 0.1}, "max_amps": 0.11},
     least_margin={"asked": {"mode": "cc", "setpoint": 0.005}, "max_amps": 0.015},
     cv={"asked": {"mode": "cv", "setpoint": 4}, "max_amps": 2},
-    cr={"asked": {"mode": "cr", "setpoint": 47}, "max_amps": 0.117},
+    cc_off_a_step={"asked": {"mode": "cc", "setpoint": 0.105}, "max_amps": 0.116},
+    cr={"asked": {"mode": "cr", "setpoint": 47}, "max_amps": 0.118},
     cp={"asked": {"mode": "cp", "setpoint": 0.5}, "max_amps": 0.11},
     cp_of_nothing={"asked": {"mode": "cp", "setpoint": 0}, "max_amps": 0.01},
     no_source={
@@ -146,8 +147,8 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
         " implies. At least 0.11 A leaves more room.",
     },
     cr={
-        "asked": {"mode": "cr", "setpoint": 47, "max_amps": 0.116},
-        "says": "the 0.106 A that this setting implies. At least 0.117 A",
+        "asked": {"mode": "cr", "setpoint": 47, "max_amps": 0.117},
+        "says": "the 0.106 A that this setting implies. At least 0.118 A",
     },
     cp={
         "asked": {"mode": "cp", "setpoint": 0.5, "max_amps": 0.101},
@@ -155,7 +156,19 @@ async def preview_proposes_every_argument_at_the_loads_step_and_writes_nothing(
     },
     cv={"asked": {"mode": "cv", "setpoint": 4, "max_amps": 0.01}},
     a_tenth={"asked": {"mode": "cc", "setpoint": 0.1, "max_amps": 0.11}},
-    rounded_down={"asked": {"mode": "cc", "setpoint": 0.105, "max_amps": 0.115}},
+    cc_a_step_over={
+        "asked": {"mode": "cc", "setpoint": 0.019, "max_amps": 0.02},
+        "says": "max_amps is 0.02 A, less than 10% above the 0.019 A that this setting"
+        " implies. At least 0.021 A",
+    },
+    cr_at_its_current={
+        "asked": {"mode": "cr", "setpoint": 5000, "max_amps": 0.001},
+        "says": "the 0.001 A that this setting implies. At least 0.002 A",
+    },
+    just_under_a_tenth={
+        "asked": {"mode": "cc", "setpoint": 0.105, "max_amps": 0.115},
+        "says": "At least 0.116 A",
+    },
     left_out={"asked": {"mode": "cc", "setpoint": 0.105}},
     left_out_at_the_least_cc={"asked": {"mode": "cc", "setpoint": 0.001}},
     left_out_at_the_least_cr={"asked": {"mode": "cr", "setpoint": 7500}},
