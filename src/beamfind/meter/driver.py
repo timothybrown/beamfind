@@ -49,7 +49,6 @@ from beamfind.instruments.base import (
     CallContext,
     Driver,
     DriverServices,
-    ToolError,
     ToolInput,
     equipment_class,
     tool,
@@ -70,10 +69,6 @@ from beamfind.meter.types import (
     WireMode,
 )
 from beamfind.workers import SequenceContext
-
-# What every tool says until its body is built.
-NOT_BUILT = "isn't built yet, so nothing was sent to the meter"
-
 
 FunctionName = Literal[
     "VDC", "VAC", "VACDC", "FREQ", "OHMS", "CONT", "DIODE", "ADC", "AAC", "AACDC"
@@ -244,6 +239,16 @@ class CurrentPathResult(MeterResult):
 
 # The class's own methods: its policy, which a family doesn't override.
 _CLASS_LAYER = ("validate_unit", "status", "read", "configure", "current_path")
+# What the four tools call, which every family supplies: a sample (both displays in
+# one transaction), the status details its protocol can read, and the sequences
+# that ``configure`` and ``current_path`` run.
+_FAMILY_HOOKS = (
+    "read_sample",
+    "status_details",
+    "jack_status",
+    "configure_in",
+    "current_path_in",
+)
 
 
 @equipment_class
@@ -258,12 +263,6 @@ class MeterDriver(Driver):
     current_jacks: ClassVar[frozenset[str]]
     instrument_label = "meter"
     output_bearing = False
-
-    # A family supplies a sample (both displays in one transaction) and the
-    # status details its protocol can read. Until then those tools stay closed.
-    read_sample = None
-    status_details = None
-    jack_status = None
 
     def __init__(
         self, unit: UnitConfig, *, sleep: Callable[[float], None] = time.sleep
@@ -329,7 +328,7 @@ class MeterDriver(Driver):
     def check_class(cls) -> None:
         """The class's rules for a family (``Driver.check_class``): no outputs and
         no limits; meter rows, each naming a profile; a current-jack vocabulary;
-        and the class's own methods left alone."""
+        the hooks its tools call; and the class's own methods left alone."""
         name = cls.__qualname__
         if cls.output_bearing is not False:
             raise TypeError(
@@ -366,6 +365,9 @@ class MeterDriver(Driver):
                 f"{name}.current_jacks must be a non-empty frozenset of words: what"
                 f" the bench file's current_jack may say, not {jacks!r}"
             )
+        for hook in _FAMILY_HOOKS:
+            if not callable(getattr(cls, hook, None)):
+                raise TypeError(f"{name} must implement {hook}, which the tools call")
         for method in _CLASS_LAYER:
             if inspect.getattr_static(cls, method) is not vars(MeterDriver)[method]:
                 raise TypeError(
@@ -398,13 +400,6 @@ class MeterDriver(Driver):
 
     # The tools
 
-    def _not_built(self, tool_name: str) -> ToolError:
-        return ToolError(
-            f"{self.unit.name}_{tool_name} {NOT_BUILT}",
-            unit=self.unit.name,
-            next_step="use the direct commands (command_search first) meanwhile",
-        )
-
     async def _passive[T](
         self, call: CallContext, label: str, fn: Callable[[SequenceContext], T]
     ) -> T:
@@ -433,8 +428,6 @@ class MeterDriver(Driver):
         Check the declared jack against the wiring. A past probe cannot tell
         where the lead is now. Wire mode is the last setting Beamfind sent.
         Null means unknown or unavailable."""
-        if self.status_details is None or self.jack_status is None:
-            raise self._not_built("status")
         return await self._passive(call, "status", self._status)
 
     def _status(self, ctx: SequenceContext) -> MeterStatus:
@@ -485,8 +478,6 @@ class MeterDriver(Driver):
         Both modes use timeout_s within a 60-second call.
         Check partial and reason before using the results.
         Reading takes no remote control and changes no measurement settings."""
-        if self.read_sample is None:
-            raise self._not_built("read")
         return await self._passive(
             call, "read", lambda ctx: take_readings(self, ctx, args, call.app.wall)
         )
@@ -554,7 +545,7 @@ class MeterDriver(Driver):
             call, "current_path", lambda ctx: self.current_path_in(ctx, args)
         )
 
-    # What a family gives the tools: each runs as one sequence on the worker.
+    # Each settings tool runs its family's hook as one sequence on the worker.
 
     SETTINGS_S: ClassVar[float] = 60.0  # a settings sequence's deadline
 
@@ -569,15 +560,3 @@ class MeterDriver(Driver):
             writes=True,
             deadline_s=self.SETTINGS_S,
         )
-
-    def configure_in(
-        self, ctx: SequenceContext, args: ConfigureArgs
-    ) -> ConfigureResult:
-        """meter_configure's sequence: the family's."""
-        raise self._not_built("configure")
-
-    def current_path_in(
-        self, ctx: SequenceContext, args: CurrentPathArgs
-    ) -> CurrentPathResult:
-        """meter_current_path's sequence: the family's."""
-        raise self._not_built("current_path")

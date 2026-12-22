@@ -792,11 +792,7 @@ def services_for(tmp_path) -> DriverServices:
         setup_kept=lambda unit: 0,
         mark_setup_kept=lambda unit, epoch, setup_id: None,
         stimulus_snapshot=lambda session, unit, since_wall: ([], None),
-        last_write_elsewhere=lambda session, unit, since_wall: None,
-        running_elsewhere=lambda session, unit: [],
         schedule_background=lambda *args, **kwargs: None,
-        cancel_background=lambda key: None,
-        background_scheduled=lambda key: False,
     )
 
 
@@ -886,11 +882,7 @@ async def test_app_attaches_services_before_any_tool(tmp_path, monkeypatch, cloc
         assert services.holds_lease == app.leases.holds_lease
         assert services.lease_epoch == app.leases.lease_epoch
         assert services.stimulus_snapshot == app.stimulus_snapshot
-        assert services.last_write_elsewhere == app.last_write_elsewhere
-        assert services.running_elsewhere == app.running_elsewhere
         assert services.schedule_background == worker.schedule_background
-        assert services.cancel_background == worker.cancel_background
-        assert services.background_scheduled == worker.background_scheduled
 
         # The lease services take the session's raw token, as a hook's
         # ctx.authority.session carries it.
@@ -902,16 +894,13 @@ async def test_app_attaches_services_before_any_tool(tmp_path, monkeypatch, cloc
         assert services.holds_lease("supply", token) is True
         assert services.lease_epoch("supply") > before
         assert services.holds_lease("supply", srv.new_session().token) is False
-        assert services.running_elsewhere(token, "scope") == []
         assert services.stimulus_snapshot(token, "scope", 0.0) == ([], None)
         # The background schedule is the unit's worker's.
-        assert services.background_scheduled("watch") is False
         services.schedule_background(
             "watch", lambda ctx: True, interval_s=60.0, deadline_s=1.0
         )
         assert worker.background_scheduled("watch") is True
-        services.cancel_background("watch")
-        assert services.background_scheduled("watch") is False
+        worker.cancel_background("watch")
 
 
 @pytest.mark.anyio

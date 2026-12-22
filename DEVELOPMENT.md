@@ -89,7 +89,7 @@ The simulator models settling and shutoff times, the fault message a shutoff sen
 
 ### Clocks and other tools
 
-**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` on the system clocks pass `boot=` themselves.
+**The simulated daemon's clock.** On a host without Linux `CLOCK_BOOTTIME`, such as a Mac, `--simulate` counts arming grants and service timers on the monotonic clock, which stops while the computer sleeps; nothing real is energized there. The real service refuses to start without `CLOCK_BOOTTIME`, and tests that start an `App` or arm anything pass `boot=` themselves.
 
 Other tools:
 - `uv run python tools/coverage.py catalogs/keithley2230.json` prints the catalog's coverage matrix: what each command form can do.
@@ -133,10 +133,10 @@ git push lab main                        # or HEAD:main from a branch
 ```
 
 - **The hook** builds whatever `main` points at, smoke-tests it, points `pending` at it and runs `beamfind restart`, which promotes it only if the bench is idle.
-- **After a deploy that changes tool arguments or descriptions,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
+- **After a deploy that changes a tool's arguments, results or description,** reconnect Beamfind through `/mcp` in each Claude Code session. Until it reconnects, each session shows its old tool list.
 - **A busy bench** (a lease, an output on, a call running) leaves the release pending, and the push still succeeds. Run `beamfind restart` on the lab machine once the bench is idle.
 - **A failed build** also leaves the push accepted, with `current` and `pending` unchanged. The reasons are in the push's `remote:` lines.
-- **An instrument with outputs switched off or unplugged** is never idle, so `beamfind restart` needs `--force`. Check the bench first. An unplugged instrument with no outputs doesn't keep the bench busy.
+- **An instrument that's switched off or unplugged** keeps the bench busy only if one of its outputs last read on, a turn-on or live change began with no reading since, or a timer is pending. Then check at the instrument that its outputs are off and use `beamfind restart --force`. Without any of those, the restart goes ahead and names the instrument.
 - **Pushing an unchanged `main`** runs nothing. To rebuild, run `sh deploy/install.sh` in the lab clone, then `beamfind restart`.
 - **After changing `deploy/lib.sh` or the hook,** run `sh deploy/install.sh` on the lab machine again. The installed copies don't update themselves.
 - **Don't edit in the lab clone:** `updateInstead` refuses a push while its working tree has changes.
@@ -173,6 +173,8 @@ Never move or reuse a tag once its release is published. Fix the problem in a ne
 `bench_file_read` uses `unit_tables` in `src/beamfind/benchfile.py` to show the settings Beamfind last loaded or wrote. Each instrument's name is its table key. `bench_file_edit` uses the same writer as the limits tools. `add_unit` appends the instrument, its limits and its wiring. `set_unit_field` changes a single value and `set_wiring` updates one channel. `remove_unit` leaves an empty `[units]` table when the last instrument goes. The writer checks the proposed file before replacing the original.
 
 A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every switchable output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
+
+A change of `instrument_serial`, or a removal with `without_reading_outputs`, reads no outputs. It needs `_check_never_controlled` in `src/beamfind/setup_tools.py` to find that Beamfind never controlled the instrument. That check runs first and again just before the rename. There `App.retire_unidentified` retires the instrument under the worker's lock, unless it has passed identity (`UnitState.ever_identified`). One that passes later finds itself retired, so it only reads and turns off until the restart. An operation without a serial is judged by its name's entry.
 
 The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
 

@@ -83,11 +83,18 @@ async def not_supported(r, patcher):
     assert not (await r.tool("load_status")).is_error
 
 
-async def switched_off(r, patcher):
+async def read_on(r):
+    r.turn_on()
+    assert not (await r.tool("load_status")).is_error and r.live == "on"
+
+
+async def switched_off_when_on(r, patcher):
+    await read_on(r)
     ADAPTER.switch_off(r.sim)
 
 
-async def unplugged(r, patcher):
+async def unplugged_when_on(r, patcher):
+    await read_on(r)
     r.sim.gone = True
 
 
@@ -99,11 +106,11 @@ async def unplugged(r, patcher):
         (set_aside, [], "so only bench_safe turns it off"),
         (not_supported, [], "at the panel, the user can run beamfind restart --force"),
         (
-            switched_off,
+            switched_off_when_on,
             [ADAPTER.remote, ADAPTER.input, ADAPTER.identify],
-            "switched on",
+            "last read on",
         ),
-        (unplugged, [], "plugged in"),
+        (unplugged_when_on, [], "last read on"),
     ],
 )
 async def test_an_input_that_cannot_be_read_blocks_a_restart(

@@ -1203,8 +1203,6 @@ async def test_digital_restore_changes_in_both_directions(bench):
             assert fields["D11.threshold_v"] == 2
             assert "trigger.clock" not in fields
             assert not any("clock source" in n for n in out["notes"])
-        for out, warned in ((first, False), (second, True)):
-            assert warned == any("yet been seen to fire" in n for n in out["notes"])
 
 
 @pytest.mark.parametrize("active", [True, False], ids=["active", "inactive"])

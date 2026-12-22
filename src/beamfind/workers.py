@@ -382,6 +382,10 @@ class UnitState:
     # The identity the driver accepted on this connection, from its latest *IDN?
     # reply; None until one passes, and from a refused reply or one that didn't come.
     identity: Identity | None = None
+    # Whether one has passed on any connection since the service started; never reset.
+    # Set under the worker's lock (``commit_barrier``), before anything can use that
+    # identity: ``App.retire_unidentified`` goes by it.
+    ever_identified: bool = False
     health: Health = Health.ABSENT
     health_reason: str | None = None
     health_since: float | None = None  # wall time
@@ -391,6 +395,12 @@ class UnitState:
     last_error: str | None = None
     snapshot: dict | None = None  # the last state the driver read
     snapshot_at: float | None = None  # wall time
+    # The outputs that may be on: each last read on, or with a turn-on or live change
+    # begun and no reading since. Unlike the snapshot it outlasts the connection: the
+    # check before a restart goes by it while the unit can't be reached.
+    maybe_on: frozenset[str] = frozenset()
+    # The outputs the running item has read off: they leave maybe_on as it ends.
+    read_off: frozenset[str] = frozenset()
     # True only after the current sequence read every output as off; reset when each
     # sequence starts and at commit.
     off_verified: bool = False
@@ -410,6 +420,22 @@ class UnitState:
     # wall time of its last change.
     remote: RemoteMode = "unknown"
     remote_since: float | None = None
+
+    @property
+    def unreachable(self) -> bool:
+        """Whether the last try to open or identify the unit failed. One that nothing
+        has tried yet is ABSENT too, with no time: whether it can be reached isn't
+        known."""
+        return self.health is Health.ABSENT and self.health_since is not None
+
+    def read_outputs(self, readings: Mapping[str, str]) -> None:
+        """A driver's fresh readings of its outputs, for ``maybe_on``: on counts at
+        once, and off as the item ends, unless the driver has called it unknown by
+        then, as when the reply turns out to be in doubt."""
+        on = {name for name, live in readings.items() if live == "on"}
+        off = {name for name, live in readings.items() if live == "off"}
+        self.maybe_on |= on
+        self.read_off = self.read_off.difference(readings) | off
 
     @property
     def profile(self) -> str | None:
@@ -2738,6 +2764,8 @@ class InstrumentWorker:
                 error = self._after(item, ctx, error, collected, stage, health_at_start)
         finally:
             ctx._closed = True
+            self.state.maybe_on -= self.state.read_off
+            self.state.read_off = frozenset()
             if item.startup:
                 try:
                     self._startup_ended(error)
@@ -3264,33 +3292,26 @@ class InstrumentWorker:
         first query, wait once for what the earlier run may have left running.
         Returns the time waited.
 
-        - A busy marker for this unit (``Journal.busy_until``), which a run leaves
-          only if it died inside ``SequenceContext.busy`` or couldn't journal the
-          clearing: until its time has passed on the ``wall`` clock, at most
-          ``BUSY_WAIT_MAX_S``, so nothing, the identity query included, interrupts
-          an operation such as a scope's transfer (``_busy_wait``).
-        - An intent for this unit with no outcome: the driver's ``startup_wait_s``,
-          so an operation from the earlier run can finish (Design 5.2).
-
-        The first sleep serves both waits. Recheck the wall after each
-        sleep because the monotonic clock can run ahead of it."""
+        That is a busy marker for this unit (``Journal.busy_until``), which a run
+        leaves only if it died inside ``SequenceContext.busy`` or couldn't journal
+        the clearing: until its time has passed on the ``wall`` clock, at most
+        ``BUSY_WAIT_MAX_S``, so nothing, the identity query included, interrupts an
+        operation such as a scope's transfer (``_busy_wait``). Recheck the wall
+        after each sleep because the monotonic clock can run ahead of it."""
         if self._startup_waited:
             return 0.0
         self._startup_waited = True
         marker = self._busy_wait()
-        pending = self._pending_wait()
+        if marker is None:
+            return 0.0
+        until, limit = marker
         waited = 0.0
         while True:
-            wait = pending
-            if marker is not None:
-                until, limit = marker
-                left = min(until - self._wall(), limit - self._clock())
-                wait = max(wait, left)
+            wait = min(until - self._wall(), limit - self._clock())
             if wait <= 0:
                 return waited
             self._sleep(wait)
             waited += wait
-            pending = 0.0
 
     def _busy_wait(self) -> tuple[float, float] | None:
         """The marker's wall expiry and a single monotonic deadline for the
@@ -3329,35 +3350,6 @@ class InstrumentWorker:
                 "%s: the audit log couldn't record the busy wait: %s", self.unit.name, e
             )
         return until, limit
-
-    def _pending_wait(self) -> float:
-        """How long the start-up waits for an intent for this unit with no outcome:
-        the driver's ``startup_wait_s``, or 0 if there's none (an unreadable journal
-        counts as one)."""
-        wait = float(self._driver.startup_wait_s)
-        if wait <= 0:
-            return 0.0
-        try:
-            pending = any(
-                intent["unit"] == self.unit.name
-                for intent in self._journal.incomplete()
-            )
-        except Exception as e:  # noqa: BLE001 - unreadable: wait, to be safe
-            log.warning(
-                "%s: couldn't read the journal's incomplete intents (%s); waiting anyway",
-                self.unit.name,
-                _describe(e),
-            )
-            pending = True
-        if not pending:
-            return 0.0
-        log.info(
-            "%s: an operation from an earlier run may still be running; waiting %s s"
-            " before the first query",
-            self.unit.name,
-            wait,
-        )
-        return wait
 
     def _startup(self, ctx: SequenceContext) -> None:
         """Start-up's own sequence: once opened, identified and connected, a snapshot."""
@@ -3406,6 +3398,8 @@ class InstrumentWorker:
                 )
             self._unidentify()
             raise
+        with self._lock:
+            self.state.ever_identified = True
         self.state.identity = identity
         if ctx._stage != "identify":
             self._identified = True
@@ -4403,6 +4397,9 @@ class InstrumentWorker:
             try:
                 self._commit_check(ctx, effect, values, timer_s, written=True)
                 self._commit_point(ctx, op_id, generation, NOTHING_SENT)
+                if effect is Effect.ENERGIZE:  # on, until a reading after it
+                    begun = dict.fromkeys(values or self.unit.limits, "on")
+                    self.state.read_outputs(begun)
             except BaseException as e:  # noqa: BLE001 - journaled as failed, then raised
                 refusal = e
                 if item.state is _ItemState.COMMITTING:
@@ -4552,7 +4549,8 @@ class InstrumentWorker:
     def commit_barrier(self) -> Iterator[None]:
         """Hold off this unit's commit points (``_commit_point``) while the App
         publishes a freeze or begins a bench_safe, so a commit either saw it or
-        finished before it. Brief and in memory, as ``begin_safe`` is."""
+        finished before it; and the record of its first identity, while the App
+        retires it for want of one. Brief and in memory, as ``begin_safe`` is."""
         with self._lock:
             yield
 

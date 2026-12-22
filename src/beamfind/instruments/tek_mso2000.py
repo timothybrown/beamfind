@@ -260,9 +260,9 @@ _CONDITIONS = {
     "LESSTHAN": "shorter_than",
 }
 _SET_CONDITION = {"true": "TRUe", "longer_than": "MOREThan", "shorter_than": "LESSThan"}
-# The holdoff's step: 25 ns read back as 24, and 125 as 124 (bench 2026-12-22). A
-# pattern's limit of 11, 25 or 125 ns read back as asked.
+# Bench, 2026-12-22: a holdoff of 25 ns read back as 24, and a limit of 2.5 ns as 3.
 _HOLDOFF_STEP = Fraction(4, 10**9)
+_LIMIT_STEP = Fraction(1, 10**9)
 _SET_TRIGGER_TYPE = {"edge": "EDGe"}
 _SET_TRIGGER_MODE = {"auto": "AUTO", "normal": "NORMal"}
 _SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
@@ -1193,8 +1193,7 @@ class TekMSO2000Family(ScopeDriver):
         reply: str,
         actual: float | None,
         expected: float,
-        *,
-        step: Fraction = Fraction(0),
+        step: Fraction,
     ) -> None:
         if actual is not None:
             # Allow half a last place of the reply plus 0.1% of the request, or any
@@ -1252,7 +1251,7 @@ class TekMSO2000Family(ScopeDriver):
                     holdoff_reply,
                     trigger.holdoff_s,
                     verify.holdoff_s,
-                    step=_HOLDOFF_STEP,
+                    _HOLDOFF_STEP,
                 )
         if kind == "logic" and self._row(ctx).digital_channels:
             return self._logic_get(ctx, trigger, verify=verify)
@@ -1318,7 +1317,7 @@ class TekMSO2000Family(ScopeDriver):
                 if verify is not None:
                     assert verify.seconds is not None
                     self._verify_logic_time(
-                        "time limit", reply, seconds, verify.seconds
+                        "time limit", reply, seconds, verify.seconds, _LIMIT_STEP
                     )
                 if seconds is None:
                     return trigger

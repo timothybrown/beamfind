@@ -254,6 +254,11 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
         story.line("RATE F")
         story.end()
 
+    def entry_with_nothing_after(story):
+        story.call("meter_configure")
+        story.line("ADC", function="ADC")
+        story.end()
+
     def secondary_without_probe(story):
         story.call("meter_configure")
         story.line("ADC", function="ADC")
@@ -325,6 +330,12 @@ def test_k1_a_current_path_change_needs_the_prompt_or_an_exception():
     )
     assert broken(entry_without_probe) == [
         "K1: ADC entered on the primary unmarked: RATE F came after it, not the probe"
+    ]
+    assert broken(entry_with_nothing_after) == [
+        (
+            "K1: ADC entered on the primary unmarked: no probe came right after it in"
+            " the call"
+        )
     ]
     assert broken(secondary_without_probe) == [
         (
