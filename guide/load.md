@@ -1,6 +1,6 @@
 # Using the load
 
-An electronic load makes no voltage, but with its input on it draws current from whatever it's connected to. So [turning on a load's input](#using-the-load) needs your approval too. That approval also lets the session change the load's setting later without asking, as the prompt says.
+An electronic load makes no voltage, but with its input on it draws current from whatever it's connected to. So turning on a load's input needs your approval too. That approval also lets the session change the load's setting later without asking, as the prompt says.
 
 These tools drive the four constant modes of an OWON OEL15, OEL30 or OEL60. [INSTRUMENTS.md](../INSTRUMENTS.md#owon-oel-owon_oel-driver) lists the models and what isn't supported.
 

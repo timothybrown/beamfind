@@ -15,9 +15,9 @@ Beamfind includes the following note in the first result on each supply connecti
 
 > If Output Recall is on (Menu > User Settings), outputs that were on when the supply lost power, or were turned off a second or two before, come back on when it powers up; Beamfind can't read that setting.
 
-## Using it
+## The tools
 
-The example bench includes [twelve tools for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The table below lists the 28 tools available with the supply alone. The three `capture_` tools read saved captures even when no scope is configured.
+This table lists the 28 tools you have with the supply alone. The example bench adds [twelve for the generator](generator.md#using-the-generator), [nine for the scope](scope.md#using-the-scope), [four for the meter](meter.md#using-the-meter) and [seven for the load](load.md#using-the-load). The three `capture_` tools read saved captures even when no scope is configured.
 
 | Tool | Effect | What it does |
 |---|---|---|

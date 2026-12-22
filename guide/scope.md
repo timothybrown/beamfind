@@ -20,6 +20,8 @@ Beamfind assumes `volts_per_div` and `offset_v` refer to the probe tip and divid
 
 The panel stays live. The fixed PROBE COMP signal stays on even after `bench_safe` (Tektronix user manual 077-0724-00, p. 38). Beamfind saves the setup before the first change in a lease and restores it only on request.
 
+## Saved captures
+
 | Tool | Effect | What it does |
 |---|---|---|
 | `capture_list` | PASSIVE | List up to 50 saved scope captures, newest first |

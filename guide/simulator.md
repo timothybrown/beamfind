@@ -40,7 +40,7 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **Mutation checks of the safety steps.** `tools/safety_mutants.py` applies 180 mutations, each in its own copy of the source, and checks that the tests catch each one. Examples include skipping approval for an output-on, omitting the channel's timer, leaving the master on during a turn-off, clearing the connection after a lost reply with no proof of independent mode or verified off, using an arming grant to turn a timer off, keeping the previous connection's record of which outputs Beamfind turned on, letting a USBTMC clear or status-byte read reach a scope, taking a scope family's own transport, which the guard can't bar, and sending a meter's current path change before its commit. A test fails if a code change leaves a mutant with nothing to break.
 - **MSO2024B bench runs (firmware v1.56)** checked acquisition and trigger timing, waveform transfers, setup restore and screenshots. A hung scope stayed stuck after the USBTMC driver was rebound. Reauthorizing the USB device restored communication and kept the settings.
 - **DMM4020 bench runs (firmware 2.5 D2.0)** checked serial replies, triggers, both displays and current ranges with the lead in each jack in turn. For example, in DC current the meter accepted range 6 on the 10 A jack and refused it on the mA jack. With a panel menu open, the meter dropped commands without replying.
-- **OEL1520 bench runs (firmware V1.5.0)** came in two parts, on a 5 V supply limited to 0.2 A. Test scripts checked the replies, settings, panel lock, automatic shutoff, SHORT with the input off, and what a power cycle keeps. Then Beamfind drove the load, as [Tested setup](#tested-setup-and-roadmap) lists, and every step passed. Those runs showed that turning the input on again seldom clears a shutoff, so Beamfind now refuses to. Most results come from one or a few tries.
+- **OEL1520 bench runs (firmware V1.5.0)** came in two parts, on a 5 V supply limited to 0.2 A. Test scripts checked the replies, settings, panel lock, automatic shutoff, SHORT with the input off, and what a power cycle keeps. Then Beamfind drove the load, as [Tested setup](#tested-setup) lists, and every step passed. Those runs showed that turning the input on again seldom clears a shutoff, so Beamfind now refuses to. Most results come from one or a few tries.
 - **Verified on a real 2230-30-1 running firmware 1.15-1.03:**
   - **The bench probe:** every query the catalog now allows answered; 60 command forms carry a `verified_on_bench` mark, and the server sends no 2230 query without one.
   - **The first approved output-on:** CH1 at 1 V and 0.2 A into a 10 Ω load with a 120 s timer read back 0.999 V and 97.5 mA, and a separate meter agreed. `supply_output_off` verified it off. A denied prompt sent nothing to the supply.
@@ -52,9 +52,8 @@ Beamfind switches power into real circuits, so the testing is meant to be thorou
 - **The property machines, mutation checks and crash tests use simulators.** They can miss faults where the simulator differs from the instrument. Each set of bench observations above covers one model and firmware combination.
 - **Behaviors only assumed so far** include whether turning the master or a channel's enable back on relights a timed-out channel (setpoint writes don't), how the panel's Output key behaves with every channel disabled, and the firmware's exact error codes, which come from the manual.
 
-## Tested setup and roadmap
+## Tested setup
 
-**Tested setup:**
 - **Lab machine:** Arch Linux, kernel 7.2, Python 3.14 as a uv-managed interpreter that the deploy fetches.
 - **Claude Code:** 2.1.346, on a Mac, reaching the lab machine over ssh.
 - **Supply** — Keithley 2230-30-1, firmware 1.15-1.03, on a USB 2.0 hub.

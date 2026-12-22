@@ -13,7 +13,7 @@
 
 ## The safety model
 
-Beamfind is built to prevent accidents: an output that turns on, or changes, without the person at the bench agreeing to it. This section is the core of the project.
+Beamfind is built to prevent accidents: an output that turns on, or changes, without the person at the bench agreeing to it. This model is the core of the project.
 
 ### Effect classes
 

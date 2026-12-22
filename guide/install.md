@@ -86,7 +86,7 @@ Check that the service answers over a non-interactive ssh command:
 ssh lab-host '~/.local/bin/beamfind status'
 ```
 
-Connection sharing (`ControlMaster`) is optional; the start-up times above were measured without it.
+Connection sharing (`ControlMaster`) is optional. The [start-up times we measured](simulator.md#tested-setup) are without it.
 
 Register the server in Claude Code under the name `beamfind`, from a clone of the repository on that computer:
 

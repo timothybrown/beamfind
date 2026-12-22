@@ -147,7 +147,7 @@ A raise writes nothing to a live channel's cap. On an off channel it may raise o
 
 **While CH1 and CH2 are paired**, a lower or raise that changes a physical channel's volts, amps or cap leaves the member caps alone. Check `bench_status` for each managed member's pending target and the reason it has to wait. Beamfind can verify the member caps only once the mode reads `NONE` (independent).
 
-**Clearing a cap left by 0.1.0.** Check the load, turn the channel off and verify it. If the file no longer requests the cap, you can clear it at the panel under **Max Volt Set**. Or use `supply_limits_lower` to set the voltage limit to the existing cap's value and `supply_volts_cap` to `true`, then approve `supply_limits_raise` with `supply_volts_cap` set to `false`. Use this route only when the first step doesn't raise the voltage limit and the setpoints fit.
+**Clearing a cap the bench file doesn't ask for.** Check the load, turn the channel off and verify it. If the file no longer requests the cap, you can clear it at the panel under **Max Volt Set**. Or use `supply_limits_lower` to set the voltage limit to the existing cap's value and `supply_volts_cap` to `true`, then approve `supply_limits_raise` with `supply_volts_cap` set to `false`. Use this route only when the first step doesn't raise the voltage limit and the setpoints fit.
 
 ## Editing the file by hand
 
