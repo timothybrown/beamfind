@@ -491,7 +491,15 @@ class LoadDriver(LoadHooks, Driver):
                 # bench_status shows a reading only if the hold was on record before it.
                 ctx.record_remote("held")
         if purpose == "write":
-            self._require_off(self._ask(ctx)[0] if not held else self._checked)
+            live = self._checked
+            if not held:
+                try:
+                    live, _ = self._ask(ctx)
+                except BaseException:
+                    # Nothing confirmed the new hold. A failed link skips end_write.
+                    ctx.record_remote("unknown")
+                    raise
+            self._require_off(live)
         return []
 
     def end_write(self, ctx: SequenceContext) -> None:

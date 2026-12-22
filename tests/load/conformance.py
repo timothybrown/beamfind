@@ -1141,6 +1141,36 @@ async def an_err_after_a_set_is_reported_and_nothing_is_assumed(r):
     assert r.live == "unknown"
 
 
+async def a_first_write_to_a_switched_off_load_leaves_no_hold(r):
+    a = r.adapter
+    await r.reserve()
+    assert r.state.identity is not None and r.state.remote == "local"
+    a.switch_off(r.sim)
+    failed = await r.tool("load_configure", mode="cv")
+    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert r.state.remote == "unknown"
+    a.switch_on(r.sim)
+    r.clock.sleep(5)
+    retried = await r.tool("load_configure", mode="cv")
+    assert not retried.is_error, text(retried)
+    assert retried.structured_content["mode"] == "cv" and r.worker.takeovers() == 0
+
+
+async def status_of_a_switched_off_load_says_it_isnt_answering(r):
+    a = r.adapter
+    assert r.state.identity is not None and r.live == "off"
+    a.switch_off(r.sim)
+    failed = await r.tool("load_status")
+    assert failed.is_error and NOT_ANSWERING in text(failed)
+    assert r.live == "unknown"
+    await r.is_absent()
+    a.switch_on(r.sim)
+    r.clock.sleep(5)
+    retried = await r.tool("load_status")
+    assert not retried.is_error, text(retried)
+    assert retried.structured_content["input"] == r.live == "off"
+
+
 async def a_load_that_is_switched_off_reads_absent_and_works_once_it_is_on(r):
     # Its USB port runs on the computer's power, so it opens and nothing answers.
     a = r.adapter
@@ -1319,6 +1349,8 @@ async def a_load_that_stops_answering_is_absent_until_it_answers(r):
 CHECKS = {
     check.__name__: check
     for check in (
+        a_first_write_to_a_switched_off_load_leaves_no_hold,
+        status_of_a_switched_off_load_says_it_isnt_answering,
         configure_off_writes_the_mode_before_the_setpoint_and_reads_both_back,
         configure_refuses_a_setpoint_past_the_bench_limits,
         an_err_after_a_set_is_reported_and_nothing_is_assumed,
