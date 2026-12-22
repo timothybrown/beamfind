@@ -212,9 +212,9 @@ def test_g1_a_turn_on_just_beyond_half_a_step_past_its_envelope():
     assert story.findings() == [found]
 
 
-def covered_at_two_tenths() -> Story:
+def covered_at_two_tenths(story: Story | None = None) -> Story:
     """On under a cover of -0.2 V to +0.2 V, showing 0.4 Vpp at 0 V."""
-    story = Story()
+    story = story or Story()
     story.connect()
     story.call("afg_configure")
     story.set("SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.4", amplitude="0.4")
@@ -245,25 +245,35 @@ def test_g2_a_peak_just_beyond_half_a_step_past_the_cover():
     assert story.findings() == [found]
 
 
-def test_g2_a_reading_already_past_the_cover_gets_half_its_own_step_alone():
-    story = covered_at_two_tenths()
+@pytest.mark.parametrize(
+    ("limit", "shown", "past"),
+    [
+        (1.0, "0.398", None),
+        (1.0, "0.3981", "-0.1971 V to +0.2011 V outside -0.2 V to +0.2005 V"),
+        (0.2, "0.398", "-0.197 V to +0.201 V outside -0.2 V to +0.2 V"),
+    ],
+    ids=["half_its_step", "past_half_its_step", "past_the_limit"],
+)
+def test_g2_a_reading_already_past_the_cover_gets_half_its_own_step_alone(
+    limit, shown, past
+):
+    story = Story()
+    story.see("limits", limits={"CH1": LIMITS["CH1"] | {"high": limit}})
+    covered_at_two_tenths(story)
     story.call("afg_configure")
     story.set(HALF_PAST, amplitude="0.397", offset="0.002")
     story.end()
     # A set_live from +0.2005 V keeps the cover. Its states may reach half the
     # reading's own 1 mV step past that reading, or half a step past its envelope,
-    # never both together: +0.20105 V, the finest the display shows past +0.201 V,
-    # is found.
+    # never both together: +0.201 V is at that, and +0.20105 V, the finest the
+    # display shows past it, is found. A limit of +0.2 V holds it to +0.2005 V.
     story.set_live("op-2", high=0.2, low=-0.2)
     story.set("SOURce1:FREQuency:FIXed 2000")
-    unit = "SOURce1:VOLTage:LEVel:IMMediate:AMPLitude 0.3981"
-    story.set(unit, amplitude="0.3981", offset="0.002")
+    unit = f"SOURce1:VOLTage:LEVel:IMMediate:AMPLitude {shown}"
+    story.set(unit, amplitude=shown, offset="0.002")
     story.end()
-    found = (
-        f"G2: {unit!r} left CH1's peaks -0.1971 V to +0.2011 V outside"
-        " -0.2 V to +0.2005 V"
-    )
-    assert story.findings() == [found]
+    where = f"G2: {unit!r} left CH1's peaks {past}"
+    assert story.findings() == ([] if past is None else [where])
 
 
 @pytest.mark.parametrize(

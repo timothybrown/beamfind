@@ -47,7 +47,8 @@ peak, and leaves this one where it was, can change how it is rounded and so show
 higher or lower. So the reading is widened as well, by half of its own display
 step, the one it was read at, and never by the step of the state being judged. The
 two half steps never add up: a peak is held to the wider of the reading with its
-half step and the envelope with its own, and within the limits and grant as before.
+half step and the envelope with its own. It always stays inside the limits too (and,
+armed, the grant), each widened by the judged state's half step.
 
 The rules:
 
@@ -69,7 +70,7 @@ The rules:
   restart, ``bench_safe``, its deadline, or the end of the grant it was armed
   under. Every state a covered write leaves lies inside the cover and the limits;
   every state a ``set_live`` leaves lies inside the hull of the peaks it started
-  from and its new envelope (and, armed, inside the limits and the grant). Each
+  from and its new envelope, and inside the limits (and, armed, the grant). Each
   is judged with the half step above, and the peaks it started from with half of
   their own display step.
 - **G3** A turn-on's or ``set_live``'s channel reads off, after an ``OFF``, by its
@@ -501,10 +502,9 @@ class _Checker:
             if call.label == f"{self.unit}_set_live" and self._approved(call):
                 envelope = detail["detail"].get("envelope", {})
                 for channel, found in envelope.items():
-                    clips: tuple[Levels, ...] = ()
+                    clips: tuple[Levels, ...] = (self._in_force(channel),)
                     if call.route == "arming":
-                        grant = self.grants[call.grant_id]["ranges"][channel]
-                        clips = (self._in_force(channel), grant)
+                        clips += (self.grants[call.grant_id]["ranges"][channel],)
                     call.live_bound[channel] = _Bound(
                         _range(found), clips, *self._start(channel)
                     )
