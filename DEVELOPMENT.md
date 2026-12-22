@@ -174,6 +174,8 @@ Never move or reuse a tag once its release is published. Fix the problem in a ne
 
 A removal with outputs runs on the instrument's worker before taking the file lock. `outputs_not_off(ctx)` reads the outputs afresh without changing them. Return an empty list only if every switchable output reads off. Report each on or unknown output and let read failures propagate. Drivers without this hook still load, but `bench_file_edit` refuses to remove an instrument with outputs if its driver lacks the hook. Turning off remains available.
 
+A change of `instrument_serial`, or a removal with `without_reading_outputs`, reads no outputs. It needs `_check_never_controlled` in `src/beamfind/setup_tools.py` to find that Beamfind never controlled the instrument. That check runs first and again just before the rename. There `App.retire_unidentified` retires the instrument under the worker's lock, unless it has passed identity (`UnitState.ever_identified`). One that passes later finds itself retired, so it only reads and turns off until the restart. An operation without a serial is judged by its name's entry.
+
 The loader checks every driver's tool suffix, the name after the instrument's prefix. A suffix must be marked in every driver that uses it or unmarked in all of them. Otherwise, removing an instrument and adding another with the same name could give an old allow rule to a newly marked tool. The writer's check runs the loader too.
 
 See [supported instruments](INSTRUMENTS.md) for model coverage and [the setup instructions](README.md#5-set-up-the-bench-with-claude) for applying edits with `bench_restart`.

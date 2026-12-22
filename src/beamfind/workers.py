@@ -382,6 +382,10 @@ class UnitState:
     # The identity the driver accepted on this connection, from its latest *IDN?
     # reply; None until one passes, and from a refused reply or one that didn't come.
     identity: Identity | None = None
+    # Whether one has passed on any connection since the service started; never reset.
+    # Set under the worker's lock (``commit_barrier``), before anything can use that
+    # identity: ``App.retire_unidentified`` goes by it.
+    ever_identified: bool = False
     health: Health = Health.ABSENT
     health_reason: str | None = None
     health_since: float | None = None  # wall time
@@ -3394,6 +3398,8 @@ class InstrumentWorker:
                 )
             self._unidentify()
             raise
+        with self._lock:
+            self.state.ever_identified = True
         self.state.identity = identity
         if ctx._stage != "identify":
             self._identified = True
@@ -4543,7 +4549,8 @@ class InstrumentWorker:
     def commit_barrier(self) -> Iterator[None]:
         """Hold off this unit's commit points (``_commit_point``) while the App
         publishes a freeze or begins a bench_safe, so a commit either saw it or
-        finished before it. Brief and in memory, as ``begin_safe`` is."""
+        finished before it; and the record of its first identity, while the App
+        retires it for want of one. Brief and in memory, as ``begin_safe`` is."""
         with self._lock:
             yield
 

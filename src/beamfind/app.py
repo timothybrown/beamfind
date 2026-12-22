@@ -62,9 +62,11 @@ App is built once, before the first is accepted (Design 5.1).
 - **Edits that wait for a restart.** ``commit_edit`` renames bench_file_edit's
   change and publishes only the file's configuration (``file_config``) and a line
   in ``waiting_for_restart``: the running units keep what they loaded. While a line
-  waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed
-  is ``retiring``: ``authorize`` refuses its every energizing commit, so until the
-  restart it only reads and turns off. ``restart`` is bench_restart's way to that
+  waits, the limits tools refuse (``check_writable_bench``). A unit an edit removed,
+  or gave another instrument serial, is ``retiring``: ``authorize`` refuses its every
+  energizing commit, so until the restart it only reads and turns off. An edit that
+  goes ahead because the unit never passed identity retires it before the rename
+  (``retire_unidentified``). ``restart`` is bench_restart's way to that
   restart, which the daemon sets only when systemd starts the service again.
 - **No turn-off waits on an edit's disk work.** An edit in the setup tools' thread
   holds the writer's lock across reads, a check and writes. Every caller of the
@@ -309,7 +311,7 @@ class App:
         # The drivers folder the check loads from, for the setup tools.
         self.drivers_dir = None if drivers_dir is None else Path(drivers_dir)
         # One line for each edit bench_file_edit wrote since start-up, and the units
-        # it removed (module docstring).
+        # it removed or gave another serial (module docstring).
         self.waiting_for_restart: list[str] = []
         self.retiring: set[str] = set()
         # The thread running an edit (bench_edit), and how many worker-side callers
@@ -842,6 +844,7 @@ class App:
         if self.frozen_reason is not None:
             raise ToolError(BENCH_FILE_FROZEN)
         renamed: list[bool] = []
+        retired = unit in self.retiring
         try:
             return self.bench_file.commit(
                 candidate,
@@ -851,11 +854,40 @@ class App:
             )
         except BaseException as e:
             if not renamed and not isinstance(e, RenamedButUnfinished):
+                if not retired:  # the edit's last check may have retired it
+                    self.retiring.discard(unit)
                 raise
             if action == "remove":
                 self.retiring.add(unit)  # first: the file no longer has it
             self._freeze(e)
             raise
+
+    def controlled_since_start(self, unit: str) -> str | None:
+        """Why Beamfind may have controlled ``unit`` since the service started, or
+        owe it a turn-off: it passed identity on some connection, or a service timer
+        stands for it. None if neither. In memory only."""
+        worker = self.workers.get(unit)
+        if worker is not None and worker.state.ever_identified:
+            return f"{unit} has passed its identity check since Beamfind started"
+        book = self._timer_books.get(unit)
+        reasons = [] if book is None else book.busy_reasons()
+        return reasons[0] if reasons else None
+
+    def retire_unidentified(self, unit: str) -> bool:
+        """Retire ``unit`` if it hasn't passed identity on any connection since the
+        service started, for an edit about to be renamed on that ground; False, with
+        nothing changed, if it has. The check and the retiring are one step under the
+        lock its first identity is recorded under, so an instrument that passes later
+        finds it retired, and nothing energizing is ever sent to it.
+        ``commit_edit`` takes this back if nothing was renamed."""
+        worker = self.workers.get(unit)
+        if worker is None:  # added since start-up, so never connected to
+            return True
+        with worker.commit_barrier():
+            if worker.state.ever_identified:
+                return False
+            self.retiring.add(unit)
+        return True
 
     def _publish_edit(
         self, unit: str, action: str, op_id: str, config: BenchConfig
@@ -1418,12 +1450,13 @@ class App:
         signed range, inside its signed limits, bounds included), and an armed
         call's grant covers them on this connection generation, with its output timer
         (``timer_s``) ending within the grant (ruling R76, D2(a)). First, on every
-        route: never for a unit an edit removed from the bench file (``retiring``).
-        In memory only."""
+        route: never for a unit an edit removed from the bench file, or gave another
+        serial (``retiring``). In memory only."""
         if unit in self.retiring:
             driver = self.drivers.get(unit)
             outputs = driver is None or driver.output_bearing
-            raise Refused(removed_refusal(unit, outputs=outputs))
+            removed = unit not in self.file_config.units
+            raise Refused(removed_refusal(unit, outputs=outputs, removed=removed))
         route = authority.route
         if route == "none":
             raise Refused(
