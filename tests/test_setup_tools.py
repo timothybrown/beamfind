@@ -45,7 +45,14 @@ EDIT_WAITING = (
 )
 LIMITS_REFUSAL = "change limits with supply_limits_lower or supply_limits_raise"
 SERIALS_REFUSAL = (
-    "to change an instrument's serials or driver, remove it and add it again"
+    "to change an instrument's USB serial or driver, remove it and add it again"
+)
+IDENTIFIED = (
+    "Beamfind may have controlled supply, so its serial number can't be changed: supply"
+    " has passed its identity check since Beamfind started\nnext step: remove supply,"
+    " which needs every output read off, and add it again. If Beamfind can't read it,"
+    " ask the user to check that its outputs are off, correct the bench file by hand and"
+    " run beamfind restart"
 )
 REMOVED = (
     "supply has been removed from the bench file. Until Beamfind restarts, you can"
@@ -474,6 +481,7 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
     path = example_path(tmp_path)
     original = path.read_bytes()
     async with served(path) as (app, client):
+        await settle(app)
         ch1 = (await table(client, "supply"))["limits"]["CH1"]
         cases = [
             (
@@ -485,7 +493,7 @@ async def test_change_refuses_limits_serials_and_driver(tmp_path):
             (
                 {"instrument_serial": "1234567"},
                 {"instrument_serial": "7654321"},
-                SERIALS_REFUSAL,
+                IDENTIFIED,
             ),
             ({"driver": "keithley2230"}, {"driver": "tek_mso2000"}, SERIALS_REFUSAL),
         ]
