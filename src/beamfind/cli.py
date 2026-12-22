@@ -68,6 +68,9 @@
   Once a restart or promotion has worked (exit 0), a ``pending`` that names the
   current release is removed: nothing in it is left to promote. A failed one leaves
   ``pending`` as it was.
+- ``demo`` serves a simulated bench to the Claude Code that started it, over stdin
+  and stdout (``beamfind.demo``). It asks no service, and in a terminal it only says
+  how to start it.
 
 **Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't confirm all
 switchable outputs off, the deploy lock wasn't free in time, nothing to promote,
@@ -370,6 +373,14 @@ def _parser() -> argparse.ArgumentParser:
         help="go on even if the bench isn't idle or the service doesn't answer",
     )
     restart.set_defaults(run=_restart)
+
+    demo = commands.add_parser(
+        "demo",
+        help="a simulated bench, which Claude Code starts from the demo folder",
+        description="Serve a simulated bench of five instruments to Claude Code over"
+        " stdin and stdout. Claude Code starts it: run claude in the demo folder.",
+    )
+    demo.set_defaults(run=_demo)
     return parser
 
 
@@ -401,6 +412,12 @@ def deploy_dir() -> Path:
 def units_dir() -> Path:
     """Where the units are installed."""
     return Path.home() / ".config" / "systemd" / "user"
+
+
+def _demo(args: argparse.Namespace) -> int:
+    from beamfind import demo  # only this command needs the simulators
+
+    return demo.run()
 
 
 # Printing
