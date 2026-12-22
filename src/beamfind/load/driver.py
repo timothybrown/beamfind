@@ -32,9 +32,10 @@ from beamfind.load.limits import (
     bound,
     limit_line,
 )
-from beamfind.load.types import InputOffArgs, NoArgs
+from beamfind.load.types import MODES, InputOffArgs, LoadStatus, NoArgs, StatusArgs
 from beamfind.transports.base import DeviceGone, Transport, TransportError
 from beamfind.workers import (
+    STARTUP,
     TAKEN_BACK,
     TREATED_AS_TAKEN_BACK,
     Priority,
@@ -192,6 +193,47 @@ class LoadDriver(LoadHooks, Driver):
 
     # What is known of the input
 
+    def _notice(self, ctx: SequenceContext, start: str, detail: str | None) -> None:
+        """Replace this notice alone. None withdraws it."""
+
+        def replace(notices: list[str]) -> list[str]:
+            kept = [n for n in notices if not n.startswith(start)]
+            if detail is not None:
+                kept.append(start + detail)
+            return kept
+
+        ctx.edit_notices(replace)
+
+    def _record_trips(
+        self, ctx: SequenceContext, flags: dict[str, bool | None]
+    ) -> None:
+        for flag, active in flags.items():
+            if active is None:
+                continue
+            self._notice(
+                ctx,
+                f"{self.unit.name} {flag.upper()} trip",
+                f" flag is set. Turning the input on again with {self.unit.name}_input_on"
+                " clears it through the prompt."
+                if active
+                else None,
+            )
+
+    def _record_level(
+        self, ctx: SequenceContext, field: str, value: float | None
+    ) -> None:
+        if value is None:
+            return
+        detail = None
+        if value == 0:
+            detail = " read 0. The load accepts zero. It may mean no protection."
+        elif value > bound(self.policy(INPUT), field, self._rated()):
+            detail = (
+                f" read {value:g}, above the bench limit. Beamfind sets it at"
+                f" the next {self.unit.name}_input_on."
+            )
+        self._notice(ctx, f"{self.unit.name} protection in {field}", detail)
+
     def _record(self, ctx: SequenceContext, live: OutputState) -> None:
         """Store the input's latest reading, or "unknown" before each new one. The
         snapshot and ``turned_on_by`` are replaced, never changed, so a reader on
@@ -204,6 +246,13 @@ class LoadDriver(LoadHooks, Driver):
         ctx.unit.snapshot_at = observed
         if live == "off":
             ctx.unit.turned_on_by = {}
+        self._notice(
+            ctx,
+            f"{self.unit.name} {INPUT} was found on",
+            ". Beamfind didn't turn it on."
+            if live == "on" and INPUT not in ctx.unit.turned_on_by
+            else None,
+        )
 
     def _ask(self, ctx: SequenceContext) -> tuple[OutputState, bool]:
         """Read the input afresh: its state, and whether the load answered as it
@@ -223,6 +272,8 @@ class LoadDriver(LoadHooks, Driver):
         # Every reading of the input, the class's own and direct ones, is the latest.
         if self.reads_input(entry_id):
             self._record(ctx, self.input_state(reply))
+        elif self._framing is ctx and self._purpose in ("query", "stop"):
+            self.observe_protection(ctx, entry_id, reply)
 
     def identify(self, ctx: SequenceContext) -> Identity:
         # Until this identity is accepted, nothing known before it stands.
@@ -240,8 +291,16 @@ class LoadDriver(LoadHooks, Driver):
         self._withdraw_panel_notice(ctx)
         return identity
 
+    def on_connect(self, ctx: SequenceContext) -> None:
+        """Read the input on the worker's own connections. For a session, the
+        connecting sequence itself frames the read, so status asks only once,
+        a write uses its own check and a direct query never takes control."""
+        if ctx.authority.session is None:
+            self._read_now(ctx)
+
     def snapshot(self, ctx: SequenceContext) -> dict:
-        self._read_now(ctx)
+        if ctx.authority is not STARTUP:  # on_connect just read it at start-up
+            self._read_now(ctx)
         return ctx.unit.snapshot
 
     def outputs_not_off(self, ctx: SequenceContext) -> list[str]:
@@ -341,6 +400,8 @@ class LoadDriver(LoadHooks, Driver):
             return []
         if purpose == "write" and ctx.remote_hold() == "taken_back":
             self._refuse_taken_back(ctx)
+        if purpose == "write" and (why := self.read_problem()):
+            raise ToolError(why, unit=self.unit.name)
         held = ctx.unit.remote == "held"
         if held and not self._still_remote(ctx):
             if purpose == "read":
@@ -370,6 +431,8 @@ class LoadDriver(LoadHooks, Driver):
 
     def hand_back(self, ctx: SequenceContext) -> None:
         """The worker's hand-back, once nobody holds the load."""
+        if self.read_problem():
+            return  # No ordinary sequence takes control of an unsupported load.
         if ctx.unit.remote == "held" and not self._still_remote(ctx):
             return  # the panel has control already
         self._leave(ctx)
@@ -451,12 +514,18 @@ class LoadDriver(LoadHooks, Driver):
         """The input now, taking remote for the read where that is allowed. While
         the user has the panel it is unknown."""
         self._record(ctx, "unknown")
-        if ctx.remote_hold() == "taken_back":
+        if self.read_problem() or ctx.remote_hold() == "taken_back":
             return "unknown"
         with self._sequence(ctx, "read"):
-            if self._checked is not None:  # the takeover check read it just now
-                return self._checked
-            return self._ask(ctx)[0]
+            live = self._read_in_frame(ctx)
+        if self._heard_reply(ctx):
+            self._record(ctx, "unknown")
+            return "unknown"
+        return live
+
+    def _read_in_frame(self, ctx: SequenceContext) -> OutputState:
+        """Use the takeover check if it already read the input in this sequence."""
+        return self._checked if self._checked is not None else self._ask(ctx)[0]
 
     # Turning off
 
@@ -658,12 +727,72 @@ class LoadDriver(LoadHooks, Driver):
             next_step=f"{unit}_input_off and bench_safe work",
         )
 
+    def _status(self, ctx: SequenceContext) -> LoadStatus:
+        identity = ctx.unit.identity
+        assert identity is not None
+        empty = LoadStatus(
+            model=identity.row.idn_model,
+            serial=identity.serial,
+            firmware=identity.firmware,
+            row=identity.row,
+            limits=self.limit_lines()[0],
+        )
+        result = empty.model_copy()
+        self._record(ctx, "unknown")
+        panel = (
+            "The panel has control. Use bench_reclaim to let Beamfind read the load"
+            " again or bench_safe to turn it off."
+        )
+        result.input_reason = self.read_problem()
+        if ctx.remote_hold() == "taken_back":
+            result.input_reason = panel
+        if result.input_reason is None:
+            with self._sequence(ctx, "read"):
+                if ctx.remote_hold() == "taken_back":
+                    result.input_reason = panel
+                else:
+                    self._read_details(ctx, result)
+            if self._heard_reply(ctx):
+                # A second reply could have displaced a reading anywhere in the sequence.
+                self._record(ctx, "unknown")
+                result = empty
+                result.input_reason = "An unexpected reply made the readings uncertain."
+            self._record_trips(ctx, result.trip_flags)
+            for field, value in result.levels.items():
+                self._record_level(ctx, field, value)
+        result.notices = [*ctx.unit.notices, *self.limit_notices()]
+        if ctx.frozen_notice:
+            result.notices.append(ctx.frozen_notice)
+        return result
+
+    def _read_details(self, ctx: SequenceContext, result: LoadStatus) -> None:
+        result.input = self._read_in_frame(ctx)
+        if result.input == "unknown":
+            result.input_reason = "The input didn't read on or off."
+        result.mode = self.read_mode(ctx)
+        result.setpoints = {mode: self.read_setpoint(ctx, mode) for mode in MODES}
+        result.levels = self.read_levels(ctx)
+        result.remote_sense = self.read_remote_sense(ctx)
+        result.short = self.read_short(ctx)
+        result.test_program = self.read_test_program(ctx)
+        if sample := self.read_measurements(ctx):
+            result.readings = sample.readings
+            result.trip_flags = sample.trip_flags
+
     @tool(name="status", title="Load status", effect=Effect.PASSIVE)
-    async def status(self, call: CallContext, args: NoArgs) -> ToolResult:
+    async def status(self, call: CallContext, args: StatusArgs) -> LoadStatus:
         """Read the load's input, mode, setpoint, readings, protection levels and timer.
-        Not available yet. Reading takes remote control, which can interrupt someone
-        at the panel."""
-        self._not_yet("status")
+        Reading takes remote control, which can interrupt someone at the panel.
+        Null readings are unknown. Setpoints are in amps (cc), volts (cv),
+        ohms (cr) and watts (cp). Timer information isn't available yet."""
+        unit = self.unit.name
+        return await call.app.workers[unit].submit(
+            self._status,
+            label=f"{unit}_status",
+            authority=call.authority,
+            writes=False,
+            deadline_s=10,
+        )
 
     @tool(name="configure", title="Configure the load", effect=Effect.CONFIGURE)
     async def configure(self, call: CallContext, args: NoArgs) -> ToolResult:

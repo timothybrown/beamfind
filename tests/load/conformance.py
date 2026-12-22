@@ -36,6 +36,17 @@ class Adapter:
     input: str
     off: str
     measure: str
+    mode: str
+    setpoints: dict[str, str]
+    levels: dict[str, str]
+    sense: str
+    short: str
+    program: str
+    switch_short: Callable
+    trip_reply: bytes
+    clear_reply: bytes
+    zero_level: bytes
+    low_level: bytes
     on_reply: bytes
     off_reply: bytes
     local_reply: bytes  # the reply about the input while the panel has control
@@ -813,9 +824,142 @@ async def a_restart_is_a_reconnect_and_a_stop_still_finishes(r):
     assert r.worker.takeovers() == 1 and not a.is_remote(r.sim)
 
 
+async def status_of_a_load_handed_back_enters_remote_and_hands_back(r):
+    a = r.adapter
+    r.mark()
+    result = await r.tool("load_status")
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert data["model"] == data["row"]["idn_model"] == r.sim.model
+    assert data["serial"] == "1234567" and data["firmware"] == r.sim.firmware
+    assert data["input"] == r.live == "off" and data["input_reason"] is None
+    assert data["mode"] == "cc" and data["test_program"] == "normal"
+    assert data["setpoints"] == {"cc": 0, "cv": 0, "cr": 1000, "cp": 0}
+    assert data["readings"] == {"volts": 0, "amps": 0, "watts": 0}
+    assert data["trip_flags"] == {"ovp": False, "ocp": False, "opp": False}
+    assert data["short"] == data["remote_sense"] == "off"
+    assert data["levels"] == {"volts": 155, "amps": 22, "watts": 320}
+    assert data["limits"] == r.driver.limit_lines()[0]
+    assert any("next" in n and "load_input_on" in n for n in data["notices"])
+    queries = [
+        a.mode,
+        *a.setpoints.values(),
+        *a.levels.values(),
+        a.measure,
+        a.short,
+        a.sense,
+        a.program,
+    ]
+    assert r.sent[:2] == [a.remote, a.input] and r.sent[-1] == a.local
+    assert sorted(r.sent[2:-1]) == sorted(queries)
+    assert not a.is_remote(r.sim)
+    # Under a hold the takeover check itself reads the input.
+    await r.hold()
+    r.mark()
+    assert not (await r.tool("load_status")).is_error
+    assert r.sent[0] == a.input and sorted(r.sent[1:]) == sorted(queries)
+    assert a.is_remote(r.sim)
+
+
+async def status_while_the_user_has_the_panel_reads_unknown_without_taking_remote(r):
+    a = r.adapter
+    await r.hold()
+    a.take_panel(r.sim)
+    for sent in ([a.input], [], [a.identify]):
+        if sent == [a.identify]:
+            r.sim.gone = True
+            with pytest.raises(TransportError):
+                await r.submit(r.driver.read_identity, writes=False)
+            r.sim.gone = False
+        r.mark()
+        result = await r.tool("load_status")
+        assert not result.is_error, text(result)
+        data = result.structured_content
+        assert data["input"] == r.live == "unknown" and data["mode"] is None
+        assert all(x is None for x in data["setpoints"].values())
+        assert all(x is None for x in data["levels"].values())
+        assert all(x is None for x in data["trip_flags"].values())
+        assert data["short"] == data["remote_sense"] == "unknown"
+        assert all(
+            word in data["input_reason"]
+            for word in ("panel", "bench_reclaim", "bench_safe")
+        )
+        assert r.sent == sent and not a.is_remote(r.sim)
+
+
+async def status_reports_unknown_for_what_it_could_not_read(r):
+    a = r.adapter
+    assert not (await r.tool("load_status")).is_error
+    r.tap.answers.update(
+        {
+            a.input: [a.not_off[0]],
+            a.mode: [a.local_reply],
+            a.setpoints["cv"]: [a.spoiled],
+            a.levels["amps"]: [a.not_off[-2]],
+            a.sense: [a.local_reply],
+            a.short: [a.not_off[0]],
+            a.program: [a.local_reply],
+            a.measure: [a.local_reply],
+        }
+    )
+    r.mark()
+    result = await r.tool("load_status")
+    assert not result.is_error, text(result)
+    data = result.structured_content
+    assert data["input"] == r.live == "unknown" and data["input_reason"]
+    assert data["mode"] is data["test_program"] is None
+    assert data["setpoints"] == {"cc": 0, "cv": None, "cr": 1000, "cp": 0}
+    assert r.sent.count(a.setpoints["cv"]) == 2
+    assert data["short"] == data["remote_sense"] == "unknown"
+    assert data["levels"] == {"amps": None, "volts": 155, "watts": 320}
+    assert all(value is None for value in data["readings"].values())
+    assert all(value is None for value in data["trip_flags"].values())
+    r.tap.answers.clear()
+    r.tap.answers[a.input] = [a.off_reply + a.on_reply]
+    assert (
+        (await r.tool("load_status")).structured_content["input"] == r.live == "unknown"
+    )
+    r.tap.answers.clear()
+    a.lose_reply(r.sim)
+    assert (await r.tool("load_status")).is_error and r.live == "unknown"
+
+
+async def an_input_found_on_is_reported_as_not_beamfinds(r):
+    a = r.adapter
+    r.turn_on()
+    result = await r.tool("load_status")
+    assert not result.is_error, text(result)
+    assert result.structured_content["input"] == "on"
+    assert any(
+        "Beamfind didn't turn" in n for n in result.structured_content["notices"]
+    )
+    assert any("Beamfind didn't turn" in n for n in r.state.notices)
+    a.on_off(r.sim)
+    r.tap.answers[a.measure] = [a.trip_reply]
+    r.tap.answers[a.levels["amps"]] = [a.zero_level]
+    status = (await r.tool("load_status")).structured_content
+    assert status["levels"]["amps"] == 0
+    assert status["trip_flags"] == {"ovp": False, "ocp": True, "opp": False}
+    assert status["readings"] == {"volts": 5, "amps": 0.1, "watts": 0.5}
+    assert not any("Beamfind didn't turn" in n for n in status["notices"])
+    for notices in (status["notices"], r.state.notices):
+        assert any("OCP" in n and "trip" in n for n in notices)
+        assert any("0" in n and "no protection" in n for n in notices)
+    r.tap.answers[a.measure] = [a.clear_reply]
+    r.tap.answers[a.levels["amps"]] = [a.low_level]
+    assert not (await r.tool("load_input_off")).is_error
+    assert not any("OCP" in n for n in r.state.notices)
+    status = (await r.tool("load_status")).structured_content
+    assert not any("no protection" in n for n in status["notices"])
+
+
 CHECKS = {
     check.__name__: check
     for check in (
+        status_of_a_load_handed_back_enters_remote_and_hands_back,
+        status_while_the_user_has_the_panel_reads_unknown_without_taking_remote,
+        status_reports_unknown_for_what_it_could_not_read,
+        an_input_found_on_is_reported_as_not_beamfinds,
         connect_identifies_before_any_write,
         a_model_or_serial_mismatch_writes_nothing,
         an_ordinary_call_checks_for_a_takeover_before_taking_remote,

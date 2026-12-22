@@ -7,7 +7,7 @@ from beamfind.config import UnitConfig
 from beamfind.instruments.base import OutputState
 from beamfind.limits import ChannelPolicy
 from beamfind.load.limits import INPUT, limit_warnings
-from beamfind.load.types import Measurements
+from beamfind.load.types import Measurements, Mode
 from beamfind.transports.base import Transport
 from beamfind.workers import SequenceContext
 
@@ -54,9 +54,44 @@ class LoadHooks(ABC):
     def send_off(self, ctx: SequenceContext) -> None:
         """Turn the input off, and send nothing else."""
 
+    def read_problem(self) -> str | None:
+        """None for a supported model, else why only identification and stops work."""
+        return None
+
+    @abstractmethod
+    def read_mode(self, ctx: SequenceContext) -> Mode | None:
+        """Active constant mode, or None for an unreadable or unsupported mode."""
+
+    @abstractmethod
+    def read_setpoint(self, ctx: SequenceContext, mode: Mode) -> float | None:
+        """Stored setting in A, V, Ω or W by mode, or None if unreadable."""
+
+    @abstractmethod
+    def read_levels(self, ctx: SequenceContext) -> dict[str, float | None]:
+        """All three trip levels by quantity (volts, amps, watts). None means
+        unreadable. Zero is a reading with unknown protection."""
+
+    @abstractmethod
+    def read_short(self, ctx: SequenceContext) -> OutputState:
+        """Short as on or off, unknown if unreadable."""
+
+    @abstractmethod
+    def read_remote_sense(self, ctx: SequenceContext) -> OutputState:
+        """Remote sense as on or off, unknown if unreadable."""
+
+    @abstractmethod
+    def read_test_program(self, ctx: SequenceContext) -> str | None:
+        """Normal or a named test program. None means unreadable or unrecognized."""
+
+    @abstractmethod
+    def observe_protection(
+        self, ctx: SequenceContext, entry_id: str, reply: str
+    ) -> None:
+        """Record any trip flags or levels in a direct or stop reply. No I/O."""
+
     @abstractmethod
     def read_measurements(self, ctx: SequenceContext) -> Measurements | None:
-        """The volts, amps and watts now, or None as for ``read_input``."""
+        """The readings and trip flags. None for an unreadable reply or field."""
 
     @abstractmethod
     def read_messages(self, ctx: SequenceContext) -> tuple[list[str], bool]:
@@ -74,5 +109,5 @@ class LoadHooks(ABC):
         No I/O."""
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
-        """Why the family can't reach the load as this bench file entry gives it."""
+        """Why the family can't use this entry, or None if it can."""
         return None

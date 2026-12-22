@@ -2,9 +2,11 @@
 
 import pytest
 
+from beamfind.instruments.base import ToolError
 from beamfind.instruments.owon_oel import OwonOELFamily
 from beamfind.sim.owon_oel import SimOwonOEL
-from tests.load.conformance import CHECKS, Adapter, run_conformance
+from tests.load.conformance import CHECKS, Adapter, load_rig, run_conformance
+from tests.test_server import text
 
 # The adapter's bench file entry.
 LOAD = """[units.load]
@@ -39,6 +41,17 @@ ADAPTER = Adapter(
     input="INP?",
     off="INP 0",
     measure="MEAS:ALL:INFO?",
+    mode="FUNC?",
+    setpoints={"cc": "CURR?", "cv": "VOLT?", "cp": "POW?", "cr": "RES?"},
+    levels={"volts": "VOLT:PROT?", "amps": "CURR:PROT?", "watts": "POW:PROT?"},
+    sense="SYST:SENS?",
+    short="INP:SHOR?",
+    program="MODE?",
+    switch_short=lambda sim: sim.panel_short(),
+    trip_reply=b"5.000,0.100,0.500,OFF,ON,OFF\n",
+    clear_reply=b"5.000,0.000,0.000,OFF,OFF,OFF\n",
+    zero_level=b"0.000\n",
+    low_level=b"1.000\n",
     on_reply=b"ON\n",
     off_reply=b"OFF\n",
     local_reply=b"\n",
@@ -117,3 +130,88 @@ def test_the_rows_and_their_ratings():
                 is None
             )
     assert [row.idn_model for row in rows.values() if row.name_seen] == ["OEL1520"]
+
+
+@pytest.mark.anyio
+async def test_unchecked_models_and_firmware_get_the_notice(tmp_path):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        assert r.driver.untested(r.state.identity) is None
+        for model, firmware in (("OEL1515", "V1.5.0"), ("OEL1520", "V1.6.0")):
+            await r.unplug()
+            r.sim.model, r.sim.firmware = model, firmware
+            first = await r.tool("load_status")
+            assert not first.is_error, text(first)
+            notice = r.driver.untested(r.state.identity)
+            assert model in notice and firmware in notice and "watch" in notice
+            assert notice in first.structured_content["notes"]
+            assert notice in (await r.tool("load_status")).structured_content["notices"]
+            assert (
+                notice
+                in (await r.tool("bench_status")).structured_content["units"][0][
+                    "notices"
+                ]
+            )
+
+
+@pytest.mark.anyio
+async def test_a_strange_inp_reply_is_unknown(tmp_path):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        for bad in (b"OFF \n", b"1\n", b"off\n", b"\n"):
+            r.tap.answers["INP?"] = [bad]
+            status = await r.tool("load_status")
+            assert not status.is_error, text(status)
+            assert status.structured_content["input"] == r.live == "unknown"
+            assert r.worker.takeovers() == 0
+
+
+@pytest.mark.anyio
+async def test_fault_codes_become_notes(tmp_path):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        for code, meaning in (
+            (2, "overvoltage"),
+            (8, "overcurrent"),
+            (16, "overpower"),
+            (4, "code 4"),
+        ):
+            r.tap.say(f"CH1 Output_Fault_Code {code}".encode())
+            status = await r.tool("load_status")
+            assert not status.is_error, text(status)
+            assert any(meaning in n for n in status.structured_content["notes"])
+            assert not any("trip" in n for n in status.structured_content["notices"])
+        r.tap.answers["MEAS:ALL:INFO?"] = [
+            b"CH1 Output_Fault_Code 84.991,0.000,0.000,OFF,OFF,OFF\n",
+            None,
+        ]
+        r.mark()
+        status = (await r.tool("load_status")).structured_content
+        assert r.sent.count("MEAS:ALL:INFO?") == 2
+        assert not any("code 8" in n for n in status["notes"])
+        assert status["readings"]["volts"] == 0
+
+
+@pytest.mark.anyio
+async def test_an_oel85_is_identified_told_it_is_not_supported_yet_and_its_reads_are_refused(
+    tmp_path,
+):
+    async with load_rig(ADAPTER, tmp_path) as r:
+        await r.unplug()
+        ADAPTER.other_model(r.sim)
+        r.mark()
+        status = await r.tool("load_status")
+        assert not status.is_error, text(status)
+        data = status.structured_content
+        assert data["model"] == "OEL8512" and data["input"] == "unknown"
+        assert "verified" in data["input_reason"]
+        assert any(
+            "OEL85" in n and "not supported yet" in n and "bench report" in n
+            for n in r.state.notices
+        )
+        for command in ("INP?", "FUNC?", "INP:SHOR?", "MODE?"):
+            result = await r.tool("command_query", instrument="load", command=command)
+            assert result.is_error and "verified" in text(result)
+        with pytest.raises(ToolError, match="not supported yet"):
+            await r.write()
+        assert r.sent == ["*IDN?"]
+        stopped = await r.tool("load_input_off")
+        assert stopped.structured_content["outputs"] == {"INPUT": "unknown"}
+        assert "INP 0" in r.sent and "INP?" not in r.sent

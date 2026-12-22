@@ -51,6 +51,10 @@ class ExampleFamily(LoadDriver):
         self._no_io()
 
     read_measurements = read_messages = send_off = read_input
+    read_mode = read_levels = read_short = read_remote_sense = read_test_program = (
+        read_input
+    )
+    read_setpoint = observe_protection = _no_io
     enter_remote = leave_remote = restarted = read_input
     read_identity = reads_input = input_state = found_local = read_input
 
