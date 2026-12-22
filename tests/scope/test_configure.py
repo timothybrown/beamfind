@@ -1604,6 +1604,7 @@ async def test_digital_dpo_refusal_and_status(bench):
             {"digital": {"lines": {"D1": {"enabled": True}}}},
             {"digital": {"thresholds": {"D0-D7": "ttl"}}},
             {"trigger": {"source": "D8"}},
+            {"trigger": {"type": "pattern", "pattern": {"D0": "low"}}},
         ]:
             assert "DPO2024B" in await refused(
                 client, channels={"CH1": CHANNEL}, **args
@@ -1624,3 +1625,138 @@ async def test_digital_capture_and_arm_stay_analog(bench):
             for source in ("D0", "digital"):
                 assert (await client.call_tool(tool, {"channels": [source]})).is_error
         assert not tap.received
+
+
+LOGIC = "TRIGger:A:LOGIc:"
+LOGIC_START = ["TRIGger:A:TYPe LOGIC", LOGIC + "CLAss LOGIC", LOGIC + "FUNCtion AND"]
+PATTERN = {
+    "type": "pattern",
+    "pattern": {"D11": "low", "D8": "low"},
+    "when": {"longer_than_s": 0.0002},
+}
+STATE = {
+    "type": "state",
+    "pattern": {"D11": "low"},
+    "clock": {"line": "D8", "edge": "falling"},
+}
+UNVERIFIED = "this trigger type hasn't yet been seen to fire on this scope"
+
+
+def logic_inputs(low):
+    return [LOGIC + f"INPut:D{i} {'LOW' if i in low else 'X'}" for i in range(16)] + [
+        LOGIC + f"INPut:CH{i} X" for i in range(1, 5)
+    ]
+
+
+async def test_logic_pattern_then_state_and_edge(bench):
+    async with bench() as (client, sim, tap, *_):
+        sim.trigger_source = "D8"
+        result = await configure(client, trigger=PATTERN)
+        assert settings(tap.received) == LOGIC_START + logic_inputs({8, 11}) + [
+            LOGIC + "PATtern:WHEn MORETHAN",
+            LOGIC + "PATtern:DELTatime 2.000000E-04",
+            LOGIC + "INPut:CLOCk:SOUrce NONE",
+        ]
+        assert UNVERIFIED in result["notes"]
+        assert result["trigger"] == {
+            key: {"requested": val, "accepted": val}
+            for key, val in {
+                "type": "pattern",
+                "pattern": "D8=low D11=low",
+                "when": "longer_than 0.0002",
+            }.items()
+        }
+        for change in ({"mode": "normal"}, {"holdoff_s": 1e-6}):
+            await configure(client, trigger=change)
+            assert sim.trigger_type == "LOG" and sim.logic_when == "MORET"
+        tap.received.clear()
+        result = await configure(client, trigger=STATE)
+        assert settings(tap.received) == LOGIC_START + [
+            LOGIC + "PATtern:WHEn TRUE"
+        ] + logic_inputs({11}) + [
+            LOGIC + "INPut:CLOCk:EDGE FALL",
+            LOGIC + "INPut:CLOCk:SOUrce D8",
+        ]
+        assert UNVERIFIED in result["notes"]
+        assert result["trigger"] == {
+            key: {"requested": val, "accepted": val}
+            for key, val in {
+                "type": "state",
+                "pattern": "D11=low",
+                "clock": "D8 falling",
+            }.items()
+        }
+        assert (await configure(client, trigger={"level_v": 1}))["trigger"]["type"][
+            "accepted"
+        ] == "edge"
+        await configure(client, trigger=STATE)
+        assert (await configure(client, trigger={"source": "CH1"}))["trigger"]["type"][
+            "accepted"
+        ] == "edge"
+
+
+async def test_logic_limits_and_invalid_combinations(bench):
+    async with bench() as (client, _, tap, *_):
+        tap.received.clear()
+        for bad in [
+            PATTERN | {"when": {"longer_than_s": t}} for t in (1e-9, 4.01, True)
+        ] + [
+            PATTERN | {"source": "D0"},
+            PATTERN | {"clock": STATE["clock"]},
+            STATE | {"when": "true"},
+            STATE | {"pattern": {"D8": "high"}},
+            {"type": "state", "pattern": {"D1": "low"}},
+            {"type": "pattern"},
+            {"pattern": {"D0": "high"}},
+            {"type": "edge", "when": "true"},
+        ]:
+            await refused(client, channels={"CH1": CHANNEL}, trigger=bad)
+        assert not tap.received
+        for sec in (2e-9, 4):
+            result = await configure(
+                client, trigger=PATTERN | {"when": {"shorter_than_s": sec}}
+            )
+            value = f"shorter_than {sec}"
+            assert result["trigger"]["when"] == {"requested": value, "accepted": value}
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("logic_class", "SETH"),
+        ("logic_function", "OR"),
+        ("CH2", "HIGH"),
+        ("logic_when", "LESST"),
+        ("D8", "HIGH"),
+        ("D15", "LOW"),
+        ("D11", "HIGH"),
+        ("logic_clock", "NON"),
+        ("logic_edge", "RIS"),
+        ("trigger_type", "EDG"),
+    ],
+)
+async def test_logic_panel_change_refused_before_run(bench, field, value):
+    async with bench() as (client, sim, tap, *_):
+
+        def panel(wire):
+            if wire == LOGIC + "INPut:CLOCk:SOUrce D8":
+                if field.startswith("D"):
+                    sim.logic_inputs[field] = value
+                elif field == "CH2":
+                    sim.logic_channels[field] = value
+                else:
+                    setattr(sim, field, value)
+
+        tap.after = panel
+        assert "read-back" in await refused(client, trigger=STATE, run=True)
+        assert not sim.running and "ACQuire:STATE RUN" not in tap.received
+
+
+async def test_logic_limit_readback_mismatch(bench):
+    async with bench() as (client, _, tap, *_):
+        tap.rewrite = lambda w: (
+            (lambda _: b"5.0000E-3\n") if w == LOGIC + "PATtern:DELTatime?" else None
+        )
+        text = await refused(client, trigger=PATTERN, run=True)
+        assert "0.005" in text and "0.0002" in text
+        assert "ACQuire:STATE RUN" not in tap.received

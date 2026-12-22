@@ -12,6 +12,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     field_validator,
+    model_validator,
 )
 
 from beamfind.catalog.scpi import quantize_nr3, render_nr3
@@ -24,6 +25,7 @@ from beamfind.scope.types import (
     ChannelChange,
     ChannelSettings,
     Line,
+    LogicChange,
     TimebaseChange,
     TriggerChange,
 )
@@ -76,8 +78,30 @@ class TimebaseIn(ToolInput):
     record_length: Literal["100k", "1m"] | None = None
 
 
+# The scope silently clamped to these endpoints on 2026-12-21.
+# Prog 2-322 instead gives 39.6 ns through 10 s.
+LogicTime = Annotated[Number, Field(ge=2e-9, le=4)]
+LOGIC_NOTE = "this trigger type hasn't yet been seen to fire on this scope"
+
+
+class LongerThan(ToolInput):
+    longer_than_s: LogicTime
+
+
+class ShorterThan(ToolInput):
+    shorter_than_s: LogicTime
+
+
+class ClockIn(ToolInput):
+    line: Line
+    edge: Literal["rising", "falling"]
+
+
 class TriggerIn(ToolInput):
-    type: Literal["edge"] | None = None
+    type: Literal["edge", "pattern", "state"] | None = None
+    pattern: dict[Line, Literal["high", "low"]] | None = Field(None, min_length=1)
+    when: Literal["true"] | LongerThan | ShorterThan | None = None
+    clock: ClockIn | None = None
     source: Channel | Line | Literal["line"] | None = None
     level_v: Number | None = None
     slope: Literal["rising", "falling"] | None = None
@@ -93,6 +117,38 @@ class TriggerIn(ToolInput):
                 "no bench scope has an AUX input, so its level query can't be verified"
             )
         return value
+
+    @model_validator(mode="after")
+    def _check_fields(self):
+        if self.type in ("pattern", "state"):
+            if not self.pattern:
+                raise ValueError("give a pattern with at least one digital line")
+            if any(v is not None for v in (self.source, self.level_v, self.slope)):
+                raise ValueError("source, level_v and slope require an edge trigger")
+            if self.type == "state":
+                if not self.clock or self.when is not None:
+                    raise ValueError("a state trigger takes a clock and no when")
+                if self.clock.line in self.pattern:
+                    raise ValueError("leave the clock line out of the pattern")
+            elif self.clock:
+                raise ValueError("a clock requires a state trigger")
+        elif (
+            self.pattern is not None or self.when is not None or self.clock is not None
+        ):
+            raise ValueError("pattern, when and clock require type pattern or state")
+        return self
+
+    def logic_change(self) -> LogicChange:
+        assert self.pattern
+        condition, seconds = "true", None
+        if isinstance(self.when, LongerThan):
+            condition, seconds = "longer_than", self.when.longer_than_s
+        elif isinstance(self.when, ShorterThan):
+            condition, seconds = "shorter_than", self.when.shorter_than_s
+        clock = (self.clock.line, self.clock.edge) if self.clock else None
+        return LogicChange(
+            self.pattern, condition, seconds, clock, self.mode, self.holdoff_s
+        )
 
 
 class AcquisitionIn(ToolInput):
@@ -374,13 +430,17 @@ def check_request(
     if args.digital:
         channels += tuple(args.digital.lines)
         channels += tuple(PODS[pod] for pod in args.digital.thresholds)
+    if trigger.pattern:
+        channels += tuple(trigger.pattern)
+    if trigger.clock:
+        channels += (trigger.clock.line,)
     if trigger.source and trigger.source != "line":
         channels += (trigger.source,)
     check_models(
         driver,
         row,
         channels=channels,
-        digital=args.digital is not None,
+        digital=args.digital is not None or trigger.pattern is not None,
         seconds_per_div=args.timebase.seconds_per_div,
         record_length=LENGTHS.get(args.timebase.record_length),
     )
@@ -508,7 +568,16 @@ def apply_changes(
             mode = "off" if read.delay_on is False else "not read"
             result.notes.append(f"Delay mode was {mode} on read-back.")
 
-    if trigger := args.trigger.model_dump(exclude_none=True):
+    if args.trigger.pattern:
+        logic = args.trigger.logic_change()
+        asked = {
+            k: v
+            for k, v in dataclasses.asdict(logic.settings()).items()
+            if v is not None
+        }
+        result.trigger = _settings(asked, driver.trigger_set(ctx, logic))
+        result.notes.append(LOGIC_NOTE)
+    elif trigger := args.trigger.model_dump(exclude_none=True):
         if trigger.keys() & {"source", "level_v", "slope"}:
             trigger.setdefault("type", "edge")
         expected = source if args.trigger.source is None else None

@@ -2058,6 +2058,9 @@ class SimMSO2000(SimDevice):
         self.trigger_type = "EDG"
         self.trigger_mode = "AUTO"
         self.trigger_source = "LINE"
+        self.logic_class = "LOGIC"
+        self.logic_function = "AND"
+        self.logic_channels = dict.fromkeys(self.channel_names, "X")
         self.logic_clock = "NON"
         self.logic_edge = "RIS"
         self.logic_when = "TRU"
@@ -2514,12 +2517,12 @@ class SimMSO2000(SimDevice):
             # Replay in that order even when the clock input clears the clock.
             limit = saved(self.logic_time)
             units += [
-                ":TRIG:A:LOGI:CLA LOGIC",
-                "FUNC AND",
+                f":TRIG:A:LOGI:CLA {self.logic_class}",
+                f"FUNC {self.logic_function}",
                 "THR:" + thresholds[0],
                 *thresholds[1:],
-                ":TRIG:A:LOGI:INP:CH1 X",
-                *(f"{name} X" for name in names[1:]),
+                f":TRIG:A:LOGI:INP:CH1 {self.logic_channels['CH1']}",
+                *(f"{name} {self.logic_channels[name]}" for name in names[1:]),
                 f"CLOC:SOU {self.logic_clock}",
                 f"EDGE {self.logic_edge}",
                 f":TRIG:A:LOGI:INP:D0 {self.logic_inputs['D0']}",
@@ -2739,10 +2742,20 @@ class SimMSO2000(SimDevice):
 
     def _set_logic_constant(self, call: Call, value: str) -> None:
         call.keyword(value)
+        if value == "LOGIC":
+            self.logic_class = value
+        elif value == "AND":
+            self.logic_function = value
+        else:
+            self.logic_channels[call.channel] = value
 
     def _logic_constant(self, call: Call, value: str) -> str:
         call.none()
-        return value
+        if value == "LOGIC":
+            return self.logic_class
+        if value == "AND":
+            return self.logic_function
+        return self.logic_channels[call.channel]
 
     def _set_logic_input(self, call: Call) -> None:
         self.logic_inputs[call.line] = call.keyword("HIGH", "LOW", "X")

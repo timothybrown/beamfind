@@ -565,3 +565,61 @@ async def test_gain_is_internal_and_published_fields_match_results(bench):
         schema = schemas["scope_configure"]
         assert schema["properties"].keys() == change.keys()
         assert schema["$defs"]["Setting"]["properties"].keys() == change["run"].keys()
+
+
+async def test_logic_status_active_conditions_and_spellings(bench):
+    async with bench() as (client, sim, tap, app, _):
+        sim.trigger_type = "LOGIC"
+        sim.logic_inputs.update(D8="HIGH", D11="LOW")
+        sim.logic_clock = "NONE"
+        common = {"mode": "auto", "holdoff_s": 20e-9}
+        for word, when in [
+            ("TRU", "true"),
+            ("TRUE", "true"),
+            ("MORETHAN", "longer_than 8e-09"),
+            ("LESST", "shorter_than 8e-09"),
+            ("LESSTHAN", "shorter_than 8e-09"),
+        ]:
+            sim.logic_when = word
+            assert (await read(client))["trigger"] == common | {
+                "type": "pattern",
+                "pattern": "D8=high D11=low",
+                "when": when,
+            }
+        sim.logic_clock = "D8"
+        sim.logic_when = "TRU"
+        for word, edge in [("RISE", "rising"), ("RIS", "rising"), ("FALL", "falling")]:
+            sim.logic_edge = word
+            assert (await read(client))["trigger"] == common | {
+                "type": "state",
+                "pattern": "D11=low",
+                "clock": "D8 " + edge,
+            }
+        for wire in tap.received:
+            if "?" in wire:
+                parsed = parse(app.catalogs["scope"], wire)
+                assert (
+                    parsed.form.verified_on_bench
+                    and render(parsed.form, parsed.args) == wire
+                )
+
+
+async def test_logic_status_does_not_invent_a_pattern(bench):
+    async with bench() as (client, sim, _, *_):
+        sim.trigger_type = "LOG"
+        sim.logic_inputs["D2"] = "HIGH"
+        for attr, value in [
+            ("logic_class", "SETHOLD"),
+            ("logic_function", "OR"),
+            ("logic_when", "EQUAL"),
+            ("logic_clock", "CH1"),
+            ("logic_channels", {"CH1": "LOW", "CH2": "X", "CH3": "X", "CH4": "X"}),
+        ]:
+            old = getattr(sim, attr)
+            setattr(sim, attr, value)
+            assert (await read(client))["trigger"] == {
+                "type": "logic",
+                "mode": "auto",
+                "holdoff_s": 20e-9,
+            }
+            setattr(sim, attr, old)

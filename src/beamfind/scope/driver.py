@@ -165,6 +165,8 @@ from beamfind.scope.types import (
     LearnCheck,
     Line,
     LineSettings,
+    LogicChange,
+    LogicSettings,
     RawWaveform,
     ScreenImage,
     Source,
@@ -1559,7 +1561,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
 
     @abstractmethod
     def trigger_set(
-        self, ctx: SequenceContext, change: TriggerChange
+        self, ctx: SequenceContext, change: TriggerChange | LogicChange
     ) -> TriggerSettings:
         """Write only the fields ``change`` gives, then return the trigger read
         back."""
@@ -1771,7 +1773,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         """Check the scope's settings and status without changing them.
         Read the channels, timebase, trigger and acquisition without interrupting
         a pending arm. The trigger fields source, slope and level_v are omitted
-        unless the trigger type reads as edge.
+        unless the trigger type reads as edge. Pattern shows when, state shows
+        the clock, and logic means the active conditions can't be described.
         A null reading is unavailable or inapplicable. An unread trigger state
         is "unknown". See notices for what the trigger reply can establish.
         Includes fixed outputs, the last capture ID and the live lease's
@@ -1845,6 +1848,9 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         optionally run continuously (true) or stop (false). An edge source,
         slope or level selects edge. Mode and holdoff alone keep the type.
         A D0–D15 level sets the threshold for its whole pod of eight inputs.
+        For pattern or state, give type and a pattern of high or low D lines.
+        Pattern takes when ("true" by default, or longer_than_s or shorter_than_s).
+        State takes a clock with a separate line and rising or falling edge.
         Use digital.thresholds for D0-D7 and D8-D15 (±20 V, ttl or ecl).
         Probe ratio is attenuation (10 for a 10× probe). The first change in a lease saves the
         setup. Compare requested with accepted, the read-back or "not read".
@@ -2998,7 +3004,7 @@ class ScopeStatus(ToolResult):
     trigger_state: TriggerState
     channels: dict[str, ChannelSettings]
     timebase: Timebase
-    trigger: TriggerSettings
+    trigger: TriggerSettings | LogicSettings
     acquisition: AcquisitionSettings
     last_capture_id: str | None
     saved_setup_id: str | None
@@ -3007,11 +3013,15 @@ class ScopeStatus(ToolResult):
 
     @field_serializer("trigger")
     def _trigger_fields(self, trigger: TriggerSettings) -> dict:
-        """Omit inapplicable edge fields. On edge, keep unread fields as null."""
+        """Show only active trigger fields, keeping unread values as null."""
         fields = dataclasses.asdict(trigger)
         if trigger.type != "edge":
             for name in ("source", "slope", "level_v"):
                 del fields[name]
+        if trigger.type == "state":
+            del fields["when"]
+        elif trigger.type == "pattern":
+            del fields["clock"]
         return fields
 
 

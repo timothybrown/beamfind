@@ -101,6 +101,7 @@ from beamfind.scope.types import (
     LearnCheck,
     Line,
     LineSettings,
+    LogicChange,
     OffsetBasis,
     RawWaveform,
     Timebase,
@@ -237,6 +238,16 @@ _LOCK_HEADER = re.compile(r":?LOC(?:K)?[ \t\r\n]+", re.IGNORECASE)
 # The class's words to the catalog's values.
 _SET_COUPLING = {"ac": "AC", "dc": "DC", "gnd": "GND"}
 _SET_BANDWIDTH = {"20mhz": "TWEnty", "full": "FULl"}
+# Prog 2-318–325. The scope abbreviates NONE to NON (bench 2026-12-21).
+_CONDITIONS = {
+    "TRU": "true",
+    "TRUE": "true",
+    "MORET": "longer_than",
+    "MORETHAN": "longer_than",
+    "LESST": "shorter_than",
+    "LESSTHAN": "shorter_than",
+}
+_SET_CONDITION = {"true": "TRUe", "longer_than": "MOREThan", "shorter_than": "LESSThan"}
 _SET_TRIGGER_TYPE = {"edge": "EDGe"}
 _SET_TRIGGER_MODE = {"auto": "AUTO", "normal": "NORMal"}
 _SET_SLOPE = {"rising": "RISe", "falling": "FALL"}
@@ -1102,12 +1113,13 @@ class TekMSO2000Family(ScopeDriver):
         return source
 
     def trigger_get(self, ctx: SequenceContext) -> TriggerSettings:
-        """The trigger as read. The source, slope and level are the edge trigger's
-        (``TRIGger:A:EDGE``, Prog 2-314): the scope keeps them under any other
-        type, where they aren't the active trigger's, so they are read only when
-        the type reads as edge, and are None (not applying) otherwise, or when the
-        type can't be read. Other types' own settings aren't read: the catalog has
-        no verified query for them."""
+        """Read the active settings. Keep the general type "logic" when the
+        panel uses conditions Beamfind cannot describe (Prog 2-314, 2-318–325)."""
+        return self._read_trigger(ctx, verifying=False)
+
+    def _read_trigger(
+        self, ctx: SequenceContext, *, verifying: bool
+    ) -> TriggerSettings:
         kind = _word(ctx.query("trigger.type"), _TRIGGER_TYPES)
         source = slope = level = bounds = None
         if kind == "edge":
@@ -1116,7 +1128,7 @@ class TekMSO2000Family(ScopeDriver):
             if source is not None and source != "line":
                 level, bounds = _read_setting(self._q(ctx, *self._level(ctx, source)))
         holdoff = _setting_number(ctx.query("trigger.holdoff"))
-        return TriggerSettings(
+        trigger = TriggerSettings(
             type=kind,
             mode=_word(ctx.query("trigger.mode"), _TRIGGER_MODES),
             source=source,
@@ -1129,13 +1141,117 @@ class TekMSO2000Family(ScopeDriver):
             else None,
         )
 
-    def trigger_set(
-        self, ctx: SequenceContext, change: TriggerChange
+        if kind == "logic" and self._row(ctx).digital_channels:
+            return self._logic_get(ctx, trigger, verifying=verifying)
+        return trigger
+
+    def _logic_get(
+        self, ctx: SequenceContext, trigger: TriggerSettings, *, verifying: bool
     ) -> TriggerSettings:
+        row = self._row(ctx)
+        kind = _upper(ctx.query("logic.class"))
+        function = _upper(ctx.query("logic.function"))
+        inputs = {
+            f"D{n}": _upper(self._q(ctx, "logic.digital", n))
+            for n in range(row.digital_channels)
+        }
+        analog = [
+            _upper(self._q(ctx, "logic.channel", n))
+            for n in range(1, row.analog_channels + 1)
+        ]
+        condition = _word(ctx.query("logic.when"), _CONDITIONS)
+        source = _upper(ctx.query("logic.clock_source"))
+        edge = _word(ctx.query("logic.clock_edge"), _SLOPES)
+        if (
+            kind != "LOGIC"
+            or function != "AND"
+            or any(value != "X" for value in analog)
+            or not set(inputs.values()) <= {"HIGH", "LOW", "X"}
+            or condition is None
+        ):
+            return trigger
+
+        seconds = clock = None
+        if source in ("NON", "NONE"):
+            if condition != "true":
+                seconds = _setting_number(ctx.query("logic.deltatime"))
+                if seconds is None or not 2e-9 <= seconds <= 4:
+                    return trigger
+        elif source in inputs and edge is not None:
+            # A stored input on the clock line and the old pattern qualifier
+            # aren't active. A write must still have cleared both (User p. 68).
+            old = inputs.pop(source)
+            if verifying and (old != "X" or condition != "true"):
+                return trigger
+            clock = (source, edge)
+        else:
+            return trigger
+        pattern = {
+            line: value.lower() for line, value in inputs.items() if value != "X"
+        }
+        if not pattern:
+            return trigger
+        return LogicChange(
+            pattern, condition, seconds, clock, trigger.mode, trigger.holdoff_s
+        ).settings()
+
+    def _logic_set(self, ctx: SequenceContext, change: LogicChange) -> TriggerSettings:
+        row = self._row(ctx)
+        unit = self.unit.name
+        expected = change.settings()
+        lines = set(change.pattern)
+        if change.clock:
+            lines.add(change.clock[0])
+        if not row.digital_channels or any(
+            row.source_number(line) is None for line in lines
+        ):
+            raise ToolError(
+                f"{row.idn_model} lacks the requested digital lines", unit=unit
+            )
+        ctx.send("trigger.type", {"type": "LOGic"})
+        if change.mode is not None:
+            ctx.send("trigger.mode", {"mode": _SET_TRIGGER_MODE[change.mode]})
+        if change.holdoff_s is not None:
+            ctx.send("trigger.holdoff", {"seconds": change.holdoff_s})
+        ctx.send("logic.class", {"class": "LOGIC"})
+        ctx.send("logic.function", {"function": "AND"})
+        if change.clock:
+            ctx.send("logic.when", {"when": "TRUe"})
+        for n in range(row.digital_channels):
+            value = change.pattern.get(f"D{n}", "X")
+            ctx.send("logic.digital", {"x": n, "state": value.upper()})
+        for n in range(1, row.analog_channels + 1):
+            ctx.send("logic.channel", {"x": n, "state": "X"})
+        if change.clock:
+            source, edge = change.clock
+            ctx.send("logic.clock_edge", {"edge": _SET_SLOPE[edge]})
+        else:
+            source = "NONe"
+            ctx.send("logic.when", {"when": _SET_CONDITION[change.condition]})
+            if change.seconds is not None:
+                ctx.send("logic.deltatime", {"seconds": change.seconds})
+        # Changing the clock input after this can disable clocking (User p. 68).
+        ctx.send("logic.clock_source", {"source": source})
+        read = self._read_trigger(ctx, verifying=True)
+        for name, value in dataclasses.asdict(expected).items():
+            actual = getattr(read, name, None)
+            if value is not None and actual != value:
+                raise ToolError(
+                    f"logic trigger {name} read-back was {actual if actual is not None else 'not read'}"
+                    f" instead of {value}",
+                    unit=unit,
+                )
+        return read
+
+    def trigger_set(
+        self, ctx: SequenceContext, change: TriggerChange | LogicChange
+    ) -> TriggerSettings:
+        if isinstance(change, LogicChange):
+            return self._logic_set(ctx, change)
         unit = self.unit.name
         if change.type is not None and change.type not in _SET_TRIGGER_TYPE:
             raise ToolError(
-                f"the trigger type Beamfind sets is edge, not {change.type!r}",
+                f"expected an edge change, got {change.type!r}",
                 unit=unit,
             )
         if change.mode is not None and change.mode not in _SET_TRIGGER_MODE:

@@ -330,6 +330,9 @@ _TRIGGER = {
     "level_v": "number",
     "holdoff_s": "duration",
     "expected_source": "word",
+    "pattern": "word",
+    "when": "word",
+    "clock": "word",
 }
 
 
@@ -356,6 +359,45 @@ class TriggerSettings:
     @property
     def reported_level(self) -> Bounds | None:
         return self._level_bounds
+
+
+@dataclass(frozen=True)
+class LogicSettings(TriggerSettings):
+    """Active digital conditions, in line order. A state has no time qualifier."""
+
+    pattern: str | None = None
+    when: str | None = None
+    clock: str | None = None
+
+
+@dataclass(frozen=True)
+class LogicChange:
+    """A complete AND trigger. Omitted inputs are don't-care inputs."""
+
+    pattern: dict[Line, Literal["high", "low"]]
+    condition: Literal["true", "longer_than", "shorter_than"]
+    seconds: float | None
+    clock: tuple[Line, Literal["rising", "falling"]] | None
+    mode: str | None
+    holdoff_s: float | None
+
+    def settings(self) -> LogicSettings:
+        pattern = " ".join(
+            f"{line}={self.pattern[line]}"
+            for line in get_args(Line)
+            if line in self.pattern
+        )
+        when = self.condition
+        if self.seconds is not None:
+            when += " " + str(self.seconds).removesuffix(".0")
+        return LogicSettings(
+            type="state" if self.clock else "pattern",
+            pattern=pattern,
+            when=None if self.clock else when,
+            clock=" ".join(self.clock) if self.clock else None,
+            mode=self.mode,
+            holdoff_s=self.holdoff_s,
+        )
 
 
 @dataclass(frozen=True)
