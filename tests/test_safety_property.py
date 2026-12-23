@@ -2928,6 +2928,17 @@ class Bench(RuleBasedStateMachine):
         # master and its ALL slot (P3: proven only by those, in the same call).
         paired = driver._judge_paired_member
 
+        # A raise measures each of its channels by name, then writes off_verdict's
+        # over the state verdict its settings read wrote. (The off check binds its
+        # own.)
+        volts = driver._measure_volts
+
+        def measure_volts(ctx, snap, channel="ALL"):
+            volts(ctx, snap, channel)
+            if channel != "ALL" and self.checked is None:
+                verdict = Verdict("measured", self._window())
+                self._bind(snap["channels"][channel], verdict)
+
         def judge_paired(ctx, snap, *, measure):
             # Its evidence is this framing's (the call's own): the latest master
             # and ALL readings in it, whichever came first.
@@ -2941,6 +2952,7 @@ class Bench(RuleBasedStateMachine):
                 if writes:
                     self._bind(channel, verdict)
 
+        driver._measure_volts = measure_volts
         driver._judge_paired_member = judge_paired
         driver._read_measured = read_measured
         driver._read_settings = read_settings
@@ -3137,8 +3149,8 @@ class Bench(RuleBasedStateMachine):
         no bits of its own then. A stop asks for no mode after its master read off:
         the pair is off then in any mode. In a stop, a target skipped by the
         turn-off, or whose selection failed in its check, needs the master read off
-        (ruling R37). A snapshot's record is judged by the Verdict its writer bound to it
-        (``verdicts``, by channel), on the wire from its start: by the kind of
+        (ruling R37). A snapshot's record is judged by the Verdict its writer bound
+        to it (``verdicts``, by channel), on the wire from its start: by the kind of
         verdict that wrote it. A record with none is never off."""
         channels = self.LAYOUT.channels
         queries = self.witness.queries

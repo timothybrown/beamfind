@@ -2862,6 +2862,7 @@ def test_a_stored_record_is_judged_by_the_verdict_that_wrote_it(store):
         _read_measured=measure,
         _read_settings=settings,
         _judge_paired_member=lambda ctx, snap, *, measure: None,
+        _measure_volts=lambda ctx, snap, channel="ALL": None,
         _off_check=lambda ctx, snap, skipped: ({}, {}),
         _forget_live=lambda names=None, **kw: None,
     )
@@ -3164,6 +3165,23 @@ def test_a_deadline_after_the_state_bits_keeps_the_state_verdict(b, monkeypatch,
     assert b._status().outputs["CH1"] == "off"
     errors = p._verdict(b)
     assert not errors, errors
+
+
+@pytest.mark.parametrize("b", [p.WithRaise, p.WithRaise2220], indirect=True)
+def test_a_refused_raise_keeps_the_off_its_own_check_wrote(b):
+    """A raise judges its channel by off_verdict, which takes the master alone,
+    after the settings read, which needs every bit. Here the enable is unread, and
+    so is the cap, which refuses the raise."""
+    before = b._raise_before()
+    b.sim.leave_voltage("CH1", 3.7)
+    b.sim.garble_next("OUTPUT:ENABLE?")
+    b.sim.garble_next("VOLTAGE:LIMIT?")
+    after = {**before, "CH1": before["CH1"] | {"volts": 15.0}}
+    refused = b._prompt_raise(before, after)
+    assert "CH1's cap couldn't be read" in refused.content[0].text
+    unit = p.bench_tools._unit_status(b.app, p.UNIT, {}, None)
+    assert unit.outputs["CH1"] == "off" and "3.7 V" in unit.voltages["CH1"]
+    assert p._verdict(b) == []
 
 
 def test_a_driver_copy_keeps_its_records_evidence(b, monkeypatch):
