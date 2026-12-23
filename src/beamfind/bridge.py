@@ -469,6 +469,7 @@ class _Bridge:
         """Connect, say hello and replay the handshake; None once forwarding can
         resume, else the exit status."""
         delays = _backoff()
+        began = time.monotonic()
         if after_loss:
             outcome = self._idle(min(time.monotonic() + next(delays), deadline))
             if outcome is not None:
@@ -486,7 +487,8 @@ class _Bridge:
                 outcome = self._start(sock, deadline)
                 if outcome is not _RETRY:
                     if outcome is None and (after_loss or reported):
-                        _say("connected to the service again")
+                        took = time.monotonic() - began
+                        _say(f"connected to the service again after {took:.1f} s")
                     return outcome
             elif not reported:
                 _say(
