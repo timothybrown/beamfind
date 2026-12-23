@@ -677,7 +677,7 @@ async def test_lease_end_disarms_with_notice(bench):
 
 @pytest.mark.parametrize(
     "then",
-    ["poll", "polled", "polled, leased again", "fetch"],
+    ["poll", "polled", "polled, leased again", "fetch", "fetch, saved late"],
 )
 async def test_lease_gone_as_the_arm_returns(bench, then):
     """The arm's lease ends between its last item and its call's return, which says

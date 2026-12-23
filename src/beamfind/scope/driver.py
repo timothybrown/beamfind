@@ -523,6 +523,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         self._arm_permit: ArmPermit | None = None
         self._setups: SetupStore | None = None
         self._stopping: _StopObservation | None = None
+        # Whether the running fetch got as far as sending its STOP.
+        self._stop_sent = False
         # What the record on screen may be (the comment above _StopObservation):
         # when Beamfind stopped a Single, each restored channel's refusal, and
         # the count kept beside them.
@@ -985,6 +987,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # long silence. Only a confirmed stop keeps this observation.
             self._stopping.wall = self.services.wall()
             self._stopping.at = ctx.clock()
+            self._stop_sent = True
         # A direct command, a tool or a clean-up can change what bench_status
         # shows. Drop the old readings before the send, even if it later times out.
         ctx.unit.snapshot = None
@@ -1866,6 +1869,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                         f" again, or end the arm with {unit}_configure and"
                         ' {"run": false} alone',
                     ) from error
+            self._stop_sent = False
             try:
                 return fetch_new(
                     self,
@@ -1889,14 +1893,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 ) from error
             finally:
                 poisoned = ctx.transport is not None and ctx.transport.poisoned
-                if ctx.wrote or poisoned:
+                if self._stop_sent or poisoned:
                     self.end_arm(lost or "fetched")
                 else:
-                    # Even the clean-up sent nothing, such as when the setup
-                    # couldn't be saved before its STOP.
+                    # Such as when the setup couldn't be saved before the STOP.
                     ctx.note(
-                        f"The arm is still pending: nothing was sent to {unit}, so it"
-                        " may still be waiting in Normal trigger mode. Fetch again, or"
+                        f"The arm is still pending: no STOP was sent to {unit}, so it"
+                        " may still be waiting for its trigger. Fetch again, or"
                         f' cancel it with {unit}_configure and {{"run": false}} alone.'
                     )
                 if poisoned:
