@@ -261,6 +261,12 @@ ONCE_MORE = (
         ("dmm4020", lambda sim: sim.mute(True), "no_answer", [b"\x03"]),
         ("owon_oel", None, "identified", [b"*IDN?\n"]),
         ("owon_oel", lose_reply, "no_answer", [b"*IDN?\n"]),
+        # A serial that can't be the label's.
+        (
+            "dmm4020",
+            lambda sim: setattr(sim, "serial", "NOT-SET"),
+            *("not_usable", [b"\x03", b"*IDN?\r\n"]),
+        ),
         # Beamfind only recognises this one.
         ("owon_oel", "OEL8511", "identified", [b"*IDN?\n"]),
     ],
@@ -288,6 +294,8 @@ async def test_a_port_gets_what_the_prompt_says_and_is_closed(
         if outcome == "no_answer":
             advice = "again with the menu's" if meter else "set the instrument to match"
             assert advice in asked["reason"] and asked["add"] is None
+        elif outcome == "not_usable":
+            assert "off and on" in asked["reason"] and "type" not in asked["reason"]
         elif change is not None:
             [unsupported] = asked["notes"]
             assert asked["add"] is None and "OEL8511 yet" in unsupported
