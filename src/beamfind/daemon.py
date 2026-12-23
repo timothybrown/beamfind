@@ -61,6 +61,9 @@ daemon then exits 0 without starting.
   true}``; ``{"undrained": false, "reason": ...}`` if there is none, or if SIGTERM's
   drain has begun, which can't be undone (ruling R51). Task 24's ``restart`` asks for
   it when the restart fails after "idle".
+- ``{"op": "access"}``: what this service can open of what's plugged in, for
+  ``beamfind doctor`` (``doctor.access``, in a thread). It opens nothing, and it
+  answers while the service drains too.
 - ``{"op": "version"}``: ``{"version": __version__, "release": <name>}``, the release
   from the ``RELEASE`` file beside the catalogs (written by the deployment), or
   ``"dev"`` in a working tree.
@@ -129,7 +132,7 @@ import anyio
 import anyio.abc
 import anyio.to_thread
 
-from beamfind import __version__
+from beamfind import __version__, doctor
 from beamfind.app import App, SessionInfo
 from beamfind.bench_tools import held_since_read
 from beamfind.benchfile import RESTART, BenchFile, describe_error
@@ -187,7 +190,8 @@ IDLE = "idle"
 DRAIN_IF_IDLE = "drain_if_idle"
 UNDRAIN = "undrain"
 VERSION = "version"
-OPS = (IDLE, DRAIN_IF_IDLE, UNDRAIN, VERSION)
+ACCESS = "access"
+OPS = (IDLE, DRAIN_IF_IDLE, UNDRAIN, VERSION, ACCESS)
 DEV_RELEASE = "dev"
 
 
@@ -736,6 +740,10 @@ class Control:
             return self._undrain()
         if op == VERSION:
             return {"version": __version__, "release": self._release}
+        if op == ACCESS:
+            return await anyio.to_thread.run_sync(
+                doctor.access, self._app, abandon_on_cancel=True
+            )
         return {
             "error": 'a control request is {"op": <op>}, where <op> is one of '
             + ", ".join(OPS)

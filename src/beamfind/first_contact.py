@@ -220,9 +220,8 @@ def first_contact(
 
 # What the user is told of a failure: the error in its own words, never its class.
 NO_ACCESS = (
-    "Beamfind's service isn't allowed to open it yet, so nothing was sent. Its account"
-    " needs Beamfind's USB rule and the group `testgear` (step 2 in guide/install.md)."
-    " After that, have the user reboot, or log out fully if lingering is off."
+    "Beamfind's service isn't allowed to open it yet, so nothing was sent. Have the user"
+    " run `~/.local/bin/beamfind doctor` on the lab machine, which says what to paste."
 )
 
 

@@ -269,12 +269,10 @@ def usbtmc_transport(
         except PermissionError as error:
             if error.errno != errno.EACCES:
                 raise
-            # Design 5.1: the user manager gets the group only when it restarts.
             raise NoAccess(
-                f"no access to {node.path}: "
-                "the service's user lacks group testgear, or its systemd manager started"
-                " before the user joined it"
-                " (reboot; or, with lingering off, log out fully)"
+                f"no access to {node.path}: the service isn't allowed to open it. Run"
+                " `~/.local/bin/beamfind doctor` on the lab machine, which says what to"
+                " paste"
             ) from error
 
     return UsbtmcTransport(
@@ -544,8 +542,8 @@ def _write_authorized(directory: Path, value: str) -> None:
     except OSError as error:
         name = errno.errorcode.get(error.errno or 0, str(error.errno))
         hint = (
-            ": the service's group can write it only with Beamfind's udev rule"
-            " installed"
+            ": the service isn't allowed to. Run `~/.local/bin/beamfind doctor` on the"
+            " lab machine, which says what to paste"
             if error.errno in (errno.EACCES, errno.EPERM)
             else ""
         )
