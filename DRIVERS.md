@@ -461,9 +461,10 @@ with those USB IDs.
 ### Declare the identity sequence
 
 `identity_sequence` states everything the family sends to learn who an instrument is, so that setup can
-ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument. With `None`,
-the default, each connection asks `*IDN?` once and setup can't identify the instrument, so
-`bench_file_edit` adds it without checking the entry against it, and says so.
+ask one that isn't in the bench file yet. `bench_identify` sends it to a USBTMC instrument, and
+`bench_identify_port` to one on a serial cable, once the user has approved it. With `None`, the default,
+each connection asks `*IDN?` once and setup can't identify the instrument, so `bench_file_edit` adds it
+without checking the entry against it, and says so.
 
 - `IdentitySequence()` is one `*IDN?` and nothing else. That's right for most families.
 - `opening` is what opening the link sends by itself, in the words the transport reports it by. For a
@@ -483,6 +484,12 @@ own must ask through `ask_identity`. If the family overrides `open_transport`, o
 raises if the open port is another device's, so run it before anything is sent: wrap the function that opens
 the port in `checked_open`. If the family overrides `check_identity`, override `found_identity` too, which
 reads the same reply with no bench file entry.
+
+**For a serial family,** the prompt tells the user what is sent and what opening the port does, in words made
+from `identity_sequence` and `line_framing`. `open_serial_port` lowers DTR and RTS if `lower_dtr_rts` is set
+there, and opening raises them otherwise. A transport that opens its port another way must do what the flag
+says. If `validate_unit` (or a load's `unit_problem`) refuses some USB IDs or line settings, refuse them in
+`line_problem` too, so that setup opens no port for an entry that couldn't be added.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. If another driver lists the same USB IDs, setup asks only if both declare the
 same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial

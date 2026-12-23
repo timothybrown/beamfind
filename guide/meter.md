@@ -6,6 +6,8 @@ In `[units.meter]` record the jack actually wired as `current_jack = "10A"`, `"m
 
 **`bench_safe` and `beamfind safe` skip the meter.** They request a stop on switchable outputs on other instruments. The meter has no output-off tool. A stop doesn't disconnect its leads, change its function or stop the test current.
 
+**To add a meter,** Claude first calls `bench_identify_port`, which needs your approval each time. It opens the port you approve, sends Ctrl-C, asks the meter who it is and closes the port. Opening it raises DTR and RTS, which resets some boards, so check that the cable goes to the meter.
+
 | Tool | Effect | What to check |
 |---|---|---|
 | `meter_status` | PASSIVE | Identity, profile, panel state, both displays, declared jack, last probe and any mismatch. The last reading is saved. This call takes no new sample. |

@@ -21,10 +21,9 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      placeholders, `usb_serial = "1234567"` from the scan and
      `instrument_serial = "7654321"` from the generator.
    - `bench_scan` lists USB-serial cables apart, under `serial_ports`.
-     The scan never opens a port. Ask the user to trace the cable to
-     the meter. Use the cable's `vid`, `pid` and `usb_serial` for
-     `usb_vid`, `usb_pid` and `usb_serial`. Use a cable with a USB serial number
-     that identifies just one port.
+     The scan never opens a port, and Beamfind can't tell what's on a cable.
+     Ask the user to trace each one and say what it goes to. For a meter, use a
+     cable with a USB serial number that identifies just one port.
    - For `can_open: false`, have the user run `~/.local/bin/beamfind doctor` on
      the lab machine and paste what it prints for that instrument or cable. Then
      scan again. A null value means access is unknown. Check the cable and node
@@ -56,6 +55,23 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
    - No other program may use the load's port. `brltty`, a braille display
      program, can claim ports with these USB IDs. If the port is missing from
      the scan or can't be used, ask the user to check for it.
+   - An instrument on a serial cable has to say who it is before it can be
+     added. Once the user has said what's on the cable, ask them to switch it on
+     and to check that no other program uses the port. Then call
+     `bench_identify_port` with the line settings and `driver` above. Copy the
+     port's `node` into `port` and its `cable` as it is, and copy `sends` and
+     `note` from the driver's row in `supported`, word for word. Give the
+     arguments in the order the tool lists them. First tell the user that Claude
+     Code will ask, that opening a port can reset some boards, and that they
+     should check the port, driver and cable. **Tell them to scroll up if the
+     prompt says there are more lines.**
+   - The result's `add` has the driver, cable, line settings and serial number to
+     copy into `after`. Have the user compare the serial number with the
+     instrument's label. If there was no answer, ask the user to read the baud
+     rate and the other line settings in the instrument's menu again, and call
+     `bench_identify_port` with those. Each call needs another approval. Never try
+     a list of speeds. For a load the settings are fixed, so check its panel
+     instead.
 
 3. Ask what's connected to each channel, one at a time. Record the connections
    in `wiring` in the user's words. For a supply, suggest `limits` based on
@@ -140,7 +156,10 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
 
    A USB instrument must be plugged in and switched on for this. Beamfind
    refuses its entry if it isn't what the instrument says it is, and asks the
-   instrument first if it hasn't said so since it was plugged in.
+   instrument first if it hasn't said so since it was plugged in. It never opens
+   a serial port for this: an instrument on one is refused unless it answered
+   `bench_identify_port` since its cable was plugged in, with the same driver and
+   line settings. If it's refused, follow the next step in the refusal.
 
    Tell the user to read every value in Claude Code's permission prompt
    before approving. Call `bench_file_edit` with a short reason.
@@ -205,8 +224,8 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      `before` and proposed `after` tables. Check the wiring again before
      asking for approval.
    - If a load has moved to another USB port, suggest moving it back. To keep
-     the new port, run `bench_scan` and change `usb_port` with
-     `bench_file_edit`. Have the user check at the load's panel that its input is
+     the new port, run `bench_scan`, ask the load there who it is with
+     `bench_identify_port`, and change `usb_port` with `bench_file_edit`. Have the user check at the load's panel that its input is
      off, then call `bench_restart`. It says that it couldn't reach the load at
      the old port, and refuses only if the input last read on or was being turned
      on or changed, if a timer is pending, or if something else is busy. If only

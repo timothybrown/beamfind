@@ -20,6 +20,8 @@ These tools drive the four constant modes of an OWON OEL15, OEL30 or OEL60. [INS
 
 In `load_status`, a null reading wasn't read. A null `cover` means this session has no approval in force, and a null `timer` means Beamfind knows of no pending timer. **Off means the load reports its input off.** The source can still put voltage on the terminals.
 
+**To add a load,** Claude first calls `bench_identify_port`, which needs your approval each time. It opens the port you approve, asks the load who it is and closes the port. It turns nothing on. Beamfind lowers DTR and RTS on that port. They may pulse as it opens, which resets some boards, so check that the port is the load's.
+
 ## Read this first
 
 **Learn this before you turn anything on. On/Off is a toggle: pressed while the input is off, it turns it on.** SHIFT alone doesn't switch the input.
