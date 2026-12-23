@@ -37,7 +37,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Kind | Models | Tried on a real bench |
 |---|---|---|
 | Supply | Keithley 2220-30-1 and 2230-30-1, and their G, J and GJ versions | 2230-30-1, firmware 1.15-1.03 |
-| Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included, but not decoding GPIB from them |
+| Oscilloscope | Tektronix MSO/DPO2000 and 2000B | MSO2024B, firmware v1.56, digital lines included |
 | Meter | Tektronix DMM4020, Fluke 8808A, Fluke 45 | DMM4020, firmware 2.5 D2.0 |
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |

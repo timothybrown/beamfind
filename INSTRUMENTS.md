@@ -159,7 +159,7 @@ The probes add a little more. On the bench, D0 trailed the same signal on a chan
 
 #### Decoding GPIB from a digital record
 
-No GPIB transfer has been decoded this way on the bench yet. The steps rest on captures of other signals.
+One GPIB conversation has been decoded on the bench (2026-12-22): all sixteen lines, triggered by an edge on ATN, with the bytes worked out from `digital-changes.csv`. They were exactly those sent and received. Its lines were wired in another order than below, and these exact steps haven't been run.
 
 **Wire** the probe like this, with its grounds on the bus ground:
 
@@ -269,7 +269,7 @@ These come from an MSO2024B with firmware v1.56: test scripts on 2026-12-21, and
 - **A change of acquisition mode sets the count to 0** within about a second. Read sooner, it still shows the old count. Once, after a change from Sample to Average while running, the count stayed 0 and the trigger READY for over 4 s.
 - **An Average cut short keeps real data in its lines.** One was cut at 4 of 16 and the mode then changed to Sample. The lines on screen were real, and Beamfind warned that the count reads 0. While the mode is still Average, a channel of a cut Average can't be read: the scope offers only `COMPOSITE_YT`, and Beamfind refuses it. After a change to Sample it can't be read either: for one cut at 3 of 16, the scope then offered only `SINGULAR_YT`, and Beamfind refused it.
 - **The scope hung once,** during a Single started 0.3 s after all sixteen lines were turned on, and needed a power cycle. Three later captures started at once after all sixteen were turned on went well, so the cause isn't known. A power cycle loses the record on screen.
-- **Not tried yet:** decoding GPIB, and a Single cut short by the panel's Run/Stop.
+- **A Single that ends before anything was recorded leaves no recording.** It happens when the panel's Run/Stop cuts one short, or when an arm that never triggered is cancelled. The scope's screen is empty, but it still sends placeholder data: digital lines that stay high, 0.4 ns apart, or a channel that's off the scale throughout. Beamfind can hand that over with a warning. Take a new capture instead. A continuous run cut short keeps the older recording.
 
 ## Meters
 
