@@ -1,0 +1,349 @@
+# What the simulator in src/beamfind/sim/keithley2230.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
+# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+
+Local mode: the bench found 47 of 81 query forms answered, with selected-channel queries
+reading the panel's channel. The other catalog forms got no reply and queued -200. A
+read without a reply wedges the transport. Local *CLS leaves earlier errors queued; the
+-200 the sim also queues for it is its own assumption. Settled on the bench (2026-12-11
+16:17Z).
+
+Other local forms: the sim extrapolates -200 to unrecognised queries and to settings
+generally, with SYSTem:REMote and SYSTem:LOCal accepted. The bench also saw selection,
+setpoint, output and cap writes refused in local. On 2026-12-09 *OPT? got no reply and
+left the error queue empty, with its mode unrecorded. Not yet settled on the bench.
+
+Cap writes in local mode: after SYSTem:LOCal, a VOLTage:LIMit or VOLTage:LIMit:STATe
+write queues -200 and changes nothing, as the selection and setpoint writes do, while
+INSTrument:SELect?, VOLTage:LIMit? and VOLTage:LIMit:STATe? answer. Settled on the bench
+(2026-12-15, fw 1.15-1.03).
+
+Every OUTPut:PON form, set or query, is unrecognised in remote: 170, no reply and no
+change. The sim uses the same -200 for local PON queries as for other unanswered local
+queries. The bench excluded PON from the 2026-12-11 16:17Z matrix and has exercised only
+its query forms in remote. Not yet settled on the bench.
+
+CHANnel:OUTPut and OUTPut:ENABle both set the enable in the sim except for the paired
+stop below. The bench used OUTPut:ENABle alone on 2026-12-11 17:50Z. The driver sends
+both for a per-channel stop. Not yet settled on the bench.
+
+A channel is live when the master and enable are on and its timer has not expired since
+it went live. CHANnel:OUTPut? follows the live state. Settled on the bench (2026-12-11
+16:29Z and 17:50Z).
+
+A disabled channel's timer does not start at master-on. Settled on the bench (2026-12-11
+17:50Z).
+
+Live-edge timer start: the sim starts an armed timer when its channel goes live. The
+panel enable about 7.9 s after master-on is inferred from the 30 s timer's expiry near
+38 s (bench 2026-12-11 17:50Z). The run did not observe the enable time. Not yet settled
+on the bench.
+
+Timer expiry: expiry leaves its enable set but switches its live output off, and
+switches the master off if no output remains live. Settled on the bench (2026-12-11
+16:29Z and 17:50Z).
+
+Rearming after expiry: the sim lets a timed-out channel go live again on a rising master
+edge, or on a rising enable edge with the master on; the bench hasn't tested those
+edges, nor same-value OUTPut or OUTPut:ENABle writes, which don't rearm it here.
+Setpoint writes don't relight it: the same voltage, a current and a changed voltage each
+applied, with the master on, and the channel stayed off (bench 2026-12-12 13:10:54Z,
+relight). Extrapolated from that run: APPLy (VOLTage and CURRent with a selection, p.
+2-25) doesn't relight it either, nor does a timer write (OUTPut:TIMer:DELay or
+OUTPut:TIMer) on it. Not yet settled on the bench.
+
+The sim's panel Output key can turn the master on with all channels disabled. Remote
+OUTPUT ON is ignored in that state (bench 2026-12-11 16:37Z); the panel path was not
+tested. Not yet settled on the bench.
+
+A live channel's timer counts from when the channel went live: while the timer is on,
+its deadline is that moment plus the delay set now. A delay write or TIMER ON recomputes
+the deadline and never restarts the count: the same delay, a shorter one, a longer one,
+and TIMER OFF then ON all kept the original start, and a delay shorter than the time
+already live turned the channel off at once, as an expiry does (the four timer-rearm
+runs, each on a channel whose timer was on when it went live; the sim also turns it off
+at once for a delay equal to that time, untested); a setpoint write alone didn't restart
+it either. Settled on the bench (2026-12-11 16:29Z and 2026-12-12 12:57Z to 13:07Z).
+
+A channel that went live with its timer off, then had TIMER ON written: the sim counts
+from when it went live, as the toggle run suggests; timer_on_starts_count=True starts
+the count at that TIMER ON instead (later toggles resume it). Not yet settled: the bench
+hasn't tried it.
+
+Caps on a channel that is off: VOLTage:LIMit and VOLTage:LIMit:STATe are taken and read
+back as written, and an active cap can be raised. Turning a cap off keeps the setpoints.
+A VOLTage above an active cap is refused with 120, "Parameter overflowed", and changes
+nothing. A cap that goes active below the setpoint, whether its value is written below
+it while the cap is on or the cap is turned on with its value below it, lowers the
+setpoint to the cap, without an error. A cap written below the setpoint while it is off
+is taken, and the setpoint is kept. Seen on one channel of a 2230-30-1, in remote mode,
+with every output off and nothing connected. Settled on the bench (2026-12-15, fw
+1.15-1.03).
+
+Caps beyond that check: APPLy and VOLTage:UP above an active cap are refused with 120,
+as VOLTage is. A cap that goes active below a live channel's setpoint lowers it as it
+does an off channel's, and the output follows the setpoint down. *RCL of a setup whose
+cap is on below its setpoint, and the panel's Max Volt Set, lower it the same way, and
+the panel's V-set is held to an active cap. Local mode entered with the Menu key refuses
+the cap writes as local mode entered with SYSTem:LOCal did. A 2220, and other firmware,
+do as the 2230-30-1 on fw 1.15-1.03 did. Not yet settled on the bench.
+
+Ranges: independently, 0 to 30.1 V on CH1 and CH2 and 0 to 6.1 V on CH3 (what a
+never-set cap reads, taken as each channel's maximum), 0 to 1.5 A, 1.5 A and 5 A (the
+nameplate), and a timer delay of 0.01 to 60000 s (p. 2-31), kept as sent. Setpoints are
+quantized first. Outside these ranges the sim queues -222. The sim assumes CH1 accepts
+setpoints up to the ratings in the programming reference (p. 2-17), 60 V / 1.5 A in
+SERIES and 30 V / 3 A in PARALLEL, and queues 120 above them. It takes cap writes up to
+the observed 60.2 V in SERIES or 30.1 V in PARALLEL. Each channel has its own STEP
+values. Not yet settled on the bench.
+
+Only plain NRf numbers are taken: MIN, MAX, DEF, UP, DOWN and unit suffixes, which the
+manual allows, are refused with 140, since the server never sends them. Booleans are 0,
+1, ON or OFF; OUTPut:ENABle takes 0 or 1 (p. 2-29); a string is quoted, at most 48
+characters, else 191. Not yet settled on the bench.
+
+Argument errors: a wrong count queues 150, a wrong type 140, an unmatched quote 160, a
+value out of range -222 and a numeric suffix that names none of the model's channels
+(other than 1 to 3 on a 2230) 114 (the manual's codes and texts, tables 3-10 and 3-11:
+the firmware's 170 text differs from the manual's, so these may too), and the command
+has no effect. A query with an argument error gives no reply, so the read wedges. Not
+yet settled on the bench.
+
+Also unrecognised (170; a query wedges): a set form of a query-only header, a query of a
+set-only one, a bare header that matches two commands (STATus:OPERation:INSTrument?), a
+header without its numeric suffix, and a chained message (';', p. 2-5), which the server
+never sends. Not yet settled on the bench.
+
+Not modelled, so answered as unrecognised (170; a query wedges): *TRG, TRIGger, *TST?,
+SYSTem:KEY, INSTrument:COUPle's set and the triggered-level sets, all refused by the
+catalog. INSTrument:COUPle? therefore reads NONE and the triggered levels read 0, as
+found on the bench. Not yet settled on the bench.
+
+A reply queues behind an unread one (as ScriptedDevice does), though the manual says
+each new message empties the output queue (p. 3-9). Not yet settled on the bench.
+
+READ_STB fails with EIO and changes nothing. The bench saw it fail once, after *IDN?,
+and that it always fails is the assumption. answers_read_stb=True gives a device that
+answers it, with MAV set once a reply is ready: more permissive than the supply, for
+tests only. Not yet settled on the bench.
+
+Status: the sim queues -350, "Queue overflow" as the 32nd entry. Page 3-9 says the 32nd
+event becomes event code 350, "Queue Overflow"; table 3-12 gives -350 as "Too many
+errors", the text the bench read when the queue overflowed (2026-12-11 16:17Z). Errors
+set *ESR? bits by class (p. 3-4), and *STB? has EAV, MAV, ESB and the summary bit (p.
+3-3). The operation and questionable event registers aren't latched, the questionable
+conditions read 0, and the operation conditions are computed (on, CC, CV). Not yet
+settled on the bench.
+
+*SAV and *RCL store and restore setpoints, enables, caps and timer settings (user manual
+p. 17 lists setpoints and protection settings; the enables are assumed). Both are
+refused with -221 in a combined mode (user manual p. 9), and *RCL of an empty slot with
+-200. *RST restores the default setup (p. C-1) and leaves the enables. A setup recalled
+on a live channel moves its timer's deadline as a delay or TIMER ON write does, never
+its count's start (extrapolated from the 2026-12-12 timer-rearm runs). Not yet settled
+on the bench.
+
+APPLy selects its channel (p. 2-25: it replaces INST, VOLT and CURR) and takes exactly
+three arguments. Not yet settled on the bench.
+
+Combined mode readbacks: INSTrument:COMbine? replies Series, Parallel or NONE. In Series
+and Parallel, selecting CH2 is ignored without error, MEASure:VOLTage? CH2 is silent
+without error and ALL repeats CH1's voltage in the CH2 slot (the first run);
+MEASure:CURRent? CH1, CH3 and ALL reply, ALL repeating CH1's current in the CH2 slot,
+without error (the second). Both runs had the outputs off. Settled on the bench
+(2026-12-11 16:23:51Z and 2026-12-12 13:14:40Z).
+
+Live SERIES stop: on a 2230-30-1 with CH1 at 2 V / 0.1 A (1.997 V / 0.0998 A under load)
+and CH3 disabled, selecting CH3 and CH1 kept SERIES. CHANNEL:OUTPUT OFF then
+OUTPUT:ENABLE 0 on CH1 left the master and pair off at 0.5 s. ALL voltages were 0 /
+0.0074 / 0.00008 V and CH1 read enabled but off, without errors. Within 6 s the mode
+read NONE, CH1 and CH2 were both enabled at 1 V / 0.1 A each and the cap range was back
+to 30.1 V from 60.2 V. Settled on the bench (2026-12-17 09:58–09:59Z).
+
+Live pair, master OUTPUT OFF: on a 2230-30-1 with no load, SERIES at 3 V and then
+PARALLEL at 2 V, 0.1 A each. OUTPUT OFF alone stopped the pair, once in each mode. 0.5 s
+later OUTPUT? and CH1's CHANNEL:OUTPUT? read 0 and its enable still 1. MEASure:VOLTage?
+ALL read 0.057 V and 0.036 V after 1 s, and the mode stayed. While live, ALL gave the
+pair's own voltage in the CH1 and CH2 slots, and a selection of CH2 was ignored. Settled
+on the bench (2026-12-23 15:06–15:07Z).
+
+SERIES with the master off: of the commands tried on the 2230-30-1, only OUTPUT:ENABLE 0
+on CH1 dropped SERIES, with NONE at the first poll (0 s). Master OUTPUT OFF,
+CHANNEL:OUTPUT OFF on CH1 or CH3, OUTPUT:ENABLE 0 on CH3, INSTRUMENT:SELECT CH1 and
+CH1's OUTPUT:ENABLE 1, OUTPUT:TIMER:DELAY 0.1, OUTPUT:TIMER OFF, VOLTAGE 1 and CURRENT
+0.1 kept SERIES. Settled on the bench (2026-12-17 14:01Z).
+
+Remote combine commands: INSTRUMENT:COMBINE:SERIES, :PARALLEL and :OFF gave no errors.
+INSTRUMENT:COMBINE? read Series, Parallel and NONE, with matching OUTPUT:SERIES? and
+OUTPUT:PARALLEL? replies. CH3 stayed selectable. Its settings and CH1's timer settings
+read back unchanged. CH2 was skipped while paired. Its timer read off with a 0.1 s delay
+before and after each round trip. Settled on the bench (2026-12-17 14:01Z).
+
+Combined setpoints: CH1 took VOLTAGE 40 in SERIES and CURRENT 2.5 in PARALLEL. CURRENT
+1.6 in SERIES, VOLTAGE 50 above an active 45 V SERIES cap and VOLTAGE 31 in PARALLEL
+left CH1's setpoints unchanged and each queued 120, "Parameter overflowed". Settled on
+the bench (2026-12-17 14:01Z).
+
+Cap values across a remote combine: starting with both caps off at 30.1 V each, CH1 read
+60.2 V in SERIES and both read 30.1 V after :OFF. Leaving SERIES with CH1 at 45 V gave
+22.5 V on each member. CH1 read 22.5 V in PARALLEL and both read 22.5 V after :OFF.
+Entering SERIES again gave 45 V on CH1. Settled on the bench (2026-12-17 14:01Z).
+
+Live SERIES timer: with CH3 disabled, CH1 set the total voltage. MEASURE:VOLTAGE? ALL
+repeated it in CH2's slot (1.996 V at 2 V, then 2.495 V at 2.5 V). CH1's 10 s timer
+ended the pair at about 10.1 s. The master read 0, CH1 stayed enabled and SERIES held.
+Settled on the bench (2026-12-17 14:01Z).
+
+Remote combine setpoints and caps: on the 2230-30-1 with outputs and caps off, :SERIES
+and :PARALLEL set CH1 to 1 V / 0.1 A even from 2 V and 3 V. :OFF reset both members to 1
+V / 0.1 A even from 7 V / 0.05 A in SERIES or 4 V / 0.5 A in PARALLEL. Re-entering
+SERIES did not recall 7 V. From caps of 20 V and 30.1 V, CH1 read their sum in SERIES
+and 20 V in PARALLEL. Without a cap change, :OFF restored each member's own value. Both
+caps stayed off. Settled on the bench (2026-12-19).
+
+Remote combine assumptions: the sim switches both caps off even if active, keeps CH1's
+enable and enables CH2, so the driver cannot count on protection or on CH2 staying off
+with the master on. It keeps CH2's timer settings and hidden cap value, applies the same
+rules even with live outputs and leaves the master alone. Entering TRACK from a pair
+splits a SERIES cap equally and bounds CH1's setpoints to the member rating. Beamfind
+refuses the direct TRACK command. Not yet settled on the bench.
+
+Paired-mode extrapolations: neither per-channel write alone stops a live pair in the
+sim. Only consecutive CHANNEL:OUTPUT OFF and OUTPUT:ENABLE 0 on CH1 in SERIES get credit
+for stopping it. In PARALLEL even those two leave it live. The sim assumes the same mode
+changes with live outputs, in PARALLEL (not drop-tested) and for a panel-selected CH2.
+On an OUTPUT:ENABLE 0 exit it enables both channels, splits CH1's voltage in SERIES or
+current in PARALLEL, copies the other setting and respects active caps. It splits a
+combined SERIES cap as on :OFF so re-entry cannot add CH2 twice. Every exit to separate
+channels bounds both members' setpoints at their individual ratings of 30 V and 1.5 A.
+CH3 stops alone. Master OUTPUT OFF does with CH3 live as it does with the pair alone.
+CH1's timer also ends the pair in PARALLEL. A live CH3 keeps running, so the pair's
+timeout cannot count as stopping it. The sim extends the other paired readbacks to live
+outputs and assumes MEASure:CURRent? CH2 is silent like voltage and entering a paired
+mode moves a CH2 selection to CH1. Not yet settled on the bench.
+
+Leaving combined mode at the panel: only on a panel move to NONE, the sim sets both CH1
+and CH2 caps to 10.5 V and disables them, copies CH1 voltage to CH2 and CH2 current to
+CH1, and enables CH2. The single bench run went Series, Parallel, NONE (2026-12-11
+16:23:51Z). Which step caused each change is unknown. The sim does not model combined
+circuit behavior. Not yet settled on the bench.
+
+The front panel's actions work in remote mode too: the worst case, in which the user can
+change anything at any time. At the bench (2026-12-11) the real 2230's panel stayed
+locked in remote mode, the Output key included, except for Menu, which returned it to
+local (press_menu); the sim keeps every panel action working in remote mode on purpose,
+as the worst case. SYSTem:RWLock in remote mode keeps it, and the panel lock isn't
+modelled; in local mode it has no effect (p. 2-48) and, like every setting there, queues
+-200. Not yet settled on the bench.
+
+A replug keeps every setting, remote mode and a wedge; only queued replies are lost, and
+a message held (hold_next) across it is applied as usual, since the supply stayed
+powered with the bytes it had received. The bench hasn't unplugged a powered supply; it
+has seen the USB connection drop and the supply enumerate again at a power cycle
+(2026-12-11 16:50Z). A power cycle: the outputs drop and come back as the Power-on
+output and Saved outputs at power-up entries have them, and the settings come back with
+SYSTem:POSetup RCL0, as the Saved settings at power-up entry has them, or reset to the
+default setup with RST (p. C-1), which the bench hasn't tried. The rest is assumed:
+after it, remote off, CH1 selected, the error queue empty, *ESR? PON, no display text,
+and *ESE and *SRE kept unless *PSC is 1 (p. 2-14); a message held across a power cycle
+is lost. Not yet settled on the bench.
+
+Power-on output: with Output Recall off (Menu > User Settings: its factory default, and
+the bench supply's setting), every output comes up off, the master with it, whatever was
+on before, and with RCL0 the setpoints, caps, enables and timer arming survive
+(2026-12-11 16:50Z). With it on, tried by hand (2026-12-13): outputs that were on when
+the power went come back on, the master with them; a restored output's timer runs,
+turning it off 5 s after power-up on a 5 s delay; and an output its timer had turned off
+stays off, whether or not other channels kept the master on. The unit saves its state
+late: switched off straight after a timer fired, the output came back on, and given 1 to
+2 s, it stayed off. output_recall plays the setting, off by default. Settled on the
+bench (2026-12-11 16:50Z and 2026-12-13).
+
+Saved outputs at power-up: the bench timed the save lag by hand at 1 to 2 s, so the
+state saved may be the one at any moment of the last 2 s before the power loss. With
+output_recall, the sim restores the master if it was on at any moment of those 2 s, and
+each channel live at any moment of those 2 s, enabling it if need be: the stricter
+guess, which brings back the most. So an output turned off in those 2 s comes back on,
+whether its timer, the panel or a remote OUTPUT OFF turned it off (the bench tried only
+a timer), and so does one switched on in them, even if it went off again: the bench
+hasn't tried a turn-on just before a power loss. A channel live at no moment of them
+stays off. A restored channel takes its other settings, its cap and timer arming among
+them, as they stood 2 s before (Saved settings at power-up), so one armed and turned on
+within those 2 s can come back live with the cap and timer it had before them, none if
+it had none: a state no single save produces, on the stricter side. With POSetup RST,
+the restored channels come back at the default setup, their caps and timers off. A
+restored channel whose timer is on counts afresh from power-up: on a 5 s delay the bench
+couldn't tell that from carrying on with what was left, and afresh gives the later
+deadline. Not yet settled on the bench.
+
+Saved settings at power-up: setpoints, caps, enables and timer arming come back as they
+stood 2 s before the power loss, with Output Recall on or off: the bench showed that
+delay for the outputs, and the sim applies it to the rest by guess. It is the stricter
+guess, since a change made just before the power loss, a tightened cap included, can
+then be lost. Two exceptions, both for the enables with Output Recall on (Saved outputs
+at power-up): a channel restored live is enabled; and where the master was off 2 s
+before, every other channel's enable and timeout latch come back as at the first moment
+of those 2 s the master was on. With POSetup RST, the settings come back at the default
+setup instead. A supply just powered up has saved what it restored, so a second power
+loss within 2 s brings that back. Not yet settled on the bench.
+
+A new sim: every channel disabled, at 1 V and 0.1 A, with its timer off at 60 s and its
+cap at the maximum and off (p. C-1); the master off, local mode, CH1 selected; *ESE 60,
+*SRE 48 and *PSC 0, as found on the bench. The factory default enables every channel
+(user manual p. 18) and the bench found CH1 and CH2 enabled. Every channel off is the
+conservative start, and the tool tests assume CH2 starts disabled (with CH2 enabled,
+every preview would list it): tests enable what they need. Not yet settled on the bench.
+
+Readings are exact, with no noise and no settling time: on purpose, the sim reads an
+output that goes off as exactly 0 at once, unless a test left voltage on it (the Voltage
+left entry), and a channel without a load draws nothing. The bench measured otherwise:
+with the outputs off, each channel read under 1 mV, with about 0.1 to 0.3 mA of reading
+offset (2026-12-10 and 2026-12-11); CH2 read 0.75 V just after a real turn-off,
+discharging into the scope (2026-12-10); and the first reading, 1.1 s after a turn-on,
+had already settled (2026-12-11). FETCh reads the same values as MEASure, at once (the
+bench saw 4 ms); MEASure's reply takes 0.66 s, as on the bench (2026-12-09). Settled on
+the bench (2026-12-09, 2026-12-10 and 2026-12-11).
+
+Voltage left on an output that is off: the bench has shown one, CH2's 0.75 V just after
+a turn-off (2026-12-10). The rest is a guess: that something else driving an output
+holds its reading, of either sign, that a discharge falls exponentially from the
+turn-off, that the output draws no current meanwhile and switches as it would without
+it, and that in series or parallel CH2's slot repeats what is left on CH1. Not yet
+settled on the bench.
+
+The USBTMC clear keeps the error queue and queues -410 when it drops a queued reply
+(bench 2026-12-10). The 2026-12-11 16:17Z local-query run retained errors across clears
+and observed overflow. The sim uses the manual's queue capacity; the firmware's exact
+overflow handling was not isolated. Not yet settled on the bench.
+
+A USBTMC clear leaves live outputs, enables and readings unchanged (the two live-clear
+runs, which didn't read the setpoints back: the sim keeps them too), and preserves
+remote mode (REM stayed lit through those runs, and a probe with the outputs off). Every
+clear logs the time and live channels. Settled on the bench (2026-12-11 16:45Z, 16:46Z
+and 16:50Z).
+
+Single-quoted display text: the sim assumes single-quote delimiters are accepted and
+behave like double quotes. Not yet settled on the bench.
+
+Other models and firmware: every 2230 model name, and every firmware string on any
+model, is simulated as the bench's 2230-30-1 on 1.15-1.03, differing only in what the
+*IDN? reply names. A clear that turns the outputs off is a separate switch, which any
+model and firmware may be given, the bench's own included (the Clears on other firmware
+entry). The 2220 names follow the Two-channel models entry and otherwise behave the
+same. Not yet settled on the bench.
+
+Two-channel models: a 2220 is simulated as the bench's 2230-30-1 on 1.15-1.03 with CH3
+absent: the same remote and local modes and timers, and the same clears unless told to
+turn the outputs off at one, as any model may be (the Clears on other firmware entry),
+with CH1 and CH2 keeping the 2230's ranges and never-set caps. ALL replies carry two
+values. In series or parallel, selecting CH2 is ignored without error and ALL repeats
+CH1's value in CH2's slot. CH3 is an argument error (140), as is a numeric suffix above
+2 (114): a setting naming it has no effect, and a query naming it gets no reply, so the
+read wedges until a clear, the stricter guess. Not yet settled on the bench.
+
+Clears on other firmware: what a USBTMC clear does to live outputs has been seen only on
+the bench's 2230-30-1 on 1.15-1.03, which kept them on. Another model or firmware might
+turn them off. The sim keeps them unless clear_drops_outputs is set, a switch apart from
+the model and firmware, so any of them may be given it, the bench's own included; then a
+clear turns the master off, after clear_log has recorded the channels live before it.
+Not yet settled on the bench.

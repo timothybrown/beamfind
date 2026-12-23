@@ -1,0 +1,248 @@
+# What the simulator in src/beamfind/sim/owon_oel.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
+# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+
+115200 8N1 without flow control. LF, CR LF and CR end commands. Lower case works.
+Replies end in LF, with no echo. Even a read two seconds late got the whole reply.
+Queries worked at 20 ms gaps. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In local only *IDN? gives data (OWON,model,serial,FV:firmware). Other queries give an
+empty line and settings are silently ignored. Settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+SYST:REM and SYST:LOC are silent. Remote and the input survive a port close or USB
+unplug. Neither changing control nor a locked panel stops the load. Settled on the bench
+(OEL1520, V1.5.0, 2026-12-21).
+
+Unplugging cuts power to the USB serial chip. Drop pending replies and anything sent
+while unplugged. Assume a closed port loses output too, even with USB power. Not yet
+settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+FUNC? gives lower-case words. MODE? gives 0, switches give ON or OFF, settings and
+readings have three decimals except ohms with two. Settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+Valid sets are silent. Unknown commands, negative settings and values out of range give
+ERR without changing the setting. Malformed setpoints read as zero, so RES abc gets ERR.
+Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+Each mode keeps its setpoint. An inactive mode silently drops a setpoint. Switching
+modes while on puts the stored setpoint into use live. Settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+Setpoints round to 1 mA, 1 mV, 1 mW or 10 milliohms. Protection levels take the same
+steps. CURR:PROT accepts zero. The bench showed finer power steps than the compact user
+manual (V1.0.5, pp. 37–38). Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+CURR:LIM stores a value without limiting the draw in CR or CV. Range writes do nothing.
+VOLT:ON? gives an empty line, SYST:ERR? always gives 0x0000 and *OPC? gives
+V2.12.2B.1C.D. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In remote CC with input off, CURR followed by CURR or CURR:PROT works from 20 ms. From
+local, INP? works 20 ms after SYST:REM and CURR at 250 ms. Settled on the bench
+(OEL1520, V1.5.0, 2026-12-21).
+
+After 100 ms idle a partial line is lost. The rest through LF gets silence, then the
+next *IDN? works. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+The input stays on when the source goes away and draws again when it returns. Over the
+link only INP 0 or a trip turns it off. Settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Readings update about every 100 ms. A CC step settled within about 250 ms, turn-on in
+320 to 450 ms and turn-off in about 220 ms. Settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Lowering a level below the reading trips the input off and latches the flag. Restoring
+the level leaves the flag set, as does INP 0. MEAS:ALL:INFO? gives V, I, P, OVP, OCP,
+OPP. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In nine of ten tries INP 1 didn't clear a trip. The load came back tripped: 0 A, the
+flag set, the fault message sent again and INP? ON for 0.5 to 0.8 s, then OFF. That held
+at levels from 0.101 to 5 A, and after a mode change, INP 0, SYST:LOC or ENTER at the
+panel. Settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+One INP 1 did clear a trip, as some did on 2026-12-21 and a press of the panel's On/Off
+that day. Why is unknown. Assume that only a power cycle ever does, for all three trips.
+Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+After a trip the current is 0 and the flag set within 0.3 s, but INP? goes on answering
+ON for 0.5 to 1.2 s. Settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+Use the longest time that INP? went on answering ON after a trip, and after an INP 1
+that came back tripped. Assume that INP 0 doesn't cut it short. Not yet settled on the
+bench (OEL1520, V1.5.0, 2026-12-22).
+
+Setting up another trip while still tripped crashed the firmware once, and it restarted
+with the flag set. The simulator leaves that out. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-22).
+
+CH1 Output_Fault_Code followed by a space and 2 (OVP), 8 (OCP) or 16 (OPP) has no
+terminator. It arrived 600 to 850 ms after the flag, sometimes right after a reply's LF.
+Two reads ended with LF and CH1, with the remaining text arriving separately. Settled on
+the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In six OCP tries the fault message arrived 0.76 to 1.04 s after the write that caused
+the trip. Four came just after a reply's LF in the same read and two came alone between
+exchanges. With no line ending, the message runs into the front of the next reply.
+Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In local, On/Off turns the input off. In remote it is locked. SHIFT then On/Off toggles
+remote without changing the input. SYST:LOC releases either lock. Even a brief SYST:REM
+leaves menus and cancels a setpoint edit. Settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+In local, On/Off turns the input on. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+The Short key toggles short without turning the input on. INP:SHOR? reads ON or OFF.
+FUNC leaves short on and a mode change is silently ignored while short is on. Settled on
+the bench (OEL1520, V1.5.0, 2026-12-21).
+
+Mains off leaves the USB port up but silent. At power-up nine LF lines arrive unasked in
+three bursts about 180 and 850 ms apart. Settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+A port that was closed over a power cycle and opened again gave a line of just z, then
+startup lines. Later replies were clean. The bench showed this once. Settled on the
+bench (OEL1520, V1.5.0, 2026-12-22).
+
+That z looks like the end of a startup line that the opening cut short. Assume a port
+opened while the load starts always gets one. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-22).
+
+After a power cycle the load is local with the input off. It keeps the changed mode, all
+four setpoints (including inactive ones), protection levels and CURR:LIM. Settled on the
+bench (OEL1520, V1.5.0, 2026-12-21).
+
+A power cycle cleared a latched OCP trip every time. Settled on the bench (OEL1520,
+V1.5.0, 2026-12-22).
+
+The power switch stops the draw. At 5 V, 0.0998 A fell to 0.0001 A. Settled on the bench
+(OEL1520, V1.5.0, 2026-12-22).
+
+Assume a power cycle also clears OVP and OPP. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+Lose ordinary key presses during a remote grab. Locking by key preserves menus and
+edits. Panel levels work like serial levels. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+Panel mode changes and committed setpoints affect the draw just like serial writes.
+Short blocks both at the panel. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+The compact user manual (V1.0.5, p. 21) gives two ways to clear a trip, the power button
+and ENTER. ENTER didn't clear one. Settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+Short also blocks setpoint writes, survives a power cycle and draws all available
+current with the input on. No protection acts during short. Not yet settled on the bench
+(OEL1520, V1.5.0, 2026-12-21).
+
+Ignore commands and keys until 250 ms past the last startup line. Switching off discards
+partial commands and unsent bytes. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Use an ideal source with current limiting and resistive leads. In CP take the stable
+high-voltage solution. Model CC and CP overload as zero terminal volts. Omit noise. Not
+yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+Sample readings and check protection on a fixed 100 ms grid starting at power-up. Use
+elapsed time from each command. Hold falls until the recorded time and include rises due
+before the next sample. Scale the fastest observed CC, CR and CP rises to the target.
+Use CC timing for short, CC steps for other live changes outside CV and the stop curve
+for trips. Source changes show at the next tick. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+At 4 V in CV from 5 V limited to 0.2 A, two starts showed 0.046 A at 166 ms and 0.025 A
+at 204 ms. The second read 0.129 A at 496 ms, then 0.203 A at 788 ms and 0.200 A at 898
+ms. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+The cause of the CV ramp is unknown. Choose between the two observed rises by sample
+phase. Use the earlier trace if the second sample falls within 166 ms. Reproduce the
+overshoot only for the observed 5 V to 4 V case at 0.2 A. Continue longer rises and live
+increases at about 0.5 A/s. Use CC timing for decreases. Not yet settled on the bench
+(OEL1520, V1.5.0, 2026-12-21).
+
+Current and voltage trip at the displayed level. The bench showed this once each at
+0.099 A and 4.992 V. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In CC, power at its displayed level of 0.496 W did not trip in 5 s. Three of 19 readings
+reached 0.497 W. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+In CP at 0.50 W, power at its level did not trip in 5 s, at 0.500 to 0.501 W. Settled on
+the bench (OEL1520, V1.5.0, 2026-12-22).
+
+A current level below the draw at turn-on trips the input off. With CC at 0.100 A and
+CURR:PROT at 0.050 A, OCP was clear about 147 ms after INP 1 and set at 183 ms, ahead of
+the displayed current. Settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+During CC turn-on, count the target current towards OCP if it exceeds the level. At
+equality wait for the displayed current. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+In CC at 0.100 A a level of 0.101 A trips while the current rises. The load ran six
+times of six at 0.110 A and once at 0.150 A. Settled on the bench (OEL1520, V1.5.0,
+2026-12-22).
+
+Assume that every turn-on but one in CV trips at a level under a tenth above its
+current, which is read to the milliamp. Count that from when current first shows until
+0.5 s after the turn-on. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+Assume a zero level gives no protection. Outside short, check voltage first, then
+current and power. Require one qualifying voltage sample or two consecutive qualifying
+current or power samples. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+Check every level, voltage included, only while the input is on. For voltage this is a
+guess and not the stricter one, which is that a source above the level also trips the
+load with its input off. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-22).
+
+Send the fault with the first reply 600 to 850 ms after the trip or alone at 850 ms.
+After a reply, send the rest 20 ms after CH1. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+Keep fault_position='before' to allow a fault message between a query and its reply. The
+bench never showed this in six tries. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Extend the OEL1520 protocol to other compact models and firmware. Use rated setpoint
+bounds and the observed initial levels and CURR:LIM as ceilings on the OEL1520.
+Elsewhere use ratings for those initial values and ceilings too. Not yet settled on the
+bench (OEL1520, V1.5.0, 2026-12-21).
+
+The observed rounding ties suggest rounding a binary32 value to nearest. Use this for
+setpoints, levels and CURR:LIM. Require digits, optionally preceded by a sign and
+followed by a point and more digits. Other text becomes zero. CURR:LIM does not
+constrain CC settings. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+VOLT:PROT and POW:PROT accept zero too. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Drop the second write under 20 ms for the two tested pairs and under 250 ms otherwise,
+even INP 0 after SYST:REM. Count dropped and refused writes for pacing, including a
+write discarded after a partial line. A panel action between writes ends the 20 ms
+exception. Not yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+Join fragments below 100 ms. Discard through the next terminator on expiry, even for a
+complete write. Ignore blank lines, reject unsupported forms in remote with ERR. Use 10
+ms for the observed 4 to 19 ms reply time. Not yet settled on the bench (OEL1520,
+V1.5.0, 2026-12-21).
+
+At 20 ms MEAS:CURR? worked after INP 0, INP 1, CURR and CURR:LIM. MEAS:ALL:INFO? worked
+after INP 1, CURR:LIM and lowering a level below the live reading. INP? worked 50 ms
+after restoring the level that tripped the input and 250 ms after INP 0. Settled on the
+bench (OEL1520, V1.5.0, 2026-12-21).
+
+Lose and log queries before the observed first poll or 20 ms after a reply. Allow 250 ms
+for untested write and query pairs. A reply to an older command cannot shorten the gap.
+Reserve fast protection polls for lowering a nonzero level across the live reading and
+restoring that exact level after a trip. Allow one floating-point step at an absolute
+query deadline, capped at 1 ms. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).
+
+Losing a reply does not wedge the load. This establishes no safe recovery procedure. Not
+yet settled on the bench (OEL1520, V1.5.0, 2026-12-21).
+
+The simulator omits dynamic mode, test programs, remote sense on, setting short over
+serial, reverse voltage and over-temperature. OEL85 and unknown models answer only *IDN?
+and have no panel, source or trips. Not yet settled on the bench (OEL1520, V1.5.0,
+2026-12-21).

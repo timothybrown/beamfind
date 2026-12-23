@@ -258,6 +258,17 @@ def power_on_notices(notices: Iterable[str]) -> list[str]:
     return [n for n in notices if POWER_ON_NOTICE.search(n)]
 
 
+ASSUMPTIONS = Path(__file__).parent / "sim/assumptions"
+
+
+def sim_assumptions(simulator: str) -> list[str]:
+    """The entries of ``ASSUMPTIONS/<simulator>.txt``: its paragraphs, each on one
+    line. What the simulator of that name assumes, for its tests to check."""
+    text = (ASSUMPTIONS / f"{simulator}.txt").read_text(encoding="utf-8")
+    kept = "\n".join(line for line in text.split("\n") if not line.startswith("#"))
+    return [" ".join(entry.split()) for entry in kept.split("\n\n") if entry.strip()]
+
+
 # What a public text, such as a simulator's SIM_ASSUMPTIONS entry, can't name: a plan,
 # task, ruling, design section, review finding or backlog item, the brief, or the
 # owner. Each simulator's assumptions test checks its entries against it.

@@ -1,0 +1,17 @@
+# What the simulator in src/beamfind/sim/usb.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph is one entry, and says whether the bench has
+# settled it. A line break reads as a space, and lines that start with "#" aren't read.
+
+Where it sits: the simulated device is at USB path 1-1, with the driver's vendor ID, the
+product ID of its model's row and the bench file's USB serial. Not yet settled on the
+bench.
+
+Re-authorizing: after the pause the device is back as a new connection on the same USB
+path and devnum. That a re-authorization keeps the path and devnum is from the kernel's
+sysfs code; that the scope comes back as a new connection was seen each time it was
+tried. Its usbtmc node is gone from the 0 written until 0.5 s after the 1: the stricter
+guess, since how long the kernel takes to bring it back hasn't been measured. Not yet
+settled on the bench.
+
+Replugs and power cycles: each gives the device the next devnum, on the same USB path.
+Not yet settled on the bench.

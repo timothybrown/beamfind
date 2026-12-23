@@ -15,11 +15,10 @@ import errno
 import struct
 
 import pytest
-from conftest import INTERNAL, FakeClock
+from conftest import ASSUMPTIONS, INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_afg import (
-    SIM_ASSUMPTIONS,
     SimEvent,
     SimTekAFG,
     TriggerOut,
@@ -27,6 +26,8 @@ from beamfind.sim.tek_afg import (
 )
 from beamfind.transports.base import DeviceGone
 from beamfind.transports.usbtmc import EOM
+
+SIM_ASSUMPTIONS = sim_assumptions("tek_afg")
 
 IDN = "TEKTRONIX,AFG2021,1234567,SCPI:99.0 FV:1.1.9"
 STATE = (
@@ -1363,9 +1364,7 @@ def test_unsettled_trigger_timing_and_level_assumptions(name, details):
 def test_the_link_assumptions_live_with_the_afg():
     # The kernel port models the driver for every device. What only the AFG
     # was seen to do belongs with the AFG's own assumptions.
-    from beamfind.sim import kernel
-
-    assert not hasattr(kernel, "SIM_ASSUMPTIONS")
+    assert not (ASSUMPTIONS / "kernel.txt").exists()
     by_name = {a.split(":")[0]: a for a in SIM_ASSUMPTIONS}
     assert "0x55" in by_name["Raw requests"]
     assert "EIO" in by_name["Read errors"]

@@ -28,14 +28,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from conftest import INTERNAL, FakeClock
+from conftest import INTERNAL, FakeClock, sim_assumptions
 
 from beamfind.sim import tek_mso2000
 from beamfind.sim._tek_mso2000_screen import COLOURS, DIVISION, HIGH, TOP
 from beamfind.sim._tek_mso2000_wire import COMMON, TABLE
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.tek_mso2000 import (
-    SIM_ASSUMPTIONS,
     Signal,
     SimEvent,
     SimMSO2000,
@@ -44,6 +43,8 @@ from beamfind.sim.tek_mso2000 import (
 )
 from beamfind.transports.base import DeviceGone
 from beamfind.transports.usbtmc import EOM
+
+SIM_ASSUMPTIONS = sim_assumptions("tek_mso2000")
 
 NO_EVENTS = '0,"No events to report - queue empty"'
 POWER_ON = '401,"Power on"'
