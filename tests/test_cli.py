@@ -469,6 +469,8 @@ def test_socket_resolution(laptop, short_socket_path, capsys, monkeypatch):
         assert run(capsys, "status", "--idle", "--socket", str(by_option.path))[0] == 0
         assert run(capsys, "--socket", str(by_option.path), "status", "--idle")[0] == 0
         assert run(capsys, "status", "--idle")[0] == 0
+        code, _, err = run(capsys, "safe", "--socket", str(base / "none.sock"))
+        assert code == 4 and "none.sock" in err
         monkeypatch.delenv("BEAMFIND_SOCKET")
         assert run(capsys, "status", "--idle")[0] == 0
         asked = [len(s.requests) for s in (by_option, by_variable, by_runtime)]
