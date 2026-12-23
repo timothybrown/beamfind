@@ -421,9 +421,6 @@ QUANTUM = 0.001
 # either way, from which its report says so and its combine mode isn't changed.
 SETTLE_S = 0.5
 OFF_VOLTS = 0.1
-# How near the voltage left is to the setting for a switch that didn't open to be
-# the likely cause, as a part of the setting.
-NEAR_SETTING = 0.05
 # Builder's number: each tool's sequence deadline. MEASURE takes about 0.66 s a query
 # (bench), and turning off reads six of them; a read that gets no reply fails on its
 # own contract's deadline long before this.
@@ -2393,7 +2390,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         channel["live"] = live_verdict(
             master, channel["enabled"], channel["channel_output"]
         )
-        if channel["live"] == "off":
+        if channel["live"] == "off":  # every bit read
             channel["live"], _ = self._switch_verdict(name, master, channel)
         seen.output(channel["live"])
         if not output_only and read_cap:
@@ -4747,20 +4744,17 @@ class Keithley2230(SupplyLimitsTools, Driver):
         if target == self._combine:
             return  # No mode command, so no setpoint reset.
         entering = self._combination(target)
+        why = f"Changing the mode needs CH1 and CH2 under {OFF_VOLTS} V"
         for name, other in (("CH1", "CH2"), ("CH2", "CH1")):
             volts = snap["channels"][name]["volts"]
-            if volts is not None and abs(volts) < OFF_VOLTS:
+            if volts is None:
+                left = "its voltage wasn't read"
+            elif abs(volts) >= OFF_VOLTS:
+                left = f"{volts:g} V is on its terminals"
+            else:
                 continue
-            left = (
-                "its voltage wasn't read"
-                if volts is None
-                else f"{volts:g} V is on its terminals"
-            )
-            why = (
-                f"Joining would connect it to {other}"
-                if entering
-                else f"Changing the mode needs CH1 and CH2 under {OFF_VOLTS} V"
-            )
+            if entering:
+                why = f"Joining would connect it to {other}"
             problems.append(f"{name} is off, but {left}. {why}.")
         if problems:
             raise self._combine_refused(" ".join(problems))
@@ -5260,7 +5254,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
         """What to say of the voltage left on each output that reads off, where it was
         asked for with this reading: OFF_VOLTS or more either way, or a voltage
         that wasn't read. A switch that says off and hasn't opened would show the
-        voltage it was set to, so that is said too."""
+        voltage it was set to, so one within 5% of that is said to be."""
         lines = {}
         for name in self.layout.channels:
             channel = snap["channels"][name]
@@ -5276,9 +5270,7 @@ class Keithley2230(SupplyLimitsTools, Driver):
                 )
                 try:
                     held = self._readings[name].volts  # as last read back
-                    near = held >= OFF_VOLTS and (
-                        abs(volts - held) <= NEAR_SETTING * held
-                    )
+                    near = held >= OFF_VOLTS and abs(volts - held) <= 0.05 * held
                 except Exception:  # noqa: BLE001 - never in the way of a turn-off
                     near = False  # not read back, or a broken notice record
                 if near:
