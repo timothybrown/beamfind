@@ -185,12 +185,16 @@ def _poll(driver: ScopeDriver, ctx: SequenceContext, arm: PendingArm) -> bool:
         return False
     unit = driver.unit.name
     services = driver.services
-    if (
-        not services.holds_lease(unit, arm.session_key)
-        or services.lease_epoch(unit) != arm.lease_epoch
-    ):
-        if driver.end_arm("the lease ended", expected=arm) is arm:
-            _lease_end(driver, ctx, arm)
+    with driver._arm_lock:
+        # In one step, since scope_arm gives the arm its lease's number as it returns.
+        over = (
+            not services.holds_lease(unit, arm.session_key)
+            or services.lease_epoch(unit) != arm.lease_epoch
+        )
+        if over:
+            driver._pending_arm = None
+    if over:
+        _lease_end(driver, ctx, arm)
         return False
     watch = arm.watch
     if watch.done_wall is not None:

@@ -1759,17 +1759,22 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ):
             # Lost in the error read after the arm, which the worker recovered.
             raise ToolError(f"{RECONNECTED}. {MAY_BE_ARMED}", unit=unit)
-        if self._pending_arm is not pending:
+        held = self.services.holds_lease(unit, session)
+        with self._arm_lock:
+            # In one step, as the watch compares the number and ends the arm.
+            ended = self._pending_arm is not pending
+            if held and not ended:
+                # A lease that ran out during the call gave way to the call's own.
+                pending.lease_epoch = self.services.lease_epoch(unit)
+        if ended:
             over = "the arm ended before the call returned: it was fetched or cancelled"
             raise ToolError(self._take_arm_notice() or over, unit=unit)
-        if not self.services.holds_lease(unit, session):
+        if not held:
             raise ToolError(
                 f"{LEASE_ENDED}. Beamfind is stopping the scope and putting its trigger"
                 " mode back. The next call on it says how that went",
                 unit=unit,
             )
-        # A lease that ran out during the call gave way to this call's own.
-        pending.lease_epoch = self.services.lease_epoch(unit)
         out.armed_wall = pending.armed_wall = self.services.wall()
         return out
 

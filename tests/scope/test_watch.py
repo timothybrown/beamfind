@@ -6,6 +6,7 @@ import asyncio
 import math
 import threading
 import time
+from dataclasses import replace
 
 import pytest
 import test_server as srv
@@ -674,51 +675,63 @@ async def test_lease_end_disarms_with_notice(bench):
         assert r.store.list() == []
 
 
-@pytest.mark.parametrize("then", ["poll", "polled already", "fetch"])
-async def test_lease_gone_as_the_arm_returns(bench, monkeypatch, then):
-    """The lease ends between the arm's last item and its call's return, which says
-    so. The watch's first poll stops the scope, even if it came before the return or
-    a fetch before it couldn't stop anything, its setup not saved."""
+@pytest.mark.parametrize(
+    "then",
+    ["poll", "polled", "polled, leased again", "fetch"],
+)
+async def test_lease_gone_as_the_arm_returns(bench, then):
+    """The arm's lease ends between its last item and its call's return, which says
+    so, even if another began. The watch's first poll stops the scope, before the
+    return or after a fetch that couldn't send its STOP, its setup not saved."""
     async with bench() as r:
-        finished, submit = r.worker._finished, r.driver.sequence_call
+        finished, services = r.worker._finished, r.driver.services
+        save, polled = r.driver.setups.save, []
 
         def released(*args, **kwargs):
             finished(*args, **kwargs)
             r.app.leases.release(["scope"], r.session.token)
+            if then == "polled, leased again":
+                r.app.leases.touch("scope", r.session.token, "another lease")
+
+        def holds_lease(*args):
+            held = services.holds_lease(*args)
+            if then.startswith("polled") and not polled:
+                # Hold the call here until the watch has ended the arm.
+                polled.append(held)
+                r.clock.sleep(0.25)
+                with r.worker._lock:
+                    r.worker._wake()
+                for _ in range(500):
+                    if srv.idle(r.app) and r.driver.pending_arm is None:
+                        break
+                    time.sleep(0.01)
+            return held
 
         async def refused(name, **args):
             out = await r.client.call_tool(name, args)
             assert out.is_error, out.structured_content
             return srv.text(out)
 
-        async def late(*args, **kwargs):
-            out = await submit(*args, **kwargs)
-            r.clock.sleep(0.25)
-            await caught_up(r, "lease_end")
-            return out
+        def fails(*args, **kwargs):
+            if then == "fetch, saved late":
+                r.driver.setups.save = save
+            raise OSError(5, "Input/output error")
 
         r.quiet()
         r.worker._finished = released
-        if then == "polled already":
-            r.driver.sequence_call = late
+        r.driver._services = replace(services, holds_lease=holds_lease)
         said = await refused("scope_arm", channels=["CH4"])
+        r.worker._finished, r.driver._services = finished, services
         assert LEASE_ENDED in said, said
-        r.worker._finished, r.driver.sequence_call = finished, submit
-        if then == "polled already":
-            assert STOPPED_NOTICE in said, said
-        elif then == "fetch":
-
-            def refuse(*args, **kwargs):
-                raise OSError(5, "Input/output error")
-
-            monkeypatch.setattr(r.driver.setups, "save", refuse)
+        if then.startswith("fetch"):
+            r.driver.setups.save = fails
             assert "still pending" in await refused("scope_fetch")
-        if then != "polled already":
+        if not then.startswith("polled"):
             r.clock.sleep(0.25)
             await caught_up(r, "lease_end")
             status = await r.client.call_tool("scope_status", {})
-            notes = " ".join(status.structured_content["notes"])
-            assert LEASE_ENDED in notes and STOPPED_NOTICE in notes
+            said = " ".join(status.structured_content["notes"])
+        assert LEASE_ENDED in said and STOPPED_NOTICE in said, said
         assert r.driver.pending_arm is None
         assert not r.sim.running and r.sim.trigger_mode == "AUTO"
 
