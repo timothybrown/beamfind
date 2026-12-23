@@ -703,9 +703,14 @@
       "header": "CH<x>:POSition",
       "page": "2-102",
       "group": "Vertical",
-      "description": "Reads the vertical shift applied before digitizing, from -4 to 4 divisions relative to the centre graticule (p. 2-102).",
+      "description": "Sets or reads the vertical shift applied before digitizing, from -4 to 4 divisions relative to the centre graticule (p. 2-102).",
       "pattern": "CH<x>:POSition",
       "infixes": {"x": [1, 4]},
+      "set": {
+        "wire": "CH{x}:POSition",
+        "effect": "CONFIGURE",
+        "args": [{"name": "divisions", "type": "number", "min": -4, "max": 4, "nr3": true}]
+      },
       "query": {
         "wire": "CH{x}:POSition?",
         "effect": "PASSIVE",

@@ -42,6 +42,9 @@ class ChannelIn(ToolInput):
     enabled: StrictBool | None = None
     volts_per_div: Number | None = Field(None, gt=0)
     offset_v: Number | None = None
+    position_div: Number | None = Field(
+        None, ge=-4, le=4, description="Divisions above the centre of the screen"
+    )
     coupling: Literal["ac", "dc", "gnd"] | None = None
     probe_ratio: Number | None = Field(None, gt=0)
     bandwidth_limit: Literal["20mhz", "full"] | None = None
@@ -494,6 +497,12 @@ def apply_changes(
     level_pod = _level_pod(args, source, driver.unit.name) if source else None
     result = ConfigureOut()
     result._generation = ctx.unit.generation
+    # An analog trigger level is held to about the screen, which moves with its
+    # channel's position. A level asked for in this call goes after the move.
+    moved = {ch for ch, c in args.channels.items() if c.position_div is not None}
+    before = None
+    if moved and args.trigger.level_v is None:
+        before = driver.trigger_get(ctx)
     for ch, channel in args.channels.items():
         asked = channel.model_dump(exclude_none=True)
         if not asked:
@@ -513,6 +522,18 @@ def apply_changes(
         result.channels[ch] = _channel_settings(
             asked, driver.channel_set(ctx, ch, change)
         )
+    if before is not None and before.source in moved and before.level_v is not None:
+        level = driver.trigger_get(ctx).level_v
+        name, was = f"{before.source}'s trigger level", f"{before.level_v:g} V"
+        if level is None:
+            result.notes.append(
+                f"{name} was {was}, and couldn't be read after the move."
+            )
+        elif level != before.level_v:
+            result.notes.append(
+                f"{name} moved from {was} to {level:g} V: the scope keeps it on the"
+                " screen, which moved with the trace."
+            )
 
     if digital := args.digital:
         for pod, value in digital.thresholds.items():

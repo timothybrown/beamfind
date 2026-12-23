@@ -46,6 +46,7 @@ async def test_status_reads_every_section(bench):
         ch = sim.channels["CH2"]
         ch.on, ch.scale, ch.offset, ch.coupling = True, 0.25, -0.2, "AC"
         ch.gain, ch.bandwidth, ch.trigger_level = 0.1, 20e6, 0.125
+        ch.position = -1.5
         sim.trigger_source, sim.slope = "CH2", "FALL"
         sim.acq_mode, sim.num_avg, sim.numacq = "AVE", 64, 5
         status = await read(client)
@@ -59,6 +60,7 @@ async def test_status_reads_every_section(bench):
             "enabled": True,
             "volts_per_div": 0.25,
             "offset_v": -0.2,
+            "position_div": -1.5,
             "coupling": "ac",
             "probe_ratio": 10.0,
             "probe_type": "No Probe Detected",
