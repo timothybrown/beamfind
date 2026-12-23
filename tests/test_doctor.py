@@ -11,7 +11,9 @@ import json
 import os
 import pwd
 import re
+import shlex
 import subprocess
+import threading
 from fnmatch import fnmatchcase
 from pathlib import Path
 
@@ -47,7 +49,7 @@ class Machine(FakeTtys):
 
     def __init__(self, tmp_path, monkeypatch):
         super().__init__(tmp_path / "sys")
-        self.home, self.rules = tmp_path / "home", tmp_path / "rules.d"
+        self.home, self.rules = tmp_path / "my home", tmp_path / "rules.d"
         self.drivers = self.home / ".config" / "beamfind" / "instruments"
         self.modules = tmp_path / "modules" / os.uname().release
         self.share = self.home / ".local" / "share" / "beamfind"
@@ -340,6 +342,22 @@ GAPS = {
         ["can't reset its USB link", chain("", MINE)],
         ["Reboot", "--cable"],
     ),
+    "a USB node gone": (
+        lambda m: (m.supply(), (m.dev / "usbtmc0").unlink()),
+        *(1, ["USB: the service can't find", "plug it in again"], ["sudo"]),
+    ),
+    "a port gone": (
+        lambda m: (m.cable(), (m.dev / "ttyUSB0").unlink()),
+        *(1, ["Serial: the service can't find", "plug it in again"], ["sudo"]),
+    ),
+    "two cables": (
+        lambda m: (m.cable(), m.second_cable()),
+        *(1, [chain("--cable ttyUSB0 --cable ttyUSB1 ", MINE)], ["Reboot"]),
+    ),
+    "a cable's group joined later": (
+        lambda m: (m.join("dialout", service=False), m.cable()),
+        *(1, ["in the group dialout", "Reboot"], ["sudo"]),
+    ),
     "a reset file's group joined later": (
         lambda m: (
             *(m.join("dialout"), m.join("testgear", service=False)),
@@ -448,11 +466,12 @@ def test_each_gap_gives_its_fix(machine, app, capsys, monkeypatch, case):
     assert not error
     names = {
         machine.home / ".local/bin/beamfind": "BIN",
-        machine.share: "SHARE",
+        machine.share / MINE: f"SHARE/{MINE}",
+        machine.share / "70-beamfind.rules": "SHARE/70-beamfind.rules",
         machine.rules: "RULES",
     }
-    for path, short in names.items():
-        out = out.replace(str(path), short)
+    for path, short in names.items():  # as a shell needs them: the home has a space
+        out = out.replace(shlex.quote(str(path)), short)
     out = " ".join(out.replace("\\\n", " ").split())
     assert [text for text in says if text not in out] == [], out
     assert [text for text in not_said if text in out] == [], out
@@ -464,11 +483,15 @@ def test_each_gap_gives_its_fix(machine, app, capsys, monkeypatch, case):
 async def test_the_answer_is_the_services_own(
     machine, app, capsys, monkeypatch, short_socket_path
 ):
-    """The service answers while it drains, by the groups it started with, whatever the
-    shell's are. It opens no node. One too old for the question needs a restart."""
+    """The service answers while it drains, in a thread, by the groups it started with,
+    whatever the shell's are. It opens no node. One too old needs a restart."""
     machine.join("testgear", service=False)
     machine.supply("testgear", 0o660)
-    real, opened = cli.control, []
+    real, real_access, opened, threads = cli.control, doctor.access, [], []
+
+    def access(app):
+        threads.append(threading.current_thread())
+        return real_access(app)
 
     def asked(*args):
         answer = real(*args)
@@ -482,6 +505,7 @@ async def test_the_answer_is_the_services_own(
 
         return watch
 
+    monkeypatch.setattr(doctor, "access", access)
     monkeypatch.setattr(cli, "control", asked)
     monkeypatch.setattr(builtins, "open", watched(builtins.open))
     monkeypatch.setattr(os, "open", watched(os.open))
@@ -496,5 +520,7 @@ async def test_the_answer_is_the_services_own(
         await anyio.to_thread.run_sync(cli.main, argv)
         older = capsys.readouterr().out
     assert code == 1 and "the service started before that. Reboot." in out
-    assert f"{machine.home}/.local/bin/beamfind restart\n" in older
+    assert f"{machine.home}/.local/bin/beamfind' restart\n" in older
+    # Not on the event loop, where a slow read would hold up a turn-off.
+    assert threads and threading.current_thread() not in threads
     assert not [name for name in opened if name.startswith(str(machine.dev))]
