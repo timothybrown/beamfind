@@ -463,6 +463,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
         bus.plug(5, "2-6", supply(), serial="A6"),
     ]
     bus.set_attribute("2-3", "manufacturer", "RIGOL TECHNOLOGIES")
+    bus.set_attribute("2-3", "product", "DP832 r0001")
     bus.dev.mkdir()
     for minor in range(6):
         (bus.dev / f"usbtmc{minor}").touch()
@@ -479,10 +480,12 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
             raise PermissionError(errno.EACCES, "Permission denied")
 
         bus.as_it_opens = closed
-        scanned = edited(await client.call_tool("bench_scan"))
+        result = await client.call_tool("bench_scan")
+        scanned, told = edited(result), text(result)
         *others, new = scanned["devices"]
         answers = await identify(client, "2-1", "2-2", "2-3", "2-4", "2-5")
     assert [d["note"] for d in others] == [answer["reason"] for answer in answers]
+    assert all(d["note"] in told for d in (*others[1:], new))
     assert [d["can_be_asked"] for d in others] == [False] * 5
     assert [d["can_open"] for d in others] == [True, True, True, False, True]
     assert new["can_be_asked"] and "can ask it who it is" in new["note"]
@@ -492,7 +495,7 @@ async def test_the_scan_says_what_identify_would_do(tmp_path, bus, monkeypatch):
     assert "2231A-30-3" in refused and "1.15-1.03" in refused
     assert "7000001" not in refused and "A2" not in refused
     assert "1ab1:0e11" in rigol and "RIGOL TECHNOLOGIES, DP832" in rigol
-    assert "R0001" not in rigol
+    assert "r0001" not in rigol.casefold()
     assert scanned["bench_file"].startswith("The bench file lists scope, supply")
     assert [len(sim.received) for sim in sims] == [0, 1, 0, 0, 0, 0]
 
