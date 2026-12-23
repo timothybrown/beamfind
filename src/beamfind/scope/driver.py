@@ -2271,7 +2271,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         call returns with the scope waiting for its trigger. Refused if the
         source is already triggering. READY must hold for half a second, so a
         source triggering more than about twice a second is refused. Take the
-        record with <instrument>_fetch. Until then, you can take screenshots with
+        record with <instrument>_fetch. You can turn the source of the
+        transient off again first. Until then, you can take screenshots with
         <instrument>_screenshot or cancel the arm with <instrument>_configure
         and {"run": false} alone. Other writes are refused. The arm lasts only as
         long as the session's lease on the scope."""
@@ -2445,8 +2446,13 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         before any I/O and keeps the arm pending. If the lab machine's disk
         has no room for the recording, the fetch leaves the scope waiting and
         the arm pending too. Otherwise, it stops the scope, restores its
-        trigger mode and ends the arm even on failure. Returns summaries and
-        previews, as <instrument>_capture does."""
+        trigger mode and ends the arm even on failure. If this session sent other
+        instruments anything since the arm, turn-offs included, the trigger must
+        have come after the first of it, or the fetch is refused. The record is
+        then still on the scope: use <instrument>_capture with
+        record="on_screen". A note names what was sent last before the trigger,
+        and anything too close to it to tell. Returns summaries and previews, as
+        <instrument>_capture does."""
         unit = self.unit.name
         # The timeout counts from here, before the prune and the queue.
         arrived = call.app.monotonic()
@@ -2454,8 +2460,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         if store is None:
             raise ToolError("the capture store is unavailable", unit=unit)
         session = call.authority.session
-        # The session's last stimulus elsewhere since the arm (Task 23).
-        stimulus: list[tuple[str, float, str] | None] = []
+        # What the session sent elsewhere since the arm (Task 23).
+        stimuli: list[tuple[str, float, str]] = []
 
         def check_arm(ctx: SequenceContext) -> None:
             arm = self._pending_arm
@@ -2467,7 +2473,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                 )
             # First, from one look: a call of the session's still running on
             # another unit may have sent its stimulus, unstamped yet.
-            running, last = self.services.stimulus_snapshot(
+            running, sent = self.services.stimulus_snapshot(
                 arm.session_key, unit, arm.armed_wall
             )
             if running:
@@ -2476,7 +2482,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     " The arm is still pending",
                     unit=unit,
                 )
-            stimulus.append(last)
+            stimuli.extend(sent)
             plan = dataclasses.replace(arm.plan, timeout_s=args.timeout_s)
             try:
                 seconds = plan.check_fetch(unit)
@@ -2529,7 +2535,7 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     stage,
                     refusal=lost,
                     arrived=arrived,
-                    stimulus=stimulus[-1],
+                    stimuli=stimuli,
                 )
             except (OSError, StoreRefused) as error:
                 raise ToolError(

@@ -120,10 +120,11 @@ async def test_arm_supply_on_fetch(bench):
 
 async def test_stray_trigger_before_supply_on_refused(bench):
     async with bench(supply=True) as r:
+        # Before the arm: sent after it, the configure would be a stimulus too.
+        await supply_call(r, "supply_configure", CH1)
         await armed(r)
         await poll(r)
-        await supply_call(r, "supply_configure", CH1)
-        # A stray trigger between the configure and the turn-on.
+        # A stray trigger between the arm and the turn-on.
         await seen_triggered(r)
         stray = trigger_wall(r)
         await poll(r, 4)

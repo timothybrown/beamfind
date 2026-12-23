@@ -416,7 +416,7 @@ async def test_a_due_timer_turns_off_a_leased_quarantined_generator_with_a_sessi
         for token in (owner.token, "observer"):
             assert app.stimulus_snapshot(token, "scope", 0) == (
                 [],
-                ("afg", sent, TIMER_LABEL),
+                [("afg", sent, TIMER_LABEL)],
             )
         assert app.leases.holds_lease("afg", owner.token)
         assert worker.state.snapshot["channels"]["CH1"] == {
@@ -610,7 +610,7 @@ async def test_a_failed_timer_open_retries_on_reconnect_without_a_false_stamp(
         assert book.pending_op("CH1") == "start"
         assert any("was due" in n for n in state.notices)
         assert any(app.drivers["afg"].panel_stop() in n for n in state.notices)
-        assert app.stimulus_snapshot(session.token, "scope", 0) == ([], None)
+        assert app.stimulus_snapshot(session.token, "scope", 0) == ([], [])
         sim.gone = False
         before = clock.boot()
         status = await client.call_tool("afg_status")
@@ -660,8 +660,8 @@ async def test_a_timer_stamps_only_a_possible_write(
         assert book.pending_op("CH1") == "start" and not worker.state.off_verified
         assert port.writes.count(off) == int(during_write)
         assert sim.output_on is not during_write
-        stimulus = ("afg", sent, TIMER_LABEL) if during_write else None
-        assert app.stimulus_snapshot("observer", "scope", 0) == ([], stimulus)
+        stimuli = [("afg", sent, TIMER_LABEL)] if during_write else []
+        assert app.stimulus_snapshot("observer", "scope", 0) == ([], stimuli)
 
 
 async def test_a_late_open_failure_does_not_delay_the_reconnected_timer(bench, clock):
@@ -933,14 +933,14 @@ async def test_a_scope_fetch_sees_a_timer_turn_off(bench, clock):
         arm = await client.call_tool("scope_arm", {"channels": ["CH4"]})
         assert not arm.is_error, text(arm)
         book = due(app, clock)
-        sent = clock.wall()
         await wait_for(lambda: book.pending_op("CH1") is None)
         await settle(app)
         scope.signals["CH4"] = LINE
         clock.sleep(1)
         fetch = await client.call_tool("scope_fetch")
         assert not fetch.is_error, text(fetch)
-        assert fetch.structured_content["stimulus"] == ["afg", sent, TIMER_LABEL]
+        [*_, note] = fetch.structured_content["notes"]
+        assert "inside that window" in note and f": {TIMER_LABEL} at " in note
 
 
 @pytest.mark.parametrize("route", ["afg_output_off", "bench_safe", "emergency"])
