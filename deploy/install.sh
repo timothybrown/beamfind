@@ -34,8 +34,6 @@ if ! uv=$(command -v uv); then
             "  $get https://astral.sh/uv/install.sh | sh" '' 'Then run this again:' '' "  $again" >&2
         exit 1
     fi
-    PATH="$PATH:$bin"
-    export PATH
 fi
 uv_dir=$(dirname "$uv")
 
@@ -43,7 +41,8 @@ mkdir -p "$base"
 (umask 077; : >> "$base/deploy.lock")
 exec 9>>"$base/deploy.lock"
 flock -x 9
-release=$(build_release HEAD)
+# Only the build looks for uv there: the check at the end must see the shell's own PATH.
+release=$(PATH="$PATH:$bin"; build_release HEAD)
 update=
 
 if links_to "$current" "$release"; then

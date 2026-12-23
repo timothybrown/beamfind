@@ -137,6 +137,7 @@ fi
 if [ "${0##*/}" = beamfind ] && [ "${1:-}" = doctor ]; then
     printf 'the check\n'
     if ( : >&9 ) 2>/dev/null; then printf 'has the lock descriptor\n'; fi
+    case ":$PATH:" in *":$HOME/.local/bin:"*) printf 'has another PATH\n' ;; esac
     "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock" || printf 'ran under the lock\n'
     exit "${TEST_DOCTOR_EXIT:-0}"
 fi
@@ -913,6 +914,8 @@ def test_install_without_uv_stops_and_says_so(sandbox):
     (sandbox.stubs / "uv").rename(sandbox.bin / "uv")
     done = sandbox.install(PATH=f"{sandbox.stubs}{os.pathsep}{os.defpath}")
     assert done.returncode == 0, done.stderr
+    # The check has the shell's own PATH, so it knows which commands need theirs.
+    assert done.stdout.endswith(CHECKED)
 
 
 def test_new_release_reports_invalid_bench_without_completing(sandbox):
