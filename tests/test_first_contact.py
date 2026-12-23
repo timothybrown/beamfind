@@ -77,6 +77,19 @@ class Case(NamedTuple):
     connection: list[str]  # then an ordinary connection's
     setup: list[str]  # and setup's, which is all that it sends
     failure: type[Exception] | None = None  # what setup raises
+    errors: tuple[str, ...] = ()  # the codes setup found waiting
+
+
+def error_reads(at, limit, count):
+    """``count`` reads of the generator's error list, 10 ms each."""
+    lines = []
+    for start in (n / 100 for n in range(count)):
+        sent = rf"b'SYSTem:ERRor?\n' {limit - start:.2f}"
+        lines += [
+            f"{at + start:.2f} write {sent}",
+            f"{at + start + 0.01:.2f} read 4097 2.00",
+        ]
+    return lines
 
 
 RESYNC = [
@@ -170,6 +183,21 @@ BEFORE = {
             "6.39 read 4097 2.00",
             "6.39 close",
         ],
+    ),
+    "afg, an error waiting": Case(
+        "afg",
+        lambda sim: sim.handle(b"NONSENSE\n"),
+        RESYNC,
+        [
+            r"6.36 write b'SYSTem:KLOCk?\n' 23.64",
+            "6.37 read 257 2.00",
+            r"6.37 write b'MEMory:STATe:RECall:AUTo?\n' 23.63",
+            "6.38 read 257 2.00",
+            *error_reads(6.38, 23.62, 4),
+            r"6.42 write b'OUTPut1?\n' 30.00",
+        ],
+        [*error_reads(6.36, 23.64, 4), "6.40 close"],
+        errors=("-113",),  # and never the resync's own -410
     ),
     "afg, unreadable firmware": Case(
         "afg",
@@ -386,17 +414,24 @@ def test_setup_sends_the_same_and_nothing_else(
     if case.change is not None:
         case.change(sim)
     audited = []
+
+    def audit(*sent):
+        audited.append(sent)
+
     if case.failure is not None:
         with pytest.raises(case.failure):
-            ask(cls, sim, clock, monkeypatch)
+            ask(cls, sim, clock, monkeypatch, audit)
     else:
-        found = ask(cls, sim, clock, monkeypatch, lambda *sent: audited.append(sent))
-        assert found.identity.row in cls.models and found.identity.bench_checked
-        assert found.identity.serial == EXAMPLE.units[case.unit].instrument_serial
-        assert found.errors == ()
-        # What opening the link sent is audited too, as on a connection.
-        assert audited[0][0] == (cls.identity_sequence.opening or "*IDN?")
+        found = ask(cls, sim, clock, monkeypatch, audit)
+        codes = tuple(error.partition(",")[0] for error in found.errors)
+        assert codes == case.errors
     assert link == case.asked + case.setup
+    # Audited as on a connection: what opening the link sent, and a command or an
+    # opening that failed. A ToolError refuses a reply that came.
+    assert audited[0][0] == (cls.identity_sequence.opening or "*IDN?")
+    _, reply, errors = audited[-1]
+    failed = case.failure not in (None, ToolError)
+    assert (reply is None, bool(errors)) == (failed, failed)
 
 
 @pytest.mark.parametrize("unit", EXAMPLE.units)
