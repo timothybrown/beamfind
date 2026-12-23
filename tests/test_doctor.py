@@ -308,7 +308,12 @@ GAPS = {
     "testgear": (
         shared,
         0,
-        ["through the group testgear", "It can reset", "Claude Code 2.1.346"],
+        [
+            "through the group testgear",
+            "It can reset",
+            "Claude Code 2.1.346",
+            "isn't listed is switched off",
+        ],
         ["udev-rule"],
     ),
     "a cable for the bench": (
@@ -344,7 +349,11 @@ GAPS = {
     "a cable of another kind": (
         lambda m: m.cable(serial="OTHER"),
         0,
-        ["may be anything", chain("--cable ttyUSB0 ", MINE), "can't see one"],
+        [
+            "may be anything",
+            chain("--cable ttyUSB0 ", MINE),
+            "isn't listed is switched off",
+        ],
         ["Serial:"],
     ),
     "not loaded": (lambda m: m.no_node(dep=f"{MODULE}.zst: a.ko"), 1, [MODPROBE], []),

@@ -635,11 +635,9 @@ def access_lines(report: Report, answer: dict, share: Path) -> None:
         usb = len(gaps) > len(cables)
         before, commands, after = _way_in(answer, usb, cables, share)
         report.paste(*commands, before=before, after=after)
-    if not answer["instruments"]:
-        report.note(
-            "No supported USB instrument was found. This check can't see one that's"
-            " switched off or unplugged."
-        )
+    report.note(
+        "An instrument that isn't listed is switched off, unplugged or not supported."
+    )
     if answer["not_set_up"]:
         report.note(answer["not_set_up"])
 
