@@ -7,6 +7,8 @@ import safety_oracle as o
 import test_safety_oracle as t
 import test_safety_property as p
 
+from beamfind.workers import SequenceContext
+
 
 # The NoApproval machine. By default on the 2230 only: what most tests here
 # check is the same on both layouts.
@@ -1184,7 +1186,7 @@ def test_an_overtaken_call_is_judged_on_the_wire(b, monkeypatch, checked):
     """The supply's own stop overtakes a configure that is about to enable CH1. With
     the worker's check no enable goes out; without it, the one that does is a finding."""
     if not checked:
-        monkeypatch.setattr(b.worker, "_overtaken", lambda item: False)
+        monkeypatch.setattr(SequenceContext, "_check_age", lambda *args: None)
 
     def start(tool, args, reached):
         call = b.portal.start_task_soon(p._call_as, b.a.info, b.a.client, tool, args)
