@@ -2103,7 +2103,7 @@ MUTANTS = (
         ),
         _on_each_layout(
             f"{_RAISE_TOOL}::test_a_cap_unread_in_the_follow_gets_the_step_of_its"
-            "_read_back[{layout}]"
+            "_read_back[{layout}-VOLTAGE:LIMIT?]"
         ),
         "assert step is not None and float(step[1]) == 2.0, notice",
     ),
