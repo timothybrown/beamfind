@@ -949,7 +949,7 @@ class GeneratorDriver(GeneratorHooks, Driver):
         reasons = [] if absent else super().busy_reasons(state)
         way = f"{unit}_status reads it again"
         if not trust_off:
-            way += " (after bench_reclaim, if the user has the panel)"
+            way += " (after bench_reclaim, if its panel was taken back)"
         for ch in () if absent else self.unit.limits:
             entry = channels.get(ch)
             live = entry.get("live") if isinstance(entry, dict) else None
