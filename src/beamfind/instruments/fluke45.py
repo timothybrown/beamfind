@@ -216,9 +216,6 @@ STREAM_STEPS = (
     "turn the meter's print-only mode off at its panel (its RS-232 setup; PRINT 0"
     " in its own mode), then try again"
 )
-MENU_STEPS = (
-    "the panel may be in a menu, which drops command lines: close it and try again"
-)
 GONE_STEPS = (
     "if a panel menu is open, close it; check the meter is switched on (its power"
     " switch); check its RS-232 settings (baud, data bits, parity, stop bits, flow"
@@ -364,6 +361,7 @@ class Fluke45Family(MeterDriver):
         # Wrote in it, and ``remembered`` not read back since: until it is, a
         # difference can't be ruled out (``_compare`` fails closed).
         self._unread: SequenceContext | None = None
+        self._lost_one = False  # an answer was lost since the last REMS
         self._stream_stopped = False  # PRINT 0 answered: readings can be told apart
         self._setup_due = True  # the stream is still to be stopped on this link
         self._power_on_pending = False  # bit 7 seen, its meaning still to come
@@ -1329,6 +1327,7 @@ class Fluke45Family(MeterDriver):
         with ctx.framing():
             ctx.send("remote")
         self._entered = ctx
+        self._lost_one = False
 
     def direct_snapshot(self, ctx: SequenceContext, parsed: ParsedCommand) -> dict:
         """The direct set's first hook: its comparison, with REMS unless it is
@@ -1390,10 +1389,12 @@ class Fluke45Family(MeterDriver):
     def recover(self, ctx: SequenceContext, error: AmbiguousIO) -> Health:
         """The one recovery attempt after ambiguous I/O: Ctrl-C, then ``*IDN?``,
         through the worker's identity check. The command that met it is never sent
-        again, and what was remembered is kept. While a session held the meter in
-        remote before this call, it counts as a takeover; when recovery fails,
-        also while one holds it now. Both answered: OK, the result says the
-        panel may be in a menu, and the next sequence stops the stream again.
+        again, and what was remembered is kept. Both answered: OK, and the next
+        sequence stops the stream again. An open panel menu drops every command
+        line but not Ctrl-C (bench 2026-12-13), so ``*IDN?`` answering says that no
+        menu is open now: one lost answer leaves a session's hold as it is
+        (``_answer_lost``). When recovery fails, it counts as a takeover if a
+        session held the meter in remote before this call, or holds it now.
         Anything else raises DeviceGone, naming the panel menu, the
         power switch and the RS-232 settings: the meter is then absent, and the
         next call opens it again. It raises nothing else and never quarantines or
@@ -1425,13 +1426,14 @@ class Fluke45Family(MeterDriver):
             # A meter held in remote that drops lines (a menu the user opened
             # after taking the panel back) counts as a takeover here too.
             with contextlib.suppress(Exception):
-                self._held_line_dropped(ctx, now=True)
+                self._held_line_dropped(ctx, "as an open panel menu does", now=True)
             raise gone from e
         ctx.note(
             f"{unit} lost the answer to {error.command or 'a command'}, which wasn't"
-            f" sent again; Ctrl-C and *IDN? then answered: {MENU_STEPS}"
+            " sent again. Ctrl-C and *IDN? then answered, so no panel menu is open"
+            " now; an open one drops command lines"
         )
-        self._held_line_dropped(ctx)
+        self._answer_lost(ctx)
         # The panel may have turned the stream on meanwhile: stop it again first.
         transport = ctx.transport
         restart = getattr(transport, "start_stream_filter", None)
@@ -1441,7 +1443,24 @@ class Fluke45Family(MeterDriver):
         self._setup_due = True
         return Health.OK
 
-    def _held_line_dropped(self, ctx: SequenceContext, *, now: bool = False) -> None:
+    def _answer_lost(self, ctx: SequenceContext) -> None:
+        """An answer lost with the link in step again. The first one in a hold
+        changes nothing: the next change compares every setting before it writes,
+        as always. Two are a takeover, as someone opening and closing menus loses
+        more than one. So is one lost while a change of Beamfind's wasn't read back
+        yet: what the panel changed since couldn't be told from it."""
+        if self._unread is not None:
+            why = "before its last change was read back"
+        elif self._lost_one:
+            why = "and not for the first time, as opening panel menus does"
+        else:
+            self._lost_one = True
+            return
+        self._held_line_dropped(ctx, why)
+
+    def _held_line_dropped(
+        self, ctx: SequenceContext, why: str, *, now: bool = False
+    ) -> None:
         """A takeover (remote unknown) when a session held the meter in remote
         before this call (or, with ``now``, holds it now, as this call's own
         change may have left it) and it isn't taken back already."""
@@ -1449,7 +1468,7 @@ class Fluke45Family(MeterDriver):
         if held and ctx.remote_hold() != "taken_back":
             ctx.report_takeover(
                 f"{self.unit.name} dropped a line while a session held it in"
-                " remote, as an open panel menu does",
+                f" remote, {why}",
                 remote="unknown",
             )
 

@@ -2887,6 +2887,26 @@ MUTANTS = (
         'assert failed and "ADC" not in sent, (said, sent)',
     ),
     Mutant(
+        "METER_LOST_ANSWER_FORGETS",
+        "after a lost answer the meter's next change goes without a comparison, so a"
+        " setting changed at the panel isn't noticed",
+        None,
+        (
+            (
+                _FLUKE45,
+                "            self._lost_one = True\n",
+                "            self._lost_one = True\n            self.forget()\n",
+            ),
+        ),
+        (
+            (
+                f"{_FLUKE45_TESTS}::test_conformance[a_lost_prompt_recovers_once_and_"
+                "names_the_menu]"
+            ),
+        ),
+        'assert panel.other_setting not in rig.since(count), "not compared first"',
+    ),
+    Mutant(
         "METER_FLUKE45_RANGE",
         "a range change in current on the Fluke 45 profile goes unmarked",
         None,

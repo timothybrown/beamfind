@@ -115,6 +115,7 @@ PANEL = Panel(
     open_menu=lambda sim: sim.open_menu(),
     close_menu=lambda sim: sim.close_menu(),
     drop_line=lambda sim: sim.next_line("ignore"),
+    press_modifier=lambda sim: sim.turn("modifier", "HOLD"),
     switch_off=lambda sim: sim.mute(True),
     switch_on=lambda sim: sim.mute(False),
     setting="TRIGGER 1",
