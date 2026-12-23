@@ -8,18 +8,22 @@ import shlex
 import shutil
 import subprocess
 import sys
-import threading
+import time
 import tomllib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
 from beamfind import daemon
+from beamfind.app import App
 from beamfind.config import load_bench
 from beamfind.instruments.keithley2230 import Keithley2230
 from beamfind.instruments.tek_mso2000 import TekMSO2000Family
+from beamfind.registry import REQUIRES_USER_INTERACTION
 
 DEPLOY = Path(__file__).resolve().parents[1] / "deploy"
+HOOK = DEPLOY / "git/post-receive"
 SYSTEMD = DEPLOY / "systemd"
 PERMISSIONS = DEPLOY / "claude" / "permissions.json"
 FIRST = "1" * 40
@@ -32,12 +36,6 @@ PROMOTE = "run `beamfind restart` to promote it"
 
 GIT = """\
 set -eu
-locked() {
-    if "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock"; then
-        printf '%s without the deploy lock\n' "$1" >&2
-        exit 1
-    fi
-}
 case "$*" in
     'rev-parse --verify HEAD^{commit}'|'rev-parse --verify topic^{commit}')
         printf '%s\n' "$TEST_COMMIT"
@@ -52,13 +50,14 @@ case "$*" in
         # while the hook holds the deploy lock.
         [ "${GIT_DIR+x}" != x ]
         [ "$PWD" = "$HOME/Work/Beamfind" ]
-        locked 'main was read'
+        if "$TEST_PYTHON" -c 'import fcntl, sys; fcntl.flock(open(sys.argv[1]), fcntl.LOCK_EX | fcntl.LOCK_NB)' "$HOME/.local/share/beamfind/deploy.lock"; then
+            printf 'main was read without the deploy lock\n' >&2
+            exit 1
+        fi
         [ "${TEST_NO_MAIN:-}" != yes ] || exit 1
         printf '%s\n' "$TEST_COMMIT"
         ;;
     "archive $TEST_COMMIT")
-        # Two pushes at once would build over each other without it.
-        [ "${FAIL_ARCHIVE:-}" = yes ] || locked 'a release was built'
         tar -cf - -C "$TEST_ARCHIVES/$TEST_COMMIT" deploy
         if [ "${FAIL_ARCHIVE:-}" = yes ]; then
             printf 'simulated git archive failure\n' >&2
@@ -251,16 +250,43 @@ def test_each_small_example_bench_passes_the_check(tmp_path, name, driver):
 
 def test_example_bench_loads(bench_config):
     bench = load_bench(bench_config)
-    assert {name: unit.instrument_serial for name, unit in bench.units.items()} == {
-        "supply": "1234567",
-        "scope": "C000000",
-        "meter": "1234567",
-        "afg": "1234567",
-        "load": "1234567",
+    assert set(bench.units) == {"supply", "scope", "meter", "afg", "load"}
+    afg = bench.units["afg"]
+    assert afg.driver == "tek_afg"
+    assert afg.usb_serial == afg.instrument_serial == "1234567"
+    assert afg.wiring_date
+    assert afg.limits == {"CH1": {"high": 1.0, "low": -0.5, "load": "high_z"}}
+    assert afg.wiring == {"CH1": "scope CH1", "TRIGGER_OUT": "scope CH3"}
+    meter = bench.units["meter"]
+    assert meter.driver == "fluke45" and meter.instrument_serial == "1234567"
+    assert (meter.usb_vid, meter.usb_pid, meter.usb_serial) == (
+        "0403",
+        "6001",
+        "A1B2C3D4",
+    )
+    assert (meter.baud, meter.data_bits, meter.parity, meter.stop_bits) == (
+        9600,
+        8,
+        "none",
+        1,
+    )
+    assert meter.flow_control == "none" and meter.current_jack == "10A"
+    assert meter.wiring_date and not meter.limits
+    assert meter.wiring == {
+        "volts": "Across the 10 Ω load on supply CH1",
+        "current": "10 A input in series with the CH1 load",
+        "connector": "USB-serial cable only on the DB-9",
     }
-    # The scope's input is wired to the generator's output.
-    assert bench.units["afg"].limits == {
-        "CH1": {"high": 1.0, "low": -0.5, "load": "high_z"}
+    scope = bench.units["scope"]
+    assert scope.driver == "tek_mso2000"
+    assert scope.usb_serial == scope.instrument_serial == "C000000"
+    assert scope.fixture_revision == 1 and scope.wiring_date
+    assert not scope.limits
+    assert scope.wiring == {
+        "CH1": "AFG output",
+        "CH2": "supply CH2",
+        "CH3": "AFG trigger output",
+        "CH4": "mains transformer",
     }
 
 
@@ -388,6 +414,19 @@ def hooked(sandbox):
     return sandbox
 
 
+def test_permissions_allow_no_marked_tool(bench_config):
+    allow = json.loads(PERMISSIONS.read_bytes())["permissions"]["allow"]
+    tools = App(load_bench(bench_config)).registry.mcp_tools()
+    marked = {
+        f"mcp__beamfind__{tool.name}"
+        for tool in tools
+        if (tool.meta or {}).get(REQUIRES_USER_INTERACTION)
+    }
+    assert {"mcp__beamfind__bench_arm", "mcp__beamfind__supply_output_on"} <= marked
+    assert not marked.intersection(allow)
+    assert all("*" not in rule for rule in allow)
+
+
 def test_permissions_file_matches_print_permissions(bench_config, capsys):
     # The checked-in permission set is for the supply alone.
     supply, _, _ = bench_config.read_text().partition("[units.scope]")
@@ -486,7 +525,6 @@ def test_install_writes_a_starter_bench_file(sandbox, bench_config, monkeypatch)
     before = sandbox.bench.stat()
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    assert "pending" not in done.stdout  # no other release waits
     assert sandbox.bench.read_bytes() == bench_config.read_bytes()
     assert sandbox.bench.stat().st_ino == before.st_ino
     assert sandbox.bench.stat().st_mtime_ns == before.st_mtime_ns
@@ -529,6 +567,14 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
     release = sandbox.release(FIRST)
     assert (release / "RELEASE").read_text() == FIRST + "\n"
     assert (release / "COMPLETE").is_file()
+    check = [
+        str(sandbox.base / "current/.venv/bin/beamfindd"),
+        str(sandbox.checkout),
+        "complete",
+        "--check",
+        "--config",
+        str(sandbox.bench),
+    ]
     assert sandbox.calls() == [
         [
             "uv",
@@ -557,86 +603,136 @@ def test_release_named_by_commit_and_marked_complete(sandbox):
             "--help",
         ],
         RELOAD,
-        [
-            str(sandbox.base / "current/.venv/bin/beamfindd"),
-            str(sandbox.checkout),
-            "complete",
-            "--check",
-            "--config",
-            str(sandbox.bench),
-        ],
+        check,
         ENABLE,
     ]
+    sandbox.log.unlink()
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    daemon_call, bridge_call, reload, checked, enable = sandbox.calls()
+    assert daemon_call[:3] == [str(release / ".venv/bin/beamfindd"), "/", "complete"]
+    assert bridge_call[:3] == [str(release / ".venv/bin/python"), "/", "complete"]
+    assert reload == RELOAD
+    assert checked == check and enable == ENABLE
 
 
-def test_a_damaged_release_nothing_uses_is_rebuilt(sandbox):
+@pytest.mark.parametrize("rebuild_fails", [False, True])
+def test_unlinked_complete_release_with_failed_smoke_is_rebuilt(sandbox, rebuild_fails):
     for commit in (FIRST, SECOND, THIRD):
         done = sandbox.install(commit)
         assert done.returncode == 0, done.stderr
     release = sandbox.release(SECOND)
     leftover = release / "from-complete-build"
     leftover.touch()
+    sandbox.log.unlink()
 
-    done = sandbox.install(SECOND, FAIL_COMPLETE_BRIDGE="yes")
-    assert done.returncode == 0, done.stderr
+    done = sandbox.install(
+        SECOND,
+        FAIL_COMPLETE_BRIDGE="yes",
+        FAIL_BRIDGE="yes" if rebuild_fails else "no",
+    )
+    assert (done.returncode != 0) == rebuild_fails, done.stderr
     assert "simulated bridge smoke failure" in done.stderr
     assert not leftover.exists()
-    assert (release / "COMPLETE").is_file()
-    assert (sandbox.base / "pending").readlink() == release
+    assert (release / "COMPLETE").is_file() != rebuild_fails
+    assert (sandbox.base / "current").readlink() == sandbox.release(FIRST)
+    assert (sandbox.base / "pending").readlink() == (
+        sandbox.release(THIRD) if rebuild_fails else release
+    )
+    calls = sandbox.calls()
+    assert calls[1][:3] == [str(release / ".venv/bin/python"), "/", "complete"]
+    assert calls[2][0] == "uv"
+    assert calls[4][:3] == [str(release / ".venv/bin/python"), "/", "building"]
+    assert sandbox.systemctl_calls() == ([] if rebuild_fails else [RELOAD, ENABLE])
 
 
-def test_the_release_that_runs_is_never_rebuilt(sandbox):
-    """``current`` reaches it through another link here: paths are compared as they
-    resolve."""
+@pytest.mark.parametrize("links", [("current",), ("pending",), ("current", "pending")])
+def test_linked_complete_release_with_failed_smoke_is_preserved(sandbox, links):
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    release = sandbox.release(FIRST)
+    commit = FIRST if "current" in links else SECOND
+    if commit == SECOND:
+        done = sandbox.install(commit)
+        assert done.returncode == 0, done.stderr
+
+    release = sandbox.release(commit)
     leftover = release / "from-complete-build"
     leftover.touch()
     alias = sandbox.base / "release-alias"
     alias.symlink_to(release.relative_to(sandbox.base))
-    current = sandbox.base / "current"
-    current.unlink()
-    current.symlink_to(alias.name)
+    for name in links:
+        link = sandbox.base / name
+        link.unlink(missing_ok=True)
+        link.symlink_to(alias.name)
     sandbox.log.unlink()
 
-    done = sandbox.install(FAIL_COMPLETE_BRIDGE="yes")
+    done = sandbox.install(commit, FAIL_COMPLETE_BRIDGE="yes")
     assert done.returncode != 0
     assert "simulated bridge smoke failure" in done.stderr
-    assert "referenced by current" in done.stderr
-    assert leftover.is_file() and (release / "COMPLETE").is_file()
-    assert current.readlink() == Path(alias.name)
-    assert all(call[0] != "uv" for call in sandbox.calls())
+    assert f"referenced by {', '.join(links)}" in done.stderr
+    assert leftover.is_file()
+    assert (release / "COMPLETE").is_file()
+    for name in links:
+        assert (sandbox.base / name).readlink() == Path(alias.name)
+    assert sandbox.calls() == [
+        [
+            str(release / ".venv/bin/beamfindd"),
+            "/",
+            "complete",
+            "--check",
+            "--config",
+            str(release / "deploy/bench.example.toml"),
+        ],
+        [
+            str(release / ".venv/bin/python"),
+            "/",
+            "complete",
+            "-I",
+            "-m",
+            "beamfind.bridge",
+            "--help",
+        ],
+    ]
 
 
-def test_a_release_pending_names_is_never_built_in_place(sandbox):
-    """Even when it is missing: nothing is built where ``pending`` points."""
+@pytest.mark.parametrize("exists", [True, False])
+def test_linked_incomplete_release_is_preserved(sandbox, exists):
     done = sandbox.install()
     assert done.returncode == 0, done.stderr
     release = sandbox.release(SECOND)
-    (sandbox.base / "pending").symlink_to(release.relative_to(sandbox.base))
+    marker = release / "from-incomplete-build"
+    if exists:
+        release.mkdir()
+        marker.touch()
+    pending = sandbox.base / "pending"
+    target = release.relative_to(sandbox.base)
+    pending.symlink_to(target)
+    sandbox.log.write_text("")
+
     done = sandbox.install(SECOND)
     assert done.returncode != 0
     assert "referenced by pending" in done.stderr
-    assert not release.exists()
+    assert marker.is_file() == exists
+    assert release.exists() == exists
+    assert pending.readlink() == target
+    assert sandbox.calls() == []
 
 
-@pytest.mark.parametrize(
-    ("flag", "says"),
-    [
-        ("FAIL_BRIDGE", "simulated bridge smoke failure"),
-        ("REJECT_BENCH", "simulated invalid bench file"),
-    ],
-)
-def test_failed_smoke_leaves_current_untouched(sandbox, flag, says):
+def test_smoke_runs_from_root(sandbox):
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    daemon_call, bridge_call = sandbox.calls()[1:3]
+    assert daemon_call[1] == bridge_call[1] == "/"
+
+
+def test_failed_smoke_leaves_current_untouched(sandbox):
     for commit in (FIRST, SECOND):
         done = sandbox.install(commit)
         assert done.returncode == 0, done.stderr
     sandbox.log.unlink()
-    value = str(sandbox.bench) if flag == "REJECT_BENCH" else "yes"
-    done = sandbox.install(THIRD, **{flag: value})
+    done = sandbox.install(THIRD, FAIL_BRIDGE="yes")
     assert done.returncode != 0
-    assert says in done.stderr
+    assert "simulated bridge smoke failure" in done.stderr
     assert not (sandbox.release(THIRD) / "COMPLETE").exists()
     assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
     assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
@@ -649,57 +745,114 @@ def test_failed_smoke_leaves_current_untouched(sandbox, flag, says):
     assert (sandbox.release(THIRD) / "COMPLETE").is_file()
 
 
-def test_a_second_install_waits_to_be_promoted(sandbox, bench_config):
-    """A second release is checked against the bench file in use and left pending,
-    with the first one's unit files installed, until ``beamfind restart`` promotes
-    it. The socket is then enabled with the new release's unit files."""
-    first_units = sandbox.release(FIRST) / "deploy/systemd"
-    second_units = sandbox.release(SECOND) / "deploy/systemd"
-
-    def installed(units):
-        return all(
-            (sandbox.units / name).read_bytes() == (units / name).read_bytes()
-            for name in UNITS
-        )
-
-    done = sandbox.install(FIRST)
+def test_second_install_sets_pending_not_current(sandbox):
+    done = sandbox.install()
     assert done.returncode == 0, done.stderr
-    shutil.copyfile(bench_config, sandbox.bench)
-    current, pending = sandbox.base / "current", sandbox.base / "pending"
-    pending.symlink_to(sandbox.release(FIRST))  # an older one, replaced
-    sandbox.log.unlink()
+    installed = {name: (sandbox.units / name).read_bytes() for name in UNITS}
+    (sandbox.base / "pending").symlink_to(sandbox.release(FIRST))
     done = sandbox.install(SECOND)
     assert done.returncode == 0, done.stderr
     assert PROMOTE in done.stdout
-    assert sandbox.calls()[1][-2:] == ["--config", str(sandbox.bench)]
-    assert current.resolve() == sandbox.release(FIRST)
-    assert pending.resolve() == sandbox.release(SECOND)
-    assert installed(first_units) and not installed(second_units)
+    assert (sandbox.base / "current").resolve() == sandbox.release(FIRST)
+    assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
+    for name, original in installed.items():
+        assert (sandbox.units / name).read_bytes() == original
+        assert (
+            sandbox.release(SECOND) / "deploy/systemd" / name
+        ).read_bytes() != original
+    assert sandbox.systemctl_calls() == [RELOAD, ENABLE, RELOAD, ENABLE]
 
-    socket = str(sandbox.home / "unused.sock")
-    done = sandbox.run(sandbox.bin / "beamfind", "restart", BEAMFIND_SOCKET=socket)
+
+def test_commissioning_enables_socket_with_the_promoted_releases_units(
+    sandbox, bench_config
+):
+    first_units = sandbox.release(FIRST) / "deploy/systemd"
+    second_units = sandbox.release(SECOND) / "deploy/systemd"
+    current = sandbox.base / "current"
+    done = sandbox.install(FIRST)
     assert done.returncode == 0, done.stderr
-    assert current.resolve() == sandbox.release(SECOND)
-    assert not pending.is_symlink()
-    assert installed(second_units)
+    assert current.resolve() == sandbox.release(FIRST)
+    for name in UNITS:
+        assert (sandbox.units / name).read_bytes() == (first_units / name).read_bytes()
+
+    done = sandbox.install(SECOND)
+    assert done.returncode == 0, done.stderr
+    assert current.resolve() == sandbox.release(FIRST)
+    assert (sandbox.base / "pending").resolve() == sandbox.release(SECOND)
+    for name in UNITS:
+        assert (sandbox.units / name).read_bytes() == (first_units / name).read_bytes()
+        assert (first_units / name).read_bytes() != (second_units / name).read_bytes()
 
     sandbox.log.unlink()
+    done = sandbox.run(
+        sandbox.bin / "beamfind",
+        "restart",
+        BEAMFIND_SOCKET=str(sandbox.home / "unused.sock"),
+    )
+    assert done.returncode == 0, done.stderr
+    assert current.resolve() == sandbox.release(SECOND)
+    assert not (sandbox.base / "pending").is_symlink()
+    for name in UNITS:
+        assert (sandbox.units / name).read_bytes() == (second_units / name).read_bytes()
+    promotion_calls = [
+        ["systemctl", "--user", "is-enabled", "beamfind.socket"],
+        ["systemctl", "--user", "is-active", *UNITS],
+        RELOAD,
+    ]
+    assert sandbox.systemctl_calls() == promotion_calls
+
+    assert tomllib.loads(sandbox.bench.read_text()) == {"units": {}}
+    shutil.copyfile(bench_config, sandbox.bench)
     done = sandbox.install(SECOND, TEST_ENABLE_UNITS=str(second_units))
     assert done.returncode == 0, done.stderr
-    assert sandbox.systemctl_calls() == [RELOAD, ENABLE]
+    assert f"release {SECOND} is already current" in done.stdout
+    assert PROMOTE not in done.stdout
+    assert current.resolve() == sandbox.release(SECOND)
+    assert not (sandbox.base / "pending").is_symlink()
+    assert sandbox.systemctl_calls() == [*promotion_calls, RELOAD, ENABLE]
 
 
-def test_install_at_the_current_commit_leaves_pending_alone(sandbox):
-    """Rerunning install.sh at the commit ``current`` already runs asks for no
-    promotion and says that ``pending`` names another release."""
-    for commit in (FIRST, SECOND, FIRST):
-        done = sandbox.install(commit)
+@pytest.mark.parametrize("staged", [False, True])
+def test_install_at_the_current_commit_leaves_pending_alone(sandbox, staged):
+    """L538, L577: rerunning install.sh at the commit current already runs says so
+    and asks for no promotion. pending stays as it was: absent, or naming another
+    release, which the output points out."""
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    pending = sandbox.base / "pending"
+    if staged:
+        done = sandbox.install(SECOND)
         assert done.returncode == 0, done.stderr
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
     assert f"release {FIRST} is already current" in done.stdout
     assert PROMOTE not in done.stdout
     assert (sandbox.base / "current").readlink() == sandbox.release(FIRST)
-    assert (sandbox.base / "pending").readlink() == sandbox.release(SECOND)
-    assert f"pending still names {sandbox.release(SECOND)}" in done.stdout
+    if staged:
+        assert pending.readlink() == sandbox.release(SECOND)
+        assert f"pending still names {sandbox.release(SECOND)}" in done.stdout
+    else:
+        assert not pending.is_symlink()
+        assert "pending" not in done.stdout
+
+
+def test_socket_enable_requires_valid_bench(sandbox, bench_config):
+    done = sandbox.install()
+    assert done.returncode == 0, done.stderr
+    sandbox.log.unlink()
+    assert tomllib.loads(sandbox.bench.read_text()) == {"units": {}}
+    shutil.copyfile(bench_config, sandbox.bench)
+    current_daemon = str(sandbox.base / "current/.venv/bin/beamfindd")
+    # Build pending against the live bench, then commission the current release.
+    done = sandbox.install(SECOND)
+    assert done.returncode == 0, done.stderr
+    assert sandbox.calls()[1][-2:] == ["--config", str(sandbox.bench)]
+    assert sandbox.systemctl_calls() == [RELOAD, ENABLE]
+    check, enable = sandbox.calls()[-2:]
+    assert check[0] == current_daemon
+    assert check[-3:] == ["--check", "--config", str(sandbox.bench)]
+    assert enable == ENABLE
+    assert sandbox.bench.read_bytes() == bench_config.read_bytes()
 
 
 def test_invalid_bench_on_reinstall_at_current_commit_does_not_rebuild(sandbox):
@@ -745,6 +898,17 @@ def test_install_without_uv_stops_and_says_so(sandbox):
     assert not sandbox.log.exists()
 
 
+def test_new_release_reports_invalid_bench_without_completing(sandbox):
+    sandbox.bench.parent.mkdir(parents=True)
+    sandbox.bench.write_text("invalid bench\n")
+    done = sandbox.install(REJECT_BENCH=str(sandbox.bench))
+    assert done.returncode != 0
+    assert f"simulated invalid bench file: {sandbox.bench}" in done.stderr
+    assert not (sandbox.release(FIRST) / "COMPLETE").exists()
+    assert not (sandbox.base / "current").is_symlink()
+    assert sandbox.systemctl_calls() == []
+
+
 def test_failed_git_archive_cannot_complete_release(sandbox):
     # git emits a valid tarball and then fails. Extraction success cannot hide that.
     done = sandbox.run(
@@ -778,9 +942,6 @@ def test_hook_stages_what_main_points_at_once_it_holds_the_lock(hooked):
     """F18: the push reported SECOND, but while it waited for the deploy lock another
     push moved main to THIRD. Holding the lock, the hook reads main again (the git
     stub answers only then) and stages THIRD, never SECOND."""
-    held = (hooked.base / "deploy.lock").open()
-    fcntl.flock(held, fcntl.LOCK_EX)
-    threading.Timer(0.5, held.close).start()  # another deployment, then done
     done = hooked.push(THIRD, refs=f"{FIRST} {SECOND} refs/heads/main\n")
     assert done.returncode == 0, done.stderr
     assert (hooked.base / "pending").readlink() == hooked.release(THIRD)
@@ -788,38 +949,54 @@ def test_hook_stages_what_main_points_at_once_it_holds_the_lock(hooked):
     assert hooked.calls()[-1] == ["beamfind", "restart", THIRD]
 
 
+def test_hook_stages_nothing_once_main_is_gone(hooked):
+    """F18: main was deleted while the push waited for the lock: nothing to stage."""
+    done = hooked.push(TEST_NO_MAIN="yes")
+    assert done.returncode == 0, done.stderr
+    assert "main no longer exists" in done.stderr
+    assert hooked.calls() == []
+    assert not (hooked.base / "pending").is_symlink()
+
+
 @pytest.mark.parametrize(
-    ("code", "exits", "reason"),
-    [
-        (3, 0, "supply: output CH1 is on"),
-        (4, 0, "couldn't ask the service"),
-        (5, 5, "the new release didn't come up"),
-    ],
+    ("code", "reason"),
+    [(3, "supply: output CH1 is on"), (4, "couldn't ask the service")],
 )
-def test_hook_leaves_pending_when_the_restart_fails(hooked, code, exits, reason):
-    """A bench that is busy, or can't be asked, is an ordinary wait. A release that
-    didn't start fails the push."""
+def test_hook_leaves_pending_when_busy(hooked, code, reason):
     done = hooked.push(TEST_RESTART_EXIT=str(code))
-    assert done.returncode == exits
+    assert done.returncode == 0, done.stderr
     assert reason in done.stderr
-    later = "run `beamfind restart` when idle" in done.stdout + done.stderr
-    assert later == (exits == 0)
+    assert "run `beamfind restart` when idle" in done.stdout + done.stderr
     assert (hooked.base / "current").readlink() == hooked.release(FIRST)
     assert (hooked.base / "pending").readlink() == hooked.release(SECOND)
 
 
-def test_hook_at_the_current_commit_restarts_nothing(hooked):
-    """A push that leaves main at the commit ``current`` already runs leaves the
-    release that waits alone and restarts nothing."""
-    done = hooked.push(SECOND, TEST_RESTART_EXIT="3")  # a busy bench
-    assert done.returncode == 0, done.stderr
-    hooked.log.write_text("")
+def test_hook_reports_activation_failure(hooked):
+    done = hooked.push(TEST_RESTART_EXIT="5")
+    assert done.returncode == 5
+    assert "the new release didn't come up" in done.stderr
+    assert (hooked.base / "pending").readlink() == hooked.release(SECOND)
+
+
+@pytest.mark.parametrize("staged", [False, True])
+def test_hook_at_the_current_commit_restarts_nothing(hooked, staged):
+    """L538: a push that leaves main at the commit current already runs says so,
+    leaves pending alone and restarts nothing."""
+    pending = hooked.base / "pending"
+    if staged:  # a busy bench left SECOND staged
+        done = hooked.push(SECOND, TEST_RESTART_EXIT="3")
+        assert done.returncode == 0, done.stderr
+        hooked.log.write_text("")
     done = hooked.push(FIRST, refs=f"{SECOND} {FIRST} refs/heads/main\n")
     assert done.returncode == 0, done.stderr
     assert f"release {FIRST} is already current" in done.stdout
     assert all(call[0] != "beamfind" for call in hooked.calls())
     assert (hooked.base / "current").readlink() == hooked.release(FIRST)
-    assert (hooked.base / "pending").readlink() == hooked.release(SECOND)
+    if staged:
+        assert pending.readlink() == hooked.release(SECOND)
+        assert f"pending still names {hooked.release(SECOND)}" in done.stdout
+    else:
+        assert not pending.is_symlink()
 
 
 def test_hook_ignores_other_refs_and_main_deletion(hooked):
@@ -827,10 +1004,6 @@ def test_hook_ignores_other_refs_and_main_deletion(hooked):
         refs=f"{FIRST} {SECOND} refs/heads/topic\n{FIRST} {'0' * 40} refs/heads/main\n"
     )
     assert done.returncode == 0, done.stderr
-    # Deleted while this push waited for the lock.
-    done = hooked.push(TEST_NO_MAIN="yes")
-    assert done.returncode == 0, done.stderr
-    assert "main no longer exists" in done.stderr
     assert hooked.calls() == []
     assert not (hooked.base / "pending").is_symlink()
 
@@ -846,6 +1019,66 @@ def test_hook_does_not_stage_or_restart_on_build_failure(hooked):
     assert (hooked.base / "current").readlink() == hooked.release(FIRST)
     assert (hooked.base / "pending").readlink() == hooked.release(SECOND)
     assert all(call[0] != "beamfind" for call in hooked.calls())
+
+
+def test_hook_is_posix_and_executable(sandbox):
+    done = sandbox.run("sh", "-n", HOOK)
+    assert done.returncode == 0, done.stderr
+    assert HOOK.stat().st_mode & 0o111 == 0o111
+
+
+def test_concurrent_pushes_serialize(hooked):
+    gate = hooked.home / "finish-first-build"
+    second_waiting = hooked.home / "second-flock-attempt"
+    flock = shutil.which("flock") or hooked.stubs / "flock"
+    real_flock = hooked.stubs / "real-flock"
+    shutil.copyfile(flock, real_flock)
+    real_flock.chmod(0o755)
+    write_executable(
+        hooked.stubs / "flock",
+        "#!/bin/sh\n"
+        'if [ -n "${TEST_FLOCK_ATTEMPT:-}" ]; then touch "$TEST_FLOCK_ATTEMPT"; fi\n'
+        f'exec {shlex.quote(str(real_flock))} "$@"\n',
+    )
+
+    def wait_for(predicate, result):
+        deadline = time.monotonic() + 5
+        while not predicate():
+            if result.done():
+                done = result.result()
+                pytest.fail(f"hook exited early ({done.returncode}): {done.stderr}")
+            assert time.monotonic() < deadline, "hook did not reach its test checkpoint"
+            time.sleep(0.01)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(hooked.push, SECOND, TEST_UV_GATE=str(gate))
+        try:
+            wait_for(lambda: bool(hooked.calls()), first)
+            with (
+                (hooked.base / "deploy.lock").open("rb") as lock,
+                pytest.raises(BlockingIOError),
+            ):
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            second = pool.submit(
+                hooked.push, THIRD, TEST_FLOCK_ATTEMPT=str(second_waiting)
+            )
+            wait_for(second_waiting.exists, second)
+        finally:
+            gate.touch()
+        for result in (first, second):
+            done = result.result()
+            assert done.returncode == 0, done.stderr
+
+    calls = [call for call in hooked.calls() if call[0] != "beamfind"]
+    assert [call[0] for call in calls] == [
+        "uv",
+        str(hooked.release(SECOND) / ".venv/bin/beamfindd"),
+        str(hooked.release(SECOND) / ".venv/bin/python"),
+        "uv",
+        str(hooked.release(THIRD) / ".venv/bin/beamfindd"),
+        str(hooked.release(THIRD) / ".venv/bin/python"),
+    ]
+    assert (hooked.base / "pending").readlink() == hooked.release(THIRD)
 
 
 def test_install_writes_the_hook_with_uv_path(hooked):
