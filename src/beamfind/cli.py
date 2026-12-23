@@ -75,13 +75,20 @@
   Once a restart or promotion has worked (exit 0), a ``pending`` that names the
   current release is removed: nothing in it is left to promote. A failed one leaves
   ``pending`` as it was.
+- ``doctor`` asks the running service (the control request ``access``) whether it can
+  open what's plugged in, and prints a line for each thing checked, with what to paste
+  for one to fix (``beamfind.doctor``). It exits 0 only if nothing is left to fix. It
+  never runs ``sudo``.
+- ``udev-rule [--out FILE] [--cable PORT ...] [--group NAME]`` prints or writes the udev
+  rule that gives this account, or a group, the instruments. It asks no service and
+  installs nothing.
 - ``demo`` serves a simulated bench to the Claude Code that started it, over stdin
   and stdout (``beamfind.demo``). It asks no service, and in a terminal it only says
   how to start it.
 
 **Exit codes.** 0 done; 1 failed otherwise (bench_safe didn't confirm all
-switchable outputs off, the deploy lock wasn't free in time, nothing to promote,
-an incomplete release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
+switchable outputs off, doctor found something to fix, no udev rule was written, the
+deploy lock wasn't free in time, nothing to promote, an incomplete release); 2 usage; 3 the bench is busy; 4 the service couldn't be asked (no socket
 named, none there, no answer, the connection closed, or the service refused or
 failed the call); 5 activation failed; 128 + the signal's number when stopped by
 one (130 Ctrl-C, 143 SIGTERM, 129 SIGHUP). Every failure is a message, never a
@@ -126,11 +133,13 @@ from mcp import Client
 from mcp.shared.exceptions import MCPError
 from mcp_types import CONNECTION_CLOSED
 
+from beamfind import doctor
 from beamfind.bench_tools import LOG_DEFAULT, LOG_MAX
 from beamfind.bridge import socket_path
 from beamfind.client import UnixSocketTransport
+from beamfind.config import ConfigError
 from beamfind.connection import CONTROL_KEY, MAX_LINE
-from beamfind.daemon import DRAIN_HOLD_S
+from beamfind.daemon import ACCESS, DEFAULT_CONFIG, DRAIN_HOLD_S, DRIVERS_FOLDER
 
 PROG = "beamfind"
 # The label of the CLI's sessions, as other sessions and the service's log see them.
@@ -211,6 +220,10 @@ class Failed(Exception):
 
 class NoAnswer(Exception):
     """The service couldn't be asked; the message says why."""
+
+
+class UnknownRequest(NoAnswer):
+    """The service is older than the control request it was sent."""
 
 
 class Refusal(Exception):
@@ -303,7 +316,8 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog=PROG,
         description="Check bench status, request a stop on switchable outputs,"
-        " read the audit log, restart Beamfind or promote a release.",
+        " read the audit log, check that Beamfind can open the instruments, restart"
+        " Beamfind or promote a release.",
     )
     where = (
         "the service's socket (default: $BEAMFIND_SOCKET, else"
@@ -381,6 +395,41 @@ def _parser() -> argparse.ArgumentParser:
     )
     restart.set_defaults(run=_restart)
 
+    check = commands.add_parser(
+        "doctor",
+        parents=[common],
+        help="check that the service can open what's plugged in",
+        description="Ask the service whether it can open what's plugged in, and say"
+        " what to paste for each thing to fix. Opens and changes nothing. Exits 0 only"
+        " if nothing is left to fix.",
+    )
+    check.set_defaults(run=_doctor)
+
+    rule = commands.add_parser(
+        "udev-rule",
+        help="print the udev rule that lets your account open the instruments",
+        description="Print the udev rule that gives your account the USB instruments"
+        " Beamfind's drivers know. Installs nothing: beamfind doctor has the lines for"
+        " that.",
+    )
+    rule.add_argument(
+        "--out", type=Path, metavar="FILE", help="write it to FILE instead"
+    )
+    rule.add_argument(
+        "--cable",
+        action="extend",
+        nargs="+",
+        default=[],
+        metavar="PORT",
+        help="also cover the serial cable at PORT, such as ttyUSB0",
+    )
+    rule.add_argument(
+        "--group",
+        metavar="NAME",
+        help="give the instruments to a group, for a computer that accounts share",
+    )
+    rule.set_defaults(run=_udev_rule)
+
     demo = commands.add_parser(
         "demo",
         help="a simulated bench, which Claude Code starts from the demo folder",
@@ -425,6 +474,83 @@ def _demo(args: argparse.Namespace) -> int:
     from beamfind import demo  # only this command needs the simulators
 
     return demo.run()
+
+
+def _udev_rule(args: argparse.Namespace) -> int:
+    drivers_dir = DEFAULT_CONFIG.expanduser().parent / DRIVERS_FOLDER
+    try:
+        doctor.write_rule(drivers_dir, args.out, args.cable, args.group)
+    except (doctor.Refused, ConfigError) as e:
+        raise Failed(str(e), EXIT_FAILED) from None
+    if args.out is not None:
+        _note(f"wrote {args.out}. It isn't installed yet")
+    return EXIT_OK
+
+
+def _doctor(args: argparse.Namespace) -> int:
+    if os.geteuid() == 0:
+        raise Failed(
+            "run this as the account Beamfind runs as, without sudo", EXIT_FAILED
+        )
+    report = doctor.Report()
+    answer = None
+    try:
+        answer = control(_socket(args), ACCESS, ANSWER_S)
+    except UnknownRequest:
+        report.fix(
+            "The service that's running is older than this check. This line restarts it:",
+            f"{doctor.command()} restart",
+        )
+    except (NoAnswer, Failed) as e:
+        report.fix(*_not_answering(str(e)))
+    doctor.host_lines(report, answer is not None)
+    if answer is not None:
+        try:
+            doctor.access_lines(report, answer, deploy_dir())
+        except doctor.Refused as e:
+            raise Failed(str(e), EXIT_FAILED) from None
+    _out(report.text())
+    return EXIT_FAILED if report.fixes else EXIT_OK
+
+
+def _not_answering(why: str) -> tuple[str, ...]:
+    """What to do about a service that didn't answer: a sentence, then what to paste."""
+    done = _systemctl_query("is-enabled", SOCKET_UNIT)
+    said = done if isinstance(done, str) else done.stdout.strip()
+    if isinstance(done, str) or (not said and "unit file state" not in done.stderr):
+        text = (
+            "This shell can't ask systemd about your account's services"
+            f" ({said or _detail(done)}). Log in as the account Beamfind runs as, not"
+            " through su or sudo."
+        )
+        return (text,)
+    if said in ("", "not-found"):
+        return (
+            "The service isn't installed. Run this in the beamfind folder:",
+            "sh deploy/install.sh",
+        )
+    if said == "disabled":
+        return (
+            f"The service's socket, {SOCKET_UNIT}, isn't enabled. This line starts it:",
+            f"systemctl --user enable --now {SOCKET_UNIT}",
+        )
+    log = f"journalctl --user -u {SERVICE} -n 20 --no-pager"
+    start = f"systemctl --user start {SOCKET_UNIT}"
+    done = _systemctl_query("is-active", SOCKET_UNIT)
+    active = done if isinstance(done, str) else done.stdout.strip()
+    if active == "failed":  # as systemd leaves it when the service kept failing
+        text = (
+            "The service can't start. The first line shows why. Once that's fixed, the"
+            " others start it:"
+        )
+        reset = f"systemctl --user reset-failed {SOCKET_UNIT} {SERVICE}"
+        return text, log, reset, start
+    if active != "active":
+        text = (
+            f"The service's socket, {SOCKET_UNIT}, isn't running. This line starts it:"
+        )
+        return text, start
+    return f"The service doesn't answer: {why}. Its log may say why:", log
 
 
 # Printing
@@ -669,7 +795,9 @@ def control(path: str, op: str, timeout: float) -> dict:
     if not isinstance(answer, dict):
         raise NoAnswer("the service's answer isn't a JSON object")
     if set(answer) == {"error"}:
-        raise NoAnswer(f"the service refused the request: {answer['error']}")
+        error = str(answer["error"])
+        kind = UnknownRequest if "where <op> is one of" in error else NoAnswer
+        raise kind(f"the service refused the request: {error}")
     return answer
 
 

@@ -182,10 +182,8 @@ def test_eacces_message(bench, monkeypatch):
     with pytest.raises(TransportError) as raised:
         transport.open()
     assert str(raised.value) == (
-        f"no access to {bench.dev / 'usbtmc1'}: "
-        "the service's user lacks group testgear, or its systemd manager started"
-        " before the user joined it"
-        " (reboot; or, with lingering off, log out fully)"
+        f"no access to {bench.dev / 'usbtmc1'}: the service isn't allowed to open it."
+        " Run `~/.local/bin/beamfind doctor` on the lab machine, which says what to paste"
     )
 
 
@@ -416,7 +414,7 @@ def test_a_write_error_names_its_errno(scope_bench, monkeypatch):
     monkeypatch.setattr(os, "open", no_access)
     with pytest.raises(DiscoveryError, match="EACCES") as raised:
         reauthorize(SCOPE, sysfs_root=scope_bench.root, sleep=lambda s: None)
-    assert "udev rule" in str(raised.value)
+    assert "beamfind doctor" in str(raised.value)
     assert scope_bench.attribute("3-2.1", "authorized") == "1"
 
 

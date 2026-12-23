@@ -222,7 +222,8 @@ def _no_access(path: Path) -> str:
     return (
         f"no access to {path}: the service's user lacks the port's {which},"
         " or its systemd manager started before the user joined it"
-        " (reboot; or, with lingering off, log out fully)"
+        " (reboot; or, with lingering off, log out fully)."
+        " `~/.local/bin/beamfind doctor` on the lab machine says what to paste"
     )
 
 

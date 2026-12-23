@@ -25,11 +25,10 @@ Use “instrument”, “supply”, “generator”, “scope”, “meter”, �
      the meter. Use the cable's `vid`, `pid` and `usb_serial` for
      `usb_vid`, `usb_pid` and `usb_serial`. Use a cable with a USB serial number
      that identifies just one port.
-   - For `can_open: false`, explain that the service account needs read and
-     write access to the node. Use the group the scan reports (often `uucp`
-     on Arch or `dialout` on Debian, Ubuntu and Fedora). Have the user reboot
-     after joining the group, then scan again. A null value means access is
-     unknown. Check the cable and node and repeat the scan.
+   - For `can_open: false`, have the user run `~/.local/bin/beamfind doctor` on
+     the lab machine and paste what it prints for that instrument or cable. Then
+     scan again. A null value means access is unknown. Check the cable and node
+     and repeat the scan.
    - For a serial meter, ask the user to read its RS-232 settings from
      its menu: `baud`, `data_bits`, `parity`, `stop_bits` and `flow_control`.
      Match them exactly. If Beamfind hasn't identified the meter, ask the user

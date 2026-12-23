@@ -207,8 +207,9 @@ a meter called `my_meter`, use:
 - **`my_meter.index.json`,** the command index, which `command_search` reads. Its name comes from the
   catalog's.
 
-An instrument on `usbtmc` that Beamfind doesn't know also needs a line in the udev rule
-([section 10](#10-keep-the-untested-notice-accurate)).
+The service needs access to an instrument on `usbtmc` that Beamfind didn't know before. Restart Beamfind so
+that it loads the driver, then run `beamfind doctor`. The udev rule it gives covers the USB IDs of every
+loaded driver, private ones too.
 
 ### Meter families
 
@@ -425,8 +426,9 @@ Set `models` to a nonempty tuple with one `ModelRow` per instrument model. See `
   turns away any model it doesn't name;
 - the family's tests of its ratings and its notice, first. Some count the rows:
   `tests/instruments/test_owon_oel.py` expects 21;
-- for a new USBTMC product ID, the udev rule ([section 10](#10-keep-the-untested-notice-accurate)). A
-  serial instrument has no `pid`: check the USB IDs of its cable or port, and that the service can open it.
+- nothing for access to a new USBTMC product ID: `beamfind udev-rule` takes it from the driver's `models`.
+  Anyone who has the instrument runs `beamfind doctor` after the update. A serial instrument has no `pid`:
+  check the USB IDs of its cable or port, and that the service can open it.
 
 ### Find a serial instrument
 
@@ -909,9 +911,8 @@ result and stays visible in `bench_status` and the instrument's status on that c
 Recall warning, even on checked instruments.
 
 When a report arrives, compare its serial-blanked `*IDN?` and probe results with the maker, model
-and layout in the table. Add or correct rows for different names or product IDs. Update
-`deploy/udev/70-beamfind.rules` for a new PID and test discovery as in
-`tests/transports/test_discovery.py`.
+and layout in the table. Add or correct rows for different names or product IDs. For a new
+PID, test discovery as in `tests/transports/test_discovery.py`.
 
 Seeing the name establishes only `name_seen`. For example, in `KEITHLEY_ROWS` the 2230G-30-1 name
 has been seen but its firmware remains unchecked. Add a version to `bench_checked` only after

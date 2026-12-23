@@ -1,12 +1,11 @@
-# The demo is the one part a person may run on a Mac, so its test runs on one too.
-# It's a workflow of its own because GitHub sometimes has no Mac free and cancels it
-# after 15 minutes, which would otherwise mark main's checks as failing.
+# The demo is the one part a person may run on a Mac, so its test runs on one too:
+# on pull requests, and by hand before a release. Every push to main runs the same
+# test on Linux, in checks.yml. It's a workflow of its own because GitHub sometimes
+# has no Mac free and cancels it after 15 minutes.
 name: Demo on macOS
 
 on:
   pull_request:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 # A pull request's code runs here, so this file has no write access and no secret.
