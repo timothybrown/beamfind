@@ -156,7 +156,7 @@ beamfind restart
 
 **An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then follow the whole-bench checks for [forcing a restart](#forcing-a-restart).
 
-Beamfind notices that an instrument has gone, or is back, only when it next talks to it. This check reads a supply and a load again, but goes by a generator's last reading.
+Beamfind notices that an instrument has gone, or is back, only when it next talks to it. This check reads the outputs of each supply, generator and load again, unless somebody holds it or Beamfind already couldn't reach it. A generator's panel stays usable meanwhile.
 
 **With a load on the bench,** the idle check reads its input if nobody holds it. `beamfind status --idle` and `bench_restart` do the same. That [interrupts its panel](load.md#the-loads-panel) for under a second. If the load blocks the restart, [follow the line for its state](load.md#if-the-load-doesnt-answer-or-blocks-a-restart).
 
