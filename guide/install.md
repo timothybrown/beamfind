@@ -9,7 +9,7 @@ Steps 1 to 3 run on the lab machine, as the user the service will run as. Steps 
 **Lab machine:**
 - Linux with systemd user services. Use the kernel's `usbtmc` module for the supply, scope and generator and a supported USB-serial adapter for the meter.
 - For an OWON load, the kernel's `ch341` module, which gives the load's own USB port a `/dev/ttyUSBn` node.
-- [uv](https://docs.astral.sh/uv/) on `PATH`. The deploy builds each release on a uv-managed Python 3.14 and downloads it the first time; it never uses the distribution's Python, so a system upgrade can't break an installed release.
+- [uv](https://docs.astral.sh/uv/), on `PATH` or in `~/.local/bin`. If it's missing, the install script gives you the line that installs it. The deploy builds each release on a uv-managed Python 3.14 and downloads it the first time; it never uses the distribution's Python, so a system upgrade can't break an installed release.
 - git, a POSIX shell, GNU coreutils (`mv -T`, `realpath -m`), and `flock` from util-linux.
 - `sudo`, once, for the udev rule. The install script itself uses no `sudo`.
 - Optional: read access to the kernel log (`journalctl -k`), so USB faults are reported with the kernel's lines about the device. Depending on the distribution that comes with `wheel`, `adm` or `systemd-journal`.
@@ -33,7 +33,7 @@ cd beamfind
 
 ## 2. Install
 
-From the `beamfind` folder:
+Plug your instruments in and switch them on, so that the check at the end can see them. Then, in the `beamfind` folder:
 
 ```sh
 sh deploy/install.sh
@@ -44,19 +44,20 @@ sh deploy/install.sh
 - points `current` at it on a first install, or `pending` after that;
 - installs the systemd user units, the shims `beamfind`, `beamfindd` and `beamfind-bridge` in `~/.local/bin`, and a git hook in the clone for deploying by push (see [DEVELOPMENT.md](../DEVELOPMENT.md));
 - creates `~/.config/beamfind/bench.toml` with an empty `[units]` table if the file is missing. It leaves an existing file untouched.
-- checks the file with `beamfindd --check` and enables `beamfind.socket` only if the check passes.
+- checks the file with `beamfindd --check` and enables `beamfind.socket` only if the file passes;
+- runs `beamfind doctor`, which says what works, what to paste for the rest and how to connect Claude Code. A `fix` there doesn't mean that the install failed. After an update it tells you to restart first instead (see [Updating](#updating)).
 
 It writes only under your home directory and in the clone, and needs no `sudo`. The commands it installs are in `~/.local/bin`; if that folder isn't on your `PATH` yet, add it, or open a new login shell.
 
 ## 3. Give your account access
 
-Plug your instruments in and switch them on. Then:
+The check at the end of the install asks the running service what it can open. It sends the instruments nothing and changes nothing. Each line says `ok` or `fix`, and a `fix` says what to do. Paste its lines as they are, then run the check again:
 
 ```sh
 ~/.local/bin/beamfind doctor
 ```
 
-It asks the running service what it can open, sends the instruments nothing and changes nothing. Each line says `ok` or `fix`, and a `fix` says what to do. Paste its lines as they are, then run `doctor` again. It exits 0 when nothing is left to fix. Run `beamfind` itself without `sudo`: the check and the rule are for your own account.
+It exits 0 when nothing is left to fix. Run `beamfind` itself without `sudo`: the check and the rule are for your own account.
 
 **The lines with `sudo` install a udev rule** that `beamfind udev-rule` writes. Beamfind never runs `sudo` itself. The rule makes your account the owner of:
 
@@ -94,6 +95,8 @@ A USBTMC clear hung a busy MSO2024B on the bench, so Beamfind never sends a clea
 
 **We've only tried Claude Code on another computer,** a Mac, over ssh. Running it on the lab machine itself is meant to work, but nobody has tried it yet.
 
+When nothing is left to fix and the bench file has no instrument yet, `~/.local/bin/beamfind doctor` ends with the lines to paste, for this computer and for another one.
+
 **On the lab machine itself,** register the bridge in Claude Code under the name `beamfind`:
 
 ```sh
@@ -125,10 +128,10 @@ Register the server in Claude Code under the name `beamfind`, from a clone of th
 claude mcp add-json --scope user beamfind - < deploy/claude/mcp-server.json
 ```
 
-Without a clone, pass the same JSON inline:
+Without a clone, use the line that the check prints:
 
 ```sh
-claude mcp add-json --scope user beamfind '{"type": "stdio", "command": "ssh", "args": ["-T", "-o", "BatchMode=yes", "-o", "ServerAliveInterval=15", "lab-host", "~/.local/bin/beamfind-bridge"]}'
+claude mcp add --scope user beamfind -- ssh -T -o BatchMode=yes -o ServerAliveInterval=15 lab-host .local/bin/beamfind-bridge
 ```
 
 ## 5. Set up the bench with Claude
@@ -172,10 +175,10 @@ The list names every unmarked tool, one by one, never a wildcard. The marked too
 ```sh
 git pull                 # in your clone on the lab machine
 sh deploy/install.sh
-beamfind restart
+~/.local/bin/beamfind restart && ~/.local/bin/beamfind doctor
 ```
 
-`install.sh` builds the new commit beside the running release and leaves it pending. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
+`install.sh` builds the new commit beside the running release and leaves it pending. Its last lines give you the other two commands. `beamfind restart` switches to it only when the bench is idle. That requires no lease, arming grant or pending timer, no call running and every switchable output it can read confirmed off. After an ordinary panel hand-back, the idle check reads the outputs again. If you took the panel back, the check leaves it alone and treats unconfirmed outputs as unknown. An unknown output on an instrument Beamfind can reach keeps the bench busy.
 
 **An instrument that's switched off or unplugged** doesn't block a restart by itself. `restart`, `beamfind status --idle` and `bench_restart` name it, with why Beamfind couldn't reach it. Any outputs it has are unknown and may be on, so look at the instrument. It blocks the restart if an output there last read on, if Beamfind began to turn one on or change it live and has no reading since, or if a timer is pending. To restart without it, make sure at the instrument that its outputs are off, then follow the whole-bench checks for [forcing a restart](#forcing-a-restart).
 

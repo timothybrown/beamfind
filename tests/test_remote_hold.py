@@ -345,44 +345,6 @@ async def test_idle_refreshes_unknown_combinations_after_a_panel_turn_off(panel)
     )
 
 
-async def test_idle_preserves_a_failed_voltage_check_on_a_member(panel):
-    app, client, sim = panel
-    sim.garble_next("MEASURE:VOLTAGE?")
-    result = await ok(client, "bench_safe")
-    outputs = result["units"]["supply"]["outputs"]
-    assert outputs["CH1"] == outputs["V1+V2"] == outputs["I1+I2"] == "unknown"
-    state = app.workers["supply"].state
-    previous = state.snapshot
-    mark = len(sim.received)
-    answer = await daemon.idle_answer(app, drain=True)
-    assert not answer["idle"] and not app.draining
-    assert "supply: CH1 unknown" in answer["reasons"]
-    assert state.snapshot is previous
-    assert sim.received[mark:] == ["SYSTEM:ERROR?"]  # worker error collection only
-
-
-async def test_idle_keeps_ch2_unverified_after_a_panel_uncombine(panel, monkeypatch):
-    app, client, sim = panel
-    sim.panel_combine("SERIES")
-    reading = sim._reading
-
-    def read(call, quantity, paired_measure=False):
-        if sim.combine == "SERIES" and quantity == "volts" and call.args == ("ALL",):
-            return ",".join("?" if name == "CH2" else "0" for name in sim.channels)
-        return reading(call, quantity, paired_measure)
-
-    monkeypatch.setattr(sim, "_reading", read)
-    result = await ok(client, "bench_safe")
-    outputs = result["units"]["supply"]["outputs"]
-    assert outputs["CH2"] == outputs["V1+V2"] == "unknown"
-    sim.panel_combine("NONE")
-    answer = await daemon.idle_answer(app, drain=True)
-    assert not answer["idle"] and not app.draining
-    assert "supply: CH2 unknown" in answer["reasons"]
-    await ok(client, "supply_status")
-    assert await daemon.idle_answer(app, drain=True) == {"idle": True}
-
-
 async def test_idle_refreshes_unread_states_after_a_settled_all_voltage_reply(panel):
     app, client, sim = panel
     sim.panel_combine("SERIES")

@@ -200,7 +200,7 @@ async def test_release_at_the_representable_limit(bench, session, limit, want, r
 @pytest.mark.parametrize("then", ["replug", "stop-unread"])
 async def test_a_live_channels_missing_cap_stays_missing(bench, then):
     """CH1 is on, so a lower to 3 V leaves its 5 V cap. It is still on at the next
-    connection, or a stop can't read its voltage."""
+    connection, or a stop can't read the master."""
     async with bench(audit=True) as (_, sim, _, client):
         sim.panel_enable("CH1", True)
         sim.panel_on("CH1")
@@ -211,7 +211,7 @@ async def test_a_live_channels_missing_cap_stays_missing(bench, then):
             assert not (await client.call_tool("supply_status", {})).is_error
             assert sim.live() == {"CH1"}
         else:
-            sim.garble_next("MEASURE:VOLTAGE?")
+            sim.garble_next("OUTPUT?")
             stopped = await client.call_tool("supply_output_off", {})
             assert stopped.structured_content["outputs"]["CH1"] == "unknown"
             assert not sim.master

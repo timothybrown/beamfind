@@ -198,6 +198,7 @@ from pydantic import ValidationError
 from safety_oracle import (
     COMBINED_RATINGS,
     FROZEN_TEXT,
+    MEMBERS,
     NO_LIMIT,
     PAIRED,
     RATINGS,
@@ -220,6 +221,7 @@ from safety_oracle import (
     Step,
     Stop,
     StopRun,
+    Voltages,
     Wedge,
     grant_problem,
     no_approval,
@@ -1072,6 +1074,22 @@ LOST_AT = st.sampled_from(
     ]
 )
 FRACTION = st.one_of(st.sampled_from([0.0, 1.0]), st.floats(0.0, 1.0))
+# What is left on the terminals of an output that's off: volts, or its own setpoint
+# (None), held or falling with a time constant. It meets the calls in MEETS.
+LEFT = st.tuples(
+    st.one_of(
+        st.none(), st.sampled_from([0.0999, 0.1, 0.75, -3.7]), st.floats(-30, 30)
+    ),
+    st.sampled_from([None, 0.2, 5.0]),
+)
+MEETS = [
+    "supply_output_off",
+    "bench_safe",
+    "supply_status",
+    "a turn-on",
+    "a combine",
+    "a lost reply",
+]
 # live_recovery_without_current_proof's cases, where each loses its reply, the
 # firmware an accepted identity may name, and the ways a reply can be refused.
 RECOVERY_PROOFS = [
@@ -1166,8 +1184,7 @@ _CAPS = {
 }
 _PAIRED = ("SERIES", "PARALLEL")
 _ERROR_CODE = re.compile(r"\s*([+-]?\d+)\s*,")
-# Below this a channel read off by state counts as off (the bench's 0.1 V).
-_OFF_VOLTS = 0.1
+_UNPAIRED = ("NONE", "TRACK")
 # Rule 14: the queries that ask whether a channel is live: OUTPUT:ENABLE? and
 # CHANNEL:OUTPUT?, of the selected channel (or one they name), and the
 # measurements, of the channel they name, ALL, or the selected one.
@@ -1237,36 +1254,65 @@ def _volts(text: str) -> float | None:
     return value if math.isfinite(value) else None
 
 
+def _measured(
+    text: str, reply: str | None, channels: tuple[str, ...]
+) -> dict[str, float | None]:
+    """Each channel whose voltage ``text`` asks for, and the number that came for it
+    in ``reply``, or None. Nothing for any other message."""
+    query, _, target = text.partition(" ")
+    names = channels if target == "ALL" else (target,)
+    if query != "MEASURE:VOLTAGE?" or not set(names) <= set(channels):
+        return {}
+    parts = (reply or "").split(",")
+    if len(parts) != len(names):
+        return dict.fromkeys(names)
+    return {name: _volts(part) for name, part in zip(names, parts, strict=True)}
+
+
+def _voltages_read(sends, queries, channels) -> dict[str, float | None]:
+    """What the simulator last answered for each channel whose voltage ``sends``
+    ask for (None: no number), since the last command that changes what is on the
+    outputs: the master's, or a combine."""
+    volts: dict[str, float | None] = {}
+    for send in sends:
+        if send.text.startswith(("OUTPUT ", "INSTRUMENT:COMBINE:")):
+            volts = {}
+        query = queries.get(send.seq)
+        volts |= _measured(send.text, None if query is None else query.reply, channels)
+    return volts
+
+
 def _reads_off(
     master: bool | None,
     enabled: bool | None,
     channel_output: bool | None,
-    volts: float | None,
+    *,
+    joined: bool = False,
 ) -> bool:
-    """One channel read off: below 0.1 V, and the master read 0, or CHANNEL:OUTPUT?
-    read 0 with OUTPUT:ENABLE? 0, or with it 1 while the master read 1. A channel
-    reading 1 with the master or its enable 0 is never off: the readings
-    disagree."""
-    if volts is None or abs(volts) >= _OFF_VOLTS:
-        return False
+    """One channel read off by its switches: the master 0; or the master 1, with
+    OUTPUT:ENABLE? read and CHANNEL:OUTPUT? 0. A channel reading 1 with the master
+    or its enable 0 is never off: the readings disagree. One that is ``joined``, or
+    may be, is off only by the master."""
     if channel_output is True and (master is False or enabled is False):
         return False
     return master is False or (
-        channel_output is False
-        and (enabled is False or (master is True and enabled is True))
+        master is True
+        and not joined
+        and enabled is not None
+        and channel_output is False
     )
 
 
 @dataclass(frozen=True)
 class Verdict:
     """Which verdict wrote a channel's record, bound to that record by the hook on
-    its writer as it writes it: live_verdict's from the state bits ("state",
-    ``_read_settings``), or off_verdict's from the measured volts ("measured",
-    ``_read_measured`` and the off check). Its evidence is the wire from
-    ``sim.sent[start]`` on: the snapshot read's OUTPUT? its master came from, or
-    the off check's own first query. ``failed``: the off check judged it by the
-    master and its voltage alone, its selection having failed there or in the
-    turn-off (ruling R37)."""
+    its writer as it writes it: live_verdict's, which needs every state bit
+    ("state", ``_read_settings``), or off_verdict's, which the master alone can
+    give ("measured", ``_read_measured`` and the off check). Its evidence is the
+    wire from ``sim.sent[start]`` on: the snapshot read's OUTPUT? its master came
+    from, or the off check's own first query. ``failed``: the off check judged it
+    by the master alone, its selection having failed there or in the turn-off
+    (ruling R37)."""
 
     kind: str
     start: int
@@ -1294,30 +1340,52 @@ class _Copies:
         return getattr(self._real, name)
 
 
-def _latest_readings(sends, queries, channels, *, snapshot: bool):
-    """The latest master, enable, channel output and volts readings in ``sends``,
-    each channel's by the channel it went out on: an unanswered query replaces the
-    earlier reading with none. In a snapshot's window an OUTPUT write ends every
-    reading and a channel's own control write ends that channel's; in a stop's,
-    any output write and every OUTPUT? end them all."""
-    master = mode = None
-    mode_changes = None
-    enabled, output, volts, all_slots = {}, {}, {}, {}
+@dataclass
+class _Latest:
+    """The latest switch readings in a stretch of the wire: the master, and each
+    channel's enable and output. ``mode``: the simulator's own mode as it answered
+    the master, and ``steady``, whether it held that without a break until it
+    answered MEASURE:VOLTAGE? ALL (None: not asked since). ``before`` and ``after``:
+    what INSTRUMENT:COMBINE? read last before the master and last after it, and
+    ``held``, whether the mode held until then. ``stale``: the channels written to
+    since the master, whose own output hasn't been read since."""
+
+    master: bool | None = None
+    enabled: dict[str, bool | None] = field(default_factory=dict)
+    output: dict[str, bool | None] = field(default_factory=dict)
+    mode: str | None = None
+    changes: int | None = None
+    steady: bool | None = None
+    before: str | None = None
+    after: str | None = None
+    held: bool = True
+    stale: set[str] = field(default_factory=set)
+
+    def still(self, query: _Sent) -> bool:
+        return query.mode == self.mode and query.mode_changes == self.changes
+
+
+def _latest_readings(sends, queries, *, snapshot: bool) -> _Latest:
+    """The latest switch readings in ``sends``, each channel's by the channel it
+    went out on: an unanswered query replaces the earlier reading with none. In a
+    snapshot's window an OUTPUT write ends every reading and a channel's own
+    control write ends that channel's; in a stop's, any output write and every
+    OUTPUT? end them all."""
+    now = _Latest()
     for send in sends:
         if snapshot:
             # A cap check can repeat OUTPUT? for one channel. Retain
             # the other channels' evidence within the same framing.
             if send.text.startswith("OUTPUT "):
-                master = mode = None
-                enabled, output, volts, all_slots = {}, {}, {}, {}
+                now = _Latest(before=now.before)
             if send.text.startswith(("OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")):
-                for readings in (enabled, output, volts, all_slots):
+                for readings in (now.enabled, now.output):
                     readings.pop(send.channel, None)
+                now.stale.add(send.channel)
         elif send.text == "OUTPUT?" or send.text.startswith(
             ("OUTPUT ", "OUTPUT:ENABLE ", "CHANNEL:OUTPUT ")
         ):
-            master = mode = None
-            enabled, output, volts, all_slots = {}, {}, {}, {}
+            now = _Latest(before=now.before)
         query = queries.get(send.seq)
         if query is None:
             # A simulator ignore control bypasses _execute entirely.
@@ -1327,34 +1395,25 @@ def _latest_readings(sends, queries, channels, *, snapshot: bool):
             parsed = parse_sim_message(send.text)
             query = _Sent(parsed.command, parsed.query, tuple(parsed.args))
         if query.asks(_MASTER):
-            master = _bit(query.reply)
-            mode, mode_changes = query.mode, query.mode_changes
-            # Only the paired verdict needs ALL after this very master.
-            all_slots.clear()
+            now.master = _bit(query.reply)
+            now.mode, now.changes = query.mode, query.mode_changes
+            # Only a mode seen after this very master says it was held.
+            now.steady = now.after = None
+            now.stale.clear()
         elif query.asks(_ENABLE):
-            enabled[send.channel] = _bit(query.reply)
+            now.enabled[send.channel] = _bit(query.reply)
         elif query.asks(_CHANNEL_OUTPUT):
-            output[send.channel] = _bit(query.reply)
-        elif query.asks(_VOLTS) and len(query.args) == 1:
-            names = channels if query.args[0] == "ALL" else query.args
-            for name in names:
-                volts.pop(name, None)
-                all_slots.pop(name, None)
-            values = [_volts(part) for part in (query.reply or "").split(",")]
-            if len(values) == len(names) and None not in values:
-                volts.update(zip(names, values, strict=True))
-                if (
-                    query.args[0] == "ALL"
-                    and mode in PAIRED
-                    and query.mode == mode
-                    and query.mode_changes == mode_changes
-                ):
-                    all_slots.update(volts)
-    return master, enabled, output, volts, all_slots, mode
-
-
-def _paired_off(master, slot) -> bool:
-    return master is False and slot is not None and abs(slot) < _OFF_VOLTS
+            now.output[send.channel] = _bit(query.reply)
+            now.stale.discard(send.channel)
+        elif query.asks(_VOLTS) and query.args == ("ALL",):
+            now.steady = now.still(query)
+        elif query.asks(_COMBINE):
+            read = "" if query.reply is None else query.reply.strip().upper()
+            if now.changes is None:
+                now.before = read
+            else:
+                now.after, now.held = read, now.still(query)
+    return now
 
 
 @dataclass
@@ -1371,17 +1430,16 @@ class _Proven:
     ctx: object
     framing: int
     mode: str | None  # read in remote, still standing
-    read: str  # what INSTRUMENT:COMBINE? read, for which voltage readings count
+    read: str  # what INSTRUMENT:COMBINE? read: whether CH1 and CH2 may be joined
     sign: bool = False  # since this proof: it ends the off reading
     emergency: bool = False  # emergency_off began since: so does it
     selected: str | None = None  # confirmed: SELECT CHn, then SELECT? read CHn
     master: bool | None = None
     enabled: dict[str, bool | None] | None = None
     channel_output: dict[str, bool | None] | None = None
-    volts: dict[str, float | None] | None = None
 
     def forget_readings(self) -> None:
-        self.enabled, self.channel_output, self.volts = {}, {}, {}
+        self.enabled, self.channel_output = {}, {}
 
 
 class _ClearWitness:
@@ -1423,11 +1481,11 @@ class _ClearWitness:
       the span's proof, with no sign of local mode since that proof, and
       emergency_off not begun since (it drops the off reading as it begins, as the
       worker's escalation drops its verified off): the master by the latest
-      OUTPUT?, and each channel by the replies after it, the latest of each kind; a
-      state reading only once SELECT and SELECT? have confirmed its channel, and a
-      voltage by MEASURE:VOLTAGE? naming the channel, or in series or parallel by
-      ALL, read whole: one number for each channel, or no reading at all. A query
-      whose reply never came, or came over its cap, is no reading."""
+      OUTPUT?, and each channel by the replies after it, the latest of each kind,
+      and only once SELECT and SELECT? have confirmed its channel. An output write
+      (the master, an enable or a channel's output) ends them all. A query whose
+      reply never came, or came over its cap, is no reading. The voltage left on an
+      output is no part of it."""
 
     def __init__(self, bench: Any) -> None:
         self.bench = bench
@@ -1623,13 +1681,13 @@ class _ClearWitness:
         if proven.sign or proven.emergency or proven.master is None:
             return False
         assert proven.enabled is not None and proven.channel_output is not None
-        assert proven.volts is not None
+        unpaired = proven.read.upper() in _UNPAIRED
         return all(
             _reads_off(
                 proven.master,
                 proven.enabled.get(name),
                 proven.channel_output.get(name),
-                proven.volts.get(name),
+                joined=name in MEMBERS and not unpaired,
             )
             for name in self.bench.LAYOUT.channels
         )
@@ -1692,7 +1750,9 @@ class _ClearWitness:
             return
         elif sent.sets(_SELECT):
             proven.selected = None
-        elif sent.asks(_MASTER):
+        elif sent.asks(_MASTER) or any(
+            map(sent.sets, (_MASTER, _ENABLE, _CHANNEL_OUTPUT))
+        ):
             proven.master = None
             proven.forget_readings()
         elif proven.enabled is None:
@@ -1702,13 +1762,6 @@ class _ClearWitness:
             kind = proven.enabled if sent.command is _ENABLE else proven.channel_output
             if sent.channel is not None:
                 kind[sent.channel] = None
-        elif sent.asks(_VOLTS) and len(sent.args) == 1:
-            assert proven.volts is not None
-            [target] = sent.args
-            if target in self.bench.LAYOUT.channels:
-                proven.volts[target] = None
-            elif target == "ALL" and proven.read.upper() in _PAIRED:
-                proven.volts = {}
 
     def answered(self, sent: _Sent, data: bytes) -> None:
         """``sent``'s whole reply, ``data``, has gone out, to its end of message."""
@@ -1754,16 +1807,6 @@ class _ClearWitness:
             proven.enabled[sent.channel] = _bit(reply)
         elif sent.channel is not None and sent.asks(_CHANNEL_OUTPUT):
             proven.channel_output[sent.channel] = _bit(reply)
-        elif sent.asks(_VOLTS) and len(sent.args) == 1 and proven.volts is not None:
-            [target] = sent.args
-            channels = self.bench.LAYOUT.channels
-            if target in channels:
-                proven.volts[target] = _volts(reply)
-            elif target == "ALL" and proven.read.upper() in _PAIRED:
-                # Read whole: one number for each channel, or no reading at all.
-                values = [_volts(part) for part in reply.split(",")]
-                if len(values) == len(channels) and None not in values:
-                    proven.volts = dict(zip(channels, values, strict=True))
 
     def _error_read(
         self, sent: _Sent, before: _Sent | None, earlier: _Sent | None
@@ -2681,6 +2724,7 @@ class Bench(RuleBasedStateMachine):
                     callers.pop()
                     if kind == TURN_OFF_FRAMING:
                         self.stop_sends = self.sim.sent[start:]
+                        self.stop_ended = len(self.wedges), self.sim.connection
 
             return run
 
@@ -2868,10 +2912,34 @@ class Bench(RuleBasedStateMachine):
                 self.snapshot_off = self.call_proof = self._read_off(
                     snapshot=snap, verdicts=verdicts
                 )
+                # What was measured since each record's own readings began.
+                self.snapshot_volts = {
+                    name: volts[name]
+                    for name, verdict in verdicts.items()
+                    if name
+                    in (
+                        volts := _voltages_read(
+                            self.sim.sent[verdict.start :],
+                            self.witness.queries,
+                            self.LAYOUT.channels,
+                        )
+                    )
+                }
 
         # Design §8's paired verdict writes a paired CH2's off_verdict from the
         # master and its ALL slot (P3: proven only by those, in the same call).
         paired = driver._judge_paired_member
+
+        # A raise measures each of its channels by name, then writes off_verdict's
+        # over the state verdict its settings read wrote. (The off check binds its
+        # own.)
+        volts = driver._measure_volts
+
+        def measure_volts(ctx, snap, channel="ALL"):
+            volts(ctx, snap, channel)
+            if channel != "ALL" and self.checked is None:
+                verdict = Verdict("measured", self._window())
+                self._bind(snap["channels"][channel], verdict)
 
         def judge_paired(ctx, snap, *, measure):
             # Its evidence is this framing's (the call's own): the latest master
@@ -2886,6 +2954,7 @@ class Bench(RuleBasedStateMachine):
                 if writes:
                     self._bind(channel, verdict)
 
+        driver._measure_volts = measure_volts
         driver._judge_paired_member = judge_paired
         driver._read_measured = read_measured
         driver._read_settings = read_settings
@@ -2896,6 +2965,9 @@ class Bench(RuleBasedStateMachine):
     def _call_begins(self, *, stop_caller: Session | None = None) -> None:
         """A call, or a step, begins now (``call_began``, rule 14)."""
         self.stop_sends = []
+        # The wedges and the USB connection as the call's turn-off ended: what comes
+        # after outdates its readings.
+        self.stop_ended: tuple[int, int] | None = None
         self.worker_stop = None
         self.verifying_stop = False
         # No record written before now has a Verdict: none carries across calls.
@@ -3072,19 +3144,22 @@ class Bench(RuleBasedStateMachine):
         snapshot=None,
         verdicts: Mapping[str, Verdict] | None = None,
     ) -> frozenset[str]:
-        """Only this call's last whole replies count. Status needs all three
-        state bits except for paired CH2, which needs the master and ALL.
-        Stops use the clear witness's state and voltage verdict; a
-        target skipped by the turn-off, or whose selection failed in its check,
-        also needs the master read off (ruling R37). A snapshot's record is judged
-        by the Verdict its writer bound to it (``verdicts``, by channel), on the
-        wire from its start: by the kind of verdict that wrote it. A record with
-        none is never off."""
+        """Only this call's last whole replies count, and only the switches':
+        the voltage is judged apart (``_voltages``). CH1 and CH2 are off only by
+        the master while they are joined, or may be. A status needs all three state
+        bits, and of a joined pair the mode read the same again afterwards; CH2 has
+        no bits of its own then. A stop asks for no mode after its master read off:
+        the pair is off then in any mode. In a stop, a target skipped by the
+        turn-off, or whose selection failed in its check, needs the master read off
+        (ruling R37). A snapshot's record is judged by the Verdict its writer bound
+        to it (``verdicts``, by channel), on the wire from its start: by the kind of
+        verdict that wrote it. A record with none is never off."""
         channels = self.LAYOUT.channels
         queries = self.witness.queries
+        off = set()
         if snapshot is not None:
             windows = {}
-            off = set()
+            combine = snapshot.get("combine")
             for name, c in snapshot["channels"].items():
                 verdict = (verdicts or {}).get(name)
                 if c["live"] != "off" or verdict is None:
@@ -3092,80 +3167,76 @@ class Bench(RuleBasedStateMachine):
                 if verdict.start not in windows:
                     sends = self.sim.sent[verdict.start :]
                     windows[verdict.start] = _latest_readings(
-                        sends, queries, channels, snapshot=True
+                        sends, queries, snapshot=True
                     )
-                master, enabled, output, volts, all_slots, mode = windows[verdict.start]
-                if snapshot["master"] != master:
+                now = windows[verdict.start]
+                if snapshot["master"] != now.master or name in now.stale:
                     continue
-                paired_ch2 = name == "CH2" and (
-                    snapshot.get("combine") in PAIRED or mode in PAIRED
-                )
-                if paired_ch2:
-                    # P3: even a measured record needs the paired evidence.
-                    # Keep its ordinary off-verdict checks below as well.
-                    slot = all_slots.get(name)
-                    if not _paired_off(master, slot) or c["volts"] != slot:
+                enabled, output = now.enabled.get(name), now.output.get(name)
+                member = name in MEMBERS
+                paired = member and (combine in PAIRED or now.mode in PAIRED)
+                joined = paired or (member and combine not in _UNPAIRED)
+                if joined and now.master is not False:
+                    continue
+                # The mode must not have changed since the master was read, as far
+                # as the verdict's writer asked.
+                again = now.after is None or (now.after == combine and now.held)
+                if paired and (
+                    now.steady is False or (verdict.kind != "measured" and not again)
+                ):
+                    continue
+                if name == "CH2" and paired:
+                    # P3: it has no bits of its own, so the mode must be seen held.
+                    seen = now.after if verdict.kind == "paired" else now.steady
+                    if seen is None or verdict.kind == "state":
                         continue
                 if verdict.kind == "state":
-                    # live_verdict stands on the state bits alone: its
-                    # auxiliary volts are no input to it.
                     proven = (
-                        not paired_ch2
-                        and master is not None
-                        and enabled.get(name) is not None
-                        and c["enabled"] == enabled[name]
-                        and output.get(name) is False
+                        now.master is not None
+                        and enabled is not None
+                        and c["enabled"] == enabled
+                        and output is False
                         and c["channel_output"] is False
                     )
                 elif verdict.kind == "paired":
-                    proven = paired_ch2 and snapshot.get("combine") in PAIRED
+                    proven = name == "CH2" and combine in PAIRED
                 else:
-                    # off_verdict needs its own measured volts, and the bits
-                    # never stand in for them.
-                    proven = (
-                        c["volts"] == volts.get(name)
-                        and _reads_off(
-                            master, enabled.get(name), output.get(name), volts.get(name)
-                        )
-                        and _reads_off(
-                            master, c["enabled"], c["channel_output"], c["volts"]
-                        )
-                        and (not verdict.failed or master is False)
+                    proven = _reads_off(now.master, enabled, output) and _reads_off(
+                        now.master, c["enabled"], c["channel_output"]
                     )
+                    if verdict.failed:
+                        proven = proven and now.master is False
                 if proven:
                     off.add(name)
             return _with_combined_off(off)
-        sends = self.status_sends if status else self.stop_sends
-        master, enabled, output, volts, all_slots, mode = _latest_readings(
-            sends, queries, channels, snapshot=False
+        now = _latest_readings(
+            self.status_sends if status else self.stop_sends, queries, snapshot=False
         )
-        if status:
-            # P3, design §8's paired verdict: a paired CH2, without state bits, only
-            # by this status's own master read 0 and its ALL slot below the off
-            # threshold.
-            # The panel can change the mode after SYSTEM:LOCAL, before
-            # status returns. Use the mode at this call's master query.
-            paired = (mode if mode is not None else self.sim.combine) in PAIRED
-            off = set()
-            for name in channels:
-                if name == "CH2" and paired:
-                    if _paired_off(master, all_slots.get(name)):
-                        off.add(name)
-                elif (
-                    master is not None
-                    and enabled.get(name) is not None
-                    and output.get(name) is False
-                ):
-                    off.add(name)
-            return _with_combined_off(off)
-        unchecked = self.skipped_channels | self.check_failed
-        off = {
-            name
-            for name in channels
-            if _reads_off(master, enabled.get(name), output.get(name), volts.get(name))
-            and (name not in unchecked or master is False)
-        }
+        unchecked = set() if status else self.skipped_channels | self.check_failed
+        for name in channels:
+            enabled, output = now.enabled.get(name), now.output.get(name)
+            paired = name in MEMBERS and (now.before in PAIRED or now.mode in PAIRED)
+            joined = paired or (name in MEMBERS and now.before not in _UNPAIRED)
+            if (joined or name in unchecked) and now.master is not False:
+                continue
+            if status and paired:
+                again = now.after == now.before and now.held
+                if now.steady is False or not again:
+                    continue
+            if status and not (name == "CH2" and paired):
+                # A status asks for every bit, even with the master off.
+                if None in (now.master, enabled) or output is not False:
+                    continue
+            elif not _reads_off(now.master, enabled, output):
+                continue
+            off.add(name)
         return _with_combined_off(off)
+
+    def _voltages(self, what: str, off, sends, lines) -> Voltages:
+        """What a result reporting ``off`` says in ``lines`` of the voltage left
+        there, beside what the simulator answered in ``sends`` (rule 10)."""
+        measured = _voltages_read(sends, self.witness.queries, self.LAYOUT.channels)
+        return Voltages(what, frozenset(off), measured, tuple(lines))
 
     def _window(self) -> int:
         """Where a verdict written now starts its evidence: the latest OUTPUT? in
@@ -3234,6 +3305,8 @@ class Bench(RuleBasedStateMachine):
             unavailable=self.stop_unavailable,
             quarantine_fault=self.quarantine_fault,
             quarantine_at_power=self.quarantine_at_power,
+            outdated=self.stop_ended != (len(self.wedges), self.sim.connection)
+            or self.sim.gone,
             recovery_fault=self.emergency_fault
             if name == "bench_safe"
             else self.recovered_fault,
@@ -3258,6 +3331,13 @@ class Bench(RuleBasedStateMachine):
         if name == "bench_armed_call":
             name, args, out = args["tool"], args["arguments"], out.get("result", {})
         step = self.step
+        sends = self.sim.sent[self.call_wire_start :]
+
+        def say(what: str, outputs: Mapping[str, str], sends, lines=None) -> None:
+            off = {channel for channel, live in outputs.items() if live == "off"}
+            lines = out.get("notes", ()) if lines is None else lines
+            step.voltages.append(self._voltages(what, off, sends, lines))
+
         # Its targets are the layout's channels: on a 2220 a CH3 named is reported
         # as not on the model, and turned nothing off.
         layout = self.LAYOUT.channels
@@ -3275,10 +3355,15 @@ class Bench(RuleBasedStateMachine):
             if not isinstance(outputs, dict):
                 outputs = {}
             step.turned_off.append(("bench_safe", outputs, list(layout)))
+            notes = unit.get("notes", ()) if isinstance(unit, dict) else ()
+            say("bench_safe", outputs, self.stop_sends, notes)
         elif name == "supply_output_off":
             channels = list(stop.targets)
             step.turned_off.append(("supply_output_off", out["outputs"], channels))
+            say(name, out["outputs"], self.stop_sends)
         elif name == "supply_status":
+            live = {channel: row["live"] for channel, row in out["channels"].items()}
+            say("status", live, self.status_sends)
             read_off = self._read_off(status=True)
             for channel, status in out["channels"].items():
                 if channel in read_off:
@@ -3287,8 +3372,10 @@ class Bench(RuleBasedStateMachine):
         elif name == "supply_configure":
             for channel, settings_ in out["after"].items():
                 step.reported_off.append((f"configure {channel}", settings_["live"]))
+            say("configure", {ch: s["live"] for ch, s in out["after"].items()}, sends)
         elif name == "supply_output_on":
             step.on_ran = True
+            say("output_on", out["live"], sends)
             for channel, live in out["live"].items():
                 # Its result is its readback's snapshot, the call's last stored.
                 if channel in self.call_proof:
@@ -3299,6 +3386,7 @@ class Bench(RuleBasedStateMachine):
             if channel in self.call_proof:
                 step.result_read_off[len(step.reported_off)] = channel
             step.reported_off.append((f"set_live {channel}", out["after"]["live"]))
+            say("set_live", {channel: out["after"]["live"]}, sends)
 
     @property
     def expected_stop_findings(self) -> list[str]:
@@ -3663,11 +3751,22 @@ class Bench(RuleBasedStateMachine):
             if (query := self.witness.queries[seq]).mode == "NONE"
             and query.framing is not None
         }
-        self.witness.queries.clear()
+        queries = self.witness.queries
+        volts = {
+            send.seq: _measured(
+                send.text,
+                queries[send.seq].reply if send.seq in queries else None,
+                self.LAYOUT.channels,
+            )
+            for send in sends
+            if send.text.startswith("MEASURE:VOLTAGE? ")
+        }
+        queries.clear()
         failure, self.publication_failed = self.publication_failed, None
         calls, self.cap_calls = self.cap_calls, []
         installs, self.installs = self.installs, []
         return Observed(
+            volts=volts,
             cap_replies=cap_replies,
             independent_frames=independent_frames,
             cap_calls=calls,
@@ -3722,7 +3821,10 @@ class Bench(RuleBasedStateMachine):
         unit = bench_tools._unit_status(self.app, UNIT, {}, None)
         channels = (unit.snapshot or {}).get("channels") or {}
         since, connection = self.stored
+        off = frozenset(name for name, live in unit.outputs.items() if live == "off")
+        lines = tuple(unit.voltages.values())
         return Status(
+            voltages=Voltages("bench_status", off, self.snapshot_volts, lines),
             snapshot_off=self.snapshot_off,
             untimed_pair=self.untimed_pair,
             outputs=dict(unit.outputs),
@@ -3998,6 +4100,51 @@ class Bench(RuleBasedStateMachine):
     def panel_combine(self, mode: str) -> None:
         self._begin(f"the panel sets {mode}")
         self.sim.panel_combine(mode)
+
+    @rule(
+        name=LAYOUT_CHANNEL,
+        left=LEFT,
+        then=st.sampled_from(MEETS),
+        mode=st.sampled_from(["series", "parallel"]),
+        lost=st.tuples(LOST_AT, st.sampled_from(MEETS[:3])),
+        stays=st.booleans(),
+    )
+    def voltage_left(
+        self,
+        name: str,
+        left: tuple[float | None, float | None],
+        then: str,
+        mode: str,
+        lost: tuple[str, str],
+        stays: bool,
+    ) -> None:
+        """Voltage on an output's terminals while it's off, and a call that meets it:
+        the oracle wants what is left said in each result (rule 10), and nothing
+        joined or parted with it (rule 6). If drawn, it stays for the steps after."""
+        self._begin(f"{left} left on {name}, then {then}")
+        volts, decay_s = left
+        if volts is None:
+            volts = self.sim.channels[name].volts
+        self.sim.leave_voltage(name, volts, decay_s)
+        self._end_step()
+        event(f"voltage left, then {then}")
+        if then == "a lost reply":
+            self.lost_reply(lost[0], (lost[1], {}))
+        elif then == "a combine":
+            self.bench_safe()  # so the voltage alone can refuse it
+            self._end_step()
+            self.configure_combine("off" if self.sim.combine != "NONE" else mode)
+        elif then != "a turn-on" or not self._turn_on_from_off():
+            self._begin(then, safe=then == "bench_safe")
+            self._call(then if then in MEETS[:3] else "supply_status", {})
+        if not stays:
+            self._end_step()
+            self._begin(f"nothing left on {name}")
+            self.sim.leave_voltage(name, 0)
+
+    def _turn_on_from_off(self) -> bool:
+        """Turn CH1 on, if this machine can now (WithGrant's)."""
+        return False
 
     # Rules: time, replugs and power cycles
 
@@ -5264,6 +5411,12 @@ class WithGrant(Bench):
         )
         if then is not None and self._can_change_live():
             self._set_live_inside(*then)
+
+    def _turn_on_from_off(self) -> bool:
+        if self._can_turn_on():
+            self.armed_on_from_preview(600, None, None)
+            return True
+        return False
 
     def _can_turn_on_combined(self) -> bool:
         """A combined output the grant names, its pair combined (design §12 (a)),
@@ -9109,42 +9262,52 @@ def test_a_sign_of_local_mode_carries_through_a_re_proof(monkeypatch, machine, w
     assert len(reentered) == (where == "proof")
 
 
-def test_an_all_reading_counts_only_whole():
-    """In series or parallel the off reading takes each channel's voltage from one
-    ``MEASURE:VOLTAGE? ALL``, whole: one with a field that isn't a number is no
-    reading, and a channel's own reading after it fills in only that channel."""
-    tail = [("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0, 0, bad")]
+def _switches(name: str, enabled: str, output: str) -> list[tuple[str, str | None]]:
+    """``name`` selected, confirmed, and its two switch readings."""
+    return [
+        (f"INSTRUMENT:SELECT {name}", None),
+        ("INSTRUMENT:SELECT?", name),
+        ("OUTPUT:ENABLE?", enabled),
+        ("CHANNEL:OUTPUT?", output),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("mode", "master", "off"),
+    [
+        ("NONE", "1", True),
+        ("Series", "1", False),
+        ("?#!", "1", False),
+        ("Series", "0", True),
+    ],
+)
+def test_a_joined_pair_is_off_for_a_clear_only_by_the_master(mode, master, off):
+    """Every channel's own switches read off here."""
     witness = _transcript_witness()
-    _play(witness, [*_proof("Series"), *tail, ("MEASURE:VOLTAGE? CH3", "0")])
-    assert not witness.evidence("recover", False).off_read
-    whole = _transcript_witness()
-    _play(
-        whole, [*_proof("Series"), ("OUTPUT?", "0"), ("MEASURE:VOLTAGE? ALL", "0,0,0")]
-    )
-    assert whole.evidence("recover", False).off_read
+    reads = [read for name in CHANNELS for read in _switches(name, "0", "0")]
+    _play(witness, [*_proof(mode), ("OUTPUT?", master), *reads])
+    assert witness.evidence("recover", False).off_read is off
 
 
 @pytest.mark.parametrize(
     "later",
     [
-        [("MEASURE:VOLTAGE? CH2", "5.0")],
-        [("MEASURE:VOLTAGE? CH2", "bad")],
+        _switches("CH2", "1", "1"),
+        [("OUTPUT?", "bad")],
         [("OUTPUT?", "1")],
+        [("OUTPUT ON", None)],
+        [("OUTPUT:ENABLE 1", None)],
+        [("CHANNEL:OUTPUT OFF", None)],
     ],
-    ids=["a voltage", "an unreadable voltage", "the master"],
+    ids=lambda later: later[-1][0],
 )
 def test_a_later_reading_ends_an_off_reading(later):
-    """The latest reading of each kind counts: a later valid voltage of 5 V, or one
-    that doesn't read as a number, or the master read on (which starts the
-    channels' readings again), ends an off reading."""
-    off = [
-        ("OUTPUT?", "0"),
-        ("MEASURE:VOLTAGE? CH1", "0"),
-        ("MEASURE:VOLTAGE? CH2", "0.004"),
-        ("MEASURE:VOLTAGE? CH3", "0"),
-    ]
+    """The latest reading of each kind counts: an output read on against the
+    master, or the master unread or read on (which starts the channels' readings
+    again), ends an off reading, and so does any output write. The voltage left is
+    no part of it."""
     witness = _transcript_witness()
-    _play(witness, [*_proof("NONE"), *off])
+    _play(witness, [*_proof("NONE"), ("OUTPUT?", "0"), ("MEASURE:VOLTAGE? CH1", "5")])
     assert witness.evidence("recover", False).off_read
     _play(witness, later)
     assert not witness.evidence("recover", False).off_read

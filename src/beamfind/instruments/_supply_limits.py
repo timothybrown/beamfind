@@ -186,8 +186,9 @@ class SupplyLimitsTools:
             reading = snap["channels"][self._carrier(name)]
             if reading["live"] == "unknown":
                 problems.append(
-                    f"{name}'s output state couldn't be read on {self._name(ctx)}"
-                    f", so {unchanged}"
+                    f"{name}'s output reads unknown on {self._name(ctx)}, so"
+                    f" {unchanged}. If it still does on another try, turn it off with"
+                    f" {self.unit.name}_output_off"
                 )
             for field, symbol in (("volts", "V"), ("amps", "A")):
                 value = reading[f"{field}_set"]
