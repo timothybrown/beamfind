@@ -80,6 +80,10 @@ def test_identity_and_options(model, fitted, reply):
             supply.port.clear()
         return
     assert supply.ask("*OPT?") == reply
+    if "DP8-TRIGGER" in reply:
+        assert supply.ask(":TRIG:IN? D3") == "D3,OFF"
+    else:
+        assert supply.error_after(":TRIG:IN? D3") == UNKNOWN
 
 
 @pytest.mark.parametrize(
@@ -304,6 +308,44 @@ def test_a_delayer_and_a_timer_go_on_by_themselves(end, ends_on):
     assert sim.measured("CH2")[0] == (0 if last == "OFF" else 9)
     supply.send(":SOUR2:VOLT 3", ":OUTP CH2,ON")
     assert sim.measured("CH2")[0] == 3
+
+
+@pytest.mark.parametrize(
+    "kind,response,wire,expected",
+    [
+        ("RISE", "ON", (True, False, True), (True, False, True)),
+        ("FALL", "ALTER", (True, False, True), (False, True, False)),
+        ("HIGH", "ON", (True, False, True), (True, True, True)),
+        ("LOW", "OFF", (True, False), (False, False)),
+    ],
+)
+def test_a_trigger_input_switches_an_output(kind, response, wire, expected):
+    supply = Supply(options=("DP8-TRIGGER",))
+    sim = supply.sim
+    sim.panel_set_trigger_input(
+        "D1", True, channels=("CH2", "CH3"), type=kind, response=response
+    )
+    assert supply.ask(":TRIG:IN? D1") == "D1,ON"
+    for high, reads in zip(wire, expected, strict=True):
+        sim.drive_line("D1", high)
+        assert supply.on() == (["CH2", "CH3"] if reads else [])
+        # An OFF holds unless a level that turns on is still there.
+        supply.send(":OUTP CH2,OFF", ":OUTP CH3,OFF")
+        held = kind == "HIGH" and high
+        assert supply.on() == (["CH2", "CH3"] if held else [])
+    supply.send(":OUTP CH2,ON")
+    assert ("CH2" in supply.on()) is (kind != "LOW")  # held off
+    supply.send(":TRIG:IN D1,OFF", ":OUTP CH2,OFF", ":OUTP CH3,OFF")
+    sim.drive_line("D1", not high)
+    assert supply.on() == []
+
+    # The bus trigger moves the levels, and turns the outputs on.
+    sim.set_bus_trigger("CH3", "2", "0.2", delay_s=3, coupled=("CH3",))
+    assert supply.error_after("*TRG") == '-211,"Trigger ignored"'
+    supply.send(":INIT", "*TRG")
+    assert supply.on() == []
+    supply.clock.sleep(3)
+    assert supply.on() == ["CH1", "CH3"] and supply.ask(":SOUR3:VOLT?") == "2.00"
 
 
 @pytest.mark.parametrize(

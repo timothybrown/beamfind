@@ -236,6 +236,22 @@ Asking about them: :TIMEr? and :DELAY? speak of the selected channel only (DP800
 2-16, 2-133). :OUTPut:TIMEr:STATe? names a channel, but only by a DP831's voltage names
 (p. 2-65). Guess: the other models don't know it. Not yet settled on the bench.
 
+Trigger inputs: D0 to D3 each turn chosen channels on, off or over when the wire does
+what they wait for (DP800 PG pp. 2-145, 2-147 to 2-149). A model without the A needs the
+trigger option (p. 2-142). Guess: without it the query is unknown and gets no reply. Not
+yet settled on the bench.
+
+A trigger level that stays: an input can wait for a high or a low level (DP800 PG p.
+2-149). Guess: while the level is there it goes on acting, so an OFF is undone at once,
+or an ON is. Turning such an input on acts too. A wire with nothing on it counts as low.
+An input that toggles acts once. Not yet settled on the bench.
+
+Bus trigger: *TRG after :INITiate, or :INITiate alone, moves the selected channel and
+those coupled with it to their trigger volts and amps, 0 V and 0.1 A from the factory
+(DP800 PG pp. 2-29 to 2-31, 2-85, 2-92). Page 2-31 can mean that it acts on outputs that
+are on, or that it turns them on. Guess: it turns them on. *TRG alone is ignored, with
+-211. Not yet settled on the bench.
+
 Power-up: the outputs come up off. With DEFault every setting but the marked ones is the
 factory's, protection off included. With LAST everything but the outputs' switches comes
 back (DP800 PG pp. 2-123, 5-7 to 5-11). Not yet settled on the bench.

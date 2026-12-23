@@ -9,8 +9,8 @@ is the list of them, each with its page, in ``tests/sim/assumptions/rigol_dp800.
 DP811 and DP813 answer ``*IDN?`` and nothing else.
 
 Several things here move an output with no command from the server: tracking, on/off
-sync, the supply's timer and delayer, a trip and the panel. The ``log`` says for each
-change who caused it.
+sync, the supply's timer and delayer, its trigger inputs, a trip and the panel. The
+``log`` says for each change who caused it.
 """
 
 import errno
@@ -33,12 +33,14 @@ OPTIONS = (
     "DP8-RS232",
     "DP8-TRIGGER",
 )
+TRIGGER_LINES = ("D0", "D1", "D2", "D3")
 REPLY_DELAY_S = 0.2
 ERROR_QUEUE_SIZE = 20
 
 # Only the first text is the guide's. The others are SCPI's own.
 ERRORS = {
     -113: "Undefined header; keyword cannot be found",
+    -211: "Trigger ignored",
     -221: "Settings conflict",
     -222: "Data out of range",
     -224: "Illegal parameter value",
@@ -56,8 +58,8 @@ class SimEvent:
     """One entry of the log, in the order things happened.
 
     ``origin`` is who caused it: the ``server`` (also for what tracking and sync copy
-    from its command), the ``panel`` (also a load that a test connects), the ``supply``
-    by itself or the ``power`` switch.
+    from its command), the ``panel`` (also a load, a wire or a switch that a test
+    moves), the ``supply`` by itself or the ``power`` switch.
 
     Kinds: ``write`` and ``query`` (a command as received, before it acts),
     ``refused`` (the last one did nothing, with the error's code), ``key``, ``clear``
@@ -153,6 +155,28 @@ class _Channel:
             "delayer": _Program(((False, 1),)),
         }
     )
+    trigger_levels: tuple[Decimal, Decimal] = (Decimal(0), Decimal("0.1"))
+
+
+@dataclass
+class _Line:
+    """A trigger input's settings."""
+
+    enabled: bool = False
+    channels: tuple[str, ...] = ("CH1",)
+    type: str = "RISE"
+    response: str = "OFF"
+
+
+@dataclass
+class _Bus:
+    """The bus trigger that ``*TRG`` and ``:INITiate`` use."""
+
+    immediate: bool = False
+    delay_s: int = 0
+    coupled: tuple[str, ...] = ()
+    armed: bool = False
+    due: float | None = None
 
 
 class _Refused(Exception):
@@ -179,6 +203,8 @@ _COMMANDS = tuple(
         ("*IDN", None, ("_q_idn",)),
         ("*OPT", None, ("_q_opt",)),
         ("*CLS", ("_s_nothing",), None),
+        ("*TRG", ("_s_trg",), None),
+        (":INITiate[:IMMediate]", ("_s_init",), None),
         (":INSTrument:NSELect", ("_s_select",), ("_q_select",)),
         (
             "[:SOURce[<n>]]:VOLTage[:LEVel][:IMMediate][:AMPLitude]",
@@ -211,6 +237,7 @@ _COMMANDS = tuple(
         (":SYSTem:TRACKMode", ("_s_track_mode",), ("_q_track_mode",)),
         (":TIMEr[:STATe]", ("_s_program", "timer"), ("_q_program", "timer")),
         (":DELAY[:STATe]", ("_s_program", "delayer"), ("_q_program", "delayer")),
+        (":TRIGger:IN[:ENABle]", ("_s_line",), ("_q_line",)),
         (":SYSTem:ERRor", None, ("_q_error",)),
         (":SYSTem:LOCal", ("_s_remote", False), None),
         (":SYSTem:REMote", ("_s_remote", True), None),
@@ -236,8 +263,9 @@ class SimRigolDP800:
     ``clock``. ``loads`` is ohms per channel, where no entry is an open circuit.
 
     The ``panel_`` methods are a person at the front. They raise ValueError for a value
-    or a setting that the supply doesn't have. ``shut_off`` is the supply's monitor or
-    over-temperature protection turning an output off.
+    or a setting that the supply doesn't have.
+    ``drive_line`` is the wire on a trigger input, and ``shut_off`` the supply's
+    monitor or over-temperature protection turning an output off.
 
     Two switches play a supply that's worse than the default:
     - ``clear_recovers = False``: a USBTMC clear leaves a wedged link wedged;
@@ -279,6 +307,7 @@ class SimRigolDP800:
         self.remote = False
         self.errors: list[int] = []
         self._replies: deque[tuple[float, bytes]] = deque()
+        self._high = dict.fromkeys(TRIGGER_LINES, False)  # what the wires carry
         self._log: list[SimEvent] = []
         self._origin: Origin = "power"
         self._t = clock()
@@ -297,6 +326,8 @@ class SimRigolDP800:
         self.selected = "CH1"
         self.sync = False
         self.track_together = True
+        self._lines = {name: _Line() for name in TRIGGER_LINES}
+        self._bus = _Bus()
 
     # --- What tests read --------------------------------------------------------
 
@@ -333,6 +364,8 @@ class SimRigolDP800:
             if self._powered:
                 self._origin = "supply"
                 self._trip()
+                self._hold_lines()
+                self._trip()
 
     def _event(self, kind: str, detail: str = "") -> None:
         self._log.append(SimEvent(self._t, self._origin, kind, detail))
@@ -357,11 +390,17 @@ class SimRigolDP800:
                 for which, program in channel.programs.items()
                 if program.due is not None
             ]
+            if self._bus.due is not None:
+                due.append((self._bus.due, "", "bus"))
             if not due or min(due)[0] > now:
                 return
             t, name, which = min(due)
             with self._acting("supply", t):
-                self._next_group(name, which)
+                if which == "bus":
+                    self._bus.due = None
+                    self._bus_fires()
+                else:
+                    self._next_group(name, which)
 
     # --- Outputs ----------------------------------------------------------------
 
@@ -478,6 +517,45 @@ class SimRigolDP800:
         self._set(name, which, False)
         if program.end != "LAST":
             self._switch(name, program.end == "ON")
+
+    # --- Triggers ---------------------------------------------------------------
+
+    def _line_acts(self, line: _Line) -> None:
+        for name in line.channels:
+            on = line.response == "ON" or (
+                line.response == "ALTER" and not self._channels[name].output
+            )
+            self._switch(name, on)
+
+    def _level_met(self, name: str) -> bool:
+        line = self._lines[name]
+        wanted = {"HIGH": True, "LOW": False}.get(line.type)
+        return line.enabled and wanted == self._high[name]
+
+    def _enable_line(self, name: str, on: bool) -> None:
+        line = self._lines[name]
+        if line.enabled != on:
+            line.enabled = on
+            self._event("change", f"trigger input {name} {'on' if on else 'off'}")
+            if self._level_met(name):
+                self._line_acts(line)
+
+    def _hold_lines(self) -> None:
+        """A level that is still there goes on switching what it controls."""
+        for name, line in self._lines.items():
+            if self._level_met(name) and line.response != "ALTER":
+                on = line.response == "ON"
+                for channel in line.channels:
+                    if self._channels[channel].output != on:
+                        self._switch(channel, on)
+
+    def _bus_fires(self) -> None:
+        """Every triggered channel takes its trigger levels and comes on."""
+        for name in dict.fromkeys((self.selected, *self._bus.coupled)):
+            volts, amps = self._channels[name].trigger_levels
+            self._set(name, "amps", amps)
+            self._set_volts(name, volts)
+            self._switch(name, True)
 
     # --- The link (SimDevice) ---------------------------------------------------
 
@@ -783,7 +861,35 @@ class SimRigolDP800:
         self._end(args)
         return "ON" if getattr(self._channels[self.selected], which) else "OFF"
 
-    # --- The panel, the loads and the power switch --------------------------------
+    def _line_name(self, args: list[str]) -> str:
+        if "DP8-TRIGGER" not in self.options:
+            raise _Refused(-113)
+        return args.pop(0) if args and args[0] in TRIGGER_LINES else "D0"
+
+    def _s_line(self, args: list[str]) -> None:
+        name = self._line_name(args)
+        self._enable_line(name, _SWITCH[self._last(args, _SWITCH)])
+
+    def _q_line(self, args: list[str]) -> str:
+        name = self._line_name(args)
+        self._end(args)
+        return f"{name},{'ON' if self._lines[name].enabled else 'OFF'}"
+
+    def _s_init(self, args: list[str]) -> None:
+        self._end(args)
+        if self._bus.immediate:
+            self._bus_fires()
+        else:
+            self._bus.armed = True
+
+    def _s_trg(self, args: list[str]) -> None:
+        self._end(args)
+        if not self._bus.armed:
+            raise _Refused(-211)
+        self._bus.armed = False
+        self._bus.due = self._t + self._bus.delay_s
+
+    # --- The panel, the wires and the power switch --------------------------------
 
     def _press(self, key: str) -> None:
         if not self._powered:
@@ -891,9 +997,57 @@ class SimRigolDP800:
                 channel.programs[which] = _Program(tuple(steps), cycles, end)
             return self._set_program(name, which, on)
 
+    def panel_set_trigger_input(
+        self,
+        line: str,
+        on: bool,
+        *,
+        channels: Sequence[str] = ("CH1",),
+        type: Literal["RISE", "FALL", "HIGH", "LOW"] = "RISE",
+        response: Literal["ON", "OFF", "ALTER"] = "OFF",
+    ) -> None:
+        if "DP8-TRIGGER" not in self.options:
+            raise ValueError("the trigger option isn't fitted")
+        with self._panel(f"trigger input {line}"):
+            self._enable_line(line, False)
+            self._lines[line] = _Line(False, tuple(channels), type, response)
+            self._enable_line(line, on)
+
+    def set_bus_trigger(
+        self,
+        name: str,
+        volts: str,
+        amps: str,
+        *,
+        immediate: bool = False,
+        delay_s: int = 0,
+        coupled: Sequence[str] = (),
+    ) -> None:
+        """What a trigger over the bus does to this channel, and how it's timed."""
+        with self._panel("bus trigger"):
+            self._channels[name].trigger_levels = (
+                self._checked(name, "volts", Decimal(volts)),
+                self._checked(name, "amps", Decimal(amps)),
+            )
+            self._bus = _Bus(immediate, delay_s, tuple(coupled))
+
     def panel_set_power_on(self, *, last: bool) -> None:
         with self._panel("power-on"):
             self._set(None, "power_on_last", last)
+
+    def drive_line(self, name: str, high: bool) -> None:
+        """Put a level on a trigger input. Nothing connected counts as low."""
+        with self._acting("panel"):
+            line, was = self._lines[name], self._high[name]
+            self._high[name] = high
+            if was != high:
+                self._event("change", f"wire on {name} {'high' if high else 'low'}")
+                if not self._powered:
+                    return
+                self._origin = "supply"
+                edge = line.type == ("RISE" if high else "FALL")
+                if (line.enabled and edge) or self._level_met(name):
+                    self._line_acts(line)
 
     def set_load(self, name: str, ohms: float | None) -> None:
         """Connect a resistor to a channel. None takes it away."""
@@ -920,6 +1074,8 @@ class SimRigolDP800:
                 self._set(name, "levels", None)
                 for program in channel.programs.values():
                     program.due = None
+            self._bus.due = None
+            self._bus.armed = False
             if not self._unplugged:
                 self._disconnect()
             self._powered = False
