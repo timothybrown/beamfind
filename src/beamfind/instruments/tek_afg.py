@@ -483,9 +483,12 @@ class TekAFGFamily(GeneratorDriver, WaveformHooks):
 
     @classmethod
     def transport_to(
-        cls, node: DeviceNode, settings: LineSettings | None
+        cls,
+        node: DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
     ) -> TekAFGTransport:
-        return _resyncing(super().transport_to(node, settings))
+        return _resyncing(super().transport_to(node, settings, check))
 
     @staticmethod
     def simulator(

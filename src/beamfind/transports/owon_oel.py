@@ -31,6 +31,7 @@ from beamfind.transports.base import (
     ReplyKind,
     Transport,
     TransportError,
+    checked_open,
 )
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.serial import (
@@ -132,10 +133,20 @@ class OwonOELTransport(Transport):
         self.unsolicited_dropped = 0
 
     @classmethod
-    def for_node(cls, node: DeviceNode, settings: LineSettings) -> Self:
-        """Use the bench file's line settings on the cable found for this open."""
+    def for_node(
+        cls,
+        node: DeviceNode,
+        settings: LineSettings,
+        check: Callable[[], None] | None = None,
+    ) -> Self:
+        """Use the bench file's line settings on the cable found for this open.
+        ``check`` runs each time it opens, before anything is sent."""
+
+        def open_port() -> SerialPort:
+            return open_serial_port(node, settings, lower_dtr_rts=True)
+
         return cls(
-            lambda: open_serial_port(node, settings, lower_dtr_rts=True),
+            checked_open(open_port, check),
             settings,
             clock=time.monotonic,
             sleep=time.sleep,

@@ -464,8 +464,10 @@ connection asks `*IDN?` once and setup can't identify the instrument.
 
 **Setup and an ordinary connection must send the same.** An `identify` or `read_identity` of the family's
 own must ask through `ask_identity`. If the family overrides `open_transport`, override
-`transport_to(node, settings)` too, and build the transport in one function that both call. If it overrides
-`check_identity`, override `found_identity` too, which reads the same reply with no bench file entry.
+`transport_to(node, settings, check)` too, and build the transport in one function that both call. `check`
+raises if the open port is another device's, so run it before anything is sent: wrap the function that opens
+the port in `checked_open`. If the family overrides `check_identity`, override `found_identity` too, which
+reads the same reply with no bench file entry.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. Add the family to `tests/test_first_contact.py`.
 

@@ -807,15 +807,22 @@ class Driver:
         return open_usbtmc(cls.vid, cls.pids(), unit.usb_serial, cls.stb_mode)
 
     @classmethod
-    def transport_to(cls, node: DeviceNode, settings: LineSettings | None) -> Transport:
+    def transport_to(
+        cls,
+        node: DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
+    ) -> Transport:
         """For setup: the transport ``open_transport`` makes, unopened, to a device
         already found, so one that isn't in the bench file is reached the same way.
-        ``settings`` is a serial line's, and None for USBTMC. A family that declares an
+        ``settings`` is a serial line's, and None for USBTMC. ``check`` raises if the
+        port turns out to be another device's: its ``open`` must run it with the port
+        open and nothing sent (``checked_open``). A family that declares an
         ``identity_sequence`` overrides both or neither. ``open_transport`` never calls
         this one, since a driver that declares none may use its name."""
         if cls.transport_kind == "serial":
             raise NotImplementedError(f"the {cls.model} driver opens its own transport")
-        return usbtmc_transport(node, cls.stb_mode)
+        return usbtmc_transport(node, cls.stb_mode, check)
 
     @classmethod
     def line_settings_for(cls, unit: UnitConfig) -> LineSettings:

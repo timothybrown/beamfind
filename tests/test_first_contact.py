@@ -20,7 +20,7 @@ from beamfind.instruments.base import IdentitySequence, ToolError, check_driver
 from beamfind.sim.kernel import SimKernelPort
 from beamfind.sim.serial_port import SimSerialPort
 from beamfind.transports import discovery, owon_oel
-from beamfind.transports.base import AmbiguousIO, TransportError
+from beamfind.transports.base import AmbiguousIO, DeviceGone, TransportError
 from beamfind.transports.discovery import DeviceNode
 from beamfind.transports.owon_oel import SpoiledReply
 from beamfind.transports.serial import LineFraming, LineSettings
@@ -372,9 +372,18 @@ def clears_another_way(link):
     link.settings = replace(link.settings, framing=framing)
 
 
-def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
+def ask(
+    cls,
+    sim,
+    clock,
+    monkeypatch,
+    audit=lambda *sent: None,
+    alter=None,
+    check=lambda: None,
+):
     """Setup's first contact with ``sim``, through the family's real transport, on a
-    simulated port and clock. ``alter`` changes the transport first."""
+    simulated port and clock. ``alter`` changes the transport first, and ``check`` is
+    whether the open port is the right device's."""
 
     def usb(path):
         assert path == NODE.path
@@ -393,7 +402,7 @@ def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
         settings = LineSettings(baud, 8, "none", 1, "none", cls.line_framing)
 
     def found():
-        transport = cls.transport_to(NODE, settings)
+        transport = cls.transport_to(NODE, settings, check)
         transport._clock, transport._sleep = clock.monotonic, clock.sleep
         if cls.model == "tek_mso2000":
             polls(transport)  # barred, it polls no status byte
@@ -402,6 +411,10 @@ def ask(cls, sim, clock, monkeypatch, audit=lambda *sent: None, alter=None):
         return transport
 
     return first_contact(cls, found, audit=audit, clock=clock.monotonic)
+
+
+def replaced():
+    raise DeviceGone("another device has its node now")
 
 
 @pytest.mark.parametrize("name", BEFORE)
@@ -445,6 +458,12 @@ def test_setup_sends_the_same_and_nothing_else(
     _, reply, errors = audited[-1]
     failed = case.failure not in (None, ToolError)
     assert (reply is None, bool(errors)) == (failed, failed)
+    # And nothing at all to a device that took its place.
+    link.clear()
+    with pytest.raises(DeviceGone, match="another device"):
+        ask(cls, sim, clock, monkeypatch, audit, check=replaced)
+    assert [line.split()[1] for line in link] == ["open", "close"]
+
 
 
 @pytest.mark.parametrize("unit", EXAMPLE.units)

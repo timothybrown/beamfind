@@ -2195,7 +2195,7 @@ def test_serial_driver_requires_its_line_and_cable_fields(unit_config):
             check_driver(bad)
     # A sequence for setup says what the driver sends, and setup opens the link alike.
     ctrl_c = IdentitySequence(opening="<clear byte 0x03>")
-    opener = classmethod(lambda cls, node, settings: None)
+    opener = classmethod(lambda cls, node, settings, check: None)
     for cls, sequence, others, wanted in (
         (SerialMeter, IdentitySequence(), {}, "declare opening='<clear byte 0x03>'"),
         (SerialMeter, ctrl_c, {}, "override open_transport and transport_to together$"),

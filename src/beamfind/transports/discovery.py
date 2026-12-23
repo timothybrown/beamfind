@@ -36,7 +36,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
-from beamfind.transports.base import DeviceGone, TransportError
+from beamfind.transports.base import DeviceGone, TransportError, checked_open
 from beamfind.transports.usbtmc import (
     FdKernelPort,
     KernelPort,
@@ -254,8 +254,11 @@ def open_usbtmc(
     return usbtmc_transport(node, stb_mode)
 
 
-def usbtmc_transport(node: DeviceNode, stb_mode: StbMode) -> UsbtmcTransport:
-    """An unopened transport to ``node``, which it keeps (``device``)."""
+def usbtmc_transport(
+    node: DeviceNode, stb_mode: StbMode, check: Callable[[], None] | None = None
+) -> UsbtmcTransport:
+    """An unopened transport to ``node``, which it keeps (``device``). ``check`` runs
+    each time it opens, before anything is sent (``checked_open``)."""
 
     def open_port() -> KernelPort:
         try:
@@ -272,7 +275,11 @@ def usbtmc_transport(node: DeviceNode, stb_mode: StbMode) -> UsbtmcTransport:
             ) from error
 
     return UsbtmcTransport(
-        open_port, stb_mode, usb_path=node.usb_path, node=str(node.path), device=node
+        checked_open(open_port, check),
+        stb_mode,
+        usb_path=node.usb_path,
+        node=str(node.path),
+        device=node,
     )
 
 

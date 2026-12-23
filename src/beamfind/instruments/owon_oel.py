@@ -243,10 +243,13 @@ class OwonOELFamily(LoadDriver):
 
     @classmethod
     def transport_to(
-        cls, node: discovery.DeviceNode, settings: LineSettings | None
+        cls,
+        node: discovery.DeviceNode,
+        settings: LineSettings | None,
+        check: Callable[[], None],
     ) -> Transport:
         assert settings is not None
-        return OwonOELTransport.for_node(node, settings)
+        return OwonOELTransport.for_node(node, settings, check)
 
     def unit_problem(self, unit: UnitConfig) -> str | None:
         """None for the front port with the verified line settings."""
