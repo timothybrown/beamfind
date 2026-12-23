@@ -2465,7 +2465,7 @@ def _write(
         if isinstance(checked, UsbDevice):
             return checked
         notes = checked
-    elif plan.action == "change" and "usb_port" in plan.after:
+    elif plan.action == "change" and old.usb_port != new.usb_port:
         driver = _driver_class(app, new.driver)(new, sleep=app.sleep)
         checked = _check_against_instrument(app, driver)
         assert isinstance(checked, list)  # only a serial driver takes a port

@@ -138,6 +138,10 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
         assert result.is_error and "bench_identify_port" in text(result)
         said(port="1-3")
         edited(await edit(client, "load", **move))
+        said(port="1-3", devnum=4)
+        same = {"usb_port": "1-3"}  # named, but not moved
+        dates = [same | {"wiring_date": f"2026-12-{day}"} for day in (21, 22)]
+        edited(await edit(client, "load", before=dates[0], after=dates[1]))
         assert len(cables.log) == opened
 
 
