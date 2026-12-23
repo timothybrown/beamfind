@@ -700,7 +700,8 @@ def test_in_flight_tools_call_gets_a_valid_result_in_each_era(
 
 def test_two_outstanding_ids_each_resolved_once(service, start_bridge):
     """A tools/call and another request in flight each get one response (a tool error
-    and an internal error) and are never sent to the new service."""
+    and an internal error) and are never sent to the new service. An answer that
+    comes for them later is dropped."""
     client = start_bridge()
     peer = service.accept()
     token = hello_token(peer)
@@ -722,6 +723,8 @@ def test_two_outstanding_ids_each_resolved_once(service, start_bridge):
         jsonrpc_message_adapter.validate_python(second, by_name=False), JSONRPCError
     )
     peer = accept_replay(service, token)
+    peer.send(result(1, content=[], isError=False))
+    peer.send(result("two", tools=[]))
     assert ids(round_trip(client, peer, 3)) == [3]  # nothing more for 1 or "two"
     assert len(peer.lines) == 4  # hello, replay, initialized, the ping
     client.assert_secret(token)
