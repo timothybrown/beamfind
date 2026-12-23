@@ -760,6 +760,24 @@ MUTANTS = (
         'assert report.outputs == dict.fromkeys((*layout.channels, *PAIR_UNKNOWN), "off")',
     ),
     Mutant(
+        "OFF_VOLTAGE_UNSAID",
+        "an output that's off with voltage left on its terminals is reported without it",
+        None,
+        (
+            (
+                _KEITHLEY,
+                "            elif abs(volts) >= OFF_VOLTS:\n                lines[name] = (\n",
+                "            elif False:\n                lines[name] = (\n",
+            ),
+        ),
+        tuple(
+            f"{_BASE}::test_an_output_that_is_off_is_reported_with_the_voltage_left_on_it"
+            f"[5--3.7-False-{tool}]"
+            for tool in ("output_off", "bench_safe", "status")
+        ),
+        'assert [note for note in report.notes if " is off" in note] == said',
+    ),
+    Mutant(
         "M7",
         "recovery clears the 2230 with an output on or unknown, without the proof a"
         " live clear needs (the unit identified on this connection, independent mode"
