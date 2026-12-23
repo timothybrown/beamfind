@@ -83,7 +83,6 @@ from pydantic import (
     BaseModel,
     BeforeValidator,
     Field,
-    PrivateAttr,
     SerializerFunctionWrapHandler,
     StrictBool,
     StrictInt,
@@ -210,6 +209,8 @@ CHECK_FAILED = "the check before the restart failed (the service log says why)"
 # which builds the whole service over the edited file.
 EDIT_DEADLINE_S = 60.0
 LIMITS_UNAVAILABLE = "Until then the limits tools are unavailable."
+# How an edit that doesn't restart ends its ``next``.
+TO_APPLY = f" Call bench_restart when the bench is idle. {LIMITS_UNAVAILABLE}"
 # A unit's fields, in the order its table and the changes list them.
 _FIELDS = (
     "driver",
@@ -1529,8 +1530,6 @@ class EditResult(ToolResult):
         default_factory=list,
         description="Claude Code allow rules for the new instrument's unmarked tools.",
     )
-    # What the edit changed, without the way to apply it: ``next``'s first part.
-    _change: str = PrivateAttr("")
 
     @model_serializer(mode="wrap")
     def _restart_first(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -2135,22 +2134,17 @@ def _write(
         except JournalError as e:
             log.error("couldn't journal the outcome of %s: %s", op_id, e)
             notes.append(f"Beamfind couldn't record the result of change {op_id}. {e}")
-    change = _change(app, plan)
-    result = EditResult(
+    return EditResult(
         action=plan.action,
         unit=unit,
         changes=changes,
         op_id=op_id,
         history=str(written.history),
         waiting_for_restart=list(app.waiting_for_restart),
-        next=(
-            f"{change} Call bench_restart when the bench is idle. {LIMITS_UNAVAILABLE}"
-        ),
+        next=_change(app, plan) + TO_APPLY,
         allow_rules=allow_rules,
         notes=notes,
     )
-    result._change = change
-    return result
 
 
 def _journal_failed(journal: Journal, op_id: str, reason: str) -> None:
@@ -2415,6 +2409,7 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     except Exception:
         log.exception("%s: the edit is saved, but its restart check failed", EDIT_TOOL)
     unit = done.unit
+    change = done.next.removesuffix(TO_APPLY)
     done.restarting = answer["restarting"]
     done.waiting_for_restart = list(app.waiting_for_restart)
     saved = {
@@ -2426,7 +2421,7 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
         done.saved = f"{saved}, and Beamfind is restarting to apply it."
         done.unreached = answer.get("unreached", [])
         done.next = RESTART_NEXT
-        if (warning := _never_controlled(unit)) in done._change:
+        if (warning := _never_controlled(unit)) in change:
             done.notes = [warning, *done.notes]
         return
     done.saved = (
@@ -2439,7 +2434,7 @@ async def _restart_after(call: CallContext, done: EditResult) -> None:
     done.next = (
         f"Finish everything that reasons lists.{release} Then call bench_restart,"
         f" unless a reason gives another way to restart. {LIMITS_UNAVAILABLE}"
-        f" {done._change}"
+        f" {change}"
     )
 
 
