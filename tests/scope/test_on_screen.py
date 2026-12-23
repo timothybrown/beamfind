@@ -13,7 +13,7 @@ from scope.test_arm_fetch import arm, tool
 from scope.test_capture import COUNT, PANEL, STATE, WAVE
 from scope_oracle import COUNT_ZERO_WARNING, STOPPED_WARNING
 
-from beamfind.sim.tek_mso2000 import Signal
+from beamfind.sim.tek_mso2000 import LINE, Signal
 
 pytestmark = pytest.mark.anyio
 bench = test_capture.bench
@@ -383,6 +383,7 @@ async def test_after_beamfind_stopped_an_unfinished_single_the_warning_says_so(
         ("zeroed", False),
         ("reconnected", False),
         ("partial average", False),
+        ("cancelled arm", False),
     ],
 )
 async def test_only_a_later_count_on_screen_ends_the_stopped_warning(
@@ -403,6 +404,14 @@ async def test_only_a_later_count_on_screen_ends_the_stopped_warning(
             r.sim.gone = False
             await tool(r, "scope_status")
             assert r.worker.state.generation > generation
+        elif since == "cancelled arm":
+            await arm(r)
+            r.sim.signals["CH4"] = LINE
+            r.clock.sleep(4)
+            assert not r.sim.running and r.sim.record.complete
+            await tool(r, "scope_configure", run=False)
+            r.sim.turn("CH4:SCALE", "2")
+            r.clock.sleep(2)
         else:
             r.sim.trigger_source = "LINE"
             panel_single(r)
@@ -421,7 +430,8 @@ async def test_only_a_later_count_on_screen_ends_the_stopped_warning(
             # Its data is from the first record, which only the count shows.
             r.sim.turn("SELect:CH1", "ON")
             assert r.sim._source_record("CH1") is old is not r.sim.record
-        assert r.sim.numacq == (0 if since in ("zeroed", "reconnected") else 1)
+        kept = since in ("single", "restore", "partial average")
+        assert r.sim.numacq == int(kept)
         expected = [] if ended else [warning]
         if r.sim.numacq == 0:
             expected.append(ZERO)
