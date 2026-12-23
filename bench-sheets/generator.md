@@ -65,7 +65,7 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 
 **2. Read the generator.** `afg_status()`
 - **Expect:** CH1's `output` is `off` and `declared_load` is `high_z`. `limits` covers at least −0.5 V to +0.5 V. `fixed_outputs` names Trigger Out.
-- **Write down** CH1's `settings`: the waveform, frequency, amplitude, offset, and anything else that's switched on, such as modulation, sweep or burst.
+- **Write down** CH1's `settings`: the waveform, frequency, amplitude, offset, `load`, `unit`, and anything else that's switched on, such as modulation, sweep or burst.
 - **Ask:** "Is CH1's light on or off? What waveform, frequency and amplitude does the screen show?"
 - **If not:**
   - CH1 is on: ask whether it should be. If not, **Stop**. If it should, leave it alone and run the sheet another time.
@@ -176,7 +176,9 @@ At the panel: if it's locked, press **Cancel** twice. Then press **Channel On/Of
 ## Put it back
 
 1. `afg_output_off()`. CH1 reads `off`.
-2. `afg_configure` with the settings from step 2. While CH1 is off, the generator takes levels outside your bench limits, so tell the person if the old ones are.
-3. `afg_status()`: CH1 is off, and the settings match step 2.
-4. `bench_release(instruments=["afg"])`.
-5. Fill in [result.md](result.md) and give it to the person to send.
+2. **If `load` wasn't `high_z` or `unit` wasn't `Vpp` in step 2,** skip the next line. The sheet changed how the generator shows them, and `afg_configure` can't change it back. Ask the person to set the load, the unit, the amplitude and the offset at the panel.
+3. `afg_configure` with the settings from step 2. While CH1 is off, the generator takes levels outside your bench limits, so tell the person if the old ones are.
+4. If you did step 17, the power cycle may have loaded the generator's default settings. Tell the person, since anything that step 2 didn't write down is then at its default.
+5. `afg_status()`: CH1 is off, and the settings match step 2.
+6. `bench_release(instruments=["afg"])`.
+7. Fill in [result.md](result.md) and give it to the person to send.

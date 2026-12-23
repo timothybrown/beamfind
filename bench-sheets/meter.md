@@ -66,7 +66,7 @@ The first reading after a change of function can take about 5 seconds.
 
 **2. Read the settings.** `meter_status()`
 - **Expect:** the function on each display, the range, the rate, `profile` (`dmm4020` for a DMM4020 or 8808A, `fluke45` for a Fluke 45), and `jack.declared`.
-- **Write down** the function, range, autorange and rate, to put back at the end. Write down `profile` and `jack` for part 4.
+- **Write down** the function on each display, the range, autorange, the rate, the trigger type, and anything else the meter shows as on, such as REL, MIN MAX, dB or Touch Hold, to put back at the end. Write down `profile` and `jack` for part 4.
 - **Ask:** "What function and range does the main display show? Is the second display on?"
 - **If not:** **Note it**. If the meter shows a menu, ask the person to close it, then repeat the step.
 
@@ -210,6 +210,8 @@ meter_current_path(
 
 1. Every lead is off the meter, or back where the bench file says it belongs. Ask.
 2. `meter_configure` with the function, range or autorange, and rate from step 2. If that was a current function, leave the meter on DC volts and tell the person.
-3. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["meter"])` in its own prompt. Or they can set the meter at the panel.
-4. `meter_status()`: it matches step 2. Then `bench_release(instruments=["meter"])`.
-5. Fill in [result.md](result.md) and give it to the person to send.
+3. If the second display was on, `meter_configure(display="secondary", function=<from step 2>)`, unless that was a current function too.
+4. **Tell the person what else was on in step 2,** such as REL, MIN MAX, dB, Touch Hold or another trigger type, so they can set it again at the panel. A change of function or the power cycle can clear these.
+5. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["meter"])` in its own prompt. Or they can set the meter at the panel.
+6. `meter_status()`: it matches step 2, apart from what the person was told. Then `bench_release(instruments=["meter"])`.
+7. Fill in [result.md](result.md) and give it to the person to send.

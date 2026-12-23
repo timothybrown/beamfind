@@ -210,5 +210,6 @@ At currents this low, a reading can be tens of milliamps off on a 30 A model and
 2. For each setpoint that changed (`cc` and `cr`, and `cp` if you did step 16), `load_configure` with that `mode` and its `setpoint` from step 2. Then `load_configure` with the `mode` from step 2.
 3. **Tell the person the three `levels` from step 2, and ask them to set them again at the panel.** Beamfind can't put back the load's own shutoff settings. They are still low from the last turn-on, so the load would shut itself off in ordinary use. This goes for the short version too.
 4. If Beamfind refuses a setting because it's over a bench limit, ask the person to set that one at the panel too.
-5. `load_status()`: the input is off, and the mode and setpoints match step 2. Then `bench_release(instruments=["load"])`.
-6. Fill in [result.md](result.md) and give it to the person to send.
+5. If the person turned off remote sense or a test program in step 2, tell them, so they can set it again if they want it.
+6. `load_status()`: the input is off, and the mode and setpoints match step 2. Then `bench_release(instruments=["load"])`.
+7. Fill in [result.md](result.md) and give it to the person to send.

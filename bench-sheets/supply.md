@@ -63,7 +63,7 @@ At the panel: if the display shows **REM**, press **Menu**. Then press **Output*
 
 **2. Read the supply.** `supply_status()`
 - **Expect:** `master` is false and every channel's `live` is `off`. `combine` is `NONE`. Under `limits`, CH1's `volts` is at least 1.5 and `amps` at least 0.1 (`"none"` is fine).
-- **Write down** every channel's `volts_set`, `amps_set` and `enabled`, to put back at the end.
+- **Write down** every channel's `volts_set`, `amps_set` and `enabled`, and CH1's `timer_on` and `timer_s`, to put back at the end.
 - **Ask:** "What does the display show for each channel: OFF, or readings? What are CH1's voltage and current settings?"
 - **If not:**
   - An output is on: ask whether it should be. If not, **Stop**. If it should, leave it alone and run the sheet another time.
@@ -182,6 +182,8 @@ Use `supply_output_off()` with no channels in this part, even after a timer has 
 
 1. `supply_output_off()`. Every output reads `off`.
 2. `supply_configure` with the settings from step 2: each changed channel's `volts`, `amps` and `enabled`. If a value is over a bench limit, Beamfind refuses it, so ask the person to set it at the panel. If Beamfind says the panel was taken back, it can't change settings until the person approves `bench_reclaim(instruments=["supply"])` in its own prompt.
-3. `supply_status()`: everything is off, and the settings match step 2.
-4. `bench_release(instruments=["supply"])`.
-5. Fill in [result.md](result.md) and give it to the person to send.
+3. **Tell the person that CH1's own output timer has changed,** and what it was in step 2. Each turn-on sets it, and `supply_configure` can't put it back. It matters only when someone turns CH1 on at the panel, and they can set it there (Menu > Protection Settings > Output Timers).
+4. If the person left series, parallel or tracking in step 2, they can set it again at the panel.
+5. `supply_status()`: everything is off, and the settings match step 2, apart from the timer.
+6. `bench_release(instruments=["supply"])`.
+7. Fill in [result.md](result.md) and give it to the person to send.
