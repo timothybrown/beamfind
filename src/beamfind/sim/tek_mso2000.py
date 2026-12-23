@@ -3332,7 +3332,8 @@ class SimMSO2000(SimDevice):
         return self._draw_screen()
 
     def _draw_screen(self) -> bytes:
-        """The record on screen, as acquired: ten divisions about its centre."""
+        """The record on screen: ten divisions about its centre, each trace where
+        its channel's position puts it now (bench 2026-12-23)."""
         record, tdiv = self.record, self.time_scale
         traces: dict[str, tuple[np.ndarray, str]] = {}
         if record is not None and record.complete:
@@ -3343,8 +3344,10 @@ class SimMSO2000(SimDevice):
                     codes = np.frombuffer(self._record_codes(record, name), np.int8)
                     beyond = 1 - half / _half_record(tdiv, record.length)
                     cut = round(codes.size * beyond / 2)
-                    scale = _plain(record.settings[name].scale, "V")
-                    traces[name] = codes[cut : codes.size - cut], scale
+                    was = record.settings[name]
+                    moved = round((state.position - was.position) * LEVELS_PER_DIV[1])
+                    shown = codes[cut : codes.size - cut].astype(np.int16) + moved
+                    traces[name] = shown, _plain(was.scale, "V")
         return draw(traces, f"{_plain(tdiv, 's')}/div", LEVELS_PER_DIV[1])
 
 
