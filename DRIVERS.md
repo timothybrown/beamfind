@@ -484,17 +484,18 @@ own must ask through `ask_identity`. If the family overrides `open_transport`, o
 raises if the open port is another device's, so run it before anything is sent: wrap the function that opens
 the port in `checked_open`. If the family overrides `check_identity`, override `found_identity` too, which
 reads the same reply with no bench file entry.
-
-**For a serial family,** the prompt tells the user what is sent and what opening the port does, in words made
-from `identity_sequence` and `line_framing`. `open_serial_port` lowers DTR and RTS if `lower_dtr_rts` is set
-there, and opening raises them otherwise. A transport that opens its port another way must do what the flag
-says. If `validate_unit` (or a load's `unit_problem`) refuses some USB IDs or line settings, refuse them in
-`line_problem` too, so that setup opens no port for an entry that couldn't be added.
 `check_driver` refuses a sequence without them. A subclass doesn't take part with a sequence that it
 inherits, so declare it again. If another driver lists the same USB IDs, setup asks only if both declare the
 same sequence and have the same `transport_to`. Setup leaves an instrument alone if its USB IDs and serial
 are an entry's, so if yours finds its instrument another way, its first connection can wait up to about
 30 s while setup asks that same instrument. Add the family to `tests/test_first_contact.py`.
+
+**For a serial family,** the prompt tells the user what is sent and what opening the port does, in words made
+from `identity_sequence` and `line_framing`. `open_serial_port` lowers DTR and RTS if `lower_dtr_rts` is set
+there, and opening raises them otherwise. A transport that opens its port another way must do what the flag
+says. If `validate_unit` (or a load's `unit_problem`) refuses some USB IDs or line settings, refuse them in
+`line_problem` too, so that setup opens no port for an entry that couldn't be added. `check_driver` can't
+check either of these.
 
 ### Implement the hooks
 

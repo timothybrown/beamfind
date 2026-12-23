@@ -147,6 +147,8 @@ async def test_a_port_add_needs_what_its_port_said(tmp_path, monkeypatch):
         dates = [same | {"wiring_date": f"2026-12-{day}"} for day in (21, 22)]
         edited(await edit(client, "load", before=dates[0], after=dates[1]))
         assert len(cables.log) == opened
+        moved_back = await ask(client, "1-2", "owon_oel")
+        assert moved_back["add"] is None and "It's `load`" in str(moved_back["notes"])
 
 
 @pytest.mark.anyio
