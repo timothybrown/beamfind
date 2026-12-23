@@ -136,11 +136,13 @@ async def test_identify_asks_only_claimed_devices_outside_the_file(tmp_path, bus
         assert (found["outcome"], found["model"]) == ("identified", "2220-30-1")
         assert (found["tried_on_bench"], found["channels"]) == (False, ["CH1", "CH2"])
         assert found["suggested_name"] == "supply3"
-        assert found["add"] == {
-            "driver": "keithley2230",
-            "usb_serial": "A1",
-            "instrument_serial": "7000001",
-        }
+        # What it gives to add it with is taken as it is. The AFG's wouldn't be.
+        rest = ("wiring_date", "limits", "wiring")
+        after = {**found["add"], **{name: SUPPLY2[name] for name in rest}}
+        edited(await edit(client, found["suggested_name"], after=after))
+        assert (await table(client, "supply3"))["instrument_serial"] == "7000001"
+        assert generator["add"] is None
+        assert "supply already uses USB serial 1234567" in generator["notes"][-1]
         assert generator["outcome"] == "identified", generator["reason"]
         [error] = generator["errors_read_and_removed"]
         assert error.startswith("-113") and generator["channels"] == ["CH1"]
@@ -383,11 +385,15 @@ async def test_nothing_is_asked_without_a_record(fault, tmp_path, bus, monkeypat
             assert record.read_text() == before
 
 
-@pytest.mark.parametrize("usb_serial", [None, "A1"])
+@pytest.mark.parametrize(
+    ("usb_serial", "pid"), [(None, "2230"), ("A1", "2220"), ("A" * 65, "2230")]
+)
 async def test_instruments_with_one_usb_serial_are_kept_apart(
-    usb_serial, tmp_path, bus
+    usb_serial, pid, tmp_path, bus
 ):
-    silent = bus.plug(0, "2-1", says(), serial=usb_serial)
+    """And neither is offered with values that couldn't find it, or that the bench file
+    can't hold."""
+    silent = bus.plug(0, "2-1", says(), pid=pid, serial=usb_serial)
     bus.plug(1, "2-2", supply(), serial=usb_serial)
     async with served(example_path(tmp_path)) as (app, client):
         app.scan_root = bus.root
@@ -395,6 +401,5 @@ async def test_instruments_with_one_usb_serial_are_kept_apart(
         for expected in ("no_answer", "not_asked"):
             first, second = await identify(client, "2-1", "2-2")
             assert (first["outcome"], second["serial"]) == (expected, "7000001")
-            # The bench file finds an instrument by its USB serial.
             assert second["add"] is None and "can't be added" in second["notes"][-1]
         assert silent.received == [b"*IDN?\n"]

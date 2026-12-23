@@ -67,6 +67,7 @@ from pydantic import (
     StrictBool,
     StrictInt,
     StrictStr,
+    ValidationError,
     field_validator,
 )
 
@@ -132,6 +133,7 @@ from beamfind.transports.discovery import (
     SysfsUsb,
     UsbDevice,
     _usb_device_above,
+    find_usbtmc,
     list_usbtmc,
     serial_matches,
     usbtmc_on,
@@ -782,12 +784,12 @@ def _identify_one(
             f"Beamfind couldn't read the list to its end ({found.unread.rstrip('.')}), so"
             " more may be there."
         )
-    problem = _cant_be_added(app, device)
     entry = NewEntry(
         driver=driver.model,
         usb_serial=device.serial,
         instrument_serial=identity.serial,
     )
+    problem = _cant_be_added(app, driver, entry)
     return answer(
         outcome="identified",
         maker=identity.row.idn_maker,
@@ -803,26 +805,43 @@ def _identify_one(
     )
 
 
-def _cant_be_added(app: App, device: UsbDevice) -> str | None:
-    """Why the bench file couldn't find ``device`` by its USB serial, or None."""
-    if not device.serial:
+def _cant_be_added(app: App, driver: type[Driver], entry: NewEntry) -> str | None:
+    """Why bench_file_edit would refuse ``entry``, or its connection couldn't find the
+    instrument by its USB serial, or None."""
+    serial = entry.usb_serial
+    if not serial:
         return (
-            "It reports no USB serial number, which the bench file needs to find it, so"
-            " it can't be added."
+            "It can't be added: it reports no USB serial number, which the bench file"
+            " needs to find it."
         )
-    assert app.scan_root is not None
-    drivers = _claimed_by(app, device.vid, device.pid)
-    alike = [
-        node
-        for node in list_usbtmc(app.scan_root)
-        if node.usb_serial == device.serial
-        and drivers.keys() & _claimed_by(app, node.vid, node.pid).keys()
-    ]
-    if len(alike) > 1:
+    try:
+        UnitFields.model_validate(entry.model_dump())
+    except ValidationError:
         return (
-            "Another instrument plugged in now reports the same USB serial number, so the"
-            " bench file couldn't tell them apart. It can't be added with both plugged in."
+            f"It can't be added: the bench file can't hold its USB serial {serial!r}."
         )
+    if taken := _serial_taken(app.file_config, serial):
+        return f"It can't be added: {taken}"
+    assert app.scan_root is not None and driver.vid is not None
+    try:
+        find_usbtmc(driver.vid, driver.pids(), serial, sysfs_root=app.scan_root)
+    except DiscoveryError:
+        return (
+            "It can't be added while both are plugged in: another instrument reports the"
+            " same USB serial number, so the bench file couldn't tell them apart."
+        )
+    except (OSError, ValueError) as e:
+        return (
+            "It can't be added yet: Beamfind couldn't check that no other instrument"
+            f" plugged in has its USB serial number ({e})."
+        )
+    return None
+
+
+def _serial_taken(config: BenchConfig, serial: str) -> str | None:
+    for name, other in config.units.items():
+        if serial and other.usb_serial.strip() == serial:
+            return f"{name} already uses USB serial {serial}. Each instrument needs its own."
     return None
 
 
@@ -1578,13 +1597,9 @@ def _allowed(
     if plan.action == "add":
         if old is not None:
             return f"{unit} is already in the bench file"
-        serial = plan.after.get("usb_serial", "").strip()
-        for name, other in current.units.items():
-            if serial and other.usb_serial.strip() == serial:
-                return (
-                    f"{name} already uses USB serial {serial}. Each instrument"
-                    " needs its own."
-                )
+        taken = _serial_taken(current, plan.after.get("usb_serial", "").strip())
+        if taken is not None:
+            return taken
         try:
             added = UnitConfig.model_validate({"name": unit, **plan.after})
         except ValueError as e:
