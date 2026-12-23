@@ -42,7 +42,7 @@ Your instruments plug in to a Linux computer, the **lab machine**, by USB (a met
 | Generator | Tektronix AFG2021 | AFG2021, firmware 1.1.9, but not its panel or a stuck USB link |
 | Load | OWON OEL15, OEL30 and OEL60 families | OEL1520, firmware V1.5.0, on a 5 V supply limited to 0.2 A |
 
-**Not tried yet:** the other models here and other firmware (accepted with a warning), Claude Code on the lab machine itself, and any Linux but Arch. The OEL85 load isn't supported. Only a Mac over ssh was tested. Version 0.2.0 is a preview.
+**Not tried yet:** the other models here and other firmware (accepted with a warning), and real instruments on any Linux but Arch. The OEL85 load isn't supported. We've mostly used Claude Code on a Mac over ssh. On the lab machine itself, it has only read the supply so far. Version 0.2.0 is a preview.
 
 [INSTRUMENTS.md](INSTRUMENTS.md) lists every model.
 
@@ -73,7 +73,7 @@ To run the simulator without the demo, see [guide/simulator.md](guide/simulator.
 
 ## Connect a real instrument
 
-These steps connect a Keithley 2220 or 2230 to Claude Code on the lab machine, and only read it. **This arrangement hasn't been tried yet.** For another instrument or computer, or if a step fails, see [guide/install.md](guide/install.md).
+These steps connect a Keithley 2220 or 2230 to Claude Code on the lab machine, and only read it. **Reading a supply this way works on our lab machine, but nobody has followed these steps from the start yet.** For another instrument or computer, or if a step fails, see [guide/install.md](guide/install.md).
 
 You need Linux with systemd, git and the `beamfind` folder. If you don't have the folder from the demo, get it with `git clone https://github.com/timothybrown/beamfind.git`. Before you start:
 

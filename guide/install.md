@@ -93,7 +93,7 @@ A USBTMC clear hung a busy MSO2024B on the bench, so Beamfind never sends a clea
 
 ## 4. Connect Claude Code
 
-**We've only tried Claude Code on another computer,** a Mac, over ssh. Running it on the lab machine itself is meant to work, but nobody has tried it yet.
+**We've mostly used Claude Code on another computer,** a Mac, over ssh. On the lab machine itself, it has only read the supply so far.
 
 When nothing is left to fix and the bench file has no instrument yet, `~/.local/bin/beamfind doctor` ends with the lines to paste, for this computer and for another one.
 

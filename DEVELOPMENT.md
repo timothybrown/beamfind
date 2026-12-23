@@ -75,7 +75,7 @@ Run `BEAMFIND_PROPERTY=light uv run pytest -W error -n 2 -q tests/generator test
 
 With [`--simulate` and the example bench](guide/simulator.md#run-all-five-instruments), `afg` is a `SimTekAFG` from `src/beamfind/sim/tek_afg.py`. The worker uses `TekAFGTransport` over a simulated USBTMC port, so a timed-out read can leave a request pending and exercise the same resync as a real connection. The generator starts fresh with each daemon, even with `--sim-state`.
 
-Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read `SIM_ASSUMPTIONS` before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
+Use `real_output()` for the simulated open-circuit signal and `shown_at_load()` to compare levels at the display load. Check `trigger_out()` separately, including with CH1 off. The simulator models load scaling, panel changes, waveform memory and interrupted transfers. Its log distinguishes commands from panel and power changes. Read its `SIM_ASSUMPTIONS` (`tests/sim/assumptions/tek_afg.txt`) before relying on a particular behavior. The simulator omits switching transients and external modulation and trigger inputs.
 
 ### Checking a load change
 
@@ -85,7 +85,7 @@ With `--simulate` and the example bench, `load` is a `SimOwonOEL` from `src/beam
 
 Connect a source with `set_source(volts, current_limit)`, and use 0 V to take it away. `input_on` and `trip` give the real state, whatever Beamfind believes. The panel has methods such as `panel_on_off()`, `panel_shift_on_off()` and `panel_short()`. `switch_off()` and `switch_on()` work its power switch, `gone` unplugs the cable and `lose_next_reply()` drops one reply. The log tells the service's commands from panel actions and the load's own shutoffs (`trip`). A shutoff stands until `power_cycle()`, and `INP?` reads on for 1.2 s after it.
 
-The simulator models settling and shutoff times, the fault message a shutoff sends, and the lines a load prints as it starts. It leaves out dynamic mode, the test programs, remote sense, reverse voltage and over-temperature. An OEL85 answers only `*IDN?`. Read `SIM_ASSUMPTIONS` before relying on a behavior: several, such as what SHORT does with the input on, are guesses.
+The simulator models settling and shutoff times, the fault message a shutoff sends, and the lines a load prints as it starts. It leaves out dynamic mode, the test programs, remote sense, reverse voltage and over-temperature. An OEL85 answers only `*IDN?`. Read its `SIM_ASSUMPTIONS` (`tests/sim/assumptions/owon_oel.txt`) before relying on a behavior: several, such as what SHORT does with the input on, are guesses.
 
 ### Clocks and other tools
 

@@ -15,7 +15,7 @@ import re
 
 import pytest
 import test_server as srv
-from conftest import INTERNAL, FakeClock
+from conftest import INTERNAL, FakeClock, sim_assumptions
 from scope.conformance import SERIAL, scope_unit
 
 from beamfind.app import App
@@ -29,7 +29,6 @@ from beamfind.sim.usb import (
     FIRST_DEVNUM,
     NO_KERNEL_LOG,
     NODE_SETTLE_S,
-    SIM_ASSUMPTIONS,
     SIM_USB_PATH,
     SimUsb,
     kernel_lines,
@@ -40,6 +39,8 @@ from beamfind.transports.discovery import (
     SysfsUsb,
     UsbDevice,
 )
+
+SIM_ASSUMPTIONS = sim_assumptions("usb")
 
 VID, PID = "0699", "03A4"  # the MSO2024B's row (Prog Table 1-2, p. 1-4)
 

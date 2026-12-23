@@ -1,0 +1,269 @@
+# What the simulator in src/beamfind/sim/tek_afg.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
+
+Identity: *IDN? reads TEKTRONIX,AFG2021,<serial>,SCPI:99.0 FV:<firmware> with no space
+before its LF; at power-up *ESR? reads 128 and the error queue holds -500,"Power on".
+Settled on the bench (2026-12-13). Firmware 1.1.9 gave the same identity on 2026-12-21.
+
+Other models: only the AFG2021 is modelled. The AFG3000 family, whose commands and
+behaviour differ, isn't modelled at all. Not yet settled on the bench.
+
+Transients: switching and live changes aren't modelled between settled levels. Run 2b
+(2026-12-13) saw a 0.54 V peak on a 0.5 V DC turn-on. On 2026-12-21 (firmware 1.1.9) a
+0.5 Vpp sine at High Z came on partway through its cycle, about 24 mV past a 0.17 V
+step, and settled in about 0.3 us. No turn-off was captured. Transients remain
+unbounded. Not yet settled on the bench.
+
+Error texts: -222, -221, -113 and -440 read as the bench's did, with the unit as
+received after the dash (a write's header and a space when -113 drops its arguments).
+Other refusals (-104, -108, -109, -131, -141) use the SCPI message with an empty detail
+in the same form. Not yet settled on the bench.
+
+Unknown commands: a header outside the modelled set, or a modelled header in a form the
+sim doesn't model, is an undefined header (-113): a write has no effect and a query gets
+no reply, as an undefined query did on the bench. Not yet settled on the bench.
+
+Load scaling: levels and the limit pair are held open-circuit and shown at the load
+setting, open-circuit x R/(R+50), or open-circuit at High Z. Runs 1 and 2 saw the
+readback scale and the physical output stay put. Settled on the bench (2026-12-13).
+
+Level rounding: run 1 showed +/-953 mV for 1.905 Vpp at 1 kohm. Assume high and low use
+the displayed offset and Vpp, rounded half up. At maximum this keeps the wider +/-9.525
+V even though the limits read +/-9.524 V. No maximum waveform was measured there. Not
+yet settled on the bench.
+
+Levels at 10 Vpp: at High Z, 10.005 Vpp reads 10.01 Vpp, +5.005 V and -5.005 V, the same
+as 10.01 Vpp. Settled on the bench (2026-12-21, firmware 1.1.9).
+
+Hidden digits: Vpp and offset are kept as sent, finer than the four digits the AFG
+shows, and an endpoint write keeps the other end as held, not as shown. A peak is judged
+as the AFG displays it: a displayed peak up to half a display step past a cover, limit
+or grant counts as at the bound. With the readings' own rounding, the true peak can lie
+about 1 mV past below 10 Vpp, and about 8 mV past at 10 Vpp and above, where the
+amplitude shows in 10 mV steps. Requested values and predicted level changes get no
+allowance. On 2026-12-21 (firmware 1.1.9) 1.0004 Vpp read 1.000 Vpp and +/-500 mV, also
+after high was set to 0.5 V, and 10.005 Vpp read as 10.01 Vpp does. The readings are too
+coarse to show what is kept. Not yet settled on the bench.
+
+Level ranges: the open-circuit amplitude runs from 20 mVpp to 20 Vpp and every level
+stays within the limit pair, itself within +/-10 V open circuit (+/-5 V into 50 ohms); a
+write beyond any of them is refused with -222 and changes nothing (10 Vpp into 50 ohms:
+Quick Start p. 1). Run 1 confirmed the numeric refusals it tried. Assume the same in DC,
+though DC's real output is its offset alone. Assume high and low refuse MINimum and
+MAXimum with -221. Not yet settled on the bench.
+
+Load setting: 1 ohm to 10 kohm, kept to 3 digits or 1 ohm, or INFinity for High Z
+(manual p. 2-33); 0 ohm is refused with -222, as on the bench, and so is anything above
+10 kohm. Not yet settled on the bench beyond 0, 50 and 1000 ohms and High Z.
+
+Limit pair: run 1 saw tightening shrink the waveform about its offset and low above high
+raise high to low plus the minimum amplitude. For an excluded offset assume minimum
+amplitude and clamp the offset to the nearest feasible edge. Assume the reverse crossing
+lowers low, refusing either crossing beyond +/-10 V open circuit. Not yet settled on the
+bench.
+
+Frequency: run 1 accepted 20 MHz on sine and refused 25 MHz. Switching from 20 MHz to
+ramp gave 200 kHz and back to sine kept it. Pulse gave 10 MHz and refused 20 MHz. Noise
+accepted 20 MHz and DC kept it. Settled on the bench (2026-12-13).
+
+Frequency bounds: assume 1 mHz minimum throughout. Use 20 MHz for sine, noise and DC, 10
+MHz for pulse, square and arbitrary waveforms, and 200 kHz otherwise. Assume strict
+bounds before rounding to 1 uHz or 12 digits (manual p. 2-48), lowering to the cap on a
+shape change. Not yet settled on the bench.
+
+Sweep endpoints: run 4 read 505 kHz centre and 990 kHz span for 10 kHz to 1 MHz. Assume
+changing centre preserves span and vice versa. Allow zero span at the centre. Require
+both endpoints inside inclusive 1 mHz and 20 MHz bounds before and after rounding the
+decimal input. Not yet settled on the bench.
+
+Sweep to 20 MHz: a sweep from 100 kHz to 20 MHz reads 10.05 MHz centre and 19.9 MHz
+span. Writing the readings back gives no error and changes nothing. Settled on the bench
+(2026-12-21, firmware 1.1.9).
+
+Run modes: AM, FM, PM, FSK, PWM, sweep and burst exclude each other, so turning one on
+turns the others off; a shape change drops a mode the shape can't take (manual p. 2-55);
+turning a mode on with such a shape is refused with -221. Settled on the bench
+(2026-12-13) for AM and FM, burst and FM, burst and sweep, and the shape changes run 1
+made.
+
+Units: run 1 read a 1 Vpp sine in Vrms and dBm at 50 ohms. High Z refused dBm and
+replaced it with Vpp. Assume conversion from stored amplitude before rounding, dBm into
+the selected load, and Vpp alone on other shapes (switch to Vpp or refuse other units
+with -221). Not yet settled on the bench.
+
+Conversion overflow: treat unrepresentable numbers and dBm overflow like run 1's
+out-of-range writes (-222, unchanged), and reject them at the panel. Not yet settled on
+the bench.
+
+Phase: set in radians or degrees within +/-2 pi rad and read in radians with five
+decimals; refused with -221 for DC, noise and pulse (manual p. 2-56). Settled on the
+bench (2026-12-13), except the refusal.
+
+Output state: only OUTPut1 ON or 1 and the panel's Channel On/Off turn it on. OFF and 0
+turn it off. Runs 2 and 3 saw ON, OFF, a panel stop, and *RST, Default Setup and both
+power-up modes leaving the output off. Run 1 saw *RST keep Default. On 2026-12-21 the
+output was found on when Beamfind first connected, for a reason nobody established.
+Numeric spellings (only 1 and 0, other numbers refused with -222) and *RST keeping Last
+are assumptions. Not yet settled on the bench.
+
+Output switching: OUTPut1 ON and OUTPut1 OFF switch the output, and OUTPut1? then reads
+1 or 0. Settled on the bench (2026-12-21, firmware 1.1.9).
+
+Panel lock: SYSTem:KLOCk ON locks every key, Channel On/Off included, and only Cancel
+pressed twice frees it at the panel. Server writes still act (run 3). Assume *RST and a
+power cycle both preserve the lock. Not yet settled on the bench.
+
+Panel actions: Channel On/Off turns the output on if off and off if on; an amplitude or
+offset beyond the limit pair can't be entered (Quick Start p. 12) and changes nothing.
+Not yet settled on the bench beyond run 3's amplitude, unit and Default Setup.
+
+Setups: *SAV (slots 1 to 4) and *RCL (0 to 4, 0 being the setup at the last switch-off)
+carry every setting but the output, the power-on setting and the lock (manual pp. 2-36
+and 2-37); recalling an empty slot is refused with -221. Run 2b saved slot 4 live,
+switched off and recalled the levels, load and limits with the output still off. Forcing
+an already live output off on recall is an extension. Not yet settled on the bench.
+
+Other settings: the modulation, pulse, sweep, burst and trigger settings keep the
+bench's defaults and take values within the manual's ranges, or a guessed range where it
+gives none. MINimum and MAXimum select the feasible endpoints. The real output's voltage
+bounds don't move with them. Not yet settled on the bench.
+
+Manual trigger: assume *TRG and TRIGger[:SEQuence][:IMMediate] (manual p. 2-95) are
+accepted without changing the voltage bounds. Not yet settled on the bench.
+
+Triggered burst: TRIGger[:SEQuence][:IMMediate] fires one burst at about the set
+amplitude. With an external trigger source and nothing connected there, a 5-cycle burst
+of a 1 kHz, 0.5 Vpp sine gave 5 cycles, 0.52 Vpp on the scope, with about 0 V before and
+after. The sim gives only the bounds. Settled on the bench (2026-12-21, firmware 1.1.9)
+for that burst.
+
+Pulse timing: run 1 read a 1 us period, 500 ns width and 18 ns edges. In runs 2 and 2b
+the period followed the frequency and the FM and PWM deviations changed without writes
+to them. The cause was not isolated. Run 2c did not reproduce the changes. Run 4's 10
+kHz pulse left 100 us, 50 us and 50% with DUTY held. On 2026-12-21 (firmware 1.1.9) a
+duty reading 33.333% read 33.332% once the frequency went from 10 to 25 kHz, as if
+worked out again from the rounded width. The sim still reads 33.333%. Assume entering
+pulse and changing frequency use the reciprocal period. A period write sets the
+reciprocal frequency only in pulse mode. Other shapes leave the pulse settings stored
+separately. Hold duty or width on either change and derive the other from the new period
+(manual pp. 2-61 to 2-65). Not yet settled on the bench.
+
+Pulse period and width: on the pulse shape, with DUTY held, both follow the frequency.
+At 33.333% a 10 kHz pulse reads 100 us and 33.333 us, and a 25 kHz one 40 us and 13.333
+us. Settled on the bench (2026-12-21, firmware 1.1.9).
+
+Pulse duty: 33.33335% is accepted at 1 MHz and reads 33.333%, with a width of 333.33 ns.
+Settled on the bench (2026-12-21, firmware 1.1.9).
+
+Pulse bounds: assume -222 without adjustment if width, duty or either transition cannot
+fit. Require a direct period write to accommodate the previous width too. Use
+inward-rounded width bounds for both width and duty so a maximum reads back as a
+feasible width (manual pp. 2-61 to 2-65). The bench differed on 2026-12-21 (firmware
+1.1.9). Back on sine after a 25 kHz pulse, with duty set to 50%, the AFG accepted a 1 us
+period and then read a 13.333 us width and 50% duty. The sim makes that width 20 us and
+refuses the period. Not yet settled on the bench.
+
+Framing: run 1 got only the first reply and -440 for *IDN?;*OPT?. Stop at the second
+query with -440 for any first query, even one without a reply. Not yet settled on the
+bench beyond that pair.
+
+Real output: noise add halves the signal while VOLTage? still reads the whole amplitude,
+and every shape and mode stays within offset plus or minus half the amplitude, which
+real_output() gives as its bounds; an arbitrary waveform is taken to be full scale, and
+noise add is taken on every shape. Settled on the bench (2026-12-13), except those two.
+
+Trigger Out: runs at the output frequency, output on or off, divided by 3 above 4.9 MHz
+and by 5 above 14.7 MHz (Quick Start p. 58), and stops in DC. Settled on the bench
+(2026-12-13) for sine and DC. On 2026-12-21 (firmware 1.1.9), with a 1 kHz sine on, it
+was a 1 kHz square wave from about 0 to 3.3 V, with 3.52 V peaks.
+
+Wedge: a read request the AFG can't answer is held, and the next reply answers it, so
+the link stays one request behind until a power cycle or the resync; each further
+timed-out read adds one. Reopening and a USBTMC clear don't cure it. Settled on the
+bench (2026-12-13).
+
+Wedge errors: -420 is queued once, when a read times out after a query that had no reply
+and no other request is held; -410 for each reply the next message drops. Assume a
+transfer already at the endpoint survives a message or clear even if the host hasn't
+polled. The bench's counts of each error varied from run to run. Not yet settled on the
+bench.
+
+Raw reads: collecting without a new request can drain a held reply. With nothing
+available the raw read times out after zero bytes (afg-raw-drain.json, drain 1 and raw
+read 2). The device returns None to the waiting kernel. Settled on the bench
+(2026-12-13).
+
+Dropped reply: a raw read collects nothing from a query sent without a read request, and
+the next message drops that reply and queues one -410,"Query INTERRUPTED". Beamfind does
+this each time it connects. Settled on the bench (2026-12-21, firmware 1.1.9), twice.
+
+Raw requests: the AFG held the request tagged 0x55 behind a previous one (2026-12-13).
+Assume it also keeps both requests during a slow waveform, even if the host fails to
+collect the first transfer. Not yet settled on the bench.
+
+Read errors: allow EIO before or after the AFG accepts a request. Assume an accepted
+request can still deliver its whole transfer after the failed read. Not yet settled on
+the bench.
+
+Open replies: run 1c cut a waveform read at 100 ms. Two *IDN? writes completed without a
+usable reply before writes including OFF timed out. Completion alone cannot show that a
+command acted. From the first request through collection of the final byte, assume every
+write times out without delivery and clear leaves the reply open. Not yet settled on the
+bench.
+
+Reply timing: run 1 measured about 0.82 s for a 262 kB waveform and typically 9 ms for
+short replies. Assume 10 ms idle through 4096 bytes and a constant transfer rate above
+that. Run 1's 225 kB drain took 0.62 s. Start each long transfer only once its request
+and the data are available and the preceding transfer has finished. Not yet settled on
+the bench.
+
+Slow operations: run 1c saw 141 ms for *OPC? after defining 131072 points. Runs 2 and 2b
+saw up to 120 ms after ON, 58 ms after OFF, 450 ms after reset and 392 ms after recall.
+Output readback took 598 ms after PWM setup in run 4 and 977 ms after AM then FM in run
+1. On 2026-12-21 (firmware 1.1.9) *OPC? answered about 21 ms after a 1024-point upload.
+Assume line replies wait from each successful write for 150 ms on any definition, 120/60
+ms on ON/OFF, 450/400 ms on reset/recall, 1 s on run modes, 350 ms on shapes and 170 ms
+on limits. Overlapping waits end at the latest deadline. Blocks keep their own timing.
+Not yet settled on the bench.
+
+Status byte: READ_STB and *STB? read 0 when idle, as on the bench, and ESB (32) is set
+when an enabled event bit is set. Not yet settled on the bench.
+
+READ_STB while a reply waits: assume it fails with EIO, as the 2230's did after *IDN? on
+the bench (2026-12-10). The AFG was only seen to answer it while idle.
+answers_read_stb_while_waiting=True sets MAV (16) instead, for tests of a generator that
+answers. Not yet settled on the bench.
+
+Arbitrary waveforms: define, upload 14-bit big-endian codes, copy and play worked with
+1000 points. Run 4 played alternating 0 and 16382. Settled on the bench (2026-12-09 and
+2026-12-13). On 2026-12-21 (firmware 1.1.9) 1024 points holding 0, 16382 and the bytes
+of LF, a semicolon and a question mark uploaded and copied to a user slot without an
+error.
+
+Blocks cut short: assume a block that ends before its declared length stays open across
+messages. The AFG takes every later byte, *IDN? and OFF included, as block data, with no
+reply and no effect, until the length is reached; the whole is then handled as one
+message. Only a power cycle ends it. The bench never cut an upload. Not yet settled on
+the bench.
+
+Waveform refusals: assume 2 to 131072 points initialized to 8191. Refuse a byte count
+mismatch with -104, including excess bytes apart from a final LF or CR LF. After a
+block, treat a semicolon as data unless it introduces a recognised command header (run 1
+tested compound text only). Refuse the wrong point count or a code over 16382 with -222.
+Refuse copying to a playing or locked slot and playing an empty slot with -221. Not yet
+settled on the bench.
+
+USB unplug: a new connection invalidates old descriptors and drops replies. Power,
+panel, output and unanswered requests survive. Run 1 found the wedge survived USB reset
+and reauthorization. Cable removal alone is an assumption. Not yet settled on the bench.
+
+Power cycles: run 3 saw the output come up off with factory settings (Default) or the
+previous levels, load, frequency and limits (Last). USB reappeared about 12-13 s after
+switch-on. Settled on the bench (2026-12-13).
+
+Power timing and memory: start already enumerated. Allow 13 s after switch-on for USB,
+with the panel working immediately. Without power all keys are inert and both outputs
+stop. Last restores the whole setup. Saved setups and user waveforms persist, edit
+memory returns to 1000 points. Settled on the bench (2026-12-22) for both outputs
+stopping without power (CH1 and Trigger Out at 0 V). The rest is assumed.

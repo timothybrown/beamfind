@@ -742,8 +742,9 @@ no port was open.
 
 Model what the bench showed. When a test needs an answer the bench has yet to settle, guess the
 stricter way. For example, the simulated supply can stop answering until cleared. List each
-behavior in `SIM_ASSUMPTIONS`, including failures, timing and panel changes. Say what is assumed
-and whether a dated bench run settled it. Record messages and state transitions for tests to
+behavior in `tests/sim/assumptions/<family>.txt` (`SIM_ASSUMPTIONS` in the code's comments), a
+paragraph each, including failures, timing and panel changes. Say what is assumed and whether a
+dated bench run settled it. Record messages and state transitions for tests to
 inspect.
 
 ## 7. Test the driver and the safety checks

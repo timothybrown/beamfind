@@ -1,0 +1,530 @@
+# What the simulator in src/beamfind/sim/tek_mso2000.py assumes. Its comments call this
+# list SIM_ASSUMPTIONS. Each paragraph after this one is an entry, and says once whether
+# the bench has settled it. A line break reads as a space.
+
+Identity: *IDN? reads TEKTRONIX,<model>,<serial>,CF:91.1CT FV:<firmware>, with a space
+before its LF, as the MSO2024B's reply had. Settled on the bench (2026-12-13 12:52Z).
+
+Other models: the sim plays any model of the family with the channel count it is given,
+and takes full bandwidth from the model number's third digit (0, 1 and 2 for 70, 100 and
+200 MHz); a channel number above the count is an unknown header. Only the MSO2024B has
+been on the bench. Not yet settled on the bench.
+
+Reply spellings: with headers off a reply is the bare value, in short words (SAM, RUNST,
+EDG, RIS, AUTO, LINE, RIB, NON), 0 or 1 for a switch, numbers in the scope's form
+(500.0000E-3, 0.0E+0, 1.0000, 20.0000E-9), CH<x>:BANdwidth? as a frequency,
+PRObe:ID:TYPE? quoted, and WFMOutpre:FILTERFreq? and analog record lengths as integers.
+Settled on the bench (2026-12-13 12:52Z).
+
+Headers on: the bench always turned headers off first, so a new sim starts with them on,
+as does one after a power cycle. A headed reply puts the short-form header first
+(:SEL:CH1 0), as the learn string writes it; common commands never carry one. SET?,
+WAVFrm? and WFMOutpre? with headers on aren't modelled: the sim raises SimNotModelled.
+The other words a reply can hold (AVE, SEQ, NORM, FALL) are the short forms by the same
+rule. Not yet settled on the bench.
+
+Recognition: a header in the manual's short form (its capitals) or long form, in any
+case, with or without a leading colon. Any other spelling, a header the sim doesn't
+model, or a set form of a query-only header (or the reverse) does nothing and queues
+113, 'Undefined header', or 100, 'Command not allowed', with the header as received; a
+query so refused gets no reply. Not modelled at all: *CLS, *OPC, BUSY?, DESE, *ESE,
+VERBose, CURVe? and most headers outside the typed tools and the learn string. Not yet
+settled on the bench.
+
+Arguments: keywords in short or long form; ON, OFF or a number for a switch; plain
+numbers. Errors: an unknown keyword 141 (the bench saw 141 for a bus type on
+2026-12-09), a non-number 104, a value outside the manual's set 222 (ACQuire:NUMAVg not
+a power of two from 2 to 512, analog DATa:WIDth other than 1 or 2, a record length other
+than 100000, 125000, 1000000 or 1250000), too many arguments 108 and none 109. The
+values modelled for analog include CH1 to CH4 (and LINE for the trigger), RIBinary,
+SAMple and AVErage. Not yet settled on the bench.
+
+Rounding: CH<x>:SCAle keeps three significant digits, truncated (p. 2-108), within 2 mV
+to 5 V a division at the probe's gain of 1 (5 V: the bench, 2026-12-09); time/div snaps
+to the nearest 1, 2, 4 step from 2 ns to 100 s; holdoff is held to 20 ns to 8 s (p.
+2-315), and a channel's position to 4 divisions either way (p. 2-103); a bandwidth
+number rounds geometrically to 20 MHz or full. Keep in-range offsets and delay. On
+2026-12-19 the trigger level rounded to V/div divided by 25 and stopped at ±123 steps
+(2.5 V became 0.492 at 0.1 V/div, 0.5 became 0.52 at 1 V/div, and 1.4 became 1.44 going
+from 5 to 2 V/div). On 2026-12-23 those limits moved with CH1's position at 1 V/div: 3 V
+became 0.92 V at 4 divisions and 1.92 V at 3, and came back to 3 V at -4, so the scope
+remembers the level it was sent. Assume that holds only for a move, not for a new scale,
+offset or gain. Assume ties round away from zero and limits follow the displayed centre
+with offset and position (p. 2-102). Assume steps stay anchored at zero volts and each
+shifted limit rounds inward to a whole step. Not yet settled on the bench. Sweep both
+signs through half steps and screen edges with shifted traces, and read settings either
+side of rounding boundaries.
+
+Channel limits: on 2026-12-19 changing gain kept input V/div (CH1 0.5 to 5 at gain 0.1,
+CH3 1 to 0.1 at gain 1). Keep input offset too. Ratio 2.8 became 2 without an event, and
+1, 2 and 10 held. Assume the nearest 1-2-5 ratio in log space from 0.1x to 10000x. Scale
+clips at 2 mV to 5 V/div input. Offset clips at ±1 V through 200 mV/div and ±25 V above
+(pp. 2-102, 2-105). Assume 222 for explicit out-of-range offsets. Not yet settled on the
+bench. Sweep the ratio boundaries and endpoints with nonzero offset, then try writes
+beyond both bands.
+
+Saved channels: SET? gives PRO:GAIN before OFFS, then POS and SCA (2026-12-12 and
+2026-12-13). Restores at 1 V/div brought 20 V back as 2 V on CH1 at gain 0.5
+(2026-12-19) and 1.5 V as 1 V on CH2 (2026-12-22). Apply OFFS at the saved gain and the
+reset scale's input limit of 1 V. An offset written again on the stopped scope after a
+restore kept the record and zeroed the count (2026-12-22, one try). Keep extra saved
+digits and avoid truncating scales twice. A later reset or failed unit cancels a pending
+RUN. Not yet settled on the bench. Restore fine settings with and without *RST, then
+interrupt replay at each channel item and read back settings and run state.
+
+Record length: the scope takes 1.25 times the nominal length (125000 for 100000, 1250000
+for 1000000) unless that would sample faster than 1 GS/s, and then the nominal length.
+The bench saw 125000 at 40 ms and 1 ms a division, 1250000 at 1 ms, and 100000 points at
+10 us; the rule between is the sim's. Not yet settled on the bench.
+
+Digital settings: D0 through D15. Each pod of eight shares THRE, TRIG:A:LEV and
+LOGI:THR. TTL reads 1.4000, ECL -1.3000, ±25 clamps silently to ±20, 2.48 holds, 2.51
+becomes 2.52 and 0.013 becomes 20 mV. Labels of 30 and 31 characters, spaces and
+apostrophes survived (Prog p. 2-145 says 30). Stopped, D0 on moved control from CH1 to
+D0 without starting acquisition. Off moved it back. Toggling a line kept the trace and
+NUMACq. Settled on the bench (2026-12-21).
+
+Digital defaults: assume the 2026-12-21 MSO settings on every MSO and after reset (lines
+off, empty labels, TTL). DPO has no lines and rejects digital headers with 113. Assume
+nearest 20 mV with ties away from zero, and analog label rules with 151 for embedded
+quotes or over 31 characters. Give control to the last enabled input and fall back to
+the first on (CH1 if none). Line selection restarts a run. Threshold writes follow
+analog level changes. Labels and control alone leave acquisition alone. Not yet settled
+on the bench.
+
+Digital timebase: on 2026-12-21 at 100k the bench read 100k at 1 GS/s for 10 ns and 1
+us/div, at 1M also for 100 us/div, with D0-D7 on. All sixteen halved both numbers there.
+Slower settings matched the longer analog lengths. Both digital queries gave NR3. Infer
+the same halving whenever both pods have any line on at the 1 GS/s ceiling, otherwise
+keep the full length. On 2026-12-22 a half record came: 500000 samples beside a
+channel's 1000000. At 2 ns/div, D0 alone gave 50000 samples 2 ns apart, also beside
+CH1's 100000 at 1 ns from -50 us. The sim halves nothing for one pod, so its lines are 1
+ns apart there. Not yet settled on the bench.
+
+Digital transfer: DIGital reads DIG and selects width 4. Width 1 or 2 gives 528 and ESR
+16. Selecting DIG left COMPOSITE_YT in place. Sample and Average offer SINGULAR_YT.
+RPBinary reads RPB. With SINGULAR_YT and FULL, WAVFrm? gave 32-bit words (MSB first for
+RIB and RPB, LSB first for SRI and SRP), State, multiplier 1, zero offsets and filter,
+and an integer length (125000 or 1250000). D0 and D8 appear at bits 0 and 8 even with
+their pod off. D8 alone enabled also worked. Edge Singles completed on D0 and D8. Every
+acquisition records all sixteen lines, on or off. With D0 turned on only after the
+record, the transfer gave that record's D0, and the signals of D7, D8 and D15, which
+were still off. Its interval is the record's, even after a change of time/div (80 ns
+from 1 ms/div, with 0.2 ms/div since). 1250000 samples took 7.5 s. An averaged channel
+read first, then D0, went well. Settled on the bench (2026-12-21 and 2026-12-22).
+
+Digital safety: with no line on, assume the off-channel hang and events for AVAILable?,
+WFMOutpre queries and WAVFrm?. Untested with all lines off on 2026-12-21. Assume analog
+width returns on leaving DIG and source changes keep composition and encoding. Accept
+RPB on any source since SET? puts encoding first. The bench explicitly wrote RIB for
+analog. Raise SimNotModelled for analog WFMOutpre or WAVFrm? with RPB. Model only RIB
+and RPB for DIG. For digital WAVFrm? require SINGULAR_YT and FULL (Prog p. B-2). Raise
+SimNotModelled for any other combination since the bench never fetched one. Reject
+widths other than 4 with 528. Single-line sources raise SimNotModelled. The unqualified
+LEVel? is modelled only for digital edge sources. Not yet settled on the bench.
+
+Digital samples: infer Dn at bit n for every line, enabled or not (Prog pp. 2-130 to
+2-131, only D0 and D8 isolated on 2026-12-21). Leave bits 16 to 31 zero, including the
+unmodelled analog logic bits. Use distinct 0 to 3.3 V square waves or scripted voltages.
+High means strictly above threshold. Assume either edge triggers at its sample, even if
+hidden, with no skew. On 2026-12-22 edges came 2 to 4 ns before the trigger, and D0
+trailed the same signal on a channel by 8 ns. Assume a digital edge Single in Auto still
+waits at slow timebases instead of rolling. Changing to or from a digital edge source
+follows the level restart and count rules. Sample zero is READY for a script and point
+zero for acquire(). For a force latched in ARMED, assume sample zero falls at fill
+completion when the force triggers. The bench on 2026-12-21 did not check digital
+alignment under force. Centre the digital span using its own interval and the same delay
+or trigger position. Use the last displayed acquisition, also in Average, zeros if
+absent or interrupted, and the usual slicing and byte pacing. An Average cut partway has
+real data in its lines (2026-12-22, cut at 4 of 16 and read after a change to Sample).
+Assume it is the last whole acquisition's. Not yet settled on the bench.
+
+Messages: units chained with ';' follow the compound-header rule (a header without a
+leading colon continues the previous one's path) and run in order; the first that fails
+queues its event, and it and the units after it are dropped, with no reply. The bench
+saw a refusal only in a first unit. Not yet settled on the bench.
+
+Events: *ESR? reads the event register as a number and clears it; ALLEv? returns
+code,"text" pairs and empties the queue, 0,"No events to report - queue empty" when
+there are none. The codes and texts: 100 "Command error; Command not allowed; :SET "
+(ESR 32), 2244 "Source waveform is not active;" with the query, and 420 Query
+UNTERMINATED (ESR 20 together), 410 Query INTERRUPTED (ESR 4), 401 Power on (ESR 128).
+Settled on the bench (2026-12-13 12:52Z, 13:06Z, 13:10Z and 13:13Z).
+
+Event details: ALLEv? returns only the events the last *ESR? summarized; later ones read
+1,"No events to report - new events pending *ESR?" until the next *ESR?, which drops any
+it summarized before that weren't read (p. 3-5, in the firmware's spelling of the empty
+reply). The bench always read *ESR? first. Other texts are the sim's, '<message>;
+<header>'. The 2026-12-19 start-up reply exceeded 4096 bytes. Pending and readable
+events share 128 slots (p. 3-4). Further events replace slot 128 with 350 Queue
+Overflow. If slot 128 was already readable, a second *ESR? before ALLEv? discards that
+entire unread group, including 350 (p. 3-5). If the slot was pending, the second read
+makes that group readable instead. The driver pairs each *ESR? with ALLEv?. Not yet
+settled on the bench. Queue 129 errors with the first *ESR? after 64 or 128 errors and
+compare draining before and after a second *ESR?.
+
+Interrupted replies: a message arriving while part of a reply is unread drops the rest
+and queues 410 Query INTERRUPTED (a WAVFrm? read in part, then *IDN? after a reopen; a
+SET? read in one transfer, 2026-12-09). Settled on the bench (2026-12-09 and 2026-12-13
+13:13Z).
+
+A reply still coming is dropped the same way by a new message, with 410. Not yet settled
+on the bench.
+
+SET?: a short-form learn string of about 9 kB starting *RST;:ACQ:STOPA
+<stop-after>;STATE <0|1>;, with compound headers and no :SET, carrying :HEAD, :LOC and
+:ALI, with the same headers read stopped or running, in 2.9 to 3.21 s (the sim takes
+3.22 s). The sim's string holds only the settings it models, in the bench's order and
+spellings. Settled on the bench (2026-12-13 13:06Z). Its :ACQ group carries NUME INFI
+between MOD and NUMAV, as every bench record does (settled, 2026-12-12 and 2026-12-13).
+The sim always sends INFI, accepts only that value back in a restore (anything else
+refuses with 141) and has no NUMEnv query: the stricter guess, as the bench hasn't shown
+other values.
+
+Digital setup: SET? groups THRE and LAB before horizontal settings, D selections before
+CONTRO, and logic clock source and edge before D inputs. Pod thresholds appear also
+under LEV, LOW, LOGI:THR and SETH:THR. Settled on the bench (2026-12-21).
+
+Digital replay: assume the 2026-12-21 learn order on every MSO, with the existing analog
+restore rules and timing. Accept LOW and SETH:THR aliases only within the replayed
+setup. Assume event 113 outside it, even for writes appended to a restore. The bench
+never sent the aliases separately. For analog-only setups with default lines omit the
+redundant SETH group to keep :SET out of the text. The bench included it even then. On
+2026-12-22 SET? with the data source on DIGital went as with a channel, with lines on
+and off. A setup that holds DIGital hasn't been replayed. Assume that goes as with a
+channel too. Check by replaying one. Not yet settled on the bench.
+
+Restore: a learn string sent back with a leading :SET is refused whole (event 100, ESR
+32, nothing applied, an answer at once). Sent as read it applies, and nothing answers
+for 10.4 to 10.7 s with the *RST or 8.7 s without (the sim takes the slowest seen, 10.74
+s and 8.74 s); one carrying STATE 0 leaves the scope stopped with the same record and
+count, with no events; one carrying STATE 1 comes back running. Settled on the bench
+(2026-12-13 13:06Z and 13:30Z).
+
+Restore details: the longer silence follows any message with *RST in it, the shorter one
+a message without *RST that sets every header of the sim's learn string except labels
+and optional SETH copies. Others bring none. Messages during the silence take effect at
+once and their replies come when it ends. A *RST resets CH1 to 100 mV/div (2026-12-19)
+and otherwise uses the new sim's settings. It leaves the run state, the record, headers,
+the lock and the events. A restore's settings neither zero the count nor restart a run;
+its STATE 1 takes effect once the rest of it has applied, so a run it starts takes the
+setup it restores, while STATE 0 stops the scope where it stands in the string; and it
+cancels a zeroing still to come: the bench changed V/div 0.08 s before one, and the
+count read 1 after it (13:30Z). Not yet settled on the bench. Read every setting after a
+bare reset and time queries during replay.
+
+Labels: CH<x>:LABel takes one double-quoted string (Prog 2-101), a doubled quote inside
+it one quote, and a ? or ; inside it the label's; CH<x>:LABel? reads it back in double
+quotes. Its errors: no string 109, a second string 108, the query with an argument 108,
+a value not in double quotes (single quotes included) 104, and a string holding a byte
+outside printable ASCII (space to ~) 151 'Invalid string data', the stricter guess, as
+the bench never set a label; a refused label stays as it was. A new sim's labels are
+empty, and *RST empties them as it resets the other modelled settings. SET? carries each
+channel's label after the channels' scales and before :TRIG:A:MOD, where the bench's
+header order has them (2026-12-12; it read only empty ones, :CH1:LAB ""). Moving or
+omitting labels leaves offset clipping and the shorter silence without *RST unchanged.
+To settle: set CH1's label to plain text, then to text holding a doubled quote, a ? and
+a ;, and read CH1:LAB? and SET? each time; send labels holding a tab, 0x7F and 0x80,
+each followed by :CH2:SCA 1, and read *ESR?, ALLEv?, CH1:LAB? and CH2:SCA?; set a label,
+send *RST and read CH1:LAB?; restore a learn string from CH2 at 1 V/div with a 25 V
+offset, its labels moved before :ACQ:STOPA and then after its last unit, and read the
+offset back. Not yet settled on the bench.
+
+Screenshots: SAVe:IMAGe:FILEFormat and HARDCopy:INKSaver read PNG and 1, as found;
+HARDCopy START answers a bare PNG of 480 x 234 (8-bit RGB, no block header) and a
+trailing LF, in 1.7 s, the slowest seen (2026-12-09; about 1 s on 2026-12-13), whether
+running, stopped or armed. Settled on the bench (2026-12-09 and 2026-12-13 13:33Z).
+
+Screenshot details: the PNG is the sim's own drawing, not the scope's layout: a
+graticule and the channels that are on, as the record on screen holds them, with their
+scales. Nothing else that the scope shows is on it, digital lines included. HARDCopy
+START in BMP or TIFF isn't modelled: the sim raises SimNotModelled. Not yet settled on
+the bench.
+
+WFMOutpre on an off channel: WFMOutpre:XZEro? with DATa:SOUrce on a channel that is off
+gets no reply, the device hangs, and events 2244 (with the query as sent) and 420 wait
+in the queue. Settled on the bench (2026-12-13 13:10Z).
+
+Other queries on an off channel: every other WFMOutpre query, WFMOutpre? and WAVFrm?
+hang the same way. The bench tried only XZEro?. Not yet settled on the bench.
+
+A late reply: a read that finds the late reply of a read that timed out throws it away
+(the kernel's wrong-bTag case) and the device hangs, with no event. Settled on the bench
+(2026-12-13 13:36Z).
+
+An unanswered read: a read with nothing coming hangs the device and queues 420, as after
+the off channel's query, the bench's only such read. Not yet settled on the bench.
+
+Recovery: a hung scope stayed hung through 20 s of waiting and a rebind of the usbtmc
+driver; re-authorizing its USB device brought it back as a new connection, with its
+settings and event queue kept, each time. Settled on the bench (2026-12-13 13:10Z and
+13:36Z).
+
+Hung writes: after a hang the scope took the next write, whose read then timed out, and
+every write after that timed out after the descriptor's timeout (the kernel logged
+-110), through a reopen and a rebind of the driver, until a re-authorization. Settled on
+the bench (2026-12-13 13:10Z and 13:36Z).
+
+Hang details: a hung sim sends nothing and drops the one message it takes; neither
+waiting, a replug nor a re-authorization that leaves it hung gives it another; it stays
+hung through a replug; a re-authorization also keeps the record;
+reauthorize_recovers=False is the branch in which a re-authorization re-enumerates the
+device but leaves it hung. Not yet settled on the bench.
+
+A clear: a USBTMC clear times out and hangs the scope until a power cycle, which a
+re-authorization doesn't end, and its writes then fail at once (the endpoint stalled,
+-32); a status-byte read does the same. The bench saw it once, a clear sent while a
+reply was pending (2026-12-09); the sim does it for every clear. Not yet settled on the
+bench.
+
+An unavailable composition: analog RIB WAVFrm? with a DATa:COMPosition that
+DATa:COMPosition:AVAILable? doesn't list replies, with no hang and no event of its own.
+Settled on the bench (2026-12-13 13:13Z).
+
+Waveform replies: analog RIB WAVFrm? answers the 19 fields in the bench's formats, the
+block and an LF; the WFMOutpre queries answer one field each, the record's for a channel
+in it. YOFf is the channel's position in digitizing levels, as the bench's CH3 and CH4
+read (13:06Z), and WFMOutpre:FILTERFreq? FilterVu's frequency, which the sim doesn't
+model and leaves at full bandwidth (the bench's 200000000 for CH2 with its 20 MHz limit,
+13:06Z). An unavailable composition's codes are the same as an available one's.
+DATa:COMPosition:AVAILable? reads COMPOSITE_YT,COMPOSITE_ENV in Sample except after a
+cut or READY stop. Average showed SINGULAR_YT at width 2 on 2026-12-19 (p. B-2). Not yet
+settled on the bench. Compare unavailable data and FilterVu at both widths.
+
+Transfer times: WAVFrm? took 0.75 to 0.96 s for 125,000 points (0.79 s mostly; the
+slowest after a restore), 0.75 s for 100,000, 2.73 to 2.76 s for 1.25 million at width 1
+(454 kB/s overall) and 4.95 s at width 2 (505 kB/s); the first 64 KiB of one came in
+0.68 s. Settled on the bench (2026-12-13 13:06Z, 13:13Z and 13:29Z).
+
+Transfer pacing: the sim's WAVFrm? sends its first byte after 0.57 s and the rest at 570
+kB/s, in transfers of the size each read asks for, which gives 0.79 s for 125,000
+points, 2.76 s for 1.25 million at width 1 and 4.96 s at width 2: a fit to the bench's
+times, not its slowest after a restore. Not yet settled on the bench.
+
+Power cycle: the settings survive and the acquisition doesn't. Settled on the bench
+(2026-12-09).
+
+Power-cycle details: the sim comes back stopped, with no record, a count of 0, headers
+on, the lock as it was, and an event queue holding only 401 (ESR 128); a hang of any
+cause ends. Not yet settled on the bench.
+
+A new sim: the settings the bench found (CH4 on at 5 V a division, CH1 to CH3 off, CH3
+and CH4 at -2 and -0.06 divisions, 40 ms a division with a 100k record, an edge trigger
+on the line in Auto, rising, 20 ns holdoff, DATa:SOUrce CH4), the first channels of them
+for a smaller model; but stopped with no record, quiet analog channels, live mains,
+headers on, the panel unlocked and 401 queued. Not yet settled on the bench.
+
+The panel lock: LOCk? reads NON or ALL; UNLock ALL and LOCk NONe release it, LOCk ALL
+sets it, and a test may set it. A learn string carrying :LOC NON releases it too: the
+bench's restores carried :LOC NON, but the panel was never locked before them. The bench
+has read only NON. Not yet settled on the bench.
+
+Counting: on 2026-12-13 NUMACq dropped to 0 within 0.1 to 0.5 s of a RUN, before the
+Single ended. In Sample the count can still be 0 at STATE 0 before rising to 1. On
+2026-12-19 in Average at 400 ns/div with a 1 MHz trigger, polls about 150 ms apart
+showed 5, 7, 10, 13 and 16, ARMED at 5 and STATE 0 at 16. With a 0.5 s delay the final
+count was 4 at STATE 0. Running, the scope counts each acquisition, and a stop keeps the
+count. A count still to come when the next RUN arrives can land after it, before the
+RUN's zeroing takes it to 0 ([0.115, SAV, 0], [0.179, SAV, 1], [0.458, SAV, 0]). Assume
+every Average acquisition counts immediately on completion, whether triggered or forced.
+Not yet settled on the bench. Poll NUMACq and STATE closely across each completion in
+both cases at fast and slow timebases to measure any lag.
+
+Trigger states: a Single reads ARMED while it fills the pre-trigger part, READY once it
+waits (1.0 to 2.5 s after the RUN at 1 ms to 0.2 s a division), and TRIG once triggered.
+For up to about 1.4 s after a RUN, TRIGger:STATE? can still show the previous
+acquisition's state, a READY included after a Single stopped in READY. Once stopped:
+after a Single ended, its last state (TRIG, or READY after a quick force) showed for
+0.06 to 0.27 s before SAV; after a remote STOP in READY, READY read within about 70 ms
+of it; after a stop from the panel's Run/Stop in READY, SAV read at once. In Average,
+TRIG appeared between four forces on 2026-12-13 at a fast timebase. On 2026-12-19 a
+centred 1 MHz trigger gave ARMED at count 5 of 16 at 400 ns/div. With a 0.5 s delay
+READY also appeared. Show ARMED through natural Average re-arm and pre-trigger refill.
+After a force keep TRIG for re-arm and assume ARMED during the refill only if it takes
+longer than a 0.1 s poll. Check by polling the trigger state and count between forces at
+slow timebases. Not yet settled on the bench.
+
+Auto and roll: an analog Single in Auto at 1 ms/div with nothing to trigger on waited at
+READY; at 40 ms a division and slower the running scope rolled (AUTO), and a Single
+completed in about 1 s with no trigger. Settled on the bench (2026-12-13 12:55Z).
+
+Forces: with edge triggering, TRIGger FORCe in READY completed a Single within 0.15 s at
+1 ms a division; sent while ARMED, it acted when the fill ended; in Average 4 with
+nothing to trigger on, four forces took the count through 1, 2, 3 and 4; none queued an
+event. Settled on the bench (2026-12-13 13:06Z and 13:29Z).
+
+Stopped changes: while stopped, the trigger mode, the slope, a channel turned on, V/div
+and time/div each zero NUMACq a moment after the write (one read straight after a V/div
+change still showed 1), and the scope stays stopped with its record. A change of
+acquisition mode zeroes it within about a second, and a sooner read still shows the old
+count. A fetch, the DATa writes and HEADer OFF leave the count alone, and a restore
+keeps it. Settled on the bench (2026-12-13 12:53Z, 13:29Z and 13:30Z, and 2026-12-22).
+
+Stop in READY: both Singles left NUMACq 0 and only COMPOSITE_YT. On 2026-12-13 13:06Z
+the new data began with -128. On 2026-12-19 the previous trace survived byte for byte.
+Default to that harder case because the data looks valid. keep_ready_record=False
+selects the placeholder (No recording), as cancelled arms gave on 2026-12-22, and on
+2026-12-23 after 10 s and 40 s, each after a good record. Not yet settled on the bench.
+Repeat with the same prior trace at different times in READY to isolate the cause.
+
+No recording: on 2026-12-22 a Single that ended before one acquisition was complete left
+an empty screen and count 0, after the panel's Run/Stop and after a remote STOP in
+READY. WAVFrm? then sent a placeholder, whose times were the same at every time/div and
+record length tried. CH1: 100000 points, 1 ns apart, from -50 us, all off the scale, at
+the V/div set now. D0: 100000 points, 0.4 ns apart, from -500 us, all high. Settled on
+the bench (2026-12-22).
+
+No recording, guesses: the 2026-12-13 13:06Z reply had the same shape and began with
+-128, so take -128 throughout, all sixteen lines high, zeros in the digital word's upper
+half and 10 us/div in both descriptions. A channel was offered as COMPOSITE_YT or as
+SINGULAR_YT, and what decides it isn't known: placeholder_composition says which. Assume
+a continuous run stopped before its first acquisition with nothing on screen does the
+same, and that a channel turned on later answers as after any record. A trace kept after
+a stop in READY (Stop in READY) isn't a placeholder. Not yet settled on the bench. Read
+whole replies for a channel and the lines after each kind of stop, with and without an
+earlier record.
+
+USB replug: continuous acquisition carried on (NUMACq 65 to 3117). A waiting Single
+stayed READY with zero count and unchanged settings. Settled on the bench (2026-12-19).
+
+Records as acquired: after V/div or time/div changed while stopped, WAVFrm? returned the
+same data and the same preamble as before; a channel turned on after the record answers
+with a preamble of its settings now. The same after CH1's position moved from 0 to 2
+divisions, by a restored setup: YOFf stayed 0 and the volts the same, though the trace
+on the screen moved. A new record there had YOFf 50, and its volts were right. Settled
+on the bench (2026-12-13 13:29Z and 13:41Z, and 2026-12-23).
+
+Panel presses: Force Trig while waiting in READY is a remote force (the same states,
+count and WFId); Single while waiting re-arms (READY, ARMED, READY, the count staying
+0); Single while stopped starts a Single; Run/Stop pressed twice runs, then stops; no
+press queues an event. Settled on the bench (2026-12-13 16:18Z and 16:20Z).
+
+Acquisition timing: each the slowest the bench saw. NUMACq drops 0.46 s after a RUN or a
+panel press (as late as 0.41 to 0.46 s, 13:30Z) and 1.0 s after a setting change,
+stopped or restarting a run (anywhere from 0.05 to 1.0 s, 13:29Z), and counts Sample
+0.67 s after it ends (the bench's count came within about 0.53 to 0.62 s of the end: a
+forced Sample Single at 13:29Z read 0 at 0.16 s and 1 at 0.67 s after the force, having
+ended within 0.15 s of it); a count still to come when a RUN arrives lands at most 0.17
+s after the RUN, before its zeroing (the bench's landed between 0.115 and 0.179 s after
+a RUN sent within about 70 ms of the end, 13:30Z). TRIGger:STATE? shows the previous
+state for 1.4 s after a RUN (ARMED first at 1.249 to 1.416 s, 13:30Z), and the last for
+0.3 s after any stop, a Single's end, a STOP or a panel press alike (the bench's
+longest, 0.27 s, followed an end; its stops showed less), so a stale READY at the next
+RUN shows only if the RUN comes within those 0.3 s. With delay on, the record centre
+falls at the delay from the trigger. On 2026-12-19 a remote Single at 1 s/div reached
+READY after 1.38 s with 5 s delay (no pre-trigger fill) and 5.99 s with zero delay (5 s
+before the trigger). This confirms the delay's effect on fill time. Allow the part
+before the trigger plus 1.5 s, the slowest overhead seen (2026-12-13 13:30Z, READY at
+2.399 and 2.508 s at 0.2 s/div). The rest fills after the trigger. With delay off,
+assume the trigger_position parameter (default 50) is the percentage of the record
+before the trigger (pp. 2-167 to 2-169). Check at both ends with delay off. A force in
+READY triggers 0.27 s later (TRIG by 0.268 s at 0.1 s a division, 16:18Z; at 1 ms a
+division a forced Single ended within 0.15 s). A roll Single takes 10 divisions and 0.66
+s (1.06 s at 40 ms a division; the bench's 1.055 s, 12:55Z). A run's further
+acquisitions re-arm in 0.06 s and the pre-trigger part of the record (Average 16 at 1 ms
+a division took about 75 ms each). For Average the 2026-12-19 fit uses two points. Keep
+60 ms plus pre-trigger fill for the centred 1 MHz case. With delay on and no pre-trigger
+part allow another 90 ms before a further edge, giving about 0.65 s per acquisition with
+0.5 s delay. Poll across delays around the end of the pre-trigger fill to check the fit.
+Assume the scope ignores further forces while a trigger is pending or during the
+post-trigger fill. To check the spacing, force Average 4 at 40 ms and 1 s a division,
+comparing 0.4 s gaps with ten divisions plus 0.35 s. Track NUMACq through completion.
+Not yet settled on the bench.
+
+Triggering: analog edge triggers fire at each crossing of the source's level with the
+slope: a sine's (amplitude_v is its peak), never a steady or absent signal's, and the
+line's 60 Hz at its zero crossings, whatever the level; a channel coupled to GND never
+triggers; holdoff is ignored. A Single in Auto waits for a trigger below 40 ms a
+division; running in Auto, READY waits 0.1 s for one before the scope triggers itself
+(AUTO, an untriggered record); in Average the scope doesn't roll. Not yet settled on the
+bench.
+
+Logic settings: LOG, class LOGIC, function AND, X or HIGH, clock NON or D8 and edge RIS,
+conditions TRU, MORET and LESST. DELT, LESSL and MOREL read together, initially 8 ns.
+The bench saw 1 ns become 2 ns, 20 s become 4 s, both silently, unlike the 39.6 ns to 10
+s range in Prog p. 2-322. The limit rounds to the nearest whole ns: 2.5 read 3, 11.5
+read 12 and 123.4 read 123. The holdoff has 4 ns steps: 25 ns read 24, and 125 read 124.
+D8 still read HIGH once made the clock, and X written to it then, with the trigger on
+edge, took. LOW written to D8 as the clock brought no event. The bench read D8 only
+after clearing the clock, and it read X, so two rules fit: the write is ignored while D8
+is the clock, or D8 becomes X as the clock clears. A saved state trigger, whose clock
+comes before D8 X, came back exactly, its clock included. Settled on the bench
+(2026-12-21 and 2026-12-22).
+
+Logic firing: a pattern that is TRUe fires as it starts (D8 fell 4 ns before the
+trigger), and a state trigger at the clock's edge (2 ns before), with the pattern line
+low. MOREThan fires when the pattern ends, if it lasted longer than the limit, not when
+the limit passes: with 200 us, D8 rose 2 ns before the trigger. With a limit longer than
+the pattern ever lasted, it never fired. LESSThan fires there too, if it was shorter: a
+pattern of 0.51 ms fired 16 ns after its end with 0.7 ms, and not with 0.3 ms. A limit
+left behind doesn't stop a state trigger. On a GPIB bus two state triggers fired at the
+first clock edge that matched, 8 ns before the trigger with 8 ns samples. Settled on the
+bench (2026-12-22 and 2026-12-23).
+
+Logic triggering: never infer a match. Suppress roll and Auto. Only script_logic_trigger
+supplies a logic event, once, as a match that starts at the named sample from READY.
+With MOREThan and LESSThan the lines' own signals say when it ends. Assume a pattern
+exactly as long as the limit doesn't fire. Prog p. 2-294 describes force in READY for
+any trigger type and says it is ignored otherwise. The bench saw an edge force latch in
+ARMED on 2026-12-13. Assume remote and panel forces under logic act just as for edges,
+including that latch. A force leaves the scripted event pending for the next
+acquisition. Assume LOW, FALL and any digital clock (Prog pp. 2-320 to 2-321), analog
+inputs X only, and one time clamped to 2 ns through 4 s. Setting the clock line's input
+at the panel clears the clock (user manual p. 68). Assume any remote write of it reads X
+at once and leaves the clock set. Check by storing HIGH on D8, making it the clock,
+writing LOW and reading both back. Treat changes, and such writes, as level writes for
+restarts and counting. Keep the existing edge timings for fills and counts. A pending
+script lasts until it fires or is replaced. Assume that the holdoff rounds down, at any
+length. Check with 27 ns. Not yet settled on the bench.
+
+Other changes: the level, the offset, the coupling and the position zero NUMACq while
+stopped as the settled changes do; any write of these does, even of the value already
+set, and turning a channel off doesn't. A change during a run starts the run over. On
+2026-12-19 a waiting panel Single at 1 s/div restarted on Sample to Average and NUMAVG 4
+to 8. Both showed stale READY, ARMED, then READY with count 0. Assume every such write
+restarts a waiting Single, and a new mode any run. Once on 2026-12-22, after Sample to
+Average in a run triggered twice a second, the count stayed 0 and the trigger READY for
+over 4 s. The sim doesn't do that. Assume the same mode again leaves a stopped count
+alone. Check identical writes in each phase. Model restarts with the count zeroing 1.0 s
+later and the previous state showing again for 1.4 s; a RUN while running and a panel
+Single do the same, with the count zeroing 0.46 s later. Since gain preserves input
+settings (2026-12-19), conservatively count any actual gain change as a vertical change.
+Check NUMACq after changing gain both stopped and running. On a trigger-mode change
+mid-Single, keep showing the previous state through the new fill so no new ARMED gives
+the restart away. To check, switch Normal to Auto in READY and poll the state and count
+above and below 40 ms/div. Not yet settled on the bench.
+
+Stops and runs: a continuous run keeps its last complete trace and count (2026-12-19,
+Normal at 1 s/div, stopped halfway through the next acquisition with 125000 valid points
+and count 3). Assume all -128 for a channel in a Single stopped partway through Average.
+A stop before the first acquisition is under No recording. A run starting brings a count
+still to come forward so it lands before the run's zeroing, a zeroing drops only a
+zeroing still to come after it, and a restore drops only a zeroing still to come;
+running, each acquisition is counted, but a roll run's count stays at 1 (the bench read
+1 while rolling). Between Sample acquisitions TRIGger:STATE? shows TRIG, or AUTO after
+one the scope triggered itself, continuous runs included. Check by stopping during each
+fill with and without a prior trace, reading the whole record and polling the count. On
+2026-12-22 the scope offered only COMPOSITE_YT for a channel of an Average cut at 4 of
+16, and only SINGULAR_YT for one cut at 3 once the mode was changed to Sample. The sim
+offers SINGULAR_YT in Average too. Not yet settled on the bench.
+
+Record data: the codes come from each channel's signal and its scale, offset, position
+and coupling at the time, 25 digitizing levels a division, with seeded one-level noise.
+Sample clipped at ±127 on 2026-12-19. Reserve -128 for interrupted traces. At width 2
+the code is the high byte. The sim doesn't average, so it clips at ±32512, inside the
+clip bands seen on averaged traces. Verify the noise and low byte by repeating DC and
+clipped sine captures at both widths and several average counts. A sine's period is
+fitted to a whole number of points over at least 4096 points. A channel gives the data
+of the last record it was in since the last power cycle, or zeros. Not yet settled on
+the bench.
+
+Panel details: press_run() presses the one Run/Stop button, so it runs a stopped scope
+and stops a running one; press_stop() presses it only while the scope runs. A panel Run
+runs continuously (STOPAfter RUNSTop) and a panel Single sets SEQuence; turn() sets a
+setting as its write would, with no command logged. Not yet settled on the bench.
+
+Timing: replies are ready at once but for SET? (3.22 s), HARDCopy START (1.7 s), the
+WFMOutpre queries (0.29 s), DATa:COMPosition:AVAILable? (0.28 s) and WAVFrm? (paced),
+the first four just over the slowest the bench saw (0.13 to 0.28 s for a WFMOutpre
+query, 0.03 to 0.28 s for the compositions); the bench took 10 to 30 ms for most other
+replies, and up to 0.17 s. Not yet settled on the bench.
