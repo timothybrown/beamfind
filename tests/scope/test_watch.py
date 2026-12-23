@@ -674,25 +674,53 @@ async def test_lease_end_disarms_with_notice(bench):
         assert r.store.list() == []
 
 
-async def test_lease_gone_as_the_arm_returns(bench):
-    """The lease ends between the arm's last item and its call's return: the
-    watch's first poll stops the scope and says so."""
+@pytest.mark.parametrize("then", ["poll", "polled already", "fetch"])
+async def test_lease_gone_as_the_arm_returns(bench, monkeypatch, then):
+    """The lease ends between the arm's last item and its call's return, which says
+    so. The watch's first poll stops the scope, even if it came before the return or
+    a fetch before it couldn't stop anything, its setup not saved."""
     async with bench() as r:
-        finished = r.worker._finished
+        finished, submit = r.worker._finished, r.driver.sequence_call
 
         def released(*args, **kwargs):
             finished(*args, **kwargs)
             r.app.leases.release(["scope"], r.session.token)
 
+        async def refused(name, **args):
+            out = await r.client.call_tool(name, args)
+            assert out.is_error, out.structured_content
+            return srv.text(out)
+
+        async def late(*args, **kwargs):
+            out = await submit(*args, **kwargs)
+            r.clock.sleep(0.25)
+            await caught_up(r, "lease_end")
+            return out
+
+        r.quiet()
         r.worker._finished = released
-        await arm(r)
-        r.worker._finished = finished
-        r.mark = len(r.tap.received)
-        await poll(r, kind="lease_end", restore_trigger_mode="auto")
-        assert [c for c in r.sent if "?" not in c][-2:] == [STOP, MODE]
-        disarmed(r)
-        notes = " ".join((await tool(r, "scope_status"))["notes"])
-        assert LEASE_ENDED in notes and STOPPED_NOTICE in notes
+        if then == "polled already":
+            r.driver.sequence_call = late
+        said = await refused("scope_arm", channels=["CH4"])
+        assert LEASE_ENDED in said, said
+        r.worker._finished, r.driver.sequence_call = finished, submit
+        if then == "polled already":
+            assert STOPPED_NOTICE in said, said
+        elif then == "fetch":
+
+            def refuse(*args, **kwargs):
+                raise OSError(5, "Input/output error")
+
+            monkeypatch.setattr(r.driver.setups, "save", refuse)
+            assert "still pending" in await refused("scope_fetch")
+        if then != "polled already":
+            r.clock.sleep(0.25)
+            await caught_up(r, "lease_end")
+            status = await r.client.call_tool("scope_status", {})
+            notes = " ".join(status.structured_content["notes"])
+            assert LEASE_ENDED in notes and STOPPED_NOTICE in notes
+        assert r.driver.pending_arm is None
+        assert not r.sim.running and r.sim.trigger_mode == "AUTO"
 
 
 async def test_completed_arm_never_fetched_is_cleaned_up_at_lease_end(bench):

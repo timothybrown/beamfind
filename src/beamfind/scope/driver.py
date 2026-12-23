@@ -1732,7 +1732,8 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
             # cancelled before this returns). The first poll, this worker's own
             # item, can only follow this item's end, which gives up the claim and
             # sets its lease. If the lease is gone by then, the poll stops the
-            # scope, puts its trigger mode back and leaves a notice.
+            # scope, puts its trigger mode back and leaves a notice. That needs no
+            # lease and no saved setup, so it can't be refused as a call's could.
             self._set_arm(pending)
             made.append(pending)
             self._start_watch(call, pending)
@@ -1756,6 +1757,15 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
         ):
             # Lost in the error read after the arm, which the worker recovered.
             raise ToolError(f"{RECONNECTED}. {MAY_BE_ARMED}", unit=unit)
+        if self._pending_arm is not pending:
+            over = "the arm ended before the call returned: it was fetched or cancelled"
+            raise ToolError(self._take_arm_notice() or over, unit=unit)
+        if not self.services.holds_lease(unit, session):
+            raise ToolError(
+                f"{LEASE_ENDED}. Beamfind is stopping the scope and putting its trigger"
+                " mode back. The next call on it says how that went",
+                unit=unit,
+            )
         # A lease that ran out during the call gave way to this call's own.
         pending.lease_epoch = self.services.lease_epoch(unit)
         out.armed_wall = pending.armed_wall = self.services.wall()
@@ -1871,8 +1881,18 @@ class ScopeDriver(Driver, metaclass=ABCMeta):
                     ' record="on_screen"',
                 ) from error
             finally:
-                self.end_arm(lost or "fetched")
-                if ctx.transport is not None and ctx.transport.poisoned:
+                poisoned = ctx.transport is not None and ctx.transport.poisoned
+                if ctx.wrote or poisoned:
+                    self.end_arm(lost or "fetched")
+                else:
+                    # Even the clean-up sent nothing, such as when the setup
+                    # couldn't be saved before its STOP.
+                    ctx.note(
+                        f"The arm is still pending: nothing was sent to {unit}, so it"
+                        " may still be waiting in Normal trigger mode. Fetch again, or"
+                        f' cancel it with {unit}_configure and {{"run": false}} alone.'
+                    )
+                if poisoned:
                     ctx.note(
                         f"The pending arm ended ({unit} was quarantined): nothing"
                         " more was sent to it, so the scope may still be armed in"
